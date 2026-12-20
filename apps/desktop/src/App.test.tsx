@@ -22,28 +22,6 @@ function chatRun(message: ChatMessage): ChatRunResult {
         score: 0.95,
       },
     ],
-    economics: {
-      queryId: "query-1234",
-      mode: "optimized",
-      model: "gpt-5-mini",
-      baselineInputTokens: 1000,
-      optimizedInputTokens: 250,
-      tokensSaved: 750,
-      reductionPercent: 75,
-      outputTokens: 50,
-      latencyMs: 400,
-      memoryCount: 1,
-      contextBudgetTokens: 3000,
-      contextEstimatedTokens: 250,
-      contextUnitsConsidered: 6,
-      contextUnitsSent: 6,
-      contextUnitsOmitted: 0,
-      contextDetailLevel: "selected-event-metadata",
-      measurementMethod: "provider_usage_scaled_estimate",
-      telemetryStatus: "stored-locally",
-      baselineContextPreview: "Full approved profile context",
-      optimizedContextPreview: "Privacy is more important than feature count.\nQUERY-SPECIFIC LOCAL ACTIVITY FACTS\nProject Atlas: matched events=220",
-    },
   };
 }
 
@@ -75,6 +53,7 @@ function stubApi() {
   vi.spyOn(api, "dismissRecommendation").mockResolvedValue(undefined);
   vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
   vi.spyOn(api, "refreshProfile").mockResolvedValue(clone(mockProfile));
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
 }
 
 async function renderRoute(hash: string) {
@@ -151,22 +130,25 @@ describe("onboarding", () => {
 
   it("completes consent without changing the hook order", async () => {
     localStorage.clear();
+    const bootstrap = vi.spyOn(api, "startBootstrap");
     vi.mocked(api.recordProductEvent).mockRejectedValueOnce(new Error("local metrics unavailable"));
     window.location.hash = "";
     render(<App />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     const profiles = await screen.findAllByRole("checkbox");
     fireEvent.click(profiles[0]);
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    fireEvent.change(screen.getByLabelText("API key"), {
-      target: { value: "sk-test-only" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Build my first profile/ }));
+    expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByRole("heading", { name: /Download the local model/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(screen.getByRole("heading", { name: "Connect an AI agent." })).toBeInTheDocument();
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Finish setup/ }));
 
     expect(await screen.findByRole("heading", { name: "Pick up where you left off." })).toBeInTheDocument();
     expect(localStorage.getItem("knov.setup-complete")).toBe("true");
+    expect(vi.mocked(api.setCollectionEnabled).mock.invocationCallOrder[0]).toBeLessThan(bootstrap.mock.invocationCallOrder[0]);
   });
 });
 
@@ -192,7 +174,7 @@ describe("dashboard", () => {
       expect(api.openResource).toHaveBeenCalledWith("https://v2.tauri.app/security/capabilities/");
       expect(api.recordProductEvent).toHaveBeenCalledWith("thread_resumed", "knov-implementation");
       expect(api.openApplication).not.toHaveBeenCalled();
-      expect(screen.getByRole("status")).toHaveTextContent("Opened the latest available resource.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Opened the latest available resource.");
     });
   });
 
@@ -206,7 +188,7 @@ describe("dashboard", () => {
         "thread_feedback_helpful",
         "knov-implementation",
       );
-      expect(screen.getByRole("status")).toHaveTextContent(
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
         "feedback was stored locally",
       );
     });
@@ -278,7 +260,7 @@ describe("dashboard", () => {
     await waitFor(() => {
       expect(api.openResource).not.toHaveBeenCalled();
       expect(api.openApplication).toHaveBeenCalledWith("Visual Studio Code");
-      expect(screen.getByRole("status")).toHaveTextContent("Opened Visual Studio Code.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Opened Visual Studio Code.");
     });
   });
 
@@ -300,7 +282,7 @@ describe("dashboard", () => {
     await waitFor(() => {
       expect(api.openResource).not.toHaveBeenCalled();
       expect(api.openApplication).toHaveBeenCalledWith("Visual Studio Code");
-      expect(screen.getByRole("status")).toHaveTextContent("Opened Visual Studio Code.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Opened Visual Studio Code.");
     });
   });
 
@@ -313,7 +295,7 @@ describe("dashboard", () => {
 
     await waitFor(() => {
       expect(api.openApplication).toHaveBeenCalledWith("Visual Studio Code");
-      expect(screen.getByRole("status")).toHaveTextContent("Could not open Visual Studio Code.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Could not open Visual Studio Code.");
     });
   });
 
@@ -331,7 +313,7 @@ describe("dashboard", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Resume thread/ }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
       "No reopenable resource or local application is available. The context brief is ready to use.",
     );
     expect(api.openResource).not.toHaveBeenCalled();
@@ -428,7 +410,10 @@ describe("dashboard", () => {
 });
 
 describe("prediction experiment", () => {
-  beforeEach(stubApi);
+  beforeEach(() => {
+    stubApi();
+    vi.mocked(api.settings).mockResolvedValue({ ...clone(mockSettings), labsEnabled: true });
+  });
 
   it("renders a high-confidence pending prediction with evidence", async () => {
     vi.mocked(api.predictionsDashboard).mockResolvedValue({
@@ -730,10 +715,13 @@ describe("profile corrections", () => {
 describe("settings privacy disclosures", () => {
   beforeEach(stubApi);
 
-  it("states that provider keys travel directly from the Mac", async () => {
+  it("shows the local model status instead of any API key setup", async () => {
     await renderRoute("#/settings");
 
-    expect(await screen.findByText("Your key goes directly from this Mac to the selected provider.")).toBeInTheDocument();
+    expect(await screen.findByText("Profiles, chat, and workflow interviews run on this Mac.")).toBeInTheDocument();
+    expect(await screen.findByText("Status: Not installed")).toBeInTheDocument();
+    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
+    expect(screen.queryByText(/OpenAI|Anthropic|Bedrock/)).not.toBeInTheDocument();
   });
 
   it("states which metadata collection includes", async () => {
@@ -760,7 +748,7 @@ describe("settings privacy disclosures", () => {
     expect(screen.queryByText(/Chrome extension is disconnected/i)).not.toBeInTheDocument();
   });
 
-  it("re-imports Chrome history and refreshes the profile as one operation", async () => {
+  it("re-imports Chrome history without a separate profile refresh", async () => {
     const reimport = vi.mocked(api.reimportChromeHistory);
     const refresh = vi.mocked(api.refreshProfile);
     await renderRoute("#/settings");
@@ -770,7 +758,7 @@ describe("settings privacy disclosures", () => {
     await waitFor(() => expect(reimport).toHaveBeenCalledOnce());
     expect(refresh).not.toHaveBeenCalled();
     expect(
-      await screen.findByText("Chrome durations imported and your profile was refreshed."),
+      await screen.findByText("Chrome durations imported."),
     ).toBeInTheDocument();
   });
 
@@ -779,7 +767,7 @@ describe("settings privacy disclosures", () => {
 
     expect(
       await screen.findByText(
-        "Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and provider credentials.",
+        "Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain.",
       ),
     ).toBeInTheDocument();
   });
@@ -798,7 +786,7 @@ describe("assistant chat", () => {
     const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
     await renderRoute("#/assistant");
 
-    fireEvent.change(screen.getByPlaceholderText(/What should I prioritize/), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), {
       target: { value: "What should I work on?" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Send/ }));
@@ -807,19 +795,14 @@ describe("assistant chat", () => {
     expect(chat.mock.calls[0][1]).toBe("optimized");
     const sentMessages = chat.mock.calls[0][0];
     expect(sentMessages.map(({ role, content }) => ({ role, content }))).toEqual([
-      {
-        role: "assistant",
-        content: "Ask anything. I’ll retrieve only the approved memories relevant to this request.",
-      },
       { role: "user", content: "What should I work on?" },
     ]);
     expect(await screen.findByText(response.content)).toBeInTheDocument();
-    expect(screen.getByText("75.0%")).toBeInTheDocument();
     expect(screen.getAllByText("Privacy is more important than feature count.").length).toBeGreaterThan(0);
-    expect(screen.getByText("stored-locally")).toBeInTheDocument();
+    expect(screen.queryByText(/fewer input tokens|Context Economics/)).not.toBeInTheDocument();
   });
 
-  it("uses one query-complete answer path while preserving the full-context comparison", async () => {
+  it("uses one query-complete answer path without a token comparison", async () => {
     const response: ChatMessage = {
       id: "baseline-response",
       role: "assistant",
@@ -829,7 +812,7 @@ describe("assistant chat", () => {
     const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
     await renderRoute("#/assistant");
 
-    fireEvent.change(screen.getByPlaceholderText(/What should I prioritize/), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), {
       target: { value: "Compare this." },
     });
     fireEvent.click(screen.getByRole("button", { name: /Send/ }));
@@ -838,8 +821,7 @@ describe("assistant chat", () => {
     expect(chat.mock.calls[0][1]).toBe("optimized");
     expect(screen.queryByRole("button", { name: "Full Context" })).not.toBeInTheDocument();
     expect(await screen.findByText("Baseline answer.")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Compare context payloads"));
-    expect(screen.getByText(/QUERY-SPECIFIC LOCAL ACTIVITY FACTS/)).toBeInTheDocument();
+    expect(screen.queryByText("Compare context payloads")).not.toBeInTheDocument();
   });
 
   it("passes the selected thread as inspectable local candidate evidence", async () => {
@@ -854,7 +836,7 @@ describe("assistant chat", () => {
 
     fireEvent.click(await screen.findByRole("link", { name: /Ask with context/ }));
     expect(await screen.findByText("Review local candidate evidence")).toBeInTheDocument();
-    fireEvent.change(screen.getByPlaceholderText(/What should I prioritize/), { target: { value: "What next?" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), { target: { value: "What next?" } });
     fireEvent.click(screen.getByRole("button", { name: /Send/ }));
 
     await waitFor(() => expect(chat).toHaveBeenCalledOnce());
@@ -886,7 +868,7 @@ describe("assistant chat", () => {
     const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
     await renderRoute("#/assistant");
 
-    const composer = screen.getByPlaceholderText(/What should I prioritize/);
+    const composer = screen.getByRole("textbox", { name: "Question about your context" });
     fireEvent.change(composer, { target: { value: "Send this with Enter" } });
     fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
 
@@ -900,7 +882,7 @@ describe("assistant chat", () => {
     const chat = vi.spyOn(api, "chat");
     await renderRoute("#/assistant");
 
-    const composer = screen.getByPlaceholderText(/What should I prioritize/);
+    const composer = screen.getByRole("textbox", { name: "Question about your context" });
     fireEvent.change(composer, { target: { value: "First line" } });
     fireEvent.keyDown(composer, { key: "Enter", code: "Enter", shiftKey: true });
 
@@ -911,7 +893,7 @@ describe("assistant chat", () => {
     const chat = vi.spyOn(api, "chat");
     await renderRoute("#/assistant");
 
-    fireEvent.change(screen.getByPlaceholderText(/What should I prioritize/), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), {
       target: { value: "   " },
     });
 
@@ -939,7 +921,7 @@ describe("assistant chat", () => {
     vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
     await renderRoute("#/assistant");
 
-    fireEvent.change(screen.getByPlaceholderText(/What should I prioritize/), {
+    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), {
       target: { value: "What should I work on?" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Send/ }));
@@ -947,7 +929,8 @@ describe("assistant chat", () => {
     expect(await screen.findByRole("heading", { name: "Immediate" })).toBeInTheDocument();
     expect(screen.getByText("next steps").tagName).toBe("STRONG");
 
-    const lists = screen.getAllByRole("list");
+    const answer = screen.getByRole("heading", { name: "Immediate" }).closest("article")!;
+    const lists = within(answer).getAllByRole("list");
     expect(lists).toHaveLength(2);
     expect(within(lists[0]).getAllByRole("listitem")).toHaveLength(2);
     expect(within(lists[1]).getAllByRole("listitem")).toHaveLength(2);

@@ -5,16 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "fetch:llama": "bash scripts/fetch-llama.sh",
     "dev:with-extension": "tauri dev --features chrome-extension",
     "build": "tsc --noEmit && vite build",
     "prepare:extension-sidecar": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin knov-native-host && mkdir -p src-tauri/binaries && cp src-tauri/target/release/knov-native-host src-tauri/binaries/knov-native-host-aarch64-apple-darwin",
-    "bundle": "tauri build",
+    "bundle": "tauri build --config src-tauri/tauri.mcp.conf.json",
     "bundle:with-extension": "npm run prepare:extension-sidecar && tauri build --features chrome-extension --config src-tauri/tauri.bundle.conf.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "prepare:mcp-sidecar": "TAURI_CONFIG='{\"bundle\":{\"externalBin\":[]}}' cargo build --release --manifest-path src-tauri/Cargo.toml --bin knov-mcp && mkdir -p src-tauri/binaries && cp src-tauri/target/release/knov-mcp src-tauri/binaries/knov-mcp-aarch64-apple-darwin",
+    "prepare:mcp-dev": "cargo build --manifest-path src-tauri/Cargo.toml --bin knov-mcp"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

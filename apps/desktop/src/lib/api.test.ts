@@ -63,7 +63,6 @@ describe("browser preview API", () => {
       role: "assistant",
       content: expect.stringContaining("browser preview mode"),
     });
-    expect(response.economics.reductionPercent).toBeGreaterThan(0);
     expect(response.retrievedMemories).not.toHaveLength(0);
   });
 });

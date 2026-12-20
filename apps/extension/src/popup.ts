@@ -28,13 +28,18 @@ async function send<T>(message: object): Promise<T> {
 
 function render(status: RuntimeStatus): void {
   const connected = status.connection === "connected";
+  const pausedLabel = status.pausedByDesktop
+    ? "Paused in the Knov app"
+    : "Collection is paused";
   collectionLabel.textContent = status.collectionEnabled
     ? "Collection is on"
-    : "Collection is paused";
+    : pausedLabel;
   connectionLabel.textContent = status.connectionMessage;
-  toggleButton.textContent = status.collectionEnabled
-    ? "Pause collection"
-    : "Resume collection";
+  // A pause from the Mac app leaves this switch on; it resumes with the app.
+  toggleButton.textContent =
+    status.collectionEnabled || status.pausedByDesktop
+      ? "Pause collection"
+      : "Resume collection";
   toggleButton.disabled = false;
   statusDot.className = `status-dot ${
     !status.collectionEnabled ? "paused" : connected ? "connected" : ""
@@ -54,7 +59,7 @@ function render(status: RuntimeStatus): void {
   } else {
     currentTitle.textContent = status.collectionEnabled
       ? "Chrome is not currently focused"
-      : "Collection is paused";
+      : pausedLabel;
     currentHost.textContent = "";
   }
 }

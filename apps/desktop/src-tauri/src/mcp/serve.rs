@@ -1,0 +1,623 @@
+//! Minimized, exclusion-filtered context for approved clients.
+use super::{
+    catalog::{Scope, ToolName},
+    consent::{evaluate, CallAsk, ClientView, GrantView, Verdict},
+};
+use crate::{
+    agent, capture,
+    commands::stable_profile_id,
+    db::{map_activity, Database},
+    error::AppResult,
+    exclusions::Exclusions,
+    memory::safe_local_search,
+    models::{ActivityEvent, ActivitySource, ProfileDocument, Settings},
+    redaction::external_text,
+};
+use chrono::Utc;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use url::Url;
+
+pub struct ServedPayload {
+    pub content: Value,
+    pub items: u32,
+    pub truncated: bool,
+}
+
+impl Database {
+    pub(crate) fn mcp_events(
+        &self,
+        start: i64,
+        end: i64,
+        max_rows: usize,
+    ) -> AppResult<Vec<ActivityEvent>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare("SELECT id,occurred_at,ended_at,duration_seconds,app_name,window_title,url,page_title,search_query,browser_profile_id,source,is_bootstrap FROM activity_events WHERE occurred_at BETWEEN ?1 AND ?2 ORDER BY occurred_at DESC,id DESC LIMIT ?3")?;
+        let rows =
+            statement.query_map(rusqlite::params![start, end, max_rows as i64], map_activity)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
+    if rules.mentions_excluded(value) {
+        return None;
+    }
+    let safe = external_text(value, limit);
+    (!safe.is_empty()).then_some(safe)
+}
+fn profile(db: &Database, settings: &Settings, rules: &Exclusions) -> AppResult<ProfileDocument> {
+    let mut profile = db.profile()?;
+    let section = |name: &str, values: Vec<String>| {
+        values
+            .into_iter()
+            .filter(|value| {
+                !settings
+                    .suppressed_profile_items
+                    .contains(&stable_profile_id(name, value))
+            })
+            .filter_map(|value| text(rules, &value, 300))
+            .take(20)
+            .collect::<Vec<_>>()
+    };
+    profile.summary = text(rules, &profile.summary, 300).unwrap_or_default();
+    profile.interests = section("interests", profile.interests);
+    profile.skills = section("skills", profile.skills);
+    profile.patterns = section("patterns", profile.patterns);
+    profile.active_projects = section("projects", profile.active_projects);
+    Ok(profile)
+}
+
+fn ranked<T>(
+    map: HashMap<String, T>,
+    cap: usize,
+    score: impl Fn(&T) -> i64,
+    value: impl Fn(String, T) -> Value,
+) -> Vec<Value> {
+    let mut values = map.into_iter().collect::<Vec<_>>();
+    values.sort_by(|a, b| score(&b.1).cmp(&score(&a.1)).then(a.0.cmp(&b.0)));
+    values
+        .into_iter()
+        .take(cap)
+        .map(|(k, v)| value(k, v))
+        .collect()
+}
+fn aggregate(events: &[ActivityEvent], search_queries: bool, rules: &Exclusions) -> Value {
+    let mut apps = HashMap::<String, i64>::new();
+    let mut sites = HashMap::<String, (i64, i64)>::new();
+    let mut editors = HashMap::<String, i64>::new();
+    let mut queries = HashMap::<String, i64>::new();
+    let mut tracked = 0i64;
+    for event in events {
+        let Some(app) = text(rules, &event.app_name, 100) else {
+            continue;
+        };
+        let seconds = event.duration_seconds.max(0);
+        if event.source == ActivitySource::AppFocus {
+            tracked = tracked.saturating_add(seconds);
+        }
+        *apps.entry(app.clone()).or_default() += seconds;
+        if event.source == ActivitySource::EditorHistory {
+            *editors.entry(app).or_default() += 1;
+        }
+        if let Some(host) = event
+            .url
+            .as_deref()
+            .and_then(crate::prediction::safe_domain)
+            .and_then(|s| text(rules, &s, 253))
+        {
+            let site = sites.entry(host).or_default();
+            site.0 += seconds;
+            site.1 += 1;
+        }
+        if search_queries {
+            if let Some(query) = event
+                .search_query
+                .as_deref()
+                .and_then(|v| text(rules, v, 200))
+            {
+                *queries.entry(query).or_default() += 1;
+            }
+        }
+    }
+    let mut data = json!({"trackedMinutes":tracked/60,"apps":ranked(apps,15,|v|*v,|name,seconds|json!({"name":name,"minutes":seconds/60})),"sites":ranked(sites,15,|v|v.0,|domain,(seconds,visits)|json!({"domain":domain,"minutes":seconds/60,"visits":visits})),"editors":ranked(editors,5,|v|*v,|app,changes|json!({"app":app,"changes":changes}))});
+    if search_queries {
+        data["searchQueries"] = json!(ranked(
+            queries,
+            10,
+            |v| *v,
+            |query, count| json!({"query":query,"count":count})
+        ));
+    }
+    data
+}
+
+fn raw_url(value: &str, allow_queries: bool) -> Option<String> {
+    let mut url = Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    if !allow_queries {
+        url.set_query(None);
+        url.set_fragment(None);
+    }
+    let decoded = percent_encoding::percent_decode_str(url.as_str()).decode_utf8_lossy();
+    let lowercase = decoded.to_lowercase();
+    if decoded.contains('@')
+        || [
+            "/users/",
+            "/home/",
+            "/private/",
+            "/tmp/",
+            "file://",
+            "password",
+            "token=",
+            "session=",
+            "code=",
+            "key=",
+            "signature=",
+            "credential=",
+            "secret=",
+            "api_key",
+            "apikey",
+            "bearer",
+            "authorization",
+            "sk-ant-",
+            "sk-proj-",
+            "knov_mcp_",
+            "ghp_",
+        ]
+        .iter()
+        .any(|marker| lowercase.contains(marker))
+    {
+        return None;
+    }
+    // Avoid returning partially truncated URL components.
+    (url.as_str().len() <= 2048).then(|| url.to_string())
+}
+
+fn shrink(data: &mut Value) -> bool {
+    if let Some(arr) = data.as_array_mut() {
+        return arr.pop().is_some();
+    }
+    if let Some(map) = data.as_object_mut() {
+        if let Some((_, largest)) = map
+            .iter_mut()
+            .filter(|(_, v)| v.as_array().is_some_and(|a| !a.is_empty()))
+            .max_by_key(|(_, v)| v.to_string().len())
+        {
+            return shrink(largest);
+        }
+    }
+    false
+}
+
+pub fn serve(
+    db: &Database,
+    ask: &CallAsk,
+    search_queries: bool,
+    client: &ClientView,
+    grants: &[GrantView],
+) -> AppResult<ServedPayload> {
+    let now = Utc::now().timestamp();
+    let settings = db.settings()?;
+    let rules = Exclusions::from_settings(&settings);
+    let start = ask.range.map(|r| now - r.seconds());
+    let mut truncated = false;
+    let data = match ask.tool {
+        ToolName::GetCapabilities => {
+            let mut scopes = BTreeMap::new();
+            for scope in [
+                Scope::Profile,
+                Scope::Projects,
+                Scope::RecentActivity,
+                Scope::Search,
+                Scope::RawActivity,
+            ] {
+                let active = grants
+                    .iter()
+                    .filter(|g| {
+                        g.scope == scope
+                            && (g.client_id.is_none() || g.client_id.as_deref() == Some(&client.id))
+                            && g.revoked_at.is_none()
+                            && g.expires_at.is_none_or(|end| end > now)
+                    })
+                    .collect::<Vec<_>>();
+                let best = active
+                    .iter()
+                    .find(|g| g.mode == "deny")
+                    .copied()
+                    .or_else(|| {
+                        active
+                            .into_iter()
+                            .max_by_key(|g| (g.client_id.is_some(), g.created_at))
+                    });
+                scopes.insert(scope.as_str(),best.map(|g|json!({"mode":g.mode,"maxRange":g.max_range,"searchQueries":g.include_search_queries})).unwrap_or(json!({"mode":"ask"})));
+            }
+            let tools = ToolName::ALL
+                .into_iter()
+                .map(|t| (t.as_str(), t.scope().map(|s| s.as_str())))
+                .collect::<BTreeMap<_, _>>();
+            json!({"clientStatus":client.status,"scopes":scopes,"tools":tools,"requestMore":"Call the tool with the scope or range you need. Knov will ask the user for approval."})
+        }
+        ToolName::GetProfile => {
+            let profile = profile(db, &settings, &rules)?;
+            let preferences = db
+                .corrections()?
+                .iter()
+                .filter_map(|c| text(&rules, &format!("{} — {}", c.subject, c.value), 300))
+                .take(20)
+                .collect::<Vec<_>>();
+            json!({"summary":profile.summary,"interests":profile.interests,"skills":profile.skills,"patterns":profile.patterns,"preferences":preferences})
+        }
+        ToolName::GetProjects => {
+            let profile = profile(db, &settings, &rules)?;
+            let workflows = agent::workflows(db)?.into_iter().filter(|w|w.status!="dismissed").filter_map(|w| {
+                let title = text(&rules,&w.title,300)?;
+                if w.steps.iter().any(|s|rules.mentions_excluded(&s.label)||rules.mentions_excluded(&s.title)||s.resource.as_deref().is_some_and(|r|rules.excludes_url(r))) {return None;}
+                if w.evidence.iter().any(|e|rules.excludes_interval(e.started_at,e.ended_at)) {return None;}
+                let steps = w.steps.iter().filter_map(|s|text(&rules,&s.title,200)).take(8).collect::<Vec<_>>();
+                Some(json!({"title":title,"occurrences":w.stats.occurrences,"lastSeenDay":chrono::DateTime::from_timestamp(w.last_seen_at,0).map(|t|t.format("%Y-%m-%d").to_string()),"thread":w.stats.thread.as_deref().and_then(|t|text(&rules,t,200)),"steps":steps}))
+            }).take(20).collect::<Vec<_>>();
+            let goals = agent::work_state(db, &settings, now)?
+                .goals
+                .into_iter()
+                .filter_map(|g| text(&rules, &g.title, 200))
+                .take(10)
+                .collect::<Vec<_>>();
+            json!({"activeProjects":profile.active_projects,"workflows":workflows,"goals":goals})
+        }
+        ToolName::GetRecentActivity | ToolName::SearchContext | ToolName::GetRawActivity => {
+            let rows = db.mcp_events(start.unwrap_or(now), now, 50_001)?;
+            truncated = rows.len() > 50_000;
+            let mut rows = rows
+                .into_iter()
+                .take(50_000)
+                .filter(|e| !rules.matches_event(e))
+                .collect::<Vec<_>>();
+            if ask.tool == ToolName::GetRawActivity {
+                truncated |= rows.len() > ask.limit;
+                let events = rows.iter().take(ask.limit).map(|e|json!({"at":e.occurred_at,"seconds":e.duration_seconds,"app":external_text(&e.app_name,100),"title":if search_queries || e.search_query.is_none() { e.page_title.as_deref().or(e.window_title.as_deref()).and_then(|t|text(&rules,t,200)) } else {None},"url":e.url.as_deref().and_then(|u|raw_url(u,search_queries)),"source":e.source.as_str()})).collect::<Vec<_>>();
+                json!({"events":events})
+            } else {
+                if let Some(query) = &ask.query {
+                    let terms = crate::db::meaningful_query_terms(query);
+                    rows.retain(|e| {
+                        let fields = format!(
+                            "{} {} {} {} {}",
+                            e.app_name,
+                            if search_queries || e.search_query.is_none() {
+                                e.window_title.as_deref().unwrap_or("")
+                            } else {
+                                ""
+                            },
+                            if search_queries || e.search_query.is_none() {
+                                e.page_title.as_deref().unwrap_or("")
+                            } else {
+                                ""
+                            },
+                            e.url
+                                .as_deref()
+                                .and_then(crate::prediction::safe_domain)
+                                .unwrap_or_default(),
+                            if search_queries {
+                                e.search_query.as_deref().unwrap_or("")
+                            } else {
+                                ""
+                            }
+                        )
+                        .to_lowercase();
+                        (terms.is_empty() && crate::db::activity_metric_intent(query))
+                            || terms
+                                .iter()
+                                .any(|term| crate::db::metadata_contains_query_term(&fields, term))
+                    });
+                }
+                let mut data = aggregate(&rows, search_queries, &rules);
+                if let Some(query) = &ask.query {
+                    let mut intervals = rows
+                        .iter()
+                        .filter(|e| {
+                            matches!(
+                                e.source,
+                                ActivitySource::AppFocus | ActivitySource::ChromeExtension
+                            )
+                        })
+                        .map(crate::exclusions::event_interval)
+                        .map(|(start, end)| (start, end.min(now)))
+                        .collect::<Vec<_>>();
+                    let first = rows.iter().map(|e| e.occurred_at).min();
+                    let last = rows
+                        .iter()
+                        .map(|e| {
+                            if matches!(
+                                e.source,
+                                ActivitySource::AppFocus | ActivitySource::ChromeExtension
+                            ) {
+                                crate::exclusions::event_interval(e).1.min(now)
+                            } else {
+                                e.occurred_at
+                            }
+                        })
+                        .max();
+                    data["matchedEvents"] = json!(rows.len());
+                    data["firstSeenAt"] = json!(first);
+                    data["lastSeenAt"] = json!(last);
+                    data["observedSpanSeconds"] =
+                        json!(last.zip(first).map(|(last, first)| last - first));
+                    data["observedActiveSeconds"] =
+                        json!(crate::db::merged_interval_seconds(&mut intervals));
+
+                    let profile_ask = CallAsk {
+                        tool: ToolName::GetProfile,
+                        scope: Some(Scope::Profile),
+                        range: None,
+                        query: None,
+                        limit: 0,
+                    };
+                    if matches!(
+                        evaluate(
+                            Some(client),
+                            client.approved_name.as_deref().unwrap_or(""),
+                            &profile_ask,
+                            grants,
+                            &db.mcp_requests()?,
+                            settings.agent_sharing_paused,
+                            now
+                        ),
+                        Verdict::Allow { once: None, .. }
+                    ) {
+                        let profile = profile(db, &settings, &rules)?;
+                        let corrections = db
+                            .corrections()?
+                            .into_iter()
+                            .filter(|c| {
+                                !rules.mentions_excluded(&format!("{} {}", c.subject, c.value))
+                            })
+                            .collect::<Vec<_>>();
+                        let memories = safe_local_search(&profile, &corrections, query, 5)
+                            .iter()
+                            .filter_map(|m| text(&rules, &m.text, 300))
+                            .collect::<Vec<_>>();
+                        data["memories"] = json!(memories);
+                    } else {
+                        data["omitted"] = json!(["profile"]);
+                    }
+                }
+                data
+            }
+        }
+    };
+    let paused = capture::is_paused(&settings, now);
+    let paused_until = settings
+        .capture_paused_until
+        .filter(|until| paused && *until != capture::PAUSE_UNTIL_RESUMED);
+    let mut content = json!({"data":data,"capture":{"paused":paused,"pausedUntil":paused_until},"range":{"start":start,"end":now},"truncated":truncated});
+    let cap = if ask.tool == ToolName::GetRawActivity {
+        256 * 1024
+    } else {
+        32 * 1024
+    };
+    while serde_json::to_vec(&content)?.len() > cap && shrink(&mut content["data"]) {
+        truncated = true;
+    }
+    if serde_json::to_vec(&content)?.len() > cap {
+        content["data"] = json!({});
+        truncated = true;
+    }
+    content["truncated"] = json!(truncated);
+    let items = content["data"].as_object().map_or(0, |map| {
+        map.iter()
+            .filter(|(key, _)| key.as_str() != "omitted")
+            .filter_map(|(_, v)| v.as_array())
+            .map(|list| list.len() as u32)
+            .sum()
+    });
+    Ok(ServedPayload {
+        content,
+        items,
+        truncated,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::catalog::Range;
+    fn client() -> ClientView {
+        ClientView {
+            id: "c".into(),
+            label: "Agent".into(),
+            kind: "codex".into(),
+            status: "approved".into(),
+            token_hint: Some("abcd".into()),
+            reported_name: Some("Agent".into()),
+            reported_version: None,
+            approved_name: Some("Agent".into()),
+            created_at: 0,
+            approved_at: Some(0),
+            revoked_at: None,
+            last_seen_at: None,
+            grants: vec![],
+        }
+    }
+    fn ask(tool: ToolName, range: Option<Range>) -> CallAsk {
+        CallAsk {
+            tool,
+            scope: tool.scope(),
+            range,
+            query: None,
+            limit: 200,
+        }
+    }
+    fn event(app: &str, title: &str, url: Option<&str>, at: i64) -> ActivityEvent {
+        ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at + 10),
+            duration_seconds: 10,
+            app_name: app.into(),
+            window_title: Some(title.into()),
+            url: url.map(str::to_owned),
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        }
+    }
+    #[test]
+    fn raw_and_aggregate_remove_historic_exclusions_and_secrets() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let mut allowed = event(
+            "Safari",
+            "Work /Users/me/Documents Alice@example.com",
+            Some("https://docs.example.com/page?q=rust#frag"),
+            now - 50,
+        );
+        allowed.search_query = Some("rust".into());
+        db.insert_event(&allowed, "1").unwrap();
+        db.insert_event(&event("Slack", "Private", None, now - 60), "2")
+            .unwrap();
+        db.insert_event(
+            &event(
+                "Safari",
+                "Bank",
+                Some("https://app.bank.example/private"),
+                now - 70,
+            ),
+            "3",
+        )
+        .unwrap();
+        db.insert_event(&event("Notes", "Pause secret", None, now - 80), "4")
+            .unwrap();
+        db.update_settings(|s| {
+            s.collection_enabled = true;
+            s.excluded_apps = vec!["slack".into()];
+            s.excluded_domains = vec!["bank.example".into()];
+            s.capture_paused_at = Some(now - 20);
+            s.capture_paused_until = Some(i64::MAX);
+            s.capture_pause_history = vec![crate::exclusions::PauseSpan {
+                start: now - 85,
+                end: now - 75,
+            }];
+            Ok(())
+        })
+        .unwrap();
+        let raw = serve(
+            &db,
+            &ask(ToolName::GetRawActivity, Some(Range::H1)),
+            false,
+            &client(),
+            &[],
+        )
+        .unwrap();
+        let body = raw.content.to_string();
+        for secret in [
+            "Slack",
+            "Bank",
+            "bank.example",
+            "/Users/me",
+            "Alice@example.com",
+            "q=rust",
+            "#frag",
+            "Pause secret",
+        ] {
+            assert!(!body.contains(secret), "{body}");
+        }
+        assert_eq!(raw.items, 1);
+        assert_eq!(raw.content["capture"]["paused"], true);
+        assert!(body.contains("https://docs.example.com/page"));
+        let grant_query = serve(
+            &db,
+            &ask(ToolName::GetRecentActivity, Some(Range::H24)),
+            true,
+            &client(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            grant_query.content["data"]["searchQueries"][0]["query"],
+            "rust"
+        );
+        let no_query = serve(
+            &db,
+            &ask(ToolName::GetRecentActivity, Some(Range::H24)),
+            false,
+            &client(),
+            &[],
+        )
+        .unwrap();
+        assert!(no_query.content["data"].get("searchQueries").is_none());
+        assert!(no_query.content.to_string().contains("docs.example.com"));
+    }
+    #[test]
+    fn raw_urls_strip_credentials_and_query_by_default() {
+        assert_eq!(
+            raw_url("https://site.example/path?q=rust#ref", false).as_deref(),
+            Some("https://site.example/path")
+        );
+        assert!(raw_url("https://site.example/path?q=rust#ref", true)
+            .unwrap()
+            .contains("q=rust"));
+        for value in [
+            "https://u:p@site.example/",
+            "https://site.example/?q=user%40email.test",
+            "https://site.example/Users/me/private",
+            "https://site.example/?access_token=secret",
+        ] {
+            assert!(raw_url(value, true).is_none());
+        }
+    }
+    #[test]
+    fn raw_response_cap_and_limit_are_enforced() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        for i in 0..205 {
+            let url = format!("https://example.com/{}", "x".repeat(1800));
+            db.insert_event(
+                &event("Safari", &"文".repeat(200), Some(&url), now - 100 - i),
+                &format!("{i}"),
+            )
+            .unwrap();
+        }
+        let result = serve(
+            &db,
+            &ask(ToolName::GetRawActivity, Some(Range::H1)),
+            false,
+            &client(),
+            &[],
+        )
+        .unwrap();
+        assert!(result.truncated);
+        assert!(result.items < 200);
+        assert!(serde_json::to_vec(&result.content).unwrap().len() <= 256 * 1024);
+    }
+    #[test]
+    fn profile_suppression_and_search_scope_are_respected() {
+        let db = Database::in_memory().unwrap();
+        let profile = ProfileDocument {
+            summary: "Builder".into(),
+            interests: vec!["Rust".into(), "Slack".into(), "Suppressed".into()],
+            ..Default::default()
+        };
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.update_settings(|s| {
+            s.excluded_apps = vec!["Slack".into()];
+            s.suppressed_profile_items = vec![stable_profile_id("interests", "Suppressed")];
+            Ok(())
+        })
+        .unwrap();
+        let profile = serve(&db, &ask(ToolName::GetProfile, None), false, &client(), &[]).unwrap();
+        assert_eq!(profile.content["data"]["interests"], json!(["Rust"]));
+        let mut query = ask(ToolName::SearchContext, Some(Range::D7));
+        query.query = Some("Rust".into());
+        let result = serve(&db, &query, false, &client(), &[]).unwrap();
+        assert_eq!(result.content["data"]["omitted"], json!(["profile"]));
+        assert!(result.content["data"].get("memories").is_none());
+    }
+}

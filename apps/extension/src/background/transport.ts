@@ -204,13 +204,18 @@ export function configWithDesktopPolicy(
   config: ExtensionConfig,
   response: NativeResponse
 ): ExtensionConfig {
+  // The desktop policy is kept beside the user's own settings: a desktop
+  // pause stops tracking without turning the extension's switch off (so it
+  // resumes with the Mac app), and desktop sites add to local exclusions.
   return {
     ...config,
-    collectionEnabled:
-      response.collectionEnabled === false ? false : config.collectionEnabled,
-    excludedDomains:
+    desktopCollectionAllowed:
+      response.collectionEnabled === undefined
+        ? config.desktopCollectionAllowed
+        : response.collectionEnabled,
+    desktopExcludedDomains:
       response.excludedDomains === undefined
-        ? config.excludedDomains
+        ? config.desktopExcludedDomains
         : normalizeDomains(response.excludedDomains)
   };
 }

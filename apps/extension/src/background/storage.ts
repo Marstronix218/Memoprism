@@ -21,7 +21,8 @@ export async function loadConfig(): Promise<ExtensionConfig> {
   return {
     ...DEFAULT_CONFIG,
     ...stored,
-    excludedDomains: normalizeDomains(stored?.excludedDomains ?? [])
+    excludedDomains: normalizeDomains(stored?.excludedDomains ?? []),
+    desktopExcludedDomains: normalizeDomains(stored?.desktopExcludedDomains ?? [])
   };
 }
 

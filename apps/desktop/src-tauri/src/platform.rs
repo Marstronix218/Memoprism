@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
     process::Command,
     sync::{Arc, RwLock},
@@ -8,8 +9,6 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-#[cfg(feature = "chrome-extension")]
-use std::io::Read;
 #[cfg(feature = "chrome-extension")]
 use std::io::Write;
 
@@ -23,16 +22,21 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    capture,
     db::Database,
     error::{AppError, AppResult},
-    models::{ActivityEvent, ActivitySource, ChromeProfile, CollectionStatus},
+    exclusions::{self, Exclusions},
+    models::{ActivityEvent, ActivitySource, ChromeProfile, CollectionStatus, Settings},
 };
+
+const CHROME_APP_NAME: &str = "Google Chrome";
 
 const MAX_HISTORICAL_VISIT_SECONDS: i64 = 12 * 60 * 60;
 const CONTINUOUS_HISTORY_LOOKBACK_DAYS: i64 = 2;
 const EDITOR_HISTORY_LOOKBACK_DAYS: i64 = 7;
 const LOCAL_CONTEXT_POLL_SECONDS: u64 = 30;
 const MAX_EDITOR_EVENTS_PER_SCAN: usize = 500;
+const MAX_HISTORY_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct RuntimeStatus {
@@ -104,99 +108,183 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
     Ok(result)
 }
 
+/// Imports selected Chrome history (bootstrap, manual re-import and the
+/// continuous backfill). Nothing is imported while capture is paused or when
+/// Chrome itself is an excluded app; excluded sites, titles and times
+/// (including past pauses) are skipped visit by visit.
 pub fn import_selected_chrome_history(db: &Database, lookback_days: i64) -> AppResult<usize> {
-    let cutoff = Utc::now().timestamp() - lookback_days.max(0) * 86_400;
+    let now = Utc::now().timestamp();
+    let settings = db.settings()?;
+    if capture::is_paused(&settings, now) {
+        return Ok(0);
+    }
+    let exclusions = Exclusions::from_settings(&settings);
+    let cutoff = now - lookback_days.max(0) * 86_400;
     let mut imported = 0;
     for (profile_id, profile_path) in db.selected_profile_paths()? {
-        imported += import_chrome_history(db, &profile_id, &profile_path.join("History"), cutoff)?;
+        imported += import_chrome_history(
+            db,
+            &exclusions,
+            &profile_id,
+            &profile_path.join("History"),
+            cutoff,
+        )?;
     }
     Ok(imported)
 }
 
 fn import_chrome_history(
     db: &Database,
+    exclusions: &Exclusions,
     profile_id: &str,
     source: &Path,
     cutoff: i64,
 ) -> AppResult<usize> {
-    if !source.exists() {
+    if !source.exists() || exclusions.excludes_app(CHROME_APP_NAME) {
         return Ok(0);
     }
-    let temporary = std::env::temp_dir().join(format!("knov-history-{}.sqlite", Uuid::new_v4()));
-    fs::copy(source, &temporary)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-    }
-    let result = (|| -> AppResult<usize> {
-        let connection = Connection::open(&temporary)?;
-        let chrome_cutoff = (cutoff + 11_644_473_600) * 1_000_000;
-        let has_visit_duration = connection.query_row(
-            "SELECT EXISTS(
+    let connection = open_chrome_history(source)?;
+    let chrome_cutoff = (cutoff + 11_644_473_600) * 1_000_000;
+    let has_visit_duration = connection.query_row(
+        "SELECT EXISTS(
                 SELECT 1 FROM pragma_table_info('visits') WHERE name='visit_duration'
              )",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
-        let visit_duration = if has_visit_duration {
-            "v.visit_duration"
-        } else {
-            "0"
-        };
-        let mut statement = connection.prepare(&format!(
-            "SELECT u.url,u.title,v.visit_time,{visit_duration}
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let visit_duration = if has_visit_duration {
+        "v.visit_duration"
+    } else {
+        "0"
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT u.url,u.title,v.visit_time,{visit_duration}
              FROM visits v JOIN urls u ON u.id=v.url
              WHERE v.visit_time>=?1 ORDER BY v.visit_time"
-        ))?;
-        let rows = statement.query_map([chrome_cutoff], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        let now = Utc::now().timestamp();
-        let mut events = Vec::new();
-        for row in rows {
-            let (url, title, chrome_time, chrome_duration) = row?;
-            let occurred_at = chrome_time / 1_000_000 - 11_644_473_600;
-            let reported_duration = chrome_duration.max(0) / 1_000_000;
-            let duration_seconds = if reported_duration <= MAX_HISTORICAL_VISIT_SECONDS
-                && reported_duration <= now.saturating_sub(occurred_at)
-            {
-                reported_duration
-            } else {
-                0
-            };
-            let search_query = extract_search_query(&url);
-            let event = ActivityEvent {
-                id: None,
-                occurred_at,
-                ended_at: (duration_seconds > 0)
-                    .then(|| occurred_at.saturating_add(duration_seconds)),
-                duration_seconds,
-                app_name: "Google Chrome".into(),
-                window_title: None,
-                url: Some(url.clone()),
-                page_title: nonempty(title),
-                search_query,
-                browser_profile_id: Some(profile_id.into()),
-                source: ActivitySource::ChromeHistory,
-                is_bootstrap: occurred_at < now - 30 * 86_400,
-            };
-            let event_fingerprint = fingerprint(&event);
+    ))?;
+    let rows = statement.query_map([chrome_cutoff], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let now = Utc::now().timestamp();
+    let mut events = Vec::new();
+    for row in rows {
+        let (url, title, chrome_time, chrome_duration) = row?;
+        let occurred_at = chrome_time / 1_000_000 - 11_644_473_600;
+        let reported_duration = chrome_duration.max(0) / 1_000_000;
+        let duration_seconds = if reported_duration <= MAX_HISTORICAL_VISIT_SECONDS
+            && reported_duration <= now.saturating_sub(occurred_at)
+        {
+            reported_duration
+        } else {
+            0
+        };
+        let search_query = search_query_unless_excluded(&url, exclusions);
+        let event = ActivityEvent {
+            id: None,
+            occurred_at,
+            ended_at: (duration_seconds > 0).then(|| occurred_at.saturating_add(duration_seconds)),
+            duration_seconds,
+            app_name: CHROME_APP_NAME.into(),
+            window_title: None,
+            url: Some(url.clone()),
+            page_title: nonempty(title),
+            search_query,
+            browser_profile_id: Some(profile_id.into()),
+            source: ActivitySource::ChromeHistory,
+            is_bootstrap: occurred_at < now - 30 * 86_400,
+        };
+        let event_fingerprint = fingerprint(&event);
+        if let Some(event) = exclusions.apply(&event) {
             events.push((event, event_fingerprint));
         }
-        db.insert_events(&events)
-    })();
-    let cleanup = fs::remove_file(temporary);
-    match (result, cleanup) {
-        (Err(error), _) => Err(error),
-        (Ok(_), Err(error)) => Err(AppError::Io(error)),
-        (Ok(count), Ok(())) => Ok(count),
     }
+    db.insert_events(&events)
+}
+
+fn open_chrome_history(source: &Path) -> AppResult<Connection> {
+    let connection =
+        Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_millis(250))?;
+    match connection.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0)) {
+        Ok(_) => Ok(connection),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            // Chrome can retain an exclusive lock even between commits. Its
+            // rollback-journal database can still be read as a stable image
+            // without copying unfiltered history to a temporary disk file.
+            snapshot_chrome_history(source)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn snapshot_chrome_history(source: &Path) -> AppResult<Connection> {
+    let unavailable =
+        || AppError::InvalidInput("Chrome history is currently busy; import will retry.".into());
+    let journal = source.with_file_name("History-journal");
+    let wal = source.with_file_name("History-wal");
+    let journal_idle = || -> AppResult<bool> {
+        match fs::File::open(&journal) {
+            Ok(file) => {
+                let mut header = Vec::new();
+                file.take(8).read_to_end(&mut header)?;
+                Ok(header.iter().all(|byte| *byte == 0))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let before = file_signature(source).ok_or_else(unavailable)?;
+    let journal_before = file_signature(&journal);
+    // A locked WAL database cannot be safely reconstructed from the main file.
+    // Wait for a normal SQLite read rather than dropping committed WAL rows.
+    if before.0 == 0
+        || before.0 > MAX_HISTORY_SNAPSHOT_BYTES
+        || file_signature(&wal).is_some_and(|sig| sig.0 > 0)
+        || !journal_idle()?
+    {
+        return Err(unavailable());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)?
+        .take(MAX_HISTORY_SNAPSHOT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if file_signature(source) != Some(before)
+        || file_signature(&journal) != journal_before
+        || file_signature(&wal).is_some_and(|sig| sig.0 > 0)
+        || !journal_idle()?
+        || bytes.len() as u64 != before.0
+        || bytes.get(..16) != Some(b"SQLite format 3\0")
+        || bytes.get(18..20) != Some(&[1, 1])
+    {
+        return Err(unavailable());
+    }
+    let mut connection = Connection::open_in_memory()?;
+    // SQLite's deserialize API owns memory allocated by sqlite3_malloc64.
+    let pointer = std::ptr::NonNull::new(
+        unsafe { rusqlite::ffi::sqlite3_malloc64(bytes.len() as u64) }.cast::<u8>(),
+    )
+    .ok_or_else(unavailable)?;
+    let data = unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.as_ptr(), bytes.len());
+        rusqlite::serialize::OwnedData::from_raw_nonnull(pointer, bytes.len())
+    };
+    connection.deserialize(rusqlite::DatabaseName::Main, data, true)?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    let integrity: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if integrity != "ok" {
+        return Err(unavailable());
+    }
+    Ok(connection)
 }
 
 /// Keeps the local timeline fresh without requiring the Chrome extension or an
@@ -213,11 +301,11 @@ fn start_continuous_chrome_history(db: Arc<Database>) {
     thread::spawn(move || {
         let mut previous_signature = Vec::new();
         loop {
-            let collection_enabled = db
+            let capture_allowed = db
                 .settings()
-                .map(|settings| settings.collection_enabled)
+                .map(|settings| capture::capture_allowed(&settings, Utc::now().timestamp()))
                 .unwrap_or(false);
-            if collection_enabled {
+            if capture_allowed {
                 if let Ok(signature) = selected_history_signature(&db) {
                     if !signature.is_empty() && signature != previous_signature {
                         match import_selected_chrome_history(&db, CONTINUOUS_HISTORY_LOOKBACK_DAYS)
@@ -238,17 +326,12 @@ fn start_continuous_chrome_history(db: Arc<Database>) {
 fn selected_history_signature(db: &Database) -> AppResult<Vec<(PathBuf, u64, u128)>> {
     let mut signature = Vec::new();
     for profile_path in db.selected_profile_paths()?.into_values() {
-        let history = profile_path.join("History");
-        let Ok(metadata) = fs::metadata(&history) else {
-            continue;
-        };
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
-            .map(|value| value.as_nanos())
-            .unwrap_or_default();
-        signature.push((history, metadata.len(), modified));
+        for name in ["History", "History-wal", "History-journal"] {
+            let path = profile_path.join(name);
+            if let Some((len, modified)) = file_signature(&path) {
+                signature.push((path, len, modified));
+            }
+        }
     }
     signature.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(signature)
@@ -259,10 +342,12 @@ fn start_editor_history_collector(db: Arc<Database>) {
         let mut observed_indexes = HashMap::new();
         loop {
             let settings = db.settings().unwrap_or_default();
-            if settings.collection_enabled {
-                if let Err(error) =
-                    import_editor_history(&db, &settings.excluded_apps, &mut observed_indexes)
-                {
+            if capture::capture_allowed(&settings, Utc::now().timestamp()) {
+                if let Err(error) = import_editor_history(
+                    &db,
+                    &Exclusions::from_settings(&settings),
+                    &mut observed_indexes,
+                ) {
                     eprintln!("local editor activity import failed: {error}");
                 }
             }
@@ -324,14 +409,14 @@ fn editor_installations() -> Vec<EditorInstallation> {
 
 fn import_editor_history(
     db: &Database,
-    excluded_apps: &[String],
+    exclusions: &Exclusions,
     observed_indexes: &mut HashMap<PathBuf, FileSignature>,
 ) -> AppResult<usize> {
     let cutoff_ms = (Utc::now().timestamp() - EDITOR_HISTORY_LOOKBACK_DAYS * 86_400) * 1_000;
     let mut candidates = Vec::new();
 
     for installation in editor_installations() {
-        if editor_is_excluded(excluded_apps, installation.app_name) {
+        if exclusions.excludes_app(installation.app_name) {
             continue;
         }
         let workspaces = discover_editor_workspaces(&installation.user_data);
@@ -359,6 +444,17 @@ fn import_editor_history(
         }
     }
 
+    ingest_editor_events(db, exclusions, candidates)
+}
+
+/// Stores the newest editor signals that no exclusion (app, title or time)
+/// matches.
+fn ingest_editor_events(
+    db: &Database,
+    exclusions: &Exclusions,
+    mut candidates: Vec<ActivityEvent>,
+) -> AppResult<usize> {
+    candidates.retain(|event| !exclusions.matches_event(event));
     candidates.sort_by_key(|event| std::cmp::Reverse(event.occurred_at));
     candidates.truncate(MAX_EDITOR_EVENTS_PER_SCAN);
     let mut imported = 0;
@@ -368,13 +464,6 @@ fn import_editor_history(
         }
     }
     Ok(imported)
-}
-
-fn editor_is_excluded(excluded_apps: &[String], app_name: &str) -> bool {
-    excluded_apps.iter().any(|value| {
-        value.eq_ignore_ascii_case(app_name)
-            || (app_name == "Visual Studio Code" && value.eq_ignore_ascii_case("Code"))
-    })
 }
 
 fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
@@ -410,14 +499,22 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
 /// local workspace. This reads only workspace and Git metadata; file contents
 /// are never opened. The result lets foreground editor activity remain useful
 /// when Accessibility window titles or editor Local History are unavailable.
-pub fn recent_editor_workspace_changes(app_name: &str, since: i64, limit: usize) -> Vec<String> {
-    if limit == 0 {
+pub fn recent_editor_workspace_changes(
+    settings: &Settings,
+    app_name: &str,
+    since: i64,
+    limit: usize,
+) -> Vec<String> {
+    let rules = Exclusions::from_settings(settings);
+    if limit == 0
+        || !capture::capture_allowed(settings, Utc::now().timestamp())
+        || rules.excludes_app(app_name)
+    {
         return Vec::new();
     }
-    let requested_app = [app_name.to_string()];
     let Some(installation) = editor_installations()
         .into_iter()
-        .find(|installation| editor_is_excluded(&requested_app, installation.app_name))
+        .find(|installation| exclusions::same_app(app_name, installation.app_name))
     else {
         return Vec::new();
     };
@@ -432,7 +529,8 @@ pub fn recent_editor_workspace_changes(app_name: &str, since: i64, limit: usize)
             let activity = file_signature(&entry.path().join("state.vscdb"))
                 .or_else(|| file_signature(&entry.path().join("workspace.json")))?
                 .1;
-            if activity < since_nanos {
+            if activity < since_nanos || rules.excludes_timestamp((activity / 1_000_000_000) as i64)
+            {
                 return None;
             }
             let index = fs::read(entry.path().join("workspace.json")).ok()?;
@@ -449,24 +547,10 @@ pub fn recent_editor_workspace_changes(app_name: &str, since: i64, limit: usize)
         .into_iter()
         .take(5)
         .find_map(|(_, workspace)| {
-            let changes = git_workspace_changes(&workspace, since, limit);
+            let changes = git_workspace_changes(&workspace, since, limit, &rules);
             (!changes.is_empty()).then_some(changes)
         })
         .unwrap_or_default()
-}
-
-/// Workspace folders that supported editors already know about. They are only
-/// suggestions for folders the user may explicitly approve for agent checks;
-/// nothing inside them is read here.
-pub fn detected_editor_workspaces(limit: usize) -> Vec<(String, PathBuf)> {
-    let mut seen = HashSet::new();
-    editor_installations()
-        .into_iter()
-        .flat_map(|installation| discover_editor_workspaces(&installation.user_data))
-        .filter(|workspace| seen.insert(workspace.path.clone()))
-        .take(limit)
-        .map(|workspace| (workspace.name, workspace.path))
-        .collect()
 }
 
 pub(crate) fn reopenable_web_url(value: &str) -> AppResult<Url> {
@@ -534,19 +618,12 @@ pub(crate) fn open_external_url(url: &str) -> std::io::Result<std::process::Exit
     Command::new("xdg-open").arg(url).status()
 }
 
-/// Opens a file that Knov itself wrote (agent drafts) with the default app.
-/// Callers must confine `path` to an app-owned directory first.
-#[cfg(target_os = "macos")]
-pub(crate) fn open_local_file(path: &Path) -> std::io::Result<std::process::ExitStatus> {
-    Command::new("/usr/bin/open").arg(path).status()
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn open_local_file(path: &Path) -> std::io::Result<std::process::ExitStatus> {
-    open_external_url(&path.to_string_lossy())
-}
-
-fn git_workspace_changes(workspace: &Path, since: i64, limit: usize) -> Vec<String> {
+fn git_workspace_changes(
+    workspace: &Path,
+    since: i64,
+    limit: usize,
+    rules: &Exclusions,
+) -> Vec<String> {
     let root_output = Command::new("git")
         .args(["-C"])
         .arg(workspace)
@@ -597,7 +674,7 @@ fn git_workspace_changes(workspace: &Path, since: i64, limit: usize) -> Vec<Stri
                 .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
                 .map(|value| value.as_secs() as i64)
                 .unwrap_or_default();
-            if modified >= since {
+            if modified >= since && !rules.excludes_timestamp(modified) {
                 changes.push((modified, relative));
             }
         }
@@ -717,83 +794,40 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
         let mut current: Option<ActivityEvent> = None;
         loop {
             let settings = db.settings().unwrap_or_default();
-            let _ = db.purge_expired(Utc::now().timestamp(), false);
-            if !settings.collection_enabled {
-                current = None;
+            let now = Utc::now().timestamp();
+            let _ = db.purge_expired(now, false);
+            if !capture::capture_allowed(&settings, now) {
+                foreground_stopped_tick(&db, &settings, &mut current, now);
                 thread::sleep(Duration::from_secs(2));
                 continue;
             }
             if let Some(idle_seconds) = inactive_user_seconds() {
                 if idle_seconds >= 300 {
-                    if let Some(mut completed) = current.take() {
-                        let ended_at = Utc::now().timestamp().saturating_sub(idle_seconds as i64);
-                        completed.ended_at = Some(ended_at);
-                        completed.duration_seconds = ended_at.saturating_sub(completed.occurred_at);
-                        let _ = db.insert_event(&completed, &fingerprint(&completed));
-                    }
+                    close_open_event(&db, &mut current, now.saturating_sub(idle_seconds as i64));
                     thread::sleep(Duration::from_secs(2));
                     continue;
                 }
             }
             match active_window() {
-                Ok((app_name, title)) => {
+                Ok(sample) => {
                     if let Ok(mut state) = runtime.write() {
-                        state.accessibility_available = title.is_some();
-                        state.accessibility_message = if title.is_none() {
+                        state.accessibility_available = sample.title.is_some();
+                        state.accessibility_message = if sample.title.is_none() {
                             Some("Foreground apps are available, but window titles require Accessibility permission.".into())
                         } else {
                             None
                         };
                     }
-                    let excluded = settings
-                        .excluded_apps
-                        .iter()
-                        .any(|v| v.eq_ignore_ascii_case(&app_name));
                     let extension_recent = db
                         .extension_state()
                         .ok()
                         .flatten()
                         .and_then(|(_, seen)| seen)
-                        .map(|seen| Utc::now().timestamp() - seen < 120)
+                        .map(|seen| now - seen < 120)
                         .unwrap_or(false);
                     let chrome_is_covered =
-                        app_name.eq_ignore_ascii_case("Google Chrome") && extension_recent;
-                    if excluded || chrome_is_covered {
-                        current = None;
-                    } else {
-                        let now = Utc::now().timestamp();
-                        let changed = current
-                            .as_ref()
-                            .map(|event| event.app_name != app_name || event.window_title != title)
-                            .unwrap_or(true);
-                        if changed {
-                            if let Some(mut completed) = current.take() {
-                                completed.ended_at = Some(now);
-                                completed.duration_seconds =
-                                    now.saturating_sub(completed.occurred_at);
-                                let _ = db.insert_event(&completed, &fingerprint(&completed));
-                            }
-                            current = Some(ActivityEvent {
-                                id: None,
-                                occurred_at: now,
-                                ended_at: None,
-                                duration_seconds: 0,
-                                app_name,
-                                window_title: title,
-                                url: None,
-                                page_title: None,
-                                search_query: None,
-                                browser_profile_id: None,
-                                source: ActivitySource::AppFocus,
-                                is_bootstrap: false,
-                            });
-                        }
-                        if let Some(active) = current.as_mut() {
-                            active.ended_at = Some(now);
-                            active.duration_seconds = now.saturating_sub(active.occurred_at);
-                            let _ = db.insert_event(active, &fingerprint(active));
-                        }
-                    }
+                        sample.app_name.eq_ignore_ascii_case(CHROME_APP_NAME) && extension_recent;
+                    foreground_tick(&db, &settings, &mut current, now, sample, chrome_is_covered);
                 }
                 Err(message) => {
                     if let Ok(mut state) = runtime.write() {
@@ -809,17 +843,125 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
     });
 }
 
+/// What the foreground collector observed on one tick.
+pub(crate) struct ForegroundSample {
+    pub app_name: String,
+    pub bundle_id: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Ends the open event at `at` and stores it.
+fn close_open_event(db: &Database, current: &mut Option<ActivityEvent>, at: i64) {
+    if let Some(mut completed) = current.take() {
+        let ended_at = at.max(completed.occurred_at);
+        completed.ended_at = Some(ended_at);
+        completed.duration_seconds = ended_at - completed.occurred_at;
+        let _ = db.insert_event(&completed, &fingerprint(&completed));
+    }
+}
+
+/// A tick while collection is off or paused: nothing new is recorded. A pause
+/// closes the open event at the moment the pause began instead of letting it
+/// run on; switching collection off keeps the event as last stored.
+fn foreground_stopped_tick(
+    db: &Database,
+    settings: &Settings,
+    current: &mut Option<ActivityEvent>,
+    now: i64,
+) {
+    if settings.collection_enabled && capture::is_paused(settings, now) {
+        let paused_at = settings.capture_paused_at.unwrap_or(now).min(now);
+        close_open_event(db, current, paused_at);
+    } else {
+        *current = None;
+    }
+}
+
+/// One collector tick while capture is allowed. Excluded apps (by name or
+/// bundle id), browser titles naming an excluded site, and excluded time
+/// windows are never recorded; entering an excluded window closes the open
+/// event (the write path clips it at the window start).
+pub(crate) fn foreground_tick(
+    db: &Database,
+    settings: &Settings,
+    current: &mut Option<ActivityEvent>,
+    now: i64,
+    sample: ForegroundSample,
+    chrome_is_covered: bool,
+) {
+    let exclusions = Exclusions::from_settings(settings);
+    // A pause or excluded window may begin and end between samples. Close the
+    // old segment before starting a new one so later ticks can record again.
+    if let Some(active) = current.as_ref() {
+        let mut interval = active.clone();
+        interval.ended_at = Some(now);
+        interval.duration_seconds = now.saturating_sub(interval.occurred_at);
+        let interrupted = exclusions.apply(&interval).is_none_or(|kept| {
+            kept.occurred_at != interval.occurred_at || kept.ended_at != interval.ended_at
+        });
+        if interrupted {
+            close_open_event(db, current, now);
+        }
+    }
+    if exclusions.excludes_timestamp(now) {
+        close_open_event(db, current, now);
+        return;
+    }
+    let observed = ActivityEvent {
+        id: None,
+        occurred_at: now,
+        ended_at: None,
+        duration_seconds: 0,
+        app_name: sample.app_name,
+        window_title: sample.title,
+        url: None,
+        page_title: None,
+        search_query: None,
+        browser_profile_id: None,
+        source: ActivitySource::AppFocus,
+        is_bootstrap: false,
+    };
+    let excluded = exclusions.matches_content(&observed)
+        || sample
+            .bundle_id
+            .as_deref()
+            .is_some_and(|bundle_id| exclusions.excludes_app(bundle_id));
+    if excluded || chrome_is_covered {
+        close_open_event(db, current, now);
+        return;
+    }
+    let changed = current
+        .as_ref()
+        .map(|event| {
+            event.app_name != observed.app_name || event.window_title != observed.window_title
+        })
+        .unwrap_or(true);
+    if changed {
+        close_open_event(db, current, now);
+        *current = Some(observed);
+    }
+    if let Some(active) = current.as_mut() {
+        active.ended_at = Some(now);
+        active.duration_seconds = now.saturating_sub(active.occurred_at);
+        let _ = db.insert_event(active, &fingerprint(active));
+    }
+}
+
 #[cfg(target_os = "macos")]
-fn active_window() -> Result<(String, Option<String>), String> {
+fn active_window() -> Result<ForegroundSample, String> {
     let script = r#"tell application "System Events"
 set p to first application process whose frontmost is true
 set appName to name of p
+set bundleId to ""
+try
+set bundleId to bundle identifier of p
+end try
 try
 set windowName to name of front window of p
 on error
 set windowName to ""
 end try
-return appName & linefeed & windowName
+return appName & linefeed & bundleId & linefeed & windowName
 end tell"#;
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script])
@@ -838,11 +980,17 @@ end tell"#;
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let mut lines = text.lines();
-    let app = lines.next().unwrap_or("").trim().to_string();
-    if app.is_empty() {
+    let app_name = lines.next().unwrap_or("").trim().to_string();
+    if app_name.is_empty() {
         return Err("No foreground application was reported.".into());
     }
-    Ok((app, lines.next().and_then(|v| nonempty(v.to_string()))))
+    let bundle_id = lines.next().and_then(|v| nonempty(v.to_string()));
+    let title = lines.next().and_then(|v| nonempty(v.to_string()));
+    Ok(ForegroundSample {
+        app_name,
+        bundle_id,
+        title,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -861,7 +1009,7 @@ fn inactive_user_seconds() -> Option<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn active_window() -> Result<(String, Option<String>), String> {
+fn active_window() -> Result<ForegroundSample, String> {
     Err("Foreground collection is supported on macOS only.".into())
 }
 
@@ -996,13 +1144,10 @@ fn handle_ingestion_request(
     }
     if is_status {
         let settings = db.settings().map_err(|_| (500, "storage error".into()))?;
-        return Ok(serde_json::json!({
-            "protocolVersion":1,
-            "ok":true,
-            "collectionEnabled":settings.collection_enabled,
-            "excludedDomains":settings.excluded_domains
-        })
-        .to_string());
+        let mut response = extension_policy(&settings);
+        response["protocolVersion"] = 1.into();
+        response["ok"] = true.into();
+        return Ok(response.to_string());
     }
     let mut body = String::new();
     request
@@ -1013,7 +1158,7 @@ fn handle_ingestion_request(
     let batch: ExtensionEventBatch =
         serde_json::from_str(&body).map_err(|_| (400, "invalid event payload".into()))?;
     let settings = db.settings().map_err(|_| (500, "storage error".into()))?;
-    if !settings.collection_enabled {
+    if !capture::capture_allowed(&settings, Utc::now().timestamp()) {
         return Err((409, "collection paused".into()));
     }
     let accepted = ingest_extension_batch(db, &settings, batch)?;
@@ -1035,6 +1180,7 @@ fn ingest_extension_batch(
     if batch.protocol_version != 1 || batch.source != "chrome_extension" {
         return Err((400, "unsupported protocol".into()));
     }
+    let exclusions = Exclusions::from_settings(settings);
     let mut accepted = Vec::new();
     for incoming in batch.events {
         let incoming_id = incoming.id.clone();
@@ -1061,35 +1207,39 @@ fn ingest_extension_batch(
             occurred_at: started_at,
             ended_at: Some(ended_at),
             duration_seconds: (incoming.duration_ms / 1000).max(0),
-            app_name: "Google Chrome".into(),
+            app_name: CHROME_APP_NAME.into(),
             window_title: Some(incoming.title.clone()),
             url: Some(incoming.url.clone()),
             page_title: Some(incoming.title),
-            search_query: extract_search_query(&incoming.url),
+            search_query: search_query_unless_excluded(&incoming.url, &exclusions),
             browser_profile_id: Some(incoming.browser_profile_id),
             source: ActivitySource::ChromeExtension,
             is_bootstrap: false,
         };
-        let excluded = event
-            .url
-            .as_deref()
-            .and_then(|value| Url::parse(value).ok())
-            .and_then(|url| url.host_str().map(ToOwned::to_owned))
-            .map(|host| {
-                settings
-                    .excluded_domains
-                    .iter()
-                    .any(|v| host == *v || host.ends_with(&format!(".{v}")))
-            })
-            .unwrap_or(false);
-        if !excluded {
-            db.insert_event(&event, &fingerprint(&event))
+        if let Some(kept) = exclusions.apply(&event) {
+            db.insert_event(&kept, &fingerprint(&event))
                 .map_err(|_| (500, "storage error".into()))?;
         }
         // Both stored/deduplicated events and policy-dropped events are terminal.
         accepted.push(incoming_id);
     }
     Ok(accepted)
+}
+
+/// The privacy policy the browser extension follows. `collectionEnabled` is
+/// false while capture is off, paused, or inside an excluded time window, so
+/// the extension stops tracking; `excludedDomains` is the desktop's full,
+/// normalized site list, which the extension merges with its own.
+#[cfg(any(feature = "chrome-extension", test))]
+pub(crate) fn extension_policy(settings: &Settings) -> serde_json::Value {
+    let state = capture::capture_state(settings, chrono::Local::now());
+    serde_json::json!({
+        "collectionEnabled": state.recording(),
+        "captureState": state.state,
+        "pausedUntil": state.paused_until,
+        "inExcludedWindow": state.in_excluded_window,
+        "excludedDomains": Exclusions::from_settings(settings).domains(),
+    })
 }
 
 #[cfg(any(feature = "chrome-extension", test))]
@@ -1118,13 +1268,15 @@ fn handle_native_envelope(db: &Database, envelope: NativeEnvelope) -> serde_json
         Err(_) => return error("internal", "Local settings are unavailable."),
     };
     match envelope.kind.as_str() {
-        "status" => serde_json::json!({
-            "protocolVersion":1,"requestId":envelope.request_id,"ok":true,
-            "collectionEnabled":settings.collection_enabled,
-            "excludedDomains":settings.excluded_domains
-        }),
+        "status" => {
+            let mut response = extension_policy(&settings);
+            response["protocolVersion"] = 1.into();
+            response["requestId"] = envelope.request_id.clone().into();
+            response["ok"] = true.into();
+            response
+        }
         "events" => {
-            if !settings.collection_enabled {
+            if !capture::capture_allowed(&settings, Utc::now().timestamp()) {
                 return error("unavailable", "Collection is paused in the Mac app.");
             }
             let Some(batch) = envelope.payload else {
@@ -1159,6 +1311,7 @@ struct NativeEnvelope {
 
 #[cfg(any(feature = "chrome-extension", test))]
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct ExtensionEventBatch {
     protocol_version: u8,
@@ -1172,6 +1325,7 @@ struct ExtensionEventBatch {
 
 #[cfg(any(feature = "chrome-extension", test))]
 #[derive(serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "camelCase")]
 struct ExtensionBrowserEvent {
     id: String,
@@ -1216,6 +1370,14 @@ pub fn fingerprint(event: &ActivityEvent) -> String {
         digest.update([0]);
     }
     format!("{:x}", digest.finalize())
+}
+
+/// A search query is kept only for URLs that no site exclusion matches.
+fn search_query_unless_excluded(url: &str, exclusions: &Exclusions) -> Option<String> {
+    if exclusions.excludes_url(url) {
+        return None;
+    }
+    extract_search_query(url)
 }
 
 fn extract_search_query(value: &str) -> Option<String> {
@@ -1437,9 +1599,31 @@ mod tests {
             directory.path(),
             Utc::now().timestamp().saturating_sub(60),
             10,
+            &Exclusions::default(),
         );
 
         assert_eq!(changes, ["src/main.rs"]);
+        let modified = fs::metadata(directory.path().join("src/main.rs"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let settings = Settings {
+            capture_pause_history: vec![crate::exclusions::PauseSpan {
+                start: modified,
+                end: modified + 1,
+            }],
+            ..Default::default()
+        };
+        assert!(git_workspace_changes(
+            directory.path(),
+            0,
+            10,
+            &Exclusions::from_settings(&settings)
+        )
+        .is_empty());
     }
 
     #[test]
@@ -1447,8 +1631,14 @@ mod tests {
         let history = create_chrome_history(true, 125_900_000);
         let db = Database::in_memory().unwrap();
 
-        let imported =
-            import_chrome_history(&db, "Default", &history.path().join("History"), 0).unwrap();
+        let imported = import_chrome_history(
+            &db,
+            &Exclusions::default(),
+            "Default",
+            &history.path().join("History"),
+            0,
+        )
+        .unwrap();
 
         assert_eq!(imported, 1);
         let events = imported_history(&db);
@@ -1462,7 +1652,14 @@ mod tests {
         let history = create_chrome_history(true, (MAX_HISTORICAL_VISIT_SECONDS + 1) * 1_000_000);
         let db = Database::in_memory().unwrap();
 
-        import_chrome_history(&db, "Default", &history.path().join("History"), 0).unwrap();
+        import_chrome_history(
+            &db,
+            &Exclusions::default(),
+            "Default",
+            &history.path().join("History"),
+            0,
+        )
+        .unwrap();
 
         let events = imported_history(&db);
         assert_eq!(events.len(), 1);
@@ -1475,8 +1672,14 @@ mod tests {
         let history = create_chrome_history(false, 0);
         let db = Database::in_memory().unwrap();
 
-        let imported =
-            import_chrome_history(&db, "Default", &history.path().join("History"), 0).unwrap();
+        let imported = import_chrome_history(
+            &db,
+            &Exclusions::default(),
+            "Default",
+            &history.path().join("History"),
+            0,
+        )
+        .unwrap();
 
         assert_eq!(imported, 1);
         let events = imported_history(&db);
@@ -1560,7 +1763,804 @@ mod tests {
 
         assert_eq!(
             response["excludedDomains"],
-            serde_json::json!(["private.example", "bank.example"])
+            serde_json::json!(["bank.example", "private.example"])
+        );
+    }
+
+    use crate::{
+        capture::PAUSE_UNTIL_RESUMED,
+        exclusions::{PauseSpan, TimeWindow},
+    };
+    use chrono::{Local, TimeZone, Timelike};
+
+    fn local(day: u32, hour: u32, minute: u32) -> i64 {
+        Local
+            .with_ymd_and_hms(2026, 1, day, hour, minute, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    }
+
+    /// Friday 2026-01-09 22:00 until Saturday 07:00.
+    fn friday_night() -> TimeWindow {
+        TimeWindow {
+            days: vec![5],
+            start_minute: 22 * 60,
+            end_minute: 7 * 60,
+        }
+    }
+
+    fn all_events(db: &Database) -> Vec<ActivityEvent> {
+        db.history(&HistoryRequest {
+            start_at: i64::MIN,
+            end_at: i64::MAX,
+            search: None,
+            source: None,
+            limit: Some(1000),
+            offset: None,
+        })
+        .unwrap()
+    }
+
+    fn assert_nothing_excluded_stored(db: &Database) {
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        for event in all_events(db) {
+            assert!(
+                !rules.matches_event(&event),
+                "excluded event stored: {event:?}"
+            );
+        }
+    }
+
+    /// A Chrome History database with `(url, title, unix seconds, duration seconds)` visits.
+    fn chrome_history_fixture(visits: &[(&str, &str, i64, i64)]) -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = Connection::open(directory.path().join("History")).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL);
+                 CREATE TABLE visits(url INTEGER NOT NULL, visit_time INTEGER NOT NULL,
+                                     visit_duration INTEGER DEFAULT 0 NOT NULL);",
+            )
+            .unwrap();
+        for (index, (url, title, at, seconds)) in visits.iter().enumerate() {
+            connection
+                .execute(
+                    "INSERT INTO urls(id,url,title) VALUES(?1,?2,?3)",
+                    rusqlite::params![index as i64 + 1, url, title],
+                )
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO visits(url,visit_time,visit_duration) VALUES(?1,?2,?3)",
+                    rusqlite::params![
+                        index as i64 + 1,
+                        (at + CHROME_EPOCH_OFFSET_SECONDS) * 1_000_000,
+                        seconds * 1_000_000
+                    ],
+                )
+                .unwrap();
+        }
+        directory
+    }
+
+    fn db_with(change: impl FnOnce(&mut crate::models::Settings)) -> Database {
+        let db = Database::in_memory().unwrap();
+        db.update_settings(|settings| {
+            settings.collection_enabled = true;
+            change(settings);
+            Ok(())
+        })
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn chrome_history_reads_committed_wal_without_copying_history() {
+        let at = Utc::now().timestamp() - 3_600;
+        let history = chrome_history_fixture(&[("https://example.com/first", "First", at, 30)]);
+        let source = history.path().join("History");
+        let writer = Connection::open(&source).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO urls(id,url,title) VALUES(2,'https://bank.example/private','Private');").unwrap();
+        writer
+            .execute(
+                "INSERT INTO visits(url,visit_time,visit_duration) VALUES(2,?1,0)",
+                [(at + CHROME_EPOCH_OFFSET_SECONDS) * 1_000_000],
+            )
+            .unwrap();
+        writer.execute_batch("INSERT INTO urls(id,url,title) VALUES(3,'https://example.com/wal','Wal'); INSERT INTO visits(url,visit_time,visit_duration) SELECT 3,visit_time,0 FROM visits WHERE url=2;").unwrap();
+        let db = db_with(|settings| settings.excluded_domains = vec!["bank.example".into()]);
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        assert_eq!(
+            import_chrome_history(&db, &rules, "Default", &source, 0).unwrap(),
+            2
+        );
+        assert_eq!(all_events(&db).len(), 2);
+        assert_nothing_excluded_stored(&db);
+        // The live source remains intact, including the excluded row in WAL.
+        assert_eq!(
+            writer
+                .query_row("SELECT COUNT(*) FROM urls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
+    fn chrome_history_imports_stable_exclusively_locked_database_in_memory() {
+        let at = Utc::now().timestamp() - 3_600;
+        let history = chrome_history_fixture(&[
+            ("https://example.com/allowed", "Allowed", at, 30),
+            ("https://bank.example/private", "Private", at, 30),
+        ]);
+        let source = history.path().join("History");
+        let writer = Connection::open(&source).unwrap();
+        writer.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=PERSIST; CREATE TABLE lock_probe(value INTEGER);").unwrap();
+        let reader =
+            Connection::open_with_flags(&source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        reader.busy_timeout(Duration::ZERO).unwrap();
+        assert!(reader
+            .query_row("SELECT count(*) FROM urls", [], |row| row.get::<_, i64>(0))
+            .is_err());
+        let db = db_with(|settings| settings.excluded_domains = vec!["bank.example".into()]);
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        assert_eq!(
+            import_chrome_history(&db, &rules, "Default", &source, 0).unwrap(),
+            1
+        );
+        assert_nothing_excluded_stored(&db);
+        assert_eq!(all_events(&db).len(), 1);
+        assert_eq!(
+            writer
+                .query_row("SELECT COUNT(*) FROM urls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn chrome_history_snapshot_refuses_active_rollback_journal() {
+        let history = chrome_history_fixture(&[]);
+        let source = history.path().join("History");
+        fs::write(history.path().join("History-journal"), b"active!!").unwrap();
+        assert!(snapshot_chrome_history(&source).is_err());
+    }
+
+    #[test]
+    fn chrome_history_import_never_stores_excluded_sites_titles_or_times() {
+        let db = db_with(|settings| {
+            settings.excluded_domains = vec!["bank.example".into(), "google.com".into()];
+            settings.excluded_time_windows = vec![friday_night()];
+        });
+        let history = chrome_history_fixture(&[
+            ("https://example.com/work", "Work", local(9, 10, 0), 60),
+            (
+                "https://login.bank.example/",
+                "Sign in",
+                local(9, 11, 0),
+                60,
+            ),
+            (
+                "https://www.google.com/search?q=private",
+                "private - Google",
+                local(9, 12, 0),
+                5,
+            ),
+            (
+                "https://news.example/",
+                "Visit bank.example today",
+                local(9, 13, 0),
+                5,
+            ),
+            ("https://example.com/late", "Late", local(9, 23, 0), 60),
+            (
+                "https://example.com/straddle",
+                "Straddle",
+                local(9, 21, 59),
+                120,
+            ),
+        ]);
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+
+        import_chrome_history(&db, &rules, "Default", &history.path().join("History"), 0).unwrap();
+
+        let mut stored = all_events(&db)
+            .into_iter()
+            .map(|event| {
+                (
+                    event.url.unwrap(),
+                    event.duration_seconds,
+                    event.search_query,
+                )
+            })
+            .collect::<Vec<_>>();
+        stored.sort();
+        assert_eq!(
+            stored,
+            [
+                ("https://example.com/straddle".to_string(), 60, None),
+                ("https://example.com/work".to_string(), 60, None),
+            ]
+        );
+        assert_nothing_excluded_stored(&db);
+    }
+
+    #[test]
+    fn chrome_history_import_skips_an_excluded_browser_and_paused_capture() {
+        let history = chrome_history_fixture(&[(
+            "https://example.com/work",
+            "Work",
+            Utc::now().timestamp() - 3_600,
+            60,
+        )]);
+        let register = |db: &Database| {
+            db.save_chrome_profiles(
+                &[(
+                    "Default".into(),
+                    "Default".into(),
+                    history.path().to_string_lossy().into_owned(),
+                )],
+                false,
+            )
+            .unwrap();
+        };
+
+        let excluded_app = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.excluded_apps = vec!["google chrome".into()];
+        });
+        register(&excluded_app);
+        assert_eq!(import_selected_chrome_history(&excluded_app, 2).unwrap(), 0);
+        assert!(all_events(&excluded_app).is_empty());
+
+        let paused = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.capture_paused_at = Some(Utc::now().timestamp() - 60);
+            settings.capture_paused_until = Some(PAUSE_UNTIL_RESUMED);
+        });
+        register(&paused);
+        assert_eq!(import_selected_chrome_history(&paused, 2).unwrap(), 0);
+        assert!(all_events(&paused).is_empty());
+
+        // After resuming, visits made during the pause are still never imported.
+        let resumed = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.capture_pause_history = vec![PauseSpan {
+                start: Utc::now().timestamp() - 7_200,
+                end: Utc::now().timestamp() - 1_800,
+            }];
+        });
+        register(&resumed);
+        assert_eq!(import_selected_chrome_history(&resumed, 2).unwrap(), 0);
+        assert!(all_events(&resumed).is_empty());
+
+        let allowed =
+            db_with(|settings| settings.selected_chrome_profiles = vec!["Default".into()]);
+        register(&allowed);
+        assert_eq!(import_selected_chrome_history(&allowed, 2).unwrap(), 1);
+    }
+
+    fn sample(app: &str, title: Option<&str>) -> ForegroundSample {
+        ForegroundSample {
+            app_name: app.into(),
+            bundle_id: None,
+            title: title.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn foreground_ticks_never_store_excluded_apps_titles_or_times() {
+        let db = db_with(|settings| {
+            settings.excluded_apps = vec!["1Password".into(), "com.tinyspeck.slackmacgap".into()];
+            settings.excluded_domains = vec!["bank.example".into()];
+            settings.excluded_time_windows = vec![friday_night()];
+        });
+        let settings = db.settings().unwrap();
+        let mut current = None;
+        let start = local(9, 21, 50);
+
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start,
+            sample("Notes", Some("Plan")),
+            false,
+        );
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start + 5,
+            sample(" 1password ", Some("Vault")),
+            false,
+        );
+        assert!(current.is_none());
+        let mut slack = sample("Slack", Some("general"));
+        slack.bundle_id = Some("com.tinyspeck.slackmacgap".into());
+        foreground_tick(&db, &settings, &mut current, start + 10, slack, false);
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start + 15,
+            sample("Google Chrome", Some("bank.example – Accounts")),
+            false,
+        );
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start + 20,
+            sample("Notes", Some("Plan")),
+            false,
+        );
+        // Notes is still in front when the excluded window starts at 22:00.
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            local(9, 21, 59),
+            sample("Notes", Some("Plan")),
+            false,
+        );
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            local(9, 22, 5),
+            sample("Notes", Some("Plan")),
+            false,
+        );
+        assert!(current.is_none());
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            local(9, 23, 0),
+            sample("Terminal", None),
+            false,
+        );
+        assert!(current.is_none());
+
+        let stored = all_events(&db);
+        assert!(
+            stored.iter().all(|event| event.app_name == "Notes"),
+            "{stored:?}"
+        );
+        let last = stored.iter().max_by_key(|event| event.occurred_at).unwrap();
+        assert_eq!(last.ended_at, Some(local(9, 22, 0)));
+        assert_nothing_excluded_stored(&db);
+    }
+
+    #[test]
+    fn foreground_pause_closes_the_open_event_and_writes_nothing() {
+        let db = db_with(|_| {});
+        let mut current = None;
+        let start = Utc::now().timestamp() - 600;
+        let settings = db.settings().unwrap();
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start,
+            sample("Notes", Some("Plan")),
+            false,
+        );
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start + 100,
+            sample("Notes", Some("Plan")),
+            false,
+        );
+
+        let paused_at = start + 120;
+        db.update_settings(|settings| {
+            settings.capture_paused_at = Some(paused_at);
+            settings.capture_paused_until = Some(PAUSE_UNTIL_RESUMED);
+            Ok(())
+        })
+        .unwrap();
+        let settings = db.settings().unwrap();
+        assert!(!capture::capture_allowed(&settings, start + 200));
+        foreground_stopped_tick(&db, &settings, &mut current, start + 200);
+        assert!(current.is_none());
+        // Any write attempted during the pause is refused by the database too.
+        let mut late = sample_event("Terminal", start + 300);
+        assert!(!db.insert_event(&late, &fingerprint(&late)).unwrap());
+        late.occurred_at = start + 110;
+        late.ended_at = Some(start + 300);
+        late.duration_seconds = 190;
+        assert!(!db.insert_event(&late, &fingerprint(&late)).unwrap());
+
+        let stored = all_events(&db);
+        let notes = stored
+            .iter()
+            .find(|event| event.app_name == "Notes")
+            .unwrap();
+        assert_eq!(notes.ended_at, Some(paused_at));
+        assert_eq!(notes.duration_seconds, 120);
+        assert!(stored
+            .iter()
+            .all(|event| event.ended_at.unwrap() <= paused_at));
+    }
+
+    #[test]
+    fn foreground_splits_when_pause_or_excluded_window_ends_between_samples() {
+        for timed_window in [false, true] {
+            let start = local(9, 21, 59);
+            let db = db_with(|_| {});
+            let mut current = None;
+            foreground_tick(
+                &db,
+                &db.settings().unwrap(),
+                &mut current,
+                start,
+                sample("Notes", Some("Plan")),
+                false,
+            );
+            db.update_settings(|settings| {
+                if timed_window {
+                    settings.excluded_time_windows = vec![TimeWindow {
+                        days: vec![5],
+                        start_minute: 22 * 60,
+                        end_minute: 22 * 60 + 1,
+                    }];
+                } else {
+                    settings.capture_pause_history = vec![PauseSpan {
+                        start: start + 60,
+                        end: start + 120,
+                    }];
+                }
+                Ok(())
+            })
+            .unwrap();
+            let settings = db.settings().unwrap();
+            foreground_tick(
+                &db,
+                &settings,
+                &mut current,
+                start + 180,
+                sample("Notes", Some("Plan")),
+                false,
+            );
+            foreground_tick(
+                &db,
+                &settings,
+                &mut current,
+                start + 240,
+                sample("Notes", Some("Plan")),
+                false,
+            );
+            let mut stored = all_events(&db);
+            stored.sort_by_key(|event| event.occurred_at);
+            assert_eq!(stored.len(), 2);
+            assert_eq!(
+                (stored[0].occurred_at, stored[0].ended_at),
+                (start, Some(start + 60))
+            );
+            assert_eq!(
+                (stored[1].occurred_at, stored[1].ended_at),
+                (start + 180, Some(start + 240))
+            );
+            assert_nothing_excluded_stored(&db);
+        }
+    }
+
+    #[test]
+    fn capture_resumes_automatically_when_a_timed_pause_expires() {
+        let now = Utc::now().timestamp();
+        let db = db_with(|settings| {
+            settings.capture_paused_at = Some(now - 3_600);
+            settings.capture_paused_until = Some(now - 1);
+        });
+        let settings = db.settings().unwrap();
+        assert!(capture::capture_allowed(&settings, now));
+        let mut current = None;
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            now,
+            sample("Notes", None),
+            false,
+        );
+        assert_eq!(all_events(&db).len(), 1);
+        // The expired span still excludes what happened during the pause.
+        let during = sample_event("Notes", now - 1_800);
+        assert!(!db.insert_event(&during, &fingerprint(&during)).unwrap());
+    }
+
+    fn sample_event(app: &str, at: i64) -> ActivityEvent {
+        ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at + 10),
+            duration_seconds: 10,
+            app_name: app.into(),
+            window_title: None,
+            url: None,
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        }
+    }
+
+    #[test]
+    fn editor_ingest_never_stores_excluded_apps_titles_or_times() {
+        let db = db_with(|settings| {
+            settings.excluded_apps = vec!["Code".into()];
+            settings.excluded_time_windows = vec![friday_night()];
+        });
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        assert!(rules.excludes_app("Visual Studio Code"));
+        let editor = |app: &str, at: i64, file: &str| ActivityEvent {
+            source: ActivitySource::EditorHistory,
+            window_title: Some(format!("Knov — {file}")),
+            page_title: Some(file.into()),
+            ended_at: None,
+            duration_seconds: 0,
+            ..sample_event(app, at)
+        };
+        let imported = ingest_editor_events(
+            &db,
+            &rules,
+            vec![
+                editor("Visual Studio Code", local(9, 10, 0), "src/a.rs"),
+                editor("Cursor", local(9, 10, 0), "src/b.rs"),
+                editor("Cursor", local(9, 23, 0), "src/c.rs"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(imported, 1);
+        let stored = all_events(&db);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].page_title.as_deref(), Some("src/b.rs"));
+        assert_nothing_excluded_stored(&db);
+    }
+
+    fn native_events(events: Vec<ExtensionBrowserEvent>) -> NativeEnvelope {
+        NativeEnvelope {
+            protocol_version: 1,
+            request_id: "request".into(),
+            extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
+            pairing_token: "token".into(),
+            sent_at: "2026-01-10T00:00:00Z".into(),
+            kind: "events".into(),
+            payload: Some(ExtensionEventBatch {
+                protocol_version: 1,
+                source: "chrome_extension".into(),
+                extension_id: "abcdefghijklmnopabcdefghijklmnop".into(),
+                sent_at: "2026-01-10T00:00:00Z".into(),
+                events,
+            }),
+        }
+    }
+
+    fn browser_event(url: &str, title: &str, start: i64, seconds: i64) -> ExtensionBrowserEvent {
+        let iso = |at: i64| {
+            chrono::DateTime::from_timestamp(at, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        ExtensionBrowserEvent {
+            id: Uuid::new_v4().to_string(),
+            browser_profile_id: "Default".into(),
+            url: url.into(),
+            title: title.into(),
+            started_at: iso(start),
+            ended_at: iso(start + seconds),
+            duration_ms: seconds * 1_000,
+            incognito: false,
+        }
+    }
+
+    #[test]
+    fn native_envelope_never_stores_excluded_sites_titles_or_times() {
+        let db = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.excluded_domains = vec!["bank.example".into(), "www.google.com".into()];
+            settings.excluded_time_windows = vec![friday_night()];
+        });
+        db.set_pairing_token("token").unwrap();
+        let events = vec![
+            browser_event("https://example.com/a", "Allowed", local(9, 10, 0), 30),
+            browser_event("https://www.bank.example/", "Bank", local(9, 10, 1), 30),
+            browser_event(
+                "https://google.com/search?q=secret",
+                "secret - Google Search",
+                local(9, 10, 2),
+                30,
+            ),
+            browser_event(
+                "https://example.com/b",
+                "Paying bank.example bill",
+                local(9, 10, 3),
+                30,
+            ),
+            browser_event("https://example.com/c", "Night", local(9, 23, 0), 30),
+        ];
+        let ids = events
+            .iter()
+            .map(|event| event.id.clone())
+            .collect::<Vec<_>>();
+
+        let response = handle_native_envelope(&db, native_events(events));
+
+        // Dropped events are still acknowledged so the extension does not resend.
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["acceptedEventIds"], serde_json::json!(ids));
+        let stored = all_events(&db);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].url.as_deref(), Some("https://example.com/a"));
+        assert_nothing_excluded_stored(&db);
+    }
+
+    #[cfg(feature = "chrome-extension")]
+    #[test]
+    fn http_ingestion_never_stores_excluded_data_and_refuses_paused_capture() {
+        let db = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.excluded_domains = vec!["bank.example".into()];
+            settings.excluded_apps = vec!["Slack".into()];
+        });
+        db.set_pairing_token("token").unwrap();
+        let send = |events: Vec<ExtensionBrowserEvent>| {
+            let server = Server::http("127.0.0.1:0").unwrap();
+            let address = server.server_addr().to_ip().unwrap();
+            let batch = native_events(events).payload.unwrap();
+            let body = serde_json::to_string(&batch).unwrap();
+            let client = thread::spawn(move || {
+                let mut stream = std::net::TcpStream::connect(address).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                write!(stream,
+                    "POST /v1/extension/events HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body).unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).unwrap();
+            });
+            let mut request = server.recv().unwrap();
+            let result = handle_ingestion_request(&db, &mut request);
+            request.respond(Response::from_string("handled")).unwrap();
+            client.join().unwrap();
+            result
+        };
+        let now = Utc::now().timestamp() - 60;
+        let response = send(vec![
+            browser_event("https://example.com/work", "Work", now, 10),
+            browser_event("https://bank.example/", "Private", now, 10),
+            browser_event(
+                "https://example.com/private",
+                "bank.example account",
+                now,
+                10,
+            ),
+        ])
+        .unwrap();
+        let response: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(response["acceptedEventIds"].as_array().unwrap().len(), 3);
+        assert_eq!(all_events(&db).len(), 1);
+        assert_nothing_excluded_stored(&db);
+
+        db.update_settings(|settings| {
+            settings.capture_paused_at = Some(now - 10);
+            settings.capture_paused_until = Some(PAUSE_UNTIL_RESUMED);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            send(vec![browser_event(
+                "https://example.com/new",
+                "New",
+                now,
+                10
+            )]),
+            Err((409, "collection paused".into()))
+        );
+        assert_eq!(all_events(&db).len(), 1);
+    }
+
+    #[test]
+    fn bootstrap_history_applies_exclusions_before_storage() {
+        let db = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.excluded_domains = vec!["bank.example".into()];
+        });
+        let at = Utc::now().timestamp() - 40 * 86_400;
+        let history = chrome_history_fixture(&[
+            ("https://bank.example/private", "Private", at, 30),
+            ("https://example.com/work", "Work", at, 30),
+        ]);
+        db.save_chrome_profiles(
+            &[(
+                "Default".into(),
+                "Default".into(),
+                history.path().to_string_lossy().into_owned(),
+            )],
+            false,
+        )
+        .unwrap();
+        assert_eq!(import_selected_chrome_history(&db, 60).unwrap(), 1);
+        let stored = all_events(&db);
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].is_bootstrap);
+        assert_eq!(stored[0].url.as_deref(), Some("https://example.com/work"));
+        assert_nothing_excluded_stored(&db);
+    }
+
+    #[test]
+    fn native_envelope_refuses_events_while_paused_and_reports_the_pause() {
+        let db = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into()];
+            settings.capture_paused_at = Some(Utc::now().timestamp() - 60);
+            settings.capture_paused_until = Some(Utc::now().timestamp() + 3_600);
+        });
+        db.set_pairing_token("token").unwrap();
+        let now = Utc::now().timestamp();
+        let response = handle_native_envelope(
+            &db,
+            native_events(vec![browser_event(
+                "https://example.com/",
+                "Example",
+                now - 30,
+                20,
+            )]),
+        );
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["errorCode"], "unavailable");
+        assert!(all_events(&db).is_empty());
+
+        let mut status = native_events(vec![]);
+        status.kind = "status".into();
+        status.payload = None;
+        let response = handle_native_envelope(&db, status);
+        assert_eq!(response["collectionEnabled"], false);
+        assert_eq!(response["captureState"], "paused");
+        assert!(response["pausedUntil"].is_i64());
+    }
+
+    #[test]
+    fn extension_policy_reports_excluded_windows_as_not_collecting() {
+        let mut settings = crate::models::Settings {
+            collection_enabled: true,
+            excluded_domains: vec!["https://www.Bank.example/login".into()],
+            ..Default::default()
+        };
+        let policy = extension_policy(&settings);
+        assert_eq!(policy["collectionEnabled"], true);
+        assert_eq!(
+            policy["excludedDomains"],
+            serde_json::json!(["bank.example"])
+        );
+        let now = Local::now();
+        let minute = (now.hour() * 60 + now.minute()) as u16;
+        settings.excluded_time_windows = vec![TimeWindow {
+            days: vec![0, 1, 2, 3, 4, 5, 6],
+            start_minute: minute,
+            end_minute: (minute + 2) % 1440,
+        }];
+        let policy = extension_policy(&settings);
+        assert_eq!(policy["collectionEnabled"], false);
+        assert_eq!(policy["inExcludedWindow"], true);
+    }
+
+    #[test]
+    fn excluded_urls_yield_no_search_query() {
+        let rules = Exclusions::new(&[], &["google.com".into()], &[]);
+        assert_eq!(
+            search_query_unless_excluded("https://www.google.com/search?q=secret", &rules),
+            None
+        );
+        assert_eq!(
+            search_query_unless_excluded("https://www.bing.com/search?q=rust", &rules),
+            Some("rust".into())
         );
     }
 }

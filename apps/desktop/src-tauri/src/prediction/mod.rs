@@ -17,8 +17,9 @@ pub use models::{PredictionDashboard, PredictionHistoryItem, WorkPrediction};
 use crate::{
     db::Database,
     error::{AppError, AppResult},
+    exclusions::Exclusions,
+    model::{is_ready, tasks::predict_work, ModelProvider},
     models::{ActivityEvent, HistoryRequest, Settings},
-    providers::ProviderClient,
     threading::semantic_topics,
 };
 
@@ -30,9 +31,9 @@ const MIN_CONTEXT_EVENTS: usize = 3;
 const HISTORY_LOOKBACK_SECONDS: i64 = 30 * 86_400;
 const HISTORY_EXAMPLE_LIMIT: usize = 5;
 
-pub async fn generate_prediction_set(
+pub fn generate_prediction_set(
     db: &Database,
-    provider_client: &ProviderClient,
+    model: &dyn ModelProvider,
     settings: &Settings,
 ) -> AppResult<Vec<WorkPrediction>> {
     if !settings.prediction_experiment_enabled {
@@ -70,17 +71,11 @@ pub async fn generate_prediction_set(
         local.push(candidate);
     }
 
-    let Some(provider) = settings.selected_provider.as_deref() else {
-        return Ok(local);
-    };
-    if !provider_client.has_key(provider) {
+    // Model candidates are an optional refinement over the local ones.
+    if !is_ready(model) {
         return Ok(local);
     }
-
-    let raw = provider_client
-        .predict_work(provider, &state, &history)
-        .await;
-    let Ok(raw) = raw else {
+    let Ok(raw) = predict_work(model, &state, &history) else {
         return Ok(local);
     };
     let Ok(decoded) = serde_json::from_value::<ProviderPredictions>(raw) else {
@@ -348,16 +343,7 @@ fn filtered_history(
     end_at: i64,
     limit: u32,
 ) -> AppResult<Vec<ActivityEvent>> {
-    let excluded_apps = settings
-        .excluded_apps
-        .iter()
-        .map(|value| value.trim().to_ascii_lowercase())
-        .collect::<HashSet<_>>();
-    let excluded_domains = settings
-        .excluded_domains
-        .iter()
-        .map(|value| value.trim().trim_start_matches("www.").to_ascii_lowercase())
-        .collect::<HashSet<_>>();
+    let exclusions = Exclusions::from_settings(settings);
     Ok(db
         .history(&HistoryRequest {
             start_at,
@@ -368,14 +354,7 @@ fn filtered_history(
             offset: None,
         })?
         .into_iter()
-        .filter(|event| !excluded_apps.contains(&event.app_name.trim().to_ascii_lowercase()))
-        .filter(|event| {
-            event
-                .url
-                .as_deref()
-                .and_then(safe_domain)
-                .is_none_or(|domain| !excluded_domains.contains(&domain))
-        })
+        .filter(|event| !exclusions.matches_event(event))
         .collect())
 }
 
@@ -534,70 +513,7 @@ pub(crate) fn safe_locator(value: &str) -> Option<String> {
     Some(format!("{}://{}{}", parsed.scheme(), host, parsed.path()))
 }
 
-pub(crate) fn sanitize_text(value: &str, max_chars: usize) -> String {
-    let credential_markers = [
-        "authorization:",
-        "bearer",
-        "api_key",
-        "apikey",
-        "password=",
-        "token=",
-        "secret=",
-    ];
-    let mut result = Vec::<String>::new();
-    let mut redact_next = false;
-    for token in value.split_whitespace() {
-        let trimmed = token.trim_matches(|c: char| {
-            matches!(
-                c,
-                '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
-            )
-        });
-        let lower = trimmed.to_ascii_lowercase();
-        let windows_path = trimmed.as_bytes().get(1) == Some(&b':')
-            && matches!(trimmed.as_bytes().get(2), Some(b'/') | Some(b'\\'));
-        if redact_next {
-            result.push("[redacted]".into());
-            redact_next = matches!(lower.as_str(), "authorization:" | "bearer");
-        } else if credential_markers
-            .iter()
-            .any(|marker| lower.contains(marker))
-        {
-            result.push("[redacted]".into());
-            redact_next = matches!(
-                lower.as_str(),
-                "authorization:"
-                    | "bearer"
-                    | "api_key"
-                    | "apikey"
-                    | "password"
-                    | "token"
-                    | "secret"
-            );
-        } else if lower.starts_with("file://")
-            || lower.starts_with("~/")
-            || lower.starts_with("/users/")
-            || lower.starts_with("/home/")
-            || lower.starts_with("/private/")
-            || lower.starts_with("/tmp/")
-            || windows_path
-        {
-            result.push("[local-path-redacted]".into());
-        } else if lower.starts_with("http://") || lower.starts_with("https://") {
-            if let Some(domain) = safe_domain(trimmed.trim_end_matches(['.', ',', ')', ']'])) {
-                result.push(domain);
-            }
-        } else {
-            result.push(token.into());
-        }
-    }
-    result
-        .join(" ")
-        .chars()
-        .filter(|character| !character.is_control())
-        .take(max_chars)
-        .collect()
-}
+pub(crate) use crate::redaction::sanitize_text;
 
 pub(crate) fn stable_thread_id(value: &str) -> String {
     let normalized = value
@@ -676,18 +592,24 @@ mod tests {
                 now - 120,
                 "Bank",
                 "Account",
-                Some("https://bank.example/private"),
+                Some("https://app.bank.example/private"),
             ),
             2,
         );
         insert(&db, event(now - 180, "Terminal", "cargo test", None), 3);
+        insert(&db, event(now - 300, "Notes", "Pause-only detail", None), 4);
         let settings = Settings {
             excluded_domains: vec!["bank.example".into()],
+            capture_pause_history: vec![crate::exclusions::PauseSpan {
+                start: now - 310,
+                end: now - 290,
+            }],
             ..Settings::default()
         };
         let state = build_current_state(&db, &settings, now).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert!(!json.contains("bank.example"));
+        assert!(!json.contains("Pause-only detail"));
         assert!(!json.contains("/Users/me"));
         assert!(!json.contains("hunter"));
         assert!(!json.contains("topsecret"));
@@ -847,7 +769,6 @@ mod tests {
                     average_seconds: 120,
                 },
                 confidence: 0.8,
-                skill_id: None,
             }),
             workflow_thread: Some("Knov".into()),
         };

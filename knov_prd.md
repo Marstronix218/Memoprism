@@ -1,9 +1,9 @@
 # Knov — Software Requirements Document
 
-**A behavioral context layer for personal AI**
+**A local-first personal context layer for AI agents**
 
-Version 0.12 — Draft · Technical-user alpha scope
-Architecture: native Apple Silicon macOS collector + chat interface; optional experimental Chrome extension
+Version 0.13 · Technical-user beta scope
+Architecture: native Apple Silicon macOS collector, local inference, stdio MCP consent; optional experimental Chrome extension
 
 ---
 
@@ -19,7 +19,7 @@ Architecture: native Apple Silicon macOS collector + chat interface; optional ex
 8. [Assumptions, dependencies, and risks](#8-assumptions-dependencies-and-risks)
 9. [Success criteria](#9-success-criteria)
 10. [Future directions (post-MVP)](#10-future-directions-post-mvp)
-11. [Post-MVP: Autonomous work agent](#11-post-mvp-autonomous-work-agent)
+11. [MCP consent and beta requirements](#11-mcp-consent-and-beta-requirements)
 
 ---
 
@@ -27,9 +27,7 @@ Architecture: native Apple Silicon macOS collector + chat interface; optional ex
 
 ### 1.1 Purpose
 
-This document specifies the requirements for Knov, a personal AI system that builds an understanding of a user from their real device behavior — the applications they use and the web pages they visit — and exposes that understanding through a chat interface. The goal is an assistant that already knows the user from how they actually work and live, rather than one that must be told who they are.
-
-This document is intended as a build specification. It defines what the MVP must do, the boundaries of that scope, and the constraints — particularly around privacy — that any implementation must respect. It is written to be handed to an engineer or small team as the basis for technical design and implementation planning.
+Knov is a local-first personal context layer that determines what AI agents may know about a user. It builds an editable understanding of device activity and exposes only user-approved, minimized context through a local MCP interface. A small local chat lets the user examine and ask about their own context.
 
 ### 1.2 Problem statement
 
@@ -39,22 +37,18 @@ The behavioral signal that would close this gap — application usage, window ti
 
 ### 1.3 Hypothesis
 
-If an AI assistant is given an accurate, continuously updated picture of a user's interests and active work — derived passively from their device behavior — then the assistance it provides will be materially more useful and require less explanation from the user, and this improvement will be large enough to change how often the user chooses this assistant over a generic one.
-
-*The MVP exists to test this hypothesis. Success is not measured by feature completeness but by whether behavioral context demonstrably improves the assistant's usefulness and the user's retention.*
+When a person can share an accurate, continuously updated picture of their interests and current work with the AI agents they already use, they need less repeated explanation and can retain control of their personal information. Success is measured by the usefulness, repeat use, and trust of this context layer.
 
 ### 1.4 Solution summary
 
-Knov's MVP consists of four core parts working together on the user's machine,
-plus an optional post-MVP enhancement:
+- Native collection of foreground app, active window title, selected Chrome history and safe editor metadata, with timestamps and durations.
+- Shared app, site and recurring time exclusions and timed capture pause.
+- On-device profile generation and minimal context chat through a verified, downloaded model and the bundled llama.cpp server.
+- Local context inspection, corrections, workflow mining, and optional Discovery and Predictions under Labs.
+- A consent hub exposing minimized context to approved AI agents through a stdio MCP sidecar and owner-only Unix socket.
+- Optional Chrome extension for live-tab timing, and opt-in local beta diagnostics reviewed by the user before an email draft opens.
 
-- **Collector.** A native background agent that records which application is in the foreground, the active window title, and the user's browser history, with timestamps and durations.
-- **Optional Chrome extension.** An implemented experimental companion that records the active tab's URL, title, and focus duration and sends those events only to the local Mac application. It is not required for MVP onboarding or release.
-- **Profiler.** A local process that periodically filters, redacts, and summarizes the raw activity log into a minimized digest, then uses a remote language model to generate a structured, human-readable profile of the user's interests, skills, and active projects.
-- **Assistant.** A chat interface that loads the profile as context and converses with the user as an assistant that already knows them.
-- **Activity dashboard.** A clear visual account of how the user spends their time, including usage percentages, a browsable activity history, and optional recommendations for useful next steps.
-
-Collection, raw-event storage, filtering, redaction, aggregation, and profile storage happen locally on the user's device. Profile inference uses a remote language model for the MVP: only a minimized activity digest prepared locally is sent for profile generation, never the complete raw activity database. Individual chat turns and the relevant local profile context are also sent to the selected language model provider when the user actively converses. These egress paths must be disclosed clearly before collection begins.
+Raw event storage and inference take place on the device. Sharing occurs only through an authorized agent connection. An agent may subsequently forward its approved context to a cloud model; the UI discloses this before sharing.
 
 ### 1.5 Scope and non-goals
 
@@ -70,16 +64,16 @@ The following table sets the boundary of the MVP. Items marked out of scope are 
 | Local activity database | Mobile (iOS / Android) clients |
 | Periodic profile generation via LLM | Social media in-app content (no API access) |
 | Chat interface using the profile | Email, Spotify, and other OAuth sources |
-| Activity dashboard with usage percentages and history | Background or push notifications |
+| Activity dashboard, history and connection-approval notifications | Unsolicited behavioral nudges |
 | In-app work-continuity and behavioral recommendations | Autonomous actions taken on the user's behalf |
 | Activity insights and topical/media summaries | Medical, mental-health, or productivity diagnosis |
 | Selection of one or more Chrome profiles during onboarding | Automatic ingestion from Chrome profiles the user did not select |
-| Bring-your-own OpenAI or Anthropic API key | Knov-hosted LLM proxy, billing, or user accounts |
+| Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Knov-hosted proxy, billing, or user accounts |
 | User view + edit + delete of profile | Interruptive background notifications or coaching |
 | Single device, single user | Multi-device sync; cloud accounts |
 | Chrome profile selection and local history bootstrap | Optional Chrome extension for active-tab URL, title, and duration |
 
-**Note on recommendations and notifications.** Contextual next-step and behavioral recommendations are included inside the activity dashboard and assistant experience. These may suggest continuing a project, following up on research, changing focus, or taking a break after a long uninterrupted session. Background, push, or interruptive nudges remain explicitly excluded from the MVP. Guidance must be optional, non-judgmental, grounded in visible evidence, and easy to dismiss or disable.
+**Note on recommendations and notifications.** Contextual next-step and behavioral recommendations are included inside the activity dashboard and local context UI. These may suggest continuing a project, following up on research, changing focus, or taking a break after a long uninterrupted session. Background, push, or interruptive nudges remain explicitly excluded from the MVP. Guidance must be optional, non-judgmental, grounded in visible evidence, and easy to dismiss or disable.
 
 ---
 
@@ -87,7 +81,7 @@ The following table sets the boundary of the MVP. Items marked out of scope are 
 
 ### 2.1 Target user
 
-The primary user of the alpha is a technically capable, AI-heavy knowledge worker using an Apple Silicon Mac running macOS 26: a developer, technical freelancer, researcher, or similar individual who already uses AI assistants daily and is frustrated at having to re-establish context each time. This user runs multiple parallel projects and interests, is comfortable installing development-stage desktop software, already has or can obtain an OpenAI or Anthropic API key, and is willing to grant system permissions in exchange for clear value. They are privacy-aware and will reject a product that feels like surveillance.
+The primary user of the alpha is a technically capable, AI-heavy knowledge worker using an Apple Silicon Mac running macOS 26: a developer, technical freelancer, researcher, or similar individual who already uses AI assistants daily and is frustrated at having to re-establish context each time. This user runs multiple parallel projects and interests, is comfortable installing development-stage desktop software, and is willing to grant system permissions in exchange for clear value. They are privacy-aware and will reject a product that feels like surveillance.
 
 ### 2.2 Why this user first
 
@@ -95,16 +89,14 @@ This user is reachable, feels the problem acutely, and can evaluate the result. 
 
 ### 2.3 Primary use cases
 
-1. **Contextual assistance.** The user opens the assistant and asks for help; the assistant draws on the profile to give an answer tailored to their current work without being told the context.
-2. **Being recognized.** On opening the assistant, the user is greeted with an accurate, concise summary of what they have been focused on, creating the sense of being understood.
-3. **Profile inspection.** The user opens their profile to see what the system has inferred about them, and edits or removes anything inaccurate or unwanted.
-4. **Control and deletion.** The user pauses collection, excludes specific apps or sites, or deletes all collected data at any time.
-5. **Activity review.** The user opens a dashboard to see time allocation and usage percentages by application or site and to browse a chronological history of what they were working on or viewing.
-6. **Next-step and behavioral guidance.** The user receives optional, non-interruptive recommendations in the app based on recent activity and the current profile, such as a relevant task to resume, a logical next action, a change in focus, or a break after sustained activity.
-7. **Activity insights.** The user sees understandable summaries such as time spent by topic, repeated research themes, focused-session length, and how many video pages or resources were active within a category.
-8. **Chrome profile consent.** During onboarding, the user sees the Chrome profiles available on the device and explicitly selects one or more profiles whose history Knov may ingest.
-9. **Technical alpha setup.** A technical user installs a development-stage Mac build, grants permissions, selects Chrome profiles for local history import, and connects their own LLM provider key.
-10. **Provider configuration.** The user selects OpenAI or Anthropic, enters an API key in the app, verifies the connection, and has the credential stored in macOS Keychain rather than in the activity database or a required `.env` file.
+1. Connect Claude Desktop, Claude Code, Cursor or Codex with an individual token and approve its first connection and context scopes.
+2. Request access to a new scope or wider time range. Review the request and approve once, grant permission, or deny.
+3. Inspect or revoke sharing rules and audit previous agent access. Pause all sharing independently of capture.
+4. Inspect, correct and suppress profile inferences, and review locally mined workflows.
+5. Exclude sensitive apps, domains and recurring local times, purge matching historic data if desired, or pause capture from the menu bar.
+6. Review activity and time allocation, or ask a question using the local model.
+7. Complete collection, exclusions, model download and agent connection in onboarding, with optional Chrome history and Accessibility permission.
+8. Provide feedback and optionally review crash or usage diagnostics before opening an email draft.
 
 ---
 
@@ -120,13 +112,13 @@ This constraint is also strategically favorable: because the data requires a nat
 
 | Component | Responsibility | Runtime |
 |---|---|---|
-| Collector | Capture foreground app, window title, browser history; write to local store | Native background agent |
-| Optional Chrome extension | Experimentally capture active-tab URL, title, and focus duration without reading page content; forward events to the local collector | Post-MVP companion; unpacked installation permitted for development |
-| Local store | Persist raw activity events and the generated profile | Embedded SQLite database |
-| Profiler | Filter and minimize raw activity locally, send a bounded digest to a remote LLM, and store the resulting structured profile locally | Local process invoking a remote LLM |
-| Assistant | Chat UI; loads profile as context; sends turns to LLM | Web or native UI on local data |
-| Activity dashboard | Show usage percentages, time allocation, chronological history, and in-app next-step recommendations | Part of the assistant UI |
-| Control panel | View/edit/delete profile; manage collection settings and permitted Chrome profiles | Part of the assistant UI |
+| Collector and exclusions | Capture permitted activity and enforce pause and exclusion rules | Native Rust |
+| Local store | Persist activity, derived context, settings and grants/audit | Embedded SQLite |
+| Local model | Profile generation, chat and optional Labs synthesis | Bundled llama-server via Unix socket |
+| MCP consent hub | Identify client, evaluate scopes/ranges, wait for approval, redact and audit | Native Rust |
+| MCP bridge | Serve the tool catalog and forward stdio calls to the app | Separate `knov-mcp` binary |
+| Desktop UI | Collection controls, context inspection, local chat, approval and auditing | React/Tauri |
+| Optional extension | Active-tab URL/title timing and local authenticated transport | Chrome Manifest V3 |
 
 ### 3.3 Recommended starting shape
 
@@ -134,22 +126,16 @@ The application uses Tauri 2: React and TypeScript bundled with Vite for the int
 
 The technical-user alpha may use a development-stage Mac build. Chrome Web Store publication, polished installers, Apple notarization, and consumer-grade installation are deferred until the behavioral-context hypothesis is validated. The optional experimental extension may be loaded unpacked for developer testing, but installation and pairing are not onboarding requirements or release gates. Setup documentation must nevertheless be explicit, reproducible, and honest about every permission.
 
-Knov uses a bring-your-own-key model for the alpha. Users select OpenAI or Anthropic and enter their API key in the application settings. The packaged application stores the credential in macOS Keychain and uses it only for direct requests to the selected provider. A `.env` file may be supported for contributors running the source code, but it must not be required for normal alpha use.
+Knov bundles a pinned llama.cpp runtime and downloads a pinned Qwen3 4B Instruct Q4 model with SHA-256 verification. Runtime inference communicates over a Unix socket. Agent requests use stdio forwarding to a separate owner-only Unix socket. No HTTP MCP transport, tunnel or relay is in scope.
 
 ### 3.4 Data flow
 
-1. During setup, the technical user grants required macOS permissions and explicitly selects one or more detected Chrome profiles. Up to 90 days of browser history is imported only from the selected profiles into a temporary cold-start dataset.
-2. The user selects OpenAI or Anthropic, enters an API key in the Mac application, and verifies the connection. The application stores the key in macOS Keychain.
-3. The collector samples the foreground application and active window title at a fixed interval and records permitted browser-history additions, writing timestamped events to the local store.
-4. If the optional post-MVP extension is installed, it records active-tab URL, title, focus start time, and duration while Chrome is in use. It sends these metadata events only to the local Mac collector and does not read page content.
-5. When extension events exist, the local collector deduplicates and reconciles them with imported browser history.
-6. For the first profile only, the profiler uses the temporary 90-day browser dataset to improve cold-start topic and project inference.
-7. After the first profile is generated successfully, imported detailed events older than the normal 30-day window are permanently deleted. The temporary bootstrap dataset must never become an ongoing 90-day retention policy.
-8. The dashboard queries the local store to show usage percentages, time allocation, and chronological activity history.
-9. On a schedule (for example nightly), the profiler reads recent events and locally filters, redacts, deduplicates, and aggregates them into a minimized activity digest.
-10. Using the user's Keychain-backed API key, the minimized digest is transmitted directly to the configured remote LLM, which returns an updated structured profile and optional next-step recommendations. The generated profile and recommendations are stored locally; the request digest is ephemeral and discarded after the response is processed. The complete raw activity log is never transmitted.
-11. When the user opens the assistant, the current profile is loaded and supplied to the LLM as context for the conversation.
-12. Each chat turn the user sends is transmitted directly to the selected LLM provider using the user's API key, together with the relevant profile context; the response is returned to the UI.
+1. The user reviews collection, chooses optional Chrome profiles and configures exclusions, then downloads the local model and can connect an agent.
+2. After setup, collectors record permitted metadata. A shared matcher and database write guard enforce current exclusions and pauses. The optional extension receives policy via its local channel.
+3. Chrome history uses read-only source databases. Up to 90 days may be temporarily imported when the first profile is generated; days 31–90 are purged once that profile succeeds.
+4. The dashboard reads the local store. Nightly and manual profile refresh and chat use locally selected evidence with the bundled model. Workflow mining remains deterministic and local.
+5. An MCP client connects through its stdio helper. The app evaluates token identity, connection status, scopes and requested range. Pending requests are shown to the user. Only approved minimized data is serialized and audited.
+6. The app checks authorization again immediately before delivering data. Users may pause sharing, change grants or revoke a client.
 
 ---
 
@@ -165,8 +151,8 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | FR-2 | Capture the active window title alongside the app name. | Must |
 | FR-3 | Record start time and duration for each continuous app-focus session. | Must |
 | FR-4 | On first setup, ingest up to the previous 90 days of browser history (URL, page title, visit time) from the Chrome profile or profiles explicitly selected by the user for cold-start profile generation. | Must |
-| FR-5 | Run continuously in the background and resume automatically after reboot. | Must |
-| FR-6 | Respect an exclusion list of apps and domains the user does not want recorded. | Must |
+| FR-5 | Run continuously while enabled and support user-controlled launch at login. | Must |
+| FR-6 | Enforce app, domain/subdomain and local weekday time-window exclusions before every activity write, including historical import and extension ingestion. | Must |
 | FR-7 | Capture extracted search-query terms from browser history where present in the URL. | Should |
 | FR-8 | Detect available Chrome profiles and ingest data only from the one or more profiles the user authorized. | Must |
 | FR-9 | Support Safari and Firefox on a best-effort basis only when doing so introduces no separate substantial implementation path and no delay to required Chrome support. | Should |
@@ -176,23 +162,23 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-10 | Map raw app and URL activity into interest and topic categories. | Must |
-| FR-11 | Generate a structured, human-readable profile (interests, skills, active projects, patterns) immediately after the initial browser-history bootstrap completes. | Must |
-| FR-12 | Regenerate the profile automatically once per local calendar day through a nightly scheduled run, using a minimized, locally prepared activity digest sent to the selected remote language model. | Must |
-| FR-13 | Filter, redact, deduplicate, and aggregate recent activity locally before remote profile generation; never send the complete raw activity database. | Must |
+| FR-11 | Generate a structured, human-readable profile (interests, skills, active projects, patterns) after bootstrap when the local model is ready. | Must |
+| FR-12 | Regenerate the profile on a nightly local schedule using a minimized digest and the bundled local model. | Must |
+| FR-13 | Filter, redact, deduplicate and aggregate recent activity locally for inference and scoped sharing. | Must |
 | FR-14 | Express inferences with appropriate uncertainty; avoid stating weak guesses as fact. | Must |
 | FR-15 | Store the profile in a format the user can read and edit directly. | Must |
 | FR-16 | Preserve user edits and corrections as authoritative user-authored truth across all automatic profile regenerations until the user explicitly changes or removes them. | Must |
 | FR-17 | Retrieve only the relevant portion of a large profile for a given query (deferred until profile size requires it). | Could |
 
-### 4.3 Assistant
+### 4.3 Local context chat
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-18 | Provide a chat interface backed by a remote language model (e.g. Claude or GPT via API). | Must |
+| FR-18 | Provide one minimal Ask about your context chat backed by the bundled local model. | Must |
 | FR-19 | Load the current profile as context for every conversation. | Must |
-| FR-20 | Open a new session with a concise, accurate summary of the user's recent focus. | Must |
+| FR-20 | Offer a simple question composer, with the user-selected thread context available for inspection. | Must |
 | FR-21 | Reference profile knowledge naturally, without restating raw logs or feeling intrusive. | Must |
-| FR-22 | Allow the user to correct the assistant when an inference is wrong, and reflect that correction. | Should |
+| FR-22 | Allow the user to correct profile inferences when wrong, and reflect that correction. | Should |
 
 ### 4.4 Control and transparency
 
@@ -200,11 +186,11 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 |---|---|---|
 | FR-23 | Let the user view the full profile at any time. | Must |
 | FR-24 | Let the user edit or delete any part of the profile. | Must |
-| FR-25 | Let the user pause and resume collection. | Must |
-| FR-26 | Let the user delete all collected data permanently in a single action. | Must |
-| FR-27 | Let the user manage the app/domain exclusion list from the UI. | Must |
-| FR-28 | Show the user clearly what is collected, what remains local, what is sent to the remote LLM, and where local data is stored. | Must |
-| FR-29 | During onboarding, show the detected Chrome profiles and require the user to select one or more before any browser-history ingestion begins. | Must |
+| FR-25 | Let the user pause and resume capture from the sidebar and menu bar, including 1 hour, until tomorrow and until resumed. Close open activity at the pause instant. | Must |
+| FR-26 | Let the user clear live collected data in a single action, with logical deletion limits disclosed. | Must |
+| FR-27 | Let the user manage app, site and recurring time exclusions and preview and purge matching retained data. | Must |
+| FR-28 | Show collected metadata, local storage, and what an approved external agent may receive and forward. | Must |
+| FR-29 | During onboarding, show the detected Chrome profiles and import only explicitly selected profiles; selecting none is allowed. | Must |
 | FR-30 | Let the user change the set of permitted Chrome profiles later from the control panel. | Must |
 
 ### 4.5 Activity dashboard and recommendations
@@ -225,21 +211,21 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | FR-37 | Capture the active Chrome tab's URL, title, focus start time, and focus duration while Chrome is the foreground application. | Could |
 | FR-38 | If the extension is used, use browser tab metadata only; do not inject content scripts, inspect the DOM, read page bodies, capture form input, take screenshots, or record keystrokes. | Must |
 | FR-39 | If the extension is used, send its events only to the paired local Mac application through an authenticated local communication channel. | Must |
-| FR-40 | If the extension is used, apply collection pause and domain exclusions to its events immediately. | Must |
+| FR-40 | If the extension is used, propagate desktop collection policy and domain exclusions; enforce all rules again in Rust before storage. | Must |
 | FR-41 | If the extension is used, show its connection and collection state in the extension UI; desktop diagnostics are optional developer tooling. | Could |
 | FR-42 | Treat a missing or disconnected extension as normal baseline operation; history import and desktop collection remain available. | Must |
 | FR-43 | Keep optional unpacked-extension setup documented and test it in a separate compatibility lane. | Should |
 
-### 4.7 LLM provider credentials
+### 4.7 Local model
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-44 | Let the user select a supported remote LLM provider, initially OpenAI or Anthropic. | Must |
-| FR-45 | Let the user enter, replace, validate, and remove their provider API key from the application settings. | Must |
-| FR-46 | Store provider API keys in macOS Keychain; never store them in the activity database, logs, analytics, Chrome extension, source control, or plaintext application configuration. | Must |
-| FR-47 | Send profiling and chat requests directly from the Mac application to the selected provider; do not route them through a Knov-hosted proxy in the alpha. | Must |
-| FR-48 | Support `.env`-based credentials only as an optional development convenience for contributors running from source, never as the required alpha-user setup. | Should |
-| FR-49 | Show actionable errors for missing, invalid, revoked, rate-limited, or out-of-credit provider keys without exposing the credential. | Must |
+| FR-44 | Bundle a pinned llama.cpp server with Metal support behind a local ModelProvider interface. | Must |
+| FR-45 | Download the pinned model with progress updates, retry and resume. | Must |
+| FR-46 | Verify the pinned size and SHA-256 before model execution and supervise its process lifecycle. | Must |
+| FR-47 | Send inference requests over a Unix socket with no remote provider implementation. | Must |
+| FR-48 | Remove legacy provider-key UI and credentials, and keep local collection available without a model. | Must |
+| FR-49 | Report actionable model download, verification, runtime and readiness status. | Must |
 
 ### 4.8 Platform support
 
@@ -264,7 +250,7 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | FR-56 | Build the desktop application with Tauri 2 using a React and TypeScript frontend bundled with Vite. | Must |
 | FR-57 | Implement collection, local orchestration, security-sensitive operations, and native command handling in the Tauri Rust core. | Must |
 | FR-58 | Use a narrowly scoped Swift helper or native bridge only when required macOS APIs cannot be implemented reliably through the Rust layer; do not create a second general-purpose application backend. | Should |
-| FR-59 | Store all persistent alpha data in an embedded local SQLite database with versioned migrations. | Must |
+| FR-59 | Use embedded SQLite with versioned migrations and a consistent owner-only backup before migrating or repairing an existing schema. | Must |
 | FR-60 | Implement any optional Chrome extension in TypeScript using the current Chrome extension manifest format. | Could |
 | FR-61 | Do not use Next.js server-side rendering, hosted Supabase, or a local Supabase service stack in the alpha. | Must |
 
@@ -281,10 +267,10 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-66 | Generate the first profile and first set of next-step recommendations immediately after the initial browser-history bootstrap is ready. | Must |
+| FR-66 | Generate the first profile and next-step recommendations when bootstrap and the local model are ready. | Must |
 | FR-67 | Refresh the profile and recommendations together in one automatic nightly run, no more than once per local calendar day. | Must |
 | FR-68 | If the Mac is asleep, powered off, or the application cannot complete the nightly run, perform the missed refresh on the next available application start or collector wake without creating duplicate daily runs. | Must |
-| FR-69 | Provide a visible manual “Refresh now” control that regenerates the profile and recommendations and shows progress, success, or an actionable provider error. | Must |
+| FR-69 | Provide a visible manual “Refresh now” control that regenerates the profile and recommendations and shows progress, success, or an actionable local model error. | Must |
 
 ### 4.13 Activity insights and behavioral guidance
 
@@ -303,7 +289,7 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-77 | Store user-authored profile edits and corrections separately from automatically generated inferences. | Must |
-| FR-78 | Give user-authored profile truth absolute precedence over conflicting automatic inferences in profiling, recommendations, and assistant context. | Must |
+| FR-78 | Give user-authored profile truth absolute precedence over conflicting automatic inferences in profiling, recommendations, local chat and approved agent context. | Must |
 | FR-79 | Never overwrite, weaken, or silently remove a user-authored correction during nightly, manual, or bootstrap profile generation. | Must |
 | FR-80 | Let the user view, edit, and remove each authoritative correction; automatic inference may resume for that subject only after the correction is removed or changed. | Must |
 | FR-81 | When new activity appears to conflict with an existing correction, preserve the correction and optionally surface the conflict for review rather than changing the profile automatically. | Must |
@@ -331,7 +317,7 @@ Each captured event should record at minimum: a timestamp, the application name,
 
 ### 5.3 The profile
 
-The profile is the central artifact. It is a structured but human-readable summary — interests, apparent skills and expertise level, active projects, and behavioral patterns such as working rhythm. It must be small enough to supply to a language model as context and legible enough that the user can read and edit it directly.
+The profile is one of the context artifacts. It is a structured but human-readable summary — interests, apparent skills and expertise level, active projects, and behavioral patterns such as working rhythm. It must be small enough to supply to a language model as context and legible enough that the user can read and edit it directly.
 
 The stored profile must distinguish three provenance layers: observed activity facts, automatically generated inferences, and authoritative user-authored truth. User-authored edits and corrections always win when layers conflict and remain locked until the user changes or removes them. Automatic regeneration may update non-conflicting inferred content but cannot rewrite the authoritative layer. Retrieval over a larger profile store is deferred until profile size demands it.
 
@@ -341,13 +327,13 @@ Detailed raw activity events and detailed dashboard history are retained locally
 
 The first-run bootstrap may import up to 90 days of history from the browser profiles selected by the user. Imported events between 31 and 90 days old are temporary: they may be used to generate the first profile but must be deleted permanently after that profile succeeds. If initial profiling does not complete, the application must identify the temporary bootstrap state clearly and must not silently convert it into ongoing retention.
 
-The editable generated profile and preserved user corrections remain available beyond the event window until the user deletes them. Dashboard history must be backed by the local activity store and cannot expose purged detailed events. Remote LLM requests must use an ephemeral minimized digest created for the request rather than a persistent remote copy of the raw event store. The user's single-action delete must remove all remaining raw events, temporary bootstrap data, dashboard history, profiles, corrections, recommendations, settings, and stored provider credentials.
+The editable generated profile and preserved user corrections remain available beyond the event window until the user deletes them. Dashboard history must be backed by the local activity store and cannot expose purged detailed events. Local inference uses ephemeral minimized context. MCP servers must filter current exclusions and cap responses. Single-action deletion includes live activity, derived context, settings, legacy credentials, MCP permissions and audit, and local crash records. Migration backups and user exports remain separate recovery artifacts.
 
 ### 5.5 Local storage technology
 
-SQLite is the alpha's embedded local database. It stores activity events, browser-profile source metadata, profile versions, authoritative user corrections, provenance metadata, recommendations, settings that are not secrets, and retention state. Schema changes must use versioned migrations.
+SQLite is the beta's embedded local database. It stores activity events, browser-profile source metadata, profile versions, authoritative user corrections, provenance metadata, recommendations, settings that are not secrets, and retention state. Schema changes must use versioned migrations.
 
-Hosted Supabase is excluded because raw behavioral data and profiles are required to remain local. Running the full Supabase stack locally is also excluded because it would add a container runtime and multiple services to a lightweight background application. Supabase may be reconsidered later for explicitly opt-in account, sync, or collaboration features, but it must not become a prerequisite for the local alpha.
+The beta uses no hosted backend, account system or sync service.
 
 ---
 
@@ -357,15 +343,15 @@ Privacy is not a feature of this product; it is a precondition for it existing a
 
 ### 6.1 Mandatory principles
 
-1. **Local-first.** All raw activity data, dashboard history, generated profiles, and saved recommendations are stored on the user's device. The complete raw behavioral database is never uploaded to a server controlled by the product or to the language model provider.
-2. **Minimal egress.** Two content paths may leave the device: an individual chat turn with relevant profile context when the user actively sends it, and a minimized activity digest when the product generates or refreshes the profile and recommendations. Filtering, redaction, deduplication, and aggregation occur locally before the digest is transmitted.
-3. **Full transparency.** The user can at all times see what is collected, where it is stored, and what the system has inferred.
-4. **Full control.** The user can pause collection, exclude sources, edit inferences, and delete everything, at any time, without friction.
-5. **Explicit consent.** Collection begins only after the user has been clearly shown what will be collected, which selected Chrome profiles will be read, and what minimized information may be sent to the remote LLM. Nothing is collected silently, and unselected Chrome profiles are never ingested.
+1. Raw activity, derived profile, local model inference and policy remain on the Mac.
+2. An external agent can read only the scope and range authorized by the user. Current exclusions and output minimization apply before delivery. Raw detail requires explicit time-boxed approval.
+3. Collection starts after the user understands and configures the sources and exclusions. Capture can stop independently of agent sharing.
+4. Tokens are stored hashed in SQLite; client config files contain readable tokens. Same-account process access is an accepted residual risk.
+5. Users can inspect profile, activity, agent grants and an audit log, change or revoke permissions, and delete matching activity. Logical deletion is distinct from recovery backups or downstream retention.
 
 ### 6.2 Framing requirement
 
-The product must be presented to the user as an assistant getting to know them, not as a tracker monitoring them. Onboarding bears the burden of establishing this framing honestly, by showing the local-first architecture and the user's control before collection starts. This is a requirement because the same underlying behavior can read as either helpful or invasive depending entirely on framing and control, and the difference determines whether the product is adopted or uninstalled.
+Present Knov as a personal context layer that lets users control what AI agents may know. Onboarding and Settings should make local capture, filtering, inference, and externally shared context understandable.
 
 ### 6.3 Sensitive-content caution
 
@@ -373,9 +359,9 @@ Behavioral data will sometimes reveal sensitive matters — health concerns, fin
 
 Behavioral guidance must not turn observed activity into a diagnosis or moral judgment. Suggestions such as taking a break may be based on sustained active time, but the product must not claim that the user is addicted, unhealthy, distracted, unproductive, or experiencing a condition. Topic and media summaries must describe the available signal accurately—for example, “12 video pages about local AI were active” rather than “you watched 12 complete videos.”
 
-### 6.4 Provider data handling
+### 6.4 Agent data handling
 
-Because chat turns, relevant profile context, and minimized activity digests are sent to a third-party language model provider, the choice of provider and its data-retention terms is itself a privacy decision. The implementation should prefer API configurations that do not train on user content, minimize provider-side storage, and disable optional request persistence. The product must disclose which provider is used, what categories of information are transmitted, when transmission occurs, and what the provider's retention behavior implies. Local-model support may be considered after the MVP but is not required for the first release.
+The user is told that approved context goes to the connected agent and may leave the Mac through its cloud model under its own terms. Token rotation, sharing pause and revocation stop future reads. They cannot recall context already received. Local inference uses the bundled model and never sends user prompts to a cloud provider.
 
 ---
 
@@ -387,13 +373,13 @@ Because chat turns, relevant profile context, and minimized activity digests are
 | NFR-2 | Reliability | The collector must recover automatically after sleep, reboot, or crash without losing the local store. |
 | NFR-3 | Footprint | The local store must enforce the 30-day detailed-event window and must not grow without bound. |
 | NFR-4 | Security | Local data must be protected at rest using the operating system's available protections. |
-| NFR-5 | Usability | A technical alpha user must be able to follow documented setup, grant permissions, configure a provider key, and generate the first profile without undocumented steps. |
+| NFR-5 | Usability | A technical alpha user must be able to follow documented setup, grant permissions, download the local model, connect an MCP agent and generate the first profile without undocumented steps. |
 | NFR-6 | Transparency | Privacy-relevant state (collecting / paused, what is stored) must be visible at a glance. |
 | NFR-7 | Portability | Architecture should not unnecessarily preclude later Intel Mac, Windows, or Linux support, but no cross-platform implementation work is required for the alpha. |
 | NFR-8 | Distribution | The technical alpha may use an Apple Silicon-only development build; universal binaries, code signing, notarization, Chrome extension distribution, and Chrome Web Store publication are not MVP release gates. |
-| NFR-9 | Setup | Baseline technical-user setup must be documented and reproducible, including Mac permissions, Chrome-profile selection, and in-app API-key validation. Optional extension installation and pairing must be documented separately. |
+| NFR-9 | Setup | Baseline technical-user setup must be documented and reproducible, including Mac permissions, Chrome-profile selection, and local model download and MCP approval. Optional extension installation and pairing must be documented separately. |
 | NFR-10 | Baseline operation | The Mac app must provide onboarding, history bootstrap, and foreground app/window collection without the extension; optional live-tab timing must be labeled separately. |
-| NFR-11 | Credential security | Provider credentials must be retrieved from macOS Keychain only when needed and must be redacted from logs, error reports, UI diagnostics, and exported data. |
+| NFR-11 | Credential security | Agent tokens must be generated per client and stored hashed, with plaintext shown only in the configuration snippet. Never include tokens or response content in audits or diagnostics. |
 | NFR-12 | OS compatibility | macOS 26 is the required and fully tested target. Any older Apple Silicon support is best-effort and must not introduce alternate product behavior or delay the required target. |
 | NFR-13 | Technology footprint | Normal application use must not require Docker, a local Postgres server, a Supabase stack, Python, Node.js, or other separately installed runtimes. Required runtimes must be packaged into the application or compiled into the native bundle. |
 | NFR-14 | Browser compatibility | Chrome local history import is the browser release gate. Extension-based live timing and Safari or Firefox compatibility are optional and must not delay baseline collection, privacy controls, or verification. |
@@ -419,8 +405,8 @@ Because chat turns, relevant profile context, and minimized activity digests are
 - Read access to the local browser history store.
 - Optional Chrome extension APIs for post-MVP active-tab metadata and a secure local pairing/communication mechanism.
 - Optional local Safari and Firefox history access when their schemas and permissions can be supported without material additional work.
-- A third-party language model API (e.g. Claude or GPT) for profiling and chat.
-- A user-supplied API key for a supported provider and macOS Keychain for secure credential storage.
+- Bundled llama.cpp and a pinned, downloaded GGUF model.
+- A supported stdio MCP client for external agent sharing.
 - Local access to the history databases for the Chrome profile or profiles selected by the user.
 
 ### 8.3 Key risks
@@ -430,7 +416,7 @@ Because chat turns, relevant profile context, and minimized activity digests are
 | Cold start: profile too thin in the first days to feel valuable. | High — early churn | Generate a useful profile from minimal data; set expectations during onboarding; show value quickly from browser history, which is rich immediately. |
 | Incorrect or creepy inference erodes trust. | High | Express uncertainty; hold back on sensitive topics; make correction and deletion trivial. |
 | Privacy perception: product reads as surveillance. | High — non-adoption | Local-first architecture, transparent onboarding, visible control, honest framing. |
-| Remote profiling conflicts with user expectations of local-first behavior. | High | Explain the two egress paths before collection, minimize activity locally, never transmit the complete raw log, disclose provider retention, and let the user pause collection or delete local data. |
+| Approved agent sharing exposes personal context downstream. | High | Explain scope and range, minimize and redact outputs, audit reads, and provide immediate revocation and sharing pause. |
 | The wrong Chrome profile is ingested or personal profiles are mixed unintentionally. | High | Require explicit multi-profile selection during onboarding, ingest only selected profiles, label profile sources in activity history, and allow the selection to be changed later. |
 | Browser-extension permissions feel invasive or cause abandonment. | Medium | Keep the extension optional and post-MVP; when evaluated, request tab metadata only, prohibit page-content access, explain every captured field, provide immediate pause/exclusions, and keep all extension events local. |
 | Manual extension installation or native-app pairing creates setup friction. | Low for MVP | Exclude pairing from baseline onboarding and release acceptance; retain exact setup instructions for the optional compatibility lane. |
@@ -443,8 +429,8 @@ Because chat turns, relevant profile context, and minimized activity digests are
 | Behavioral guidance feels judgmental, paternalistic, or medically suggestive. | High | Make guidance optional, show the evidence behind it, use neutral language, separate facts from inference, prohibit diagnosis and productivity scoring, and let users disable the category independently. |
 | Activity summaries overstate what the system observed, such as claiming a video was watched completely. | Medium | Report active pages, foreground duration, and counts precisely; never infer completion, comprehension, or intent without supporting evidence. |
 | Automatic regeneration overwrites or contradicts an explicit user correction. | High | Store corrections separately, give them absolute merge precedence, test every generation path against locked corrections, and surface conflicts for review instead of mutating user-authored truth. |
-| User-supplied API keys are mishandled or exposed. | High | Store keys only in macOS Keychain, redact credentials from all diagnostics, keep keys out of the extension and database, and send requests directly to the selected provider. |
-| Provider errors, quotas, or user billing interrupt profiling and chat. | Medium | Validate keys in settings, surface actionable provider errors, preserve local collection during outages, and retry profiling only after the user resolves the provider issue. |
+| Plaintext client tokens are read by same-user processes. | High | Separate tokens per agent, store hashes, allow rotation and revoke, disclose same-account risk. |
+| Model download, verification or runtime fails. | Medium | Surface status and retry, preserve local collection and permissions, avoid remote fallback. |
 | Next-step recommendations feel judgmental, distracting, or incorrect. | Medium | Keep them inside the app, distinguish recommendations from observed facts, make them dismissible, and collect relevance feedback. |
 | Weak signal from duration-only apps. | Medium | Weight window titles and URLs as primary; treat bare durations as corroborating only. |
 | Platform incumbents add comparable behavioral context. | Medium — long term | Compete on cross-app breadth and local-first control, which incumbents are structurally less inclined to offer. |
@@ -458,18 +444,18 @@ Because the MVP exists to test the central hypothesis, success is defined in ter
 
 ### 9.1 Primary signal
 
-- After the novelty period (roughly the first week), users who have the behavioral profile continue to choose this assistant over a generic one for real tasks. Retention beyond novelty is the single most important signal.
+- After the novelty period (roughly the first week), users continue to use Knov as the consent layer for real tasks with their existing AI agents. Retention beyond novelty is the single most important signal.
 
 ### 9.2 Supporting signals
 
-- Users report that the assistant's knowledge of them is accurate and that it saves them from re-explaining context.
+- Users report that the approved shared context is accurate and that it saves them from re-explaining context.
 - Users inspect their profile and find it recognizable rather than wrong or unsettling.
 - Users understand their time allocation from the dashboard and find the activity history accurate.
 - Users find at least some next-step recommendations relevant and useful rather than intrusive.
 - Users recognize activity and topical summaries as accurate descriptions of the available signal.
 - Users who enable behavioral guidance find at least some suggestions supportive rather than judgmental and can disable the category independently.
 - User-authored profile corrections survive bootstrap, nightly, and manual regeneration unchanged until the user explicitly edits or removes them.
-- Technical alpha users can follow the baseline setup documentation, select Chrome profiles, enter their own provider key in the app, and reach a populated dashboard without installing or pairing an extension.
+- Technical alpha users can follow the baseline setup documentation, select Chrome profiles, download the model and connect an agent, and reach a populated dashboard without installing or pairing an extension.
 - The alpha runs natively on Apple Silicon macOS 26 test Macs without requiring Rosetta.
 - Older Apple Silicon macOS releases are supported only when they pass the existing implementation without delaying macOS 26 delivery.
 - Chrome history import and foreground app/window collection work as required; optional extension live-tab timing and any Safari or Firefox support are reported accurately without delaying the baseline alpha.
@@ -487,7 +473,7 @@ These are recorded to show direction. None are part of the MVP and none should i
 
 - **Additional signal sources.** Email and music-service integrations via OAuth add topical and emotional signal that behavioral data alone cannot supply.
 - **Proactive assistance.** Goal-aware nudges, once the interaction-design problem of avoiding notification fatigue can be addressed responsibly.
-- **Context layer for other AI tools.** Exposing the profile through a standard interface so any external AI assistant can draw on it, turning the product from an app into infrastructure.
+- **Additional MCP transports.** Consider a modular Streamable HTTP transport and ChatGPT Web support later, subject to separate authorization and privacy design. Neither is required for the beta.
 - **Consumer-ready distribution.** Signed and notarized Mac builds, Chrome Web Store publication, automatic updates, and onboarding designed for non-technical users.
 - **Optional live-tab precision.** Productize the implemented Chrome companion only if extension installation, permissions, maintenance, and measured signal quality justify moving it into the supported product path.
 - **Additional platforms and sync.** Adding Intel Mac support if justified, extending to Windows or Linux, and later synchronizing across a user's devices.
@@ -496,30 +482,24 @@ These are recorded to show direction. None are part of the MVP and none should i
 
 ---
 
-## 11. Post-MVP: Autonomous work agent
+## 11. MCP consent and beta requirements
 
-This section extends Knov from remembering and predicting work to learning repeated workflows and progressively completing safe work with explicit permission and verifiable outcomes. It is separate from the MVP scope above: the MVP exclusion of autonomous actions still describes the MVP, and this section describes the post-MVP layer built on top of it. IDs are intentionally separate from FR-1…FR-81. Design and current behavior are documented in [Autonomous Work Agent](docs/autonomous-agent.md).
+The earlier autonomous execution system is retired. Activity-derived workflow mining, goals and optional Labs experiments remain context features. No Skills, actions, executor or drafts are part of the beta.
 
-**Principles.** Prediction is infrastructure, not the headline. Model confidence never grants authority; only the user does. Raw behavior, policy, permissions, and the action journal stay local. Each layer must earn the next with measured value.
+| ID | Requirement | Priority |
+|---|---|---|
+| MCP-1 | Provide stdio MCP through the bundled `knov-mcp` binary forwarding to a mode-0600 Unix socket. Authenticate the same UID and bound frames/connections. | Must |
+| MCP-2 | Generate independent random tokens per agent, store hashes and show plaintext snippets once. Support create, rotate, revoke and remove. | Must |
+| MCP-3 | Support Claude Desktop, Claude Code, Cursor and OpenAI Codex configuration snippets. Copy only; do not modify other client config files. | Must |
+| MCP-4 | Require first-connection approval and name-drift reapproval, deny revoked identities, and request new/wider scope approval. | Must |
+| MCP-5 | Support profile, projects, recent_activity and search scopes, with 24h, 7d and 30d range ceilings for activity/search. | Must |
+| MCP-6 | Require client-specific, explicit, expiring raw_activity approval with 1h or 24h requested range. Search queries require an explicit grant flag. | Must |
+| MCP-7 | Apply deny-first, most-specific-grant policy, bounded one-time approvals, request deduplication/expiry and final authorization before writing responses. | Must |
+| MCP-8 | Provide in-app approvals, system notifications, audit filtering/export and independent sharing pause. Audit metadata only; retain audit for 90 days, decided requests for 30 days. | Must |
+| MCP-9 | Filter historic exclusion matches and sensitive text. Cap summary responses at 32 KiB and raw responses at 256 KiB. | Must |
+| MCP-10 | Drop legacy action execution tables with pre-migration backup and preserve workflow and goal review data. | Must |
+| BETA-1 | Display a Beta badge and provide Feedback through a mail draft. | Must |
+| BETA-2 | Crash and usage reporting are opt-in and off by default. Crash records and usage counts remain local, contain no titles, URLs or paths in reports, and are reviewed before the user opens a mail draft. | Must |
+| BETA-3 | No automatic reporting uploads, pricing, paywall or subscription code. | Must |
 
-| ID | Area | Requirement | Status |
-|---|---|---|---|
-| AR-1 | State model | Maintain a local semantic representation of the active thread, recent actions, resources, inferred goal, and unresolved work. | Implemented |
-| AR-2 | Prediction | Generate calibrated predictions for next intent, next workflow step, and useful resources. | Partial: workflow next-step source, goal tagging, calibration reporting |
-| AR-3 | Outcome labeling | Record prediction-to-outcome pairs locally for evaluation and learning. | Implemented |
-| AR-4 | Workflow discovery | Identify recurring semantic workflows and show the evidence supporting each. | Implemented |
-| AR-5 | Automation scoring | Rank workflows by frequency, time, stability, tool availability, reversibility, and risk. | Implemented |
-| AR-6 | Learned Skill | Let a confirmed workflow become an inspectable, editable Skill with steps, tools, triggers, verification, and exception rules. | Implemented |
-| AR-7 | Execution runtime | Execute explicitly permitted actions through bounded tool adapters. | Implemented (open page, open app, write draft, run allow-listed checks) |
-| AR-8 | Permission scopes | Grant and revoke authority by action type, scope, and duration. | Implemented for everywhere, skill, and workspace scopes |
-| AR-9 | Risk policy | Require stronger approval for irreversible, external, destructive, financial, credential, or security-sensitive actions. | Implemented: such actions have no adapter |
-| AR-10 | Verification | Verify every executed action against a defined success condition before marking it complete. | Implemented |
-| AR-11 | Rollback | Preserve a rollback path for reversible persistent changes where practical. | Implemented for drafts |
-| AR-12 | Action journal | Store a human-readable local audit record of plan, evidence, permission, execution, result, and verification. | Implemented |
-| AR-13 | Progressive autonomy | Suggest broader permission only after repeated successful approvals; never broaden authority silently. | Implemented |
-| AR-14 | Background work | Permit background continuation only for explicitly authorized goals and action scopes. | Partial: scheduled and context-triggered skills; no multi-step goal delegation |
-| AR-15 | Personal policy | Learn user-specific action preferences without letting confidence override permission. | Partial: deterministic preference summary |
-| AR-16 | Privacy | Keep raw behavioral, policy, permission, and action-history data local by default. | Implemented |
-| AR-17 | Interoperability | Expose selected context to external AI tools without transferring execution permissions. | Not implemented |
-
-**Evidence gates.** Workflow-based automation is suggested only for workflows seen at least four times that Knov can prepare safely. Permission suggestions require five clean approvals of the same action in the same scope. Success is measured by task completion, verification, approval acceptance, undo rate, verified time saved, and a high-risk action count that must remain zero.
+The detailed behavior and threat boundaries are documented in [MCP consent](docs/autonomous-agent.md), [privacy](docs/privacy-model.md), and [threat model](docs/threat-model.md). Validation requires the complete Rust and frontend/extension checks plus native smoke verification.

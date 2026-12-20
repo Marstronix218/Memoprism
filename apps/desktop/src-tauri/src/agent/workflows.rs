@@ -8,7 +8,7 @@ use chrono::{Datelike, Local, TimeZone, Timelike};
 use sha2::{Digest, Sha256};
 
 use super::{
-    models::{OpportunityScore, WorkflowOccurrence, WorkflowStats, WorkflowStep},
+    models::{WorkflowOccurrence, WorkflowStats, WorkflowStep},
     normalize::{step_title, SemanticStep},
 };
 use crate::prediction::sanitize_text;
@@ -25,12 +25,6 @@ const MIN_DISTINCT_STEPS: usize = 3;
 const MIN_COMPLETION_RATE: f64 = 0.15;
 const MAX_WORKFLOWS: usize = 30;
 const EVIDENCE_LIMIT: usize = 5;
-/// Opportunities below this score stay listed as workflows but are not
-/// surfaced on the Automation Opportunity Radar.
-pub(crate) const OPPORTUNITY_THRESHOLD: f64 = 0.40;
-/// Stronger evidence than mining requires before Knov pitches automation.
-const OPPORTUNITY_MIN_OCCURRENCES: i64 = 4;
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MinedWorkflow {
     pub id: String,
@@ -40,15 +34,6 @@ pub(crate) struct MinedWorkflow {
     pub evidence: Vec<WorkflowOccurrence>,
     pub first_seen_at: i64,
     pub last_seen_at: i64,
-}
-
-/// Outcome history of a skill created from a workflow, used to close the loop
-/// between execution results and opportunity ranking.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct SkillOutcome {
-    pub runs: i64,
-    pub completed: i64,
-    pub rolled_back: i64,
 }
 
 pub(crate) fn workflow_id(keys: &[&str]) -> String {
@@ -427,133 +412,6 @@ pub(crate) fn workflow_title(steps: &[WorkflowStep], thread: Option<&str>) -> St
     }
 }
 
-/// What Knov could do for a step: open it (prepare), run it (execute), or
-/// leave it to the user (manual).
-pub(crate) fn step_capability(step: &WorkflowStep, has_workspace: bool) -> &'static str {
-    match (step.kind.as_str(), step.category.as_str()) {
-        (_, "sensitive") | ("search", _) => "manual",
-        ("app", "terminal") if has_workspace => "execute",
-        ("app", _) => "prepare",
-        ("web", _) if step.resource.is_some() => "prepare",
-        _ => "manual",
-    }
-}
-
-pub(crate) fn score_opportunity(
-    steps: &[WorkflowStep],
-    stats: &WorkflowStats,
-    outcome: Option<SkillOutcome>,
-    has_workspace: bool,
-) -> OpportunityScore {
-    let mut seen = HashSet::new();
-    let mut preparable = 0_i64;
-    let mut executable = 0_i64;
-    let mut weighted = 0.0;
-    for step in steps {
-        let capability = step_capability(step, has_workspace);
-        let first_time = seen.insert(step.key.as_str());
-        match capability {
-            "execute" => {
-                executable += first_time as i64;
-                weighted += 1.0;
-            }
-            "prepare" => {
-                preparable += first_time as i64;
-                weighted += 0.5;
-            }
-            _ => {}
-        }
-    }
-    let frequency = (stats.per_week / 5.0).clamp(0.0, 1.0);
-    let time_cost = (stats.average_duration_seconds as f64 / 1_800.0).clamp(0.0, 1.0);
-    let stability = stats.completion_rate.clamp(0.0, 1.0);
-    let executability = (weighted / steps.len().max(1) as f64).clamp(0.0, 1.0);
-    let risk = steps
-        .iter()
-        .map(|step| match step.category.as_str() {
-            "sensitive" => 0.9,
-            "communication" | "email" => 0.3,
-            _ => 0.1,
-        })
-        .fold(0.0_f64, f64::max);
-    let outcome_factor = outcome
-        .filter(|value| value.runs > 0)
-        .map(|value| {
-            let completed = value.completed as f64 / value.runs as f64;
-            let rolled_back = value.rolled_back as f64 / value.runs as f64;
-            (0.5 + 0.5 * completed - 0.3 * rolled_back).clamp(0.2, 1.0)
-        })
-        .unwrap_or(1.0);
-    let score = round2(
-        ((0.45 * frequency + 0.15 * time_cost + 0.2 * stability + 0.2 * executability)
-            * (1.0 - risk)
-            * outcome_factor)
-            .clamp(0.0, 1.0),
-    );
-    let minutes = stats.per_week * (preparable as f64 * 15.0 + executable as f64 * 60.0) / 60.0;
-
-    let mut rationale = vec![
-        format!(
-            "Seen {} times on {} days (about {:.1} per week).",
-            stats.occurrences, stats.distinct_days, stats.per_week
-        ),
-        format!(
-            "Takes about {} each time.",
-            human_minutes(stats.average_duration_seconds)
-        ),
-        format!(
-            "Finished {:.0}% of the times it was started.",
-            stability * 100.0
-        ),
-    ];
-    rationale.push(match (preparable, executable) {
-        (0, 0) => "Knov has no safe action for these steps yet.".into(),
-        (prepare, 0) => format!("Knov can prepare {prepare} of these steps by opening them."),
-        (prepare, execute) => {
-            format!("Knov can prepare {prepare} step(s) and run checks for {execute} step(s).")
-        }
-    });
-    if risk >= 0.9 {
-        rationale.push("Includes a sensitive site, so Knov will not automate it.".into());
-    } else if risk >= 0.3 {
-        rationale.push("Includes communication; Knov only opens it and never sends.".into());
-    }
-    if let Some(outcome) = outcome.filter(|value| value.runs > 0) {
-        rationale.push(format!(
-            "Skill runs so far: {} of {} completed, {} rolled back.",
-            outcome.completed, outcome.runs, outcome.rolled_back
-        ));
-    }
-
-    OpportunityScore {
-        score,
-        frequency: round2(frequency),
-        time_cost: round2(time_cost),
-        stability: round2(stability),
-        executability: round2(executability),
-        risk: round2(risk),
-        preparable_steps: preparable,
-        executable_steps: executable,
-        estimated_minutes_saved_per_week: round1(minutes),
-        surfaced: score >= OPPORTUNITY_THRESHOLD
-            && stats.occurrences >= OPPORTUNITY_MIN_OCCURRENCES
-            && preparable + executable > 0
-            && risk < 0.9,
-        rationale,
-    }
-}
-
-fn human_minutes(seconds: i64) -> String {
-    let minutes = (seconds as f64 / 60.0).round() as i64;
-    if minutes < 1 {
-        "under a minute".into()
-    } else if minutes < 90 {
-        format!("{minutes} min")
-    } else {
-        format!("{:.1} h", minutes as f64 / 60.0)
-    }
-}
-
 fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
@@ -727,35 +585,5 @@ pub(crate) mod tests {
             .expect("core workflow");
         // Three finished runs out of five starts.
         assert_eq!(core.stats.completion_rate, 0.6);
-    }
-
-    #[test]
-    fn opportunity_score_is_bounded_and_penalizes_sensitive_steps() {
-        let workflow = &mine_workflows(&developer_sessions(5))[0];
-        let score = score_opportunity(&workflow.steps, &workflow.stats, None, false);
-        assert!((0.0..=1.0).contains(&score.score));
-        assert!(score.preparable_steps >= 2);
-        assert_eq!(score.executable_steps, 0);
-        let with_workspace = score_opportunity(&workflow.steps, &workflow.stats, None, true);
-        assert_eq!(with_workspace.executable_steps, 1);
-        assert!(with_workspace.score >= score.score);
-
-        let mut sensitive = workflow.steps.clone();
-        sensitive[0].category = "sensitive".into();
-        let risky = score_opportunity(&sensitive, &workflow.stats, None, false);
-        assert!(risky.score < score.score);
-        assert!(!risky.surfaced);
-
-        let poor = score_opportunity(
-            &workflow.steps,
-            &workflow.stats,
-            Some(SkillOutcome {
-                runs: 4,
-                completed: 1,
-                rolled_back: 3,
-            }),
-            false,
-        );
-        assert!(poor.score < score.score);
     }
 }

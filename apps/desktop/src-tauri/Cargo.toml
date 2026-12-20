@@ -1,10 +1,10 @@
 [package]
-name = "appsdesktop"
+name = "knov-desktop"
 version = "0.1.0"
 description = "A Tauri App"
 authors = ["Noriaki Kishida"]
 edition = "2021"
-default-run = "appsdesktop"
+default-run = "knov-desktop"
 
 [features]
 default = []
@@ -16,7 +16,7 @@ chrome-extension = []
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "appsdesktop_lib"
+name = "knov_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -25,19 +25,30 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
+tauri-plugin-notification = "=2.3.3"
+percent-encoding = "2"
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std"] }
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
-keyring = { version = "3", features = ["apple-native"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["bundled", "chrono"] }
+getrandom = "0.3"
+libc = "0.2"
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serialize"] }
 sha2 = "0.10"
 thiserror = "2"
 tiny_http = "0.12"
+# Model download only (HTTPS via rustls, no cookies, no compression).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# Hashing the ~2.5 GB model takes minutes unoptimized; keep debug builds usable.
+[profile.dev.package.sha2]
+opt-level = 3

@@ -1,6 +1,26 @@
 export type RangeKey = "today" | "7d" | "30d";
 
-export type Provider = "openai" | "anthropic" | "bedrock";
+/** Lifecycle of the on-device model, as reported by `get_model_status`. */
+export type ModelStatus =
+  | { state: "notInstalled" }
+  | { state: "downloading"; detail: { progress: number; bytes: number; total: number } }
+  | { state: "verifying" }
+  | { state: "starting" }
+  | { state: "ready" }
+  | { state: "error"; detail: string };
+
+/** The pinned local model and its download, as reported by `get_model_info`. */
+export interface ModelInfo {
+  name: string;
+  fileName: string;
+  sizeBytes: number;
+  license: string;
+  directory: string;
+  partialBytes: number;
+  installed: boolean;
+  runtimeAvailable: boolean;
+  status: ModelStatus;
+}
 
 export interface UsageSlice {
   name: string;
@@ -104,19 +124,61 @@ export interface CollectionStatus {
   degradedReasons: string[];
 }
 
+/** A recurring excluded period in local time. Days: 0 = Sunday … 6 = Saturday. */
+export interface TimeWindow {
+  days: number[];
+  /** Minutes after midnight, inclusive. */
+  startMinute: number;
+  /** Minutes after midnight, exclusive; not after the start means overnight. */
+  endMinute: number;
+}
+
+export interface CaptureState {
+  state: "capturing" | "paused" | "off";
+  /** Unix seconds for a timed pause; absent for "until I resume". */
+  pausedUntil?: number | null;
+  inExcludedWindow: boolean;
+  label: string;
+}
+
+export type PauseRequest = "1h" | "tomorrow" | "indefinite" | "resume";
+
+export interface ExclusionSpec {
+  apps?: string[];
+  domains?: string[];
+  timeWindows?: TimeWindow[];
+}
+
+export interface PurgeCounts {
+  activityEvents: number;
+  derivedItems: number;
+  total: number;
+}
+
 export interface SettingsData {
-  provider: Provider;
-  hasProviderKey: boolean;
   behavioralGuidanceEnabled: boolean;
   predictionExperimentEnabled: boolean;
   predictionDisplayThreshold: number;
-  agentPaused?: boolean;
-  agentMaxActionsPerHour?: number;
+  agentSharingPaused?: boolean;
+  labsEnabled?: boolean;
+  crashReportingEnabled?: boolean;
+  usageReportingEnabled?: boolean;
   launchAtLogin: boolean;
   selectedBrowserProfileIds: string[];
   excludedApps: string[];
   excludedDomains: string[];
+  excludedTimeWindows: TimeWindow[];
+  captureState?: CaptureState;
   collectionStatus: CollectionStatus;
+}
+
+export interface DiagnosticReport {
+  version: string;
+  platform: string;
+  architecture: string;
+  periodDays: number;
+  crashes: number | null;
+  usage: Record<string, number> | null;
 }
 
 export type PredictionSource = "heuristic" | "provider" | "workflow";
@@ -224,38 +286,9 @@ export interface MemoryRecord {
   score?: number;
 }
 
-export interface ContextEconomics {
-  queryId: string;
-  mode: ChatMode;
-  model: string;
-  baselineInputTokens: number;
-  optimizedInputTokens: number;
-  tokensSaved: number;
-  reductionPercent: number;
-  actualInputTokens?: number;
-  outputTokens?: number;
-  latencyMs: number;
-  estimatedCostUsd?: number;
-  memoryCount: number;
-  contextBudgetTokens: number;
-  contextEstimatedTokens: number;
-  contextUnitsConsidered: number;
-  contextUnitsSent: number;
-  contextUnitsOmitted: number;
-  contextDetailLevel: string;
-  providerPreflightInputTokens?: number;
-  cacheReadInputTokens?: number;
-  cacheWriteInputTokens?: number;
-  measurementMethod: string;
-  telemetryStatus: string;
-  baselineContextPreview: string;
-  optimizedContextPreview: string;
-}
-
 export interface ChatRunResult {
   message: ChatMessage;
   retrievedMemories: MemoryRecord[];
-  economics: ContextEconomics;
 }
 
 export interface BootstrapStatus {
@@ -300,20 +333,6 @@ export interface WorkflowStats {
   thread?: string;
 }
 
-export interface OpportunityScore {
-  score: number;
-  frequency: number;
-  timeCost: number;
-  stability: number;
-  executability: number;
-  risk: number;
-  preparableSteps: number;
-  executableSteps: number;
-  estimatedMinutesSavedPerWeek: number;
-  surfaced: boolean;
-  rationale: string[];
-}
-
 export type WorkflowStatus = "discovered" | "confirmed" | "dismissed";
 
 export interface Workflow {
@@ -325,249 +344,9 @@ export interface Workflow {
   steps: WorkflowStep[];
   stats: WorkflowStats;
   evidence: WorkflowOccurrence[];
-  opportunity: OpportunityScore;
-  skillId?: string;
   firstSeenAt: number;
   lastSeenAt: number;
   updatedAt: number;
-}
-
-export type ActionType = "open_url" | "open_application" | "write_draft" | "run_checks";
-
-export type ActionSpec =
-  | { type: "open_url"; url: string; resolveDomain?: string }
-  | { type: "open_application"; app: string }
-  | { type: "write_draft"; template: string }
-  | { type: "run_checks"; workspaceId: string; preset: string };
-
-export interface SkillStep {
-  id: string;
-  title: string;
-  category: string;
-  action?: ActionSpec;
-  enabled: boolean;
-}
-
-export type TriggerKind = "manual" | "context" | "schedule";
-
-export interface SkillTrigger {
-  kind: TriggerKind;
-  weekday?: number;
-  hour?: number;
-}
-
-export interface SkillStats {
-  runs: number;
-  completed: number;
-  needsAttention: number;
-  failed: number;
-  rolledBack: number;
-  lastRunAt?: number;
-}
-
-export interface Skill {
-  id: string;
-  name: string;
-  description: string;
-  workflowId?: string;
-  thread?: string;
-  trigger: SkillTrigger;
-  onException: "stop" | "continue";
-  steps: SkillStep[];
-  enabled: boolean;
-  createdAt: number;
-  updatedAt: number;
-  lastTriggeredAt?: number;
-  stats: SkillStats;
-}
-
-export interface SkillStepUpdate {
-  id: string;
-  enabled: boolean;
-  workspaceId?: string;
-  checkPreset?: string;
-}
-
-export interface SkillUpdate {
-  id: string;
-  name: string;
-  description?: string;
-  trigger: SkillTrigger;
-  onException: "stop" | "continue";
-  enabled: boolean;
-  steps: SkillStepUpdate[];
-  includeBrief: boolean;
-}
-
-export interface Verification {
-  passed: boolean;
-  checks: string[];
-}
-
-export type ActionStatus =
-  | "awaiting_approval" | "approved" | "running" | "succeeded" | "needs_attention"
-  | "failed" | "rejected" | "blocked" | "skipped" | "rolled_back";
-
-export type ActionDecisionKind = "auto" | "pending" | "approved" | "rejected" | "blocked" | "cancelled";
-
-export interface AgentAction {
-  id: string;
-  runId: string;
-  stepId: string;
-  position: number;
-  actionType: ActionType | string;
-  title: string;
-  riskClass: string;
-  targetLabel: string;
-  rationale: string;
-  scopeKind: "global" | "skill" | "workspace" | string;
-  scopeValue?: string;
-  scopeLabel: string;
-  decision: ActionDecisionKind | string;
-  decisionReason: string;
-  grantId?: string;
-  status: ActionStatus | string;
-  resultSummary?: string;
-  outputExcerpt?: string;
-  preview?: string;
-  verification?: Verification;
-  rollbackAvailable: boolean;
-  canOpen: boolean;
-  createdAt: number;
-  startedAt?: number;
-  finishedAt?: number;
-}
-
-export type RunStatus =
-  | "awaiting_approval" | "ready" | "running" | "completed" | "completed_with_exceptions"
-  | "failed" | "blocked" | "cancelled";
-
-export interface RunState {
-  thread?: string;
-  goal?: string;
-  workflow?: string;
-  recentSteps: string[];
-}
-
-export interface AgentRun {
-  id: string;
-  skillId?: string;
-  title: string;
-  origin: "manual" | "schedule" | "context";
-  status: RunStatus | string;
-  summary: string;
-  state: RunState;
-  manualSteps: string[];
-  onException: string;
-  actions: AgentAction[];
-  createdAt: number;
-  finishedAt?: number;
-}
-
-export interface ActionDecision {
-  actionId: string;
-  approved: boolean;
-  remember: boolean;
-}
-
-export interface AutonomyGrant {
-  id: string;
-  actionType: string;
-  scopeKind: "global" | "skill" | "workspace";
-  scopeValue?: string;
-  scopeLabel: string;
-  mode: "auto" | "ask" | "never";
-  source: string;
-  createdAt: number;
-  expiresAt?: number;
-}
-
-export interface GrantRequest {
-  actionType: string;
-  scopeKind: "global" | "skill" | "workspace";
-  scopeValue?: string;
-  mode: "auto" | "ask" | "never";
-  durationDays?: number;
-}
-
-export interface AutonomyProposal {
-  actionType: string;
-  actionTitle: string;
-  scopeKind: string;
-  scopeValue?: string;
-  scopeLabel: string;
-  approvals: number;
-  message: string;
-}
-
-export interface CheckPreset {
-  id: string;
-  label: string;
-}
-
-export interface ApprovedWorkspace {
-  id: string;
-  label: string;
-  path: string;
-  checkPresets: CheckPreset[];
-  createdAt: number;
-}
-
-export interface DetectedWorkspace {
-  label: string;
-  path: string;
-}
-
-export interface ActionKind {
-  actionType: string;
-  title: string;
-  description: string;
-  riskClass: string;
-  riskLabel: string;
-  defaultPolicy: string;
-  interruptsUser: boolean;
-  rollback: string;
-  available: boolean;
-}
-
-export interface PolicyPreference {
-  actionType: string;
-  actionTitle: string;
-  scopeLabel: string;
-  approvals: number;
-  rejections: number;
-  automatic: number;
-  rolledBack: number;
-  tendency: string;
-}
-
-export interface AgentMetrics {
-  runs: number;
-  finishedRuns: number;
-  completedRuns: number;
-  taskCompletionRate?: number;
-  actionsExecuted: number;
-  verifiedActions: number;
-  verificationRate?: number;
-  approvalAcceptanceRate?: number;
-  rollbackRate?: number;
-  estimatedMinutesSaved: number;
-  activeAutoGrants: number;
-  highRiskActions: number;
-  actionsLast7Days: number;
-}
-
-export interface AutonomyOverview {
-  paused: boolean;
-  maxActionsPerHour: number;
-  autoActionsLastHour: number;
-  catalog: ActionKind[];
-  grants: AutonomyGrant[];
-  proposals: AutonomyProposal[];
-  workspaces: ApprovedWorkspace[];
-  detectedWorkspaces: DetectedWorkspace[];
-  policy: PolicyPreference[];
-  metrics: AgentMetrics;
 }
 
 export interface Goal {
@@ -604,14 +383,12 @@ export interface WorkflowProgress {
   totalSteps: number;
   nextStep: WorkflowStep;
   confidence: number;
-  skillId?: string;
 }
 
 export interface UnresolvedItem {
   kind: "awaiting_approval" | "needs_attention" | "workflow_in_progress" | string;
   title: string;
   detail: string;
-  runId?: string;
   at: number;
 }
 
@@ -626,13 +403,8 @@ export interface WorkState {
   unresolved: UnresolvedItem[];
 }
 
-export interface AgentOverview {
-  paused: boolean;
+export interface ContextOverview {
   state: WorkState;
-  attention: AgentRun[];
-  awaitingCount: number;
-  proposals: AutonomyProposal[];
-  opportunityCount: number;
   workflowCount: number;
 }
 
@@ -710,3 +482,79 @@ export interface InterviewGraph {
 }
 
 export interface GraphRevision { revision: number; timestamp: string; nodes: number; edges: number; }
+
+export type McpClientKind = "claude_desktop" | "claude_code" | "cursor" | "codex" | "other";
+export type McpScope = "profile" | "projects" | "recent_activity" | "search" | "raw_activity";
+export type McpRange = "1h" | "24h" | "7d" | "30d";
+export type McpDecision = "allow_once" | "allow" | "allow_hour" | "deny" | "always_deny";
+export interface McpGrantInput {
+  scope: McpScope;
+  mode: "allow" | "ask" | "deny";
+  maxRange?: McpRange;
+  includeSearchQueries: boolean;
+  expiresAt?: number;
+}
+export interface McpGrant extends McpGrantInput {
+  id: string;
+  clientId?: string;
+  createdAt: number;
+  revokedAt?: number;
+}
+export interface McpClient {
+  id: string;
+  label: string;
+  kind: McpClientKind;
+  status: "pending" | "approved" | "revoked";
+  tokenHint?: string;
+  reportedName?: string;
+  lastSeenAt?: number;
+  grants: McpGrant[];
+}
+export interface McpRequest {
+  id: string;
+  clientId: string;
+  kind: "connect" | "scope" | "widen" | "raw" | "once";
+  scope?: McpScope;
+  range?: McpRange;
+  tool?: string;
+  status: string;
+  createdAt: number;
+  expiresAt: number;
+}
+export interface McpOverview {
+  globalGrants?: McpGrant[];
+  clients: McpClient[];
+  pending: McpRequest[];
+  sharingPaused: boolean;
+  binaryPath?: string;
+  serverRunning: boolean;
+}
+export interface McpClientSetup {
+  client: McpClient;
+  token: string;
+  snippets: Record<McpClientKind, string>;
+}
+export interface McpAuditFilter {
+  clientId?: string;
+  decision?: string;
+  tool?: string;
+  range: "24h" | "7d" | "30d" | "90d";
+  beforeId?: number;
+  limit: number;
+}
+export interface McpAuditEntry {
+  id: number;
+  at: number;
+  clientId?: string;
+  clientLabel: string;
+  reportedName?: string;
+  tool: string;
+  scope?: McpScope;
+  range?: McpRange;
+  queryPreview?: string;
+  decision: string;
+  reason: string;
+  itemCount: number;
+  bytes: number;
+  durationMs: number;
+}

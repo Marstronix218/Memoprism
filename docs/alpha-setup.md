@@ -1,9 +1,9 @@
-# Alpha setup
+# Source beta setup
 
 ## Supported environment
 
 The tested target is an Apple Silicon Mac running macOS 26 with Google Chrome
-120 or newer. This source alpha is not signed, notarized, or packaged for
+120 or newer. This source beta is not signed, notarized, or packaged for
 consumer installation.
 
 Install:
@@ -36,10 +36,7 @@ npm install
 npm run dev:desktop
 ```
 
-The first launch enables a login item and creates the SQLite database in the
-Tauri application-data directory. Complete the setup wizard with a real provider
-key; the initial profile cannot succeed without one. After onboarding, use the
-sidebar control to resume live desktop collection.
+The first launch creates the SQLite database in the Tauri application-data directory. Collection begins after the user finishes setup. Launch at login is off by default. The wizard guides collection, exclusions, local model download, and connecting an agent.
 
 ### macOS Accessibility
 
@@ -56,23 +53,9 @@ clipboard data, or document bodies.
 After changing permission, restart the Tauri app if macOS does not apply it to
 the active development process.
 
-## BYOK provider setup
+## Local model and agent setup
 
-Choose OpenAI or Anthropic in onboarding or Settings and paste an API key. Save
-stores the key in macOS Keychain; **Test connection** makes a direct request to
-the selected provider.
-
-After a provider has been configured through the app, a source-development
-session can override its Keychain credential through the environment:
-
-```sh
-ANTHROPIC_API_KEY="your-key" npm run dev:desktop
-```
-
-An environment value takes precedence over Keychain, but it does not configure
-the initial provider selection by itself. The first-run wizard still requires an
-entered key. Do not commit keys. Knov does not automatically read `.env`
-files.
+Download the pinned Qwen3 4B model from the setup wizard or Settings. Knov verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
 
 ## Optional Chrome extension setup
 
@@ -201,18 +184,15 @@ authentication, but it has no TLS and is not the intended release transport.
 
 ## Optional companion behavior to verify manually
 
-- Pause desktop collection in the app and pause extension collection in the
-  extension popup. These controls are not synchronized in this build.
-- Add sensitive domains to both the desktop and extension exclusion lists.
-  The extension options expose its list; the desktop Rust setting exists, but
-  use the desktop and extension exclusion editors for their respective sources.
+- Pause capture in Knov and confirm the extension reports the desktop pause, stops tracking, and resumes automatically on expiry or resume.
+- Add a sensitive domain in desktop Settings and verify the extension merges that exclusion with its own local rules.
 - Closing the development process stops collection and the local bridge.
 - Launch at login is controlled from desktop Settings.
 
 ## Reset and uninstall
 
 The in-app **Delete everything** action removes app-owned database rows, resets
-settings, attempts to remove both provider Keychain entries, and rotates the
+settings, attempts to remove legacy provider Keychain entries, and rotates the
 pairing token. It removes Knov's Native Messaging manifest but does not
 clear Chrome extension storage.
 

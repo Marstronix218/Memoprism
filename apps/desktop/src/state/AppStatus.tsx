@@ -1,61 +1,114 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
-import type { AgentOverview, SettingsData } from "../types";
+import type { ContextOverview, CaptureState, McpOverview, PauseRequest, SettingsData } from "../types";
 
-const AGENT_REFRESH_MS = 30_000;
+const CONTEXT_REFRESH_MS = 30_000;
+const CAPTURE_REFRESH_MS = 30_000;
 
 interface AppStatus {
   settings: ReturnType<typeof useResource<SettingsData>>;
-  agent: ReturnType<typeof useResource<AgentOverview>>;
+  context: ReturnType<typeof useResource<ContextOverview>>;
   setCollectionEnabled: (enabled: boolean) => Promise<void>;
-  setAgentPaused: (paused: boolean) => Promise<void>;
-  refreshAgent: () => Promise<void>;
+  /** Live capture state (menu bar, pauses, excluded time windows). */
+  capture?: CaptureState;
+  setCapturePause: (request: PauseRequest) => Promise<void>;
+  refreshContext: () => Promise<void>;
+  mcp: ReturnType<typeof useResource<McpOverview>>;
+
 }
 
 const AppStatusContext = createContext<AppStatus | undefined>(undefined);
 
 /**
- * One source of truth for collection and agent state, shared by the sidebar,
- * Now, Settings, and the Agent page so a change in one place shows everywhere.
+ * Shared collection and context state across pages.
  */
 export function AppStatusProvider({ children }: { children: ReactNode }) {
   const settings = useResource(() => api.settings(), []);
-  const agent = useResource(() => api.agentOverview(), []);
+  const mcp = useResource(() => api.mcpOverview(), []);
+  const context = useResource(() => api.contextOverview(), []);
   const { setData: setSettings } = settings;
-  const { setData: setAgent, reload: reloadAgent } = agent;
+  const { setData: setContext } = context;
 
-  const refreshAgent = useCallback(async () => {
+  const refreshContext = useCallback(async () => {
     try {
-      setAgent(await api.agentOverview());
+      setContext(await api.contextOverview());
     } catch {
       // Keep the last known state; the next refresh will retry.
     }
-  }, [setAgent]);
+  }, [setContext]);
 
   useEffect(() => {
-    const interval = window.setInterval(() => void refreshAgent(), AGENT_REFRESH_MS);
-    const onFocus = () => void refreshAgent();
+    const interval = window.setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);
+    const onFocus = () => void refreshContext();
     window.addEventListener("focus", onFocus);
     return () => {
       window.clearInterval(interval);
       window.removeEventListener("focus", onFocus);
     };
-  }, [refreshAgent]);
+  }, [refreshContext]);
+
+  useEffect(() => {
+    let active = true;
+    let stop: (() => void) | undefined;
+    const refresh = () => { void mcp.reload().catch(() => undefined); };
+    const interval = window.setInterval(refresh, 5_000);
+    api.onMcpRequest(refresh).then((unlisten) => {
+      if (active) stop = unlisten; else unlisten();
+    }).catch(() => undefined);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      stop?.();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [mcp.reload]);
+
+  const [capture, setCapture] = useState<CaptureState>();
+  const refreshCapture = useCallback(async () => {
+    try {
+      setCapture(await api.captureState());
+    } catch {
+      // Keep the last known state; the next event or refresh will correct it.
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void refreshCapture();
+    api.onCaptureState((next) => {
+      if (active) setCapture(next);
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    }).catch(() => undefined);
+    const interval = window.setInterval(() => void refreshCapture(), CAPTURE_REFRESH_MS);
+    const onFocus = () => void refreshCapture();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      unlisten?.();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshCapture]);
 
   const setCollectionEnabled = useCallback(async (enabled: boolean) => {
-    setSettings(await api.setCollectionEnabled(enabled));
-  }, [setSettings]);
+    const next = await api.setCollectionEnabled(enabled);
+    setSettings(next);
+    if (next.captureState) setCapture(next.captureState);
+    else await refreshCapture();
+  }, [setSettings, refreshCapture]);
 
-  const setAgentPaused = useCallback(async (paused: boolean) => {
-    await api.setAgentPaused(paused);
-    setSettings((current) => current ? { ...current, agentPaused: paused } : current);
-    await reloadAgent();
-  }, [setSettings, reloadAgent]);
+  const setCapturePause = useCallback(async (request: PauseRequest) => {
+    setCapture(await api.setCapturePause(request));
+  }, []);
 
   const value = useMemo(
-    () => ({ settings, agent, setCollectionEnabled, setAgentPaused, refreshAgent }),
-    [settings, agent, setCollectionEnabled, setAgentPaused, refreshAgent],
+    () => ({ settings, context, mcp, setCollectionEnabled, capture, setCapturePause, refreshContext }),
+    [settings, context, mcp, setCollectionEnabled, capture, setCapturePause, refreshContext],
   );
   return <AppStatusContext.Provider value={value}>{children}</AppStatusContext.Provider>;
 }
