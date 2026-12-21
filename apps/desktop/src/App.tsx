@@ -59,7 +59,7 @@ import {
   SettingsHeading,
   Toggle,
 } from "./components/ui";
-import { useResource } from "./hooks/useResource";
+import { clearResourceCache, useResource } from "./hooks/useResource";
 import { LocalModelCard, ModelNotReadyNotice, ModelSetupStep } from "./components/LocalModel";
 import { useModelStatus } from "./hooks/useModelStatus";
 import { api, isDesktopRuntime } from "./lib/api";
@@ -1049,7 +1049,7 @@ function EvidenceRail({ events, previewEvent }: { events: ActivityEvent[]; previ
 function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
   return (
     <button className={`thread-card${selected ? " selected" : ""}`} onClick={onSelect}>
-      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "Needs review"}</small></span>
+      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"}</small></span>
       <strong>{thread.title}</strong>
       <p>{thread.summary}</p>
       <span className="thread-meta"><span>{thread.signalCount} signal{thread.signalCount === 1 ? "" : "s"}</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
@@ -1057,13 +1057,97 @@ function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread
   );
 }
 
+interface ThreadNotice { text: string; undoId?: string }
+
+/** What a thread marked "needs review" means, and the ways to settle it. */
+function ThreadReview({ thread, onChanged }: { thread: WorkThread; onChanged: (notice: ThreadNotice) => void }) {
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(thread.title);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const run = async (work: () => Promise<ProfileData>, text: string, undoable: boolean) => {
+    setBusy(true);
+    setError("");
+    try {
+      const profile = await work();
+      clearResourceCache();
+      setRenaming(false);
+      onChanged({ text, undoId: undoable ? profile.savedCorrectionId : undefined });
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (thread.origin === "topic") {
+    return (
+      <div className="thread-review" aria-label="Why this needs review">
+        <strong>Why “needs review”?</strong>
+        <p>This topic only shows up in activity older than 7 days. Nothing needs fixing: if you return to it, it becomes active again; otherwise it drops off this list on its own.</p>
+      </div>
+    );
+  }
+
+  const seen = thread.lastActiveAt
+    ? `Knov last saw matching activity ${formatTime(thread.lastActiveAt)}, but not enough in the last 7 days to call it active.`
+    : "Knov found this project in your profile, but no activity matching its name.";
+  return (
+    <div className="thread-review" aria-label="Why this needs review">
+      <strong>Why “needs review”?</strong>
+      <p>{seen} Pick whichever fits:</p>
+      <ul>
+        <li><b>Still working on it?</b> Nothing to do. It becomes active as soon as Knov sees matching work.</li>
+        <li><b>Your windows and files call it something else?</b> Rename it so Knov can match the activity.</li>
+        <li><b>Finished or not yours?</b> Retire it. You can restore it later in Memory.</li>
+      </ul>
+      {renaming ? (
+        <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void run(() => api.saveProjectCorrection("project_rename", name, thread.title), `Renamed ${thread.title} to ${name.trim()}.`, true); }}>
+          <TextField label="New project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
+          <div className="inline-actions">
+            <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
+            <Button type="submit" variant="primary" size="sm" disabled={busy}>Save name</Button>
+          </div>
+        </form>
+      ) : (
+        <div className="inline-actions">
+          <Button variant="secondary" size="sm" icon={<Pencil size={15} />} disabled={busy} onClick={() => { setName(thread.title); setRenaming(true); }}>Rename</Button>
+          <Button variant="secondary" size="sm" icon={<Archive size={15} />} disabled={busy} onClick={() => void run(() => api.saveProjectCorrection("project_retire", thread.title), `Retired ${thread.title}.`, true)}>Retire project</Button>
+        </div>
+      )}
+      {error && <p className="error-message" role="alert">{error}</p>}
+    </div>
+  );
+}
+
 function ThreadsPage() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
+  const [notice, setNotice] = useState<ThreadNotice>();
+  const changed = (next: ThreadNotice) => {
+    setNotice(next);
+    void resource.reload();
+  };
+  const undo = async (id: string) => {
+    try {
+      await api.removeCorrection(id);
+      clearResourceCache();
+      setNotice({ text: "Undone." });
+      void resource.reload();
+    } catch (cause) {
+      setNotice({ text: errorMessage(cause) });
+    }
+  };
   return (
     <div className="page threads-page">
       <PageHeader eyebrow="Reconstructed work" title="Your threads" description="Knov groups related activity into provisional work streams. Review the evidence before treating an inference as intent." actions={<RangePicker value={range} onChange={setRange} />} />
+      {notice && (
+        <p className="refresh-status" role="status">
+          {notice.text}
+          {notice.undoId && <> <Button variant="secondary" size="sm" onClick={() => void undo(notice.undoId!)}>Undo</Button></>}
+        </p>
+      )}
       <ResourceState {...resource}>
         {(data) => {
           const threads = deriveThreads(data);
@@ -1079,7 +1163,9 @@ function ThreadsPage() {
                     <div className="eyebrow">Thread evidence</div>
                     <h2>{selected.title}</h2>
                     <p>{selected.summary}</p>
-                    <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
+                    {selected.status === "discovered"
+                      ? <ThreadReview key={selected.id} thread={selected} onChanged={changed} />
+                      : <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>}
                     <EvidenceRail events={selected.events} />
                     {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
                   </>

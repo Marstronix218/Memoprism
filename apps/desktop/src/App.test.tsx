@@ -389,8 +389,37 @@ describe("dashboard", () => {
     fireEvent.click(screen.getByRole("link", { name: "Threads" }));
     fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
     expect(screen.getByText("needs review")).toBeInTheDocument();
-    expect(screen.getByText("Review this project in Memory and confirm whether it is still active.")).toBeInTheDocument();
+    expect(screen.getByText("Why “needs review”?")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retire project" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Continue in Now/ })).not.toBeInTheDocument();
+  });
+
+  it("retires a project that needs review from the thread, with undo", async () => {
+    const retire = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), savedCorrectionId: "retire-1" });
+    const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
+    await renderRoute("#/threads");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Retire project" }));
+
+    expect(retire).toHaveBeenCalledWith("project_retire", "Knov website");
+    expect(await screen.findByText("Retired Knov website.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-1"));
+  });
+
+  it("renames a project that needs review so its activity can match", async () => {
+    const rename = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), savedCorrectionId: "rename-1" });
+    await renderRoute("#/threads");
+
+    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    fireEvent.change(screen.getByLabelText(/New project name/), { target: { value: "knov-site" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("project_rename", "knov-site", "Knov website"));
+    expect(await screen.findByText("Renamed Knov website to knov-site.")).toBeInTheDocument();
   });
 
   it("names the most recent thread instead of counting threads", async () => {
