@@ -1,8 +1,17 @@
+import { formatDistance } from "date-fns";
+
 export function formatDuration(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
   if (hours === 0) return `${minutes}m`;
   return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
+}
+
+export function formatRelativeTime(value: string, now: Date = new Date()): string {
+  const date = new Date(value);
+  // Clock skew can put the latest evidence slightly in the future.
+  if (date.getTime() >= now.getTime() - 30_000) return "just now";
+  return formatDistance(date, now, { addSuffix: true }).replace(/^about /, "");
 }
 
 export function formatPercentage(value: number): string {

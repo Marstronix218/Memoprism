@@ -15,9 +15,11 @@ pub mod model;
 mod models;
 mod platform;
 mod prediction;
+mod projects;
 mod redaction;
 mod threading;
 mod tray;
+mod work_threads;
 
 use std::sync::{atomic::AtomicBool, Arc, RwLock};
 
@@ -156,6 +158,7 @@ pub fn run() {
             commands::reimport_chrome_history,
             commands::refresh_profile,
             commands::save_profile_correction,
+            commands::save_project_correction,
             commands::remove_profile_correction,
             commands::dismiss_profile_inference,
             commands::save_profile_summary,

@@ -12,7 +12,7 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::Exclusions,
     models::{
-        ActivityEvent, ActivitySource, Dashboard, DashboardRequest, HistoryRequest,
+        ActivityEvent, ActivitySource, CorrectionKind, Dashboard, DashboardRequest, HistoryRequest,
         ProfileDocument, QueryActivityFacts, Recommendation, Settings, UsageItem, UserCorrection,
     },
 };
@@ -51,6 +51,32 @@ DROP TABLE IF EXISTS autonomy_grants; DROP TABLE IF EXISTS autonomy_proposal_dis
 DROP TABLE IF EXISTS approved_workspaces; DROP TABLE IF EXISTS state_snapshots;
 
 "#;
+/// Typed project corrections. Uniqueness moves from `subject` to the kind: a note
+/// and a retirement may name the same project, and a rename is keyed by the
+/// project it renames so two projects can be renamed onto one (a merge).
+/// Existing rows become notes.
+const MIGRATION_TYPED_CORRECTIONS: &str = r#"
+CREATE TABLE user_corrections_next (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'note'
+    CHECK(kind IN ('note','project_add','project_rename','project_retire')),
+  subject TEXT NOT NULL,
+  target TEXT,
+  value TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK((kind = 'project_rename') = (target IS NOT NULL))
+);
+INSERT INTO user_corrections_next (id,kind,subject,target,value,created_at,updated_at)
+SELECT id,'note',subject,NULL,value,created_at,updated_at FROM user_corrections;
+DROP TABLE user_corrections;
+ALTER TABLE user_corrections_next RENAME TO user_corrections;
+CREATE UNIQUE INDEX user_corrections_subject_idx ON user_corrections(kind, subject)
+  WHERE kind <> 'project_rename';
+CREATE UNIQUE INDEX user_corrections_rename_idx ON user_corrections(target COLLATE NOCASE)
+  WHERE kind = 'project_rename';
+"#;
+
 const MIGRATION_MCP_CONSENT: &str = r#"CREATE TABLE IF NOT EXISTS mcp_clients (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),
@@ -377,6 +403,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     r#"ALTER TABLE recommendations ADD COLUMN title TEXT NOT NULL DEFAULT '';"#,
     MIGRATION_DROP_AGENT_EXECUTION,
     MIGRATION_MCP_CONSENT,
+    MIGRATION_TYPED_CORRECTIONS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -752,7 +779,7 @@ impl Database {
                AND (?3='' OR app_name LIKE ?4 OR COALESCE(window_title,'') LIKE ?4
                     OR COALESCE(url,'') LIKE ?4 OR COALESCE(page_title,'') LIKE ?4)
                AND (?5 IS NULL OR source=?5)
-             ORDER BY occurred_at DESC LIMIT ?6 OFFSET ?7",
+             ORDER BY occurred_at DESC, id DESC LIMIT ?6 OFFSET ?7",
         )?;
         let rows = statement.query_map(
             params![
@@ -883,11 +910,13 @@ impl Database {
         Ok(())
     }
 
+    /// Saves a note; a note with the same subject is updated in place.
     pub fn upsert_correction(&self, correction: &UserCorrection) -> AppResult<()> {
         self.conn().execute(
-            "INSERT INTO user_corrections(id,subject,value,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(subject) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
+             VALUES(?1,'note',?2,NULL,?3,?4,?5)
+             ON CONFLICT(kind,subject) WHERE kind <> 'project_rename'
+             DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
             params![
                 correction.id,
                 correction.subject,
@@ -899,19 +928,58 @@ impl Database {
         Ok(())
     }
 
+    /// Saves a typed project correction under its id. Another correction with the
+    /// same key (kind and name, or the renamed project) is replaced, so editing
+    /// never leaves two answers to one question.
+    pub fn upsert_project_correction(&self, correction: &UserCorrection) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM user_corrections WHERE id<>?1 AND kind=?2 AND (
+               (kind <> 'project_rename' AND subject=?3)
+               OR (kind = 'project_rename' AND target=?4 COLLATE NOCASE))",
+            params![
+                correction.id,
+                correction.kind.as_str(),
+                correction.subject,
+                correction.target
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,subject=excluded.subject,
+               target=excluded.target,value=excluded.value,updated_at=excluded.updated_at",
+            params![
+                correction.id,
+                correction.kind.as_str(),
+                correction.subject,
+                correction.target,
+                correction.value,
+                correction.created_at,
+                correction.updated_at
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn corrections(&self) -> AppResult<Vec<UserCorrection>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,subject,value,created_at,updated_at FROM user_corrections ORDER BY subject",
+            "SELECT id,kind,subject,target,value,created_at,updated_at FROM user_corrections
+             ORDER BY created_at,subject,id",
         )?;
         let values = stmt
             .query_map([], |r| {
                 Ok(UserCorrection {
                     id: r.get(0)?,
-                    subject: r.get(1)?,
-                    value: r.get(2)?,
-                    created_at: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    kind: CorrectionKind::parse(&r.get::<_, String>(1)?).unwrap_or_default(),
+                    subject: r.get(2)?,
+                    target: r.get(3)?,
+                    value: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2279,6 +2347,136 @@ mod tests {
             .unwrap();
         assert_eq!(probe, 0);
         drop(writer);
+    }
+
+    #[test]
+    fn typed_corrections_migration_keeps_notes_and_allows_project_kinds() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        build_v9_fixture(&path);
+        let db = Database::open(&path).unwrap();
+
+        let existing = db.corrections().unwrap();
+        assert_eq!(existing.len(), 1);
+        assert_eq!(existing[0].kind, CorrectionKind::Note);
+        assert_eq!(existing[0].target, None);
+        assert_eq!(
+            (existing[0].subject.as_str(), existing[0].value.as_str()),
+            ("role", "Founder")
+        );
+
+        // Notes still update in place by subject.
+        db.upsert_correction(&UserCorrection {
+            id: "c2".into(),
+            subject: "role".into(),
+            value: "CEO".into(),
+            created_at: 401,
+            updated_at: 401,
+            ..Default::default()
+        })
+        .unwrap();
+        let typed = |id: &str, kind, subject: &str, target: Option<&str>| UserCorrection {
+            id: id.into(),
+            kind,
+            subject: subject.into(),
+            target: target.map(Into::into),
+            created_at: 500,
+            updated_at: 500,
+            ..Default::default()
+        };
+        // A note, an addition and a retirement may all name one project, and two
+        // projects may be renamed onto one name.
+        for correction in [
+            typed("note", CorrectionKind::Note, "Orion", None),
+            typed("add", CorrectionKind::ProjectAdd, "Orion", None),
+            typed("retire", CorrectionKind::ProjectRetire, "Orion", None),
+            typed(
+                "r1",
+                CorrectionKind::ProjectRename,
+                "Knov",
+                Some("Knov app"),
+            ),
+            typed(
+                "r2",
+                CorrectionKind::ProjectRename,
+                "Knov",
+                Some("Knov site"),
+            ),
+        ] {
+            if correction.kind == CorrectionKind::Note {
+                db.upsert_correction(&correction).unwrap();
+            } else {
+                db.upsert_project_correction(&correction).unwrap();
+            }
+        }
+        // Renaming one project again replaces its earlier rename.
+        db.upsert_project_correction(&typed(
+            "r3",
+            CorrectionKind::ProjectRename,
+            "Knov 2",
+            Some("KNOV APP"),
+        ))
+        .unwrap();
+        let rows = db
+            .corrections()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.kind.as_str(), c.subject, c.target, c.value))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("c1".into(), "note", "role".into(), None, "CEO".into()),
+                (
+                    "r2".into(),
+                    "project_rename",
+                    "Knov".into(),
+                    Some("Knov site".into()),
+                    String::new()
+                ),
+                (
+                    "r3".into(),
+                    "project_rename",
+                    "Knov 2".into(),
+                    Some("KNOV APP".into()),
+                    String::new()
+                ),
+                (
+                    "add".into(),
+                    "project_add",
+                    "Orion".into(),
+                    None,
+                    String::new()
+                ),
+                ("note".into(), "note", "Orion".into(), None, String::new()),
+                (
+                    "retire".into(),
+                    "project_retire",
+                    "Orion".into(),
+                    None,
+                    String::new()
+                ),
+            ]
+        );
+        // A rename needs its original name, and unknown kinds are rejected.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO user_corrections(id,kind,subject,value,created_at,updated_at)
+                 VALUES('bad','project_rename','X','',1,1)",
+                [],
+            )
+            .is_err());
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO user_corrections(id,kind,subject,value,created_at,updated_at)
+                 VALUES('bad','project_merge','X','',1,1)",
+                [],
+            )
+            .is_err());
+        db.delete_all_local_data().unwrap();
+        assert!(db.corrections().unwrap().is_empty());
     }
 
     #[test]

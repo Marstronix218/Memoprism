@@ -10,6 +10,7 @@ import type {
   Workflow,
   WorkflowStep,
   WorkPrediction,
+  WorkThread,
 } from "../types";
 
 const now = Date.now();
@@ -84,6 +85,39 @@ export const mockActivity: ActivityEvent[] = [
   },
 ];
 
+/** Mirrors the native thread payload for a group of evidence events (newest first). */
+export function mockThread(title: string, events: ActivityEvent[], overrides: Partial<WorkThread> = {}): WorkThread {
+  const sorted = [...events].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  const apps = [...new Set(sorted.map((event) => event.appName))];
+  const latest = sorted[0];
+  return {
+    id: title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, ""),
+    title,
+    summary: sorted.length
+      ? `${sorted.length} recent signal${sorted.length === 1 ? "" : "s"} across ${apps.slice(0, 3).join(", ")}.`
+      : "Knov inferred this project from your profile, but no matching activity was observed recently.",
+    nextMove: latest
+      ? `Return to ${latest.pageTitle || latest.windowTitle || latest.appName}.`
+      : "Review this project in Memory and confirm whether it is still active.",
+    status: sorted.length ? "active" : "discovered",
+    origin: "topic",
+    events: sorted,
+    signalCount: sorted.length,
+    totalSeconds: sorted
+      .filter((event) => event.source !== "history" && event.source !== "editor")
+      .reduce((sum, event) => sum + event.durationSeconds, 0),
+    editorSaves: sorted.filter((event) => event.source === "editor").length,
+    lastActiveAt: latest?.startedAt,
+    firstActiveAt: sorted[sorted.length - 1]?.startedAt,
+    ...overrides,
+  };
+}
+
+const continuityRecommendation = {
+  title: "Continue the native collector",
+  body: "Your recent work moved from product requirements into Tauri security research. The next coherent step is validating the macOS permission bridge.",
+};
+
 export const mockDashboard: DashboardData = {
   range: "today",
   trackedSeconds: 21_960,
@@ -131,6 +165,16 @@ export const mockDashboard: DashboardData = {
       evidence: "This counts active pages, not completed videos.",
     },
   ],
+  threads: [
+    mockThread("Knov implementation", mockActivity.slice(0, 3), {
+      origin: "project",
+      summary: continuityRecommendation.body,
+      nextMove: continuityRecommendation.title,
+    }),
+    mockThread("Product planning", [mockActivity[3]]),
+    mockThread("Desktop development", [mockActivity[4]]),
+    mockThread("Knov website", [], { origin: "project" }),
+  ],
   recommendations: [
     {
       id: "recommendation-1",
@@ -165,6 +209,33 @@ export const mockProfile: ProfileData = {
           description: "Apple Silicon macOS alpha using Tauri, React, Rust, SQLite, and local browser-history import.",
           confidence: 0.99,
           provenance: "inferred",
+        },
+        {
+          id: "rename-capture",
+          label: "Native capture",
+          description: "Renamed from Chrome companion",
+          provenance: "user",
+          correctionId: "rename-capture",
+          correctionKind: "project_rename",
+          renamedFrom: "Chrome companion",
+          aliases: ["Chrome companion"],
+        },
+        {
+          id: "add-launch",
+          label: "Beta launch",
+          provenance: "user",
+          correctionId: "add-launch",
+          correctionKind: "project_add",
+          aliases: [],
+        },
+      ],
+      retired: [
+        {
+          id: "retire-payroll",
+          label: "Payroll export",
+          provenance: "user",
+          correctionId: "retire-payroll",
+          correctionKind: "project_retire",
         },
       ],
     },

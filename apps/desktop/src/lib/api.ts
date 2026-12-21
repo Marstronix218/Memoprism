@@ -25,6 +25,7 @@ import type {
   PredictionFeedback,
   PredictionHistoryItem,
   PauseRequest,
+  ProjectCorrectionKind,
   PurgeCounts,
   RangeKey,
   SettingsData,
@@ -150,6 +151,8 @@ export const api = {
   refreshProfile: () => call<ProfileData>("refresh_profile", undefined, mockProfile),
   saveCorrection: (label: string, description?: string, id?: string) =>
     call<ProfileData>("save_profile_correction", { id, label, description }, mockProfile),
+  saveProjectCorrection: (kind: ProjectCorrectionKind, name: string, target?: string, id?: string) =>
+    call<ProfileData>("save_project_correction", { kind, name, target, id }, mockProfile),
   removeCorrection: (id: string) =>
     call<ProfileData>("remove_profile_correction", { id }, mockProfile),
   dismissInference: (id: string) =>

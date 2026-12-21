@@ -4,7 +4,8 @@ import { percent } from "../lib/agentFormat";
 import { useAppStatus } from "../state/AppStatus";
 import { errorMessage } from "./ui";
 
-export function ContextSummary() {
+/** The inferred goal. `inline` sits inside the Resume card; `panel` stands alone when there is no thread. */
+export function ContextSummary({ variant = "panel" }: { variant?: "panel" | "inline" }) {
   const { context, refreshContext } = useAppStatus();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -17,9 +18,21 @@ export function ContextSummary() {
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
+  const statusLabel = goal.status === "confirmed" ? "Confirmed by you" : `Inferred · ${percent(goal.confidence)}`;
+  if (variant === "inline") {
+    return <div className="resume-goal" role="group" aria-label="Current goal">
+      <span className="resume-goal-label">Goal</span>
+      <strong>{goal.title}</strong>
+      <small>{statusLabel}</small>
+      <details><summary>Evidence</summary><ul>{goal.evidence.map((line) => <li key={line}>{line}</li>)}</ul></details>
+      {goal.status !== "confirmed" && <button className="feedback-button" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</button>}
+      <button className="feedback-button" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</button>
+      {error && <p role="alert">{error}</p>}
+    </div>;
+  }
   return <section className="panel context-summary" aria-label="Current goal">
     <h2>{goal.title}</h2>
-    <p>{goal.status === "confirmed" ? "Confirmed by you" : `Inferred · ${percent(goal.confidence)}`}</p>
+    <p>{statusLabel}</p>
     <details><summary>Evidence</summary><ul>{goal.evidence.map((line) => <li key={line}>{line}</li>)}</ul></details>
     <div className="modal-actions">
       {goal.status !== "confirmed" && <button className="ghost-button" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</button>}

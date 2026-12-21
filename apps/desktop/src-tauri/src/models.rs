@@ -77,11 +77,50 @@ pub struct ProfileDocument {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a correction says. Notes are free text; project kinds are typed edits of
+/// the project list (`subject` is the project name).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionKind {
+    #[default]
+    Note,
+    ProjectAdd,
+    /// `subject` is the new name and `target` the original one.
+    ProjectRename,
+    ProjectRetire,
+}
+
+impl CorrectionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::ProjectAdd => "project_add",
+            Self::ProjectRename => "project_rename",
+            Self::ProjectRetire => "project_retire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Note,
+            Self::ProjectAdd,
+            Self::ProjectRename,
+            Self::ProjectRetire,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserCorrection {
     pub id: String,
+    #[serde(default)]
+    pub kind: CorrectionKind,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub value: String,
     pub created_at: i64,
     pub updated_at: i64,

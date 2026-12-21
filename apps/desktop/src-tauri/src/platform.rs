@@ -505,23 +505,32 @@ pub fn recent_editor_workspace_changes(
     since: i64,
     limit: usize,
 ) -> Vec<String> {
+    recent_editor_workspace(settings, app_name, since, limit)
+        .map(|(_, changes)| changes.into_iter().map(|(_, path)| path).collect())
+        .unwrap_or_default()
+}
+
+/// The most recently active editor workspace with changes since `since`: its
+/// folder name (as editor window titles show it) and its changed files with
+/// their modification times, newest first.
+pub fn recent_editor_workspace(
+    settings: &Settings,
+    app_name: &str,
+    since: i64,
+    limit: usize,
+) -> Option<(String, Vec<(i64, String)>)> {
     let rules = Exclusions::from_settings(settings);
     if limit == 0
         || !capture::capture_allowed(settings, Utc::now().timestamp())
         || rules.excludes_app(app_name)
     {
-        return Vec::new();
+        return None;
     }
-    let Some(installation) = editor_installations()
+    let installation = editor_installations()
         .into_iter()
-        .find(|installation| exclusions::same_app(app_name, installation.app_name))
-    else {
-        return Vec::new();
-    };
+        .find(|installation| exclusions::same_app(app_name, installation.app_name))?;
     let workspace_storage = installation.user_data.join("workspaceStorage");
-    let Ok(entries) = fs::read_dir(workspace_storage) else {
-        return Vec::new();
-    };
+    let entries = fs::read_dir(workspace_storage).ok()?;
     let since_nanos = (since.max(0) as u128).saturating_mul(1_000_000_000);
     let mut workspaces = entries
         .flatten()
@@ -543,14 +552,20 @@ pub fn recent_editor_workspace_changes(
         .collect::<Vec<_>>();
     workspaces.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
 
-    workspaces
-        .into_iter()
-        .take(5)
-        .find_map(|(_, workspace)| {
-            let changes = git_workspace_changes(&workspace, since, limit, &rules);
-            (!changes.is_empty()).then_some(changes)
-        })
-        .unwrap_or_default()
+    workspaces.into_iter().take(5).find_map(|(_, workspace)| {
+        let name = workspace.file_name()?.to_string_lossy().into_owned();
+        let changes = git_workspace_changes(&workspace, since, limit, &rules);
+        (!changes.is_empty()).then_some((name, changes))
+    })
+}
+
+/// Knov's own windows (bundled app or dev binary). Looking at Knov is not
+/// working on a project, so they are neither recorded nor used for threads.
+pub(crate) fn is_knov_app(app_name: &str, bundle_id: Option<&str>) -> bool {
+    let name = app_name.trim();
+    name.eq_ignore_ascii_case("Knov")
+        || name.eq_ignore_ascii_case("knov-desktop")
+        || bundle_id.is_some_and(|id| id.trim().eq_ignore_ascii_case("com.knov.desktop"))
 }
 
 pub(crate) fn reopenable_web_url(value: &str) -> AppResult<Url> {
@@ -623,7 +638,7 @@ fn git_workspace_changes(
     since: i64,
     limit: usize,
     rules: &Exclusions,
-) -> Vec<String> {
+) -> Vec<(i64, String)> {
     let root_output = Command::new("git")
         .args(["-C"])
         .arg(workspace)
@@ -680,11 +695,8 @@ fn git_workspace_changes(
         }
     }
     changes.sort_by_key(|(modified, path)| (std::cmp::Reverse(*modified), path.clone()));
+    changes.truncate(limit);
     changes
-        .into_iter()
-        .take(limit)
-        .map(|(_, path)| path)
-        .collect()
 }
 
 fn parse_editor_history(
@@ -922,6 +934,7 @@ pub(crate) fn foreground_tick(
         is_bootstrap: false,
     };
     let excluded = exclusions.matches_content(&observed)
+        || is_knov_app(&observed.app_name, sample.bundle_id.as_deref())
         || sample
             .bundle_id
             .as_deref()
@@ -1602,7 +1615,11 @@ mod tests {
             &Exclusions::default(),
         );
 
-        assert_eq!(changes, ["src/main.rs"]);
+        let paths = changes
+            .iter()
+            .map(|(_, path)| path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["src/main.rs"]);
         let modified = fs::metadata(directory.path().join("src/main.rs"))
             .unwrap()
             .modified()
@@ -2047,6 +2064,37 @@ mod tests {
             bundle_id: None,
             title: title.map(Into::into),
         }
+    }
+
+    #[test]
+    fn foreground_ticks_never_store_knov_itself() {
+        let db = db_with(|_| {});
+        let settings = db.settings().unwrap();
+        let mut current = None;
+        let start = local(9, 10, 0);
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start,
+            sample("Knov", Some("Now")),
+            false,
+        );
+        foreground_tick(
+            &db,
+            &settings,
+            &mut current,
+            start + 5,
+            sample("Knov", Some("Now")),
+            false,
+        );
+        let mut bundled = sample("Knov Beta", Some("Threads"));
+        bundled.bundle_id = Some("com.knov.desktop".into());
+        foreground_tick(&db, &settings, &mut current, start + 10, bundled, false);
+        assert!(current.is_none());
+        assert!(all_events(&db).is_empty());
+        assert!(is_knov_app("knov-desktop", None));
+        assert!(!is_knov_app("Knovel", None));
     }
 
     #[test]

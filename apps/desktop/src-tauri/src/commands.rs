@@ -49,8 +49,8 @@ use crate::{
     platform::{
         collection_status, discover_chrome_profiles, ensure_pairing_token,
         import_selected_chrome_history, normalized_application_name, open_external_url,
-        open_native_application, recent_editor_workspace_changes, reopenable_web_url,
-        RuntimeStatus,
+        open_native_application, recent_editor_workspace, recent_editor_workspace_changes,
+        reopenable_web_url, RuntimeStatus,
     },
     prediction::{self, PredictionDashboard, PredictionHistoryItem},
     threading::semantic_topics,
@@ -139,9 +139,20 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         offset: None,
     })?;
     let semantic_topics = semantic_topics(&history);
-    let editor_workspace_changes = editor_workspace_changes_by_app(db, &history, start_at);
+    let settings = db.settings()?;
+    let thread_start = start_at.min(end_at - crate::work_threads::THREAD_LOOKBACK_SECONDS);
+    let rules = Exclusions::from_settings(&settings);
+    let thread_history = paged_history(db, thread_start, end_at, THREAD_HISTORY_CEILING)?
+        .into_iter()
+        .filter(|event| {
+            !rules.matches_event(event) && !crate::platform::is_knov_app(&event.app_name, None)
+        })
+        .collect::<Vec<_>>();
+    // One workspace scan serves both today's activity and the longer thread window.
+    let editor_workspace_changes =
+        editor_workspace_changes_by_app(db, &thread_history, thread_start);
     let palette = ["#4968a6", "#7c5c9e", "#399279", "#c07a3e", "#7e8798"];
-    let behavioral_guidance_enabled = db.settings()?.behavioral_guidance_enabled;
+    let behavioral_guidance_enabled = settings.behavioral_guidance_enabled;
     let usage = |values: Vec<crate::models::UsageItem>| {
         values
             .into_iter()
@@ -158,6 +169,18 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         .recommendations
         .into_iter()
         .filter(|item| behavioral_guidance_enabled || item.kind != "behavioral")
+        .collect::<Vec<_>>();
+    let threads = dashboard_threads(
+        db,
+        &settings,
+        &rules,
+        end_at,
+        &thread_history,
+        &editor_workspace_changes,
+        &recommendations,
+    )?;
+    let recommendations = recommendations
+        .into_iter()
         .map(|item| {
             json!({
                 "id":item.id,
@@ -225,16 +248,131 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         "siteUsage":usage(dashboard.websites),
         "recentActivity":recent.into_iter().map(|event| {
             let semantic_topic = event.id.and_then(|id| semantic_topics.get(&id));
-            let modified_files = editor_workspace_changes
-                .get(&event.app_name.to_ascii_lowercase())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), modified_files)
+            let modified_files = event_modified_files(&event, &editor_workspace_changes, start_at);
+            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), &modified_files)
         }).collect::<Vec<_>>(),
         "insights":insights,
         "recommendations":recommendations,
+        "threads":threads,
         "generatedAt":Utc::now().to_rfc3339()
     }))
+}
+
+/// Most evidence events serialized per thread; counts cover all of them.
+const THREAD_EVENT_LIMIT: usize = 100;
+/// Threads read at most this many of the newest events in their window; older
+/// events past it are left out of grouping and counts.
+const THREAD_HISTORY_CEILING: usize = 10_000;
+const HISTORY_PAGE_SIZE: usize = 1_000;
+
+/// Newest-first history for `[start_at, end_at]`, paged past the single-query limit
+/// up to `ceiling` events.
+fn paged_history(
+    db: &Database,
+    start_at: i64,
+    end_at: i64,
+    ceiling: usize,
+) -> AppResult<Vec<crate::models::ActivityEvent>> {
+    let mut events = Vec::new();
+    while events.len() < ceiling {
+        let page = db.history(&HistoryRequest {
+            start_at,
+            end_at,
+            search: None,
+            source: None,
+            limit: Some(HISTORY_PAGE_SIZE.min(ceiling - events.len()) as u32),
+            offset: Some(events.len() as u32),
+        })?;
+        let done = page.len() < HISTORY_PAGE_SIZE;
+        events.extend(page);
+        if done {
+            break;
+        }
+    }
+    Ok(events)
+}
+
+/// Work threads over the thread window, anchored on the user-corrected profile
+/// projects, or on local topics when there are none. Status always uses the
+/// 7-day lookback; a wider range only adds older evidence for review.
+fn dashboard_threads(
+    db: &Database,
+    settings: &Settings,
+    rules: &Exclusions,
+    end_at: i64,
+    history: &[crate::models::ActivityEvent],
+    editor_changes: &EditorChanges,
+    recommendations: &[crate::models::Recommendation],
+) -> AppResult<Vec<Value>> {
+    let semantic = semantic_topics(history);
+    let semantic_topic =
+        |event: &crate::models::ActivityEvent| event.id.and_then(|id| semantic.get(&id));
+    let allowed = |topic: Option<String>| topic.filter(|value| !rules.mentions_excluded(value));
+    let topics = history
+        .iter()
+        .map(|event| {
+            let semantic = semantic_topic(event).map(String::as_str);
+            crate::work_threads::EventTopics {
+                display: allowed(display_topic(event, semantic)),
+                matchable: allowed(matchable_topic(event, semantic)),
+            }
+        })
+        .collect::<Vec<_>>();
+    let projects = crate::projects::effective_projects(
+        &db.profile()?.active_projects,
+        &db.corrections()?,
+        &settings.suppressed_profile_items,
+        rules,
+    )
+    .active;
+    let continuity = recommendations
+        .iter()
+        .filter(|item| item.kind == "continuity")
+        .map(|item| crate::work_threads::Continuity {
+            title: recommendation_headline(&item.title, &item.text),
+            body: item.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    let clock = crate::work_threads::ThreadClock {
+        now: end_at,
+        today_start: range_bounds("today")?.0,
+        recent_since: end_at - crate::work_threads::THREAD_LOOKBACK_SECONDS,
+    };
+    let threads =
+        crate::work_threads::build_threads(history, &topics, &projects, &continuity, clock);
+    Ok(threads
+        .into_iter()
+        .map(|thread| {
+            let events = thread
+                .events
+                .iter()
+                .take(THREAD_EVENT_LIMIT)
+                .map(|&index| {
+                    let event = &history[index];
+                    activity_to_ui_with_topic(
+                        event.clone(),
+                        semantic_topic(event).map(String::as_str),
+                        // The scan already starts at the thread window.
+                        &event_modified_files(event, editor_changes, i64::MIN),
+                    )
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "id":thread.id,
+                "title":thread.title,
+                "summary":thread.summary,
+                "nextMove":thread.next_move,
+                "status":thread.status.as_str(),
+                "origin":thread.origin.as_str(),
+                "signalCount":thread.events.len(),
+                "totalSeconds":thread.foreground_seconds,
+                "editorSaves":thread.editor_saves,
+                "lastActiveAt":thread.last_active_at.map(timestamp),
+                "firstActiveAt":thread.first_active_at.map(timestamp),
+                "events":events
+            })
+        })
+        .collect())
 }
 
 fn event_topic(
@@ -388,11 +526,8 @@ fn activity_history_to_ui(
         .into_iter()
         .map(|event| {
             let semantic_topic = event.id.and_then(|id| semantic_topics.get(&id));
-            let modified_files = editor_workspace_changes
-                .get(&event.app_name.to_ascii_lowercase())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), modified_files)
+            let modified_files = event_modified_files(&event, &editor_workspace_changes, start_at);
+            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), &modified_files)
         })
         .collect())
 }
@@ -901,6 +1036,7 @@ pub async fn save_profile_correction(
         value: description.unwrap_or_default().trim().into(),
         created_at: existing.map(|item| item.created_at).unwrap_or(now),
         updated_at: now,
+        ..Default::default()
     };
     state.db.upsert_correction(&correction)?;
     let mut profile = profile_to_ui(&state.db)?;
@@ -908,6 +1044,95 @@ pub async fn save_profile_correction(
         "status":"local-only",
         "message":"Saved locally and available to Knov's on-device memory retrieval."
     });
+    Ok(profile)
+}
+
+/// Adds, renames or retires a project. `kind` is `project_add`, `project_rename`
+/// (with `target`, the current name) or `project_retire`; `id` edits an existing
+/// correction. The response carries `savedCorrectionId` so the UI can undo, or
+/// `restoredProject` when adding a retired project restored it instead.
+#[tauri::command]
+pub async fn save_project_correction(
+    kind: String,
+    name: String,
+    target: Option<String>,
+    id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    // Projects are shared with agents, so a change goes through the policy lock
+    // and notifies connected clients, like removing a correction.
+    state.mcp.with_policy_write(|| {
+        save_project_correction_in(&state.db, &kind, &name, target.as_deref(), id)
+    })
+}
+
+fn save_project_correction_in(
+    db: &Database,
+    kind: &str,
+    name: &str,
+    target: Option<&str>,
+    id: Option<String>,
+) -> AppResult<Value> {
+    let kind = crate::models::CorrectionKind::parse(kind)
+        .filter(|kind| *kind != crate::models::CorrectionKind::Note)
+        .ok_or_else(|| AppError::InvalidInput("Unknown project correction.".into()))?;
+    let (name, target) = crate::projects::validate_project_correction(kind, name, target)
+        .map_err(AppError::InvalidInput)?;
+    let same = |value: &str| {
+        crate::work_threads::normalized_words(value) == crate::work_threads::normalized_words(&name)
+    };
+    let retirements = db
+        .corrections()?
+        .into_iter()
+        .filter(|item| {
+            item.kind == crate::models::CorrectionKind::ProjectRetire && same(&item.subject)
+        })
+        .collect::<Vec<_>>();
+    match kind {
+        crate::models::CorrectionKind::ProjectRename if !retirements.is_empty() => {
+            return Err(AppError::InvalidInput(format!(
+                "{name} is retired — restore it first."
+            )));
+        }
+        // Adding a retired project restores it; it is added only if restoring
+        // alone does not bring it back.
+        crate::models::CorrectionKind::ProjectAdd if !retirements.is_empty() => {
+            for retirement in &retirements {
+                db.remove_correction(&retirement.id)?;
+            }
+            let present = crate::projects::resolved(db)?
+                .active
+                .iter()
+                .any(|project| same(&project.name));
+            let mut profile = if present {
+                profile_to_ui(db)?
+            } else {
+                save_project_correction_in(db, kind.as_str(), &name, None, id)?
+            };
+            profile["restoredProject"] = json!(name);
+            return Ok(profile);
+        }
+        _ => {}
+    }
+    let now = Utc::now().timestamp();
+    let existing = id.as_deref().and_then(|candidate| {
+        db.corrections()
+            .ok()?
+            .into_iter()
+            .find(|item| item.id == candidate)
+    });
+    let correction = UserCorrection {
+        id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        kind,
+        subject: name,
+        target,
+        value: String::new(),
+        created_at: existing.map(|item| item.created_at).unwrap_or(now),
+        updated_at: now,
+    };
+    db.upsert_project_correction(&correction)?;
+    let mut profile = profile_to_ui(db)?;
+    profile["savedCorrectionId"] = json!(correction.id);
     Ok(profile)
 }
 
@@ -1579,8 +1804,7 @@ pub async fn chat(
         "7d":state.db.chat_activity_summary(now - 7 * 86_400, now)?,
         "30d":state.db.chat_activity_summary(now - 30 * 86_400, now)?
     });
-    let profile = state.db.profile()?;
-    let corrections = state.db.corrections()?;
+    let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = safe_local_search(&profile, &corrections, &memory_query, 8);
@@ -1955,7 +2179,8 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
 
 fn profile_to_ui(db: &Database) -> AppResult<Value> {
     let profile = db.profile()?;
-    let suppressed = db.settings()?.suppressed_profile_items;
+    let settings = db.settings()?;
+    let suppressed = &settings.suppressed_profile_items;
     let inferred = |section: &str, values: Vec<String>| {
         values
             .into_iter()
@@ -1966,9 +2191,52 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             })
             .collect::<Vec<_>>()
     };
-    let corrections = db
-        .corrections()?
+    let corrections = db.corrections()?;
+    let resolved = crate::projects::effective_projects(
+        &profile.active_projects,
+        &corrections,
+        suppressed,
+        &Exclusions::from_settings(&settings),
+    );
+    let projects = resolved
+        .active
+        .iter()
+        .map(|project| {
+            // The user's add or rename is what the row edits and removes.
+            let (correction_id, correction_kind) = match (&project.renamed, &project.added_by) {
+                (Some((id, _)), _) => (Some(id.as_str()), Some("project_rename")),
+                (None, Some(id)) => (Some(id.as_str()), Some("project_add")),
+                (None, None) => (None, None),
+            };
+            let id = correction_id.map(str::to_string).unwrap_or_else(|| {
+                stable_profile_id(
+                    "projects",
+                    project.model_name.as_deref().unwrap_or(&project.name),
+                )
+            });
+            json!({
+                "id":id,
+                "label":project.name,
+                "description":project.renamed.as_ref().map(|(_, from)| format!("Renamed from {from}")),
+                "confidence":correction_id.is_none().then_some(0.7),
+                "provenance":if correction_id.is_some() { "user" } else { "inferred" },
+                "correctionId":correction_id,
+                "correctionKind":correction_kind,
+                "renamedFrom":project.renamed.as_ref().map(|(_, from)| from),
+                "aliases":project.aliases,
+            })
+        })
+        .collect::<Vec<_>>();
+    let retired = resolved
+        .retired
+        .iter()
+        .map(|item| {
+            json!({"id":item.correction_id,"label":item.name,"provenance":"user","correctionId":item.correction_id,"correctionKind":"project_retire"})
+        })
+        .collect::<Vec<_>>();
+    let notes = corrections
         .into_iter()
+        .filter(|item| item.kind == crate::models::CorrectionKind::Note)
         .map(|item| {
             json!({"id":item.id,"label":item.subject,"description":item.value,"provenance":"user"})
         })
@@ -1978,9 +2246,9 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
         "sections":[
             {"id":"interests","title":"Interests","items":inferred("interests",profile.interests)},
             {"id":"skills","title":"Skills","items":inferred("skills",profile.skills)},
-            {"id":"projects","title":"Active projects","items":inferred("projects",profile.active_projects)},
+            {"id":"projects","title":"Active projects","items":projects,"retired":retired},
             {"id":"patterns","title":"Patterns","items":inferred("patterns",profile.patterns)},
-            {"id":"corrections","title":"Your authoritative corrections","items":corrections}
+            {"id":"corrections","title":"Your authoritative corrections","items":notes}
         ],
         "updatedAt":(profile.updated_at>0).then(|| timestamp(profile.updated_at))
     }))
@@ -1994,11 +2262,12 @@ pub(crate) fn stable_profile_id(section: &str, value: &str) -> String {
     format!("inferred-{:x}", digest.finalize())
 }
 
+/// Per editor app: its most recent workspace and that workspace's changes since `since`.
 fn editor_workspace_changes_by_app(
     db: &Database,
     history: &[crate::models::ActivityEvent],
     since: i64,
-) -> HashMap<String, Vec<String>> {
+) -> EditorChanges {
     let mut changes = HashMap::new();
     let Ok(settings) = db.settings() else {
         return changes;
@@ -2017,12 +2286,67 @@ fn editor_workspace_changes_by_app(
         {
             continue;
         }
-        let paths = recent_editor_workspace_changes(&settings, &event.app_name, since, 8);
-        if !paths.is_empty() {
-            changes.insert(key, paths);
+        if let Some(workspace) = recent_editor_workspace(&settings, &event.app_name, since, 8) {
+            changes.insert(key, workspace);
         }
     }
     changes
+}
+
+/// Per editor app (lowercase): its workspace folder name and changed files with
+/// modification times, newest first.
+type EditorChanges = HashMap<String, (String, Vec<(i64, String)>)>;
+
+/// The workspace's files changed since `since`, only for an event of that editor
+/// whose window title names the workspace, so one project's files never appear on
+/// another's. One scan can serve consumers with different windows.
+fn event_modified_files(
+    event: &crate::models::ActivityEvent,
+    changes: &EditorChanges,
+    since: i64,
+) -> Vec<String> {
+    changes
+        .get(&event.app_name.to_ascii_lowercase())
+        .filter(|(workspace, _)| {
+            event
+                .window_title
+                .as_deref()
+                .is_some_and(|title| crate::work_threads::mentions_phrase(title, workspace))
+        })
+        .map(|(_, files)| {
+            files
+                .iter()
+                .filter(|(modified, _)| *modified >= since)
+                .map(|(_, path)| path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The event's semantic topic, else its editor workspace: evidence about the work.
+fn matchable_topic(
+    event: &crate::models::ActivityEvent,
+    semantic_topic: Option<&str>,
+) -> Option<String> {
+    semantic_topic.map(str::to_string).or_else(|| {
+        (event.source == crate::models::ActivitySource::EditorHistory)
+            .then_some(event.window_title.as_deref())
+            .flatten()
+            .and_then(|title| title.split_once(" — "))
+            .map(|(workspace, _)| workspace.to_string())
+    })
+}
+
+/// [`matchable_topic`], else a heuristic topic label.
+fn display_topic(
+    event: &crate::models::ActivityEvent,
+    semantic_topic: Option<&str>,
+) -> Option<String> {
+    matchable_topic(event, semantic_topic).or_else(|| {
+        (event.source != crate::models::ActivitySource::EditorHistory)
+            .then(|| inferred_topic(event).map(str::to_string))
+            .flatten()
+    })
 }
 
 fn activity_to_ui_with_topic(
@@ -2030,17 +2354,7 @@ fn activity_to_ui_with_topic(
     semantic_topic: Option<&str>,
     modified_files: &[String],
 ) -> Value {
-    let topic = semantic_topic.map(str::to_string).or_else(|| {
-        if event.source == crate::models::ActivitySource::EditorHistory {
-            event.window_title.as_deref().and_then(|title| {
-                title
-                    .split_once(" — ")
-                    .map(|(workspace, _)| workspace.to_string())
-            })
-        } else {
-            inferred_topic(&event).map(str::to_string)
-        }
-    });
+    let topic = display_topic(&event, semantic_topic);
     json!({
         "id":event.id.unwrap_or_default().to_string(),
         "appName":event.app_name,
@@ -2607,12 +2921,428 @@ mod tests {
         );
     }
 
+    fn focus_event(id: &str, at: i64, app: &str, title: &str) -> (ActivityEvent, String) {
+        (
+            ActivityEvent {
+                id: None,
+                occurred_at: at,
+                ended_at: Some(at + 600),
+                duration_seconds: 600,
+                app_name: app.into(),
+                window_title: Some(title.into()),
+                url: None,
+                page_title: None,
+                search_query: None,
+                browser_profile_id: None,
+                source: ActivitySource::AppFocus,
+                is_bootstrap: false,
+            },
+            id.to_string(),
+        )
+    }
+
+    fn save_projects(db: &Database, projects: &[&str]) {
+        let profile = crate::models::ProfileDocument {
+            active_projects: projects.iter().map(|value| value.to_string()).collect(),
+            ..Default::default()
+        };
+        db.commit_profile_refresh(&profile, &[], "2026-12-20", "manual", None)
+            .unwrap();
+    }
+
+    fn thread_summary(ui: &Value) -> Vec<(String, String, u64)> {
+        ui["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|thread| {
+                (
+                    thread["id"].as_str().unwrap().to_string(),
+                    thread["status"].as_str().unwrap().to_string(),
+                    thread["signalCount"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn owned(rows: &[(&str, &str, u64)]) -> Vec<(String, String, u64)> {
+        rows.iter()
+            .map(|(id, status, count)| (id.to_string(), status.to_string(), *count))
+            .collect()
+    }
+
+    // Non-editor app names keep these tests from reading the host's editor
+    // workspaces or running git.
+    #[test]
+    fn dashboard_threads_use_a_week_of_project_evidence_even_for_today() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let today_start = range_bounds("today").unwrap().0;
+        db.insert_events(&[
+            focus_event("a", now - 3 * 86_400, "Terminal", "Knov — cargo test"),
+            focus_event("b", now - 10 * 86_400, "Notion", "Atlas roadmap"),
+            // Inside today however close to midnight the test runs.
+            focus_event("c", today_start.max(now - 60), "Finder", "Downloads"),
+            focus_event("d", now - 2 * 86_400, "Knov", "Knov — Now"),
+        ])
+        .unwrap();
+        save_projects(&db, &["Knov", "Atlas", "Hidden"]);
+        db.update_settings(|settings| {
+            settings.suppressed_profile_items = vec![stable_profile_id("projects", "Hidden")];
+            Ok(())
+        })
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        // Knov was worked on three days ago (Knov's own window does not count);
+        // Atlas only before the 7-day lookback; the hidden project and the Finder
+        // event never become threads.
+        assert_eq!(
+            thread_summary(&ui),
+            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 0)])
+        );
+        assert_eq!(ui["threads"][0]["events"][0]["appName"], "Terminal");
+        // Today's attention stats are unaffected by the thread lookback.
+        assert_eq!(ui["trackedSeconds"], 600);
+
+        // A 30-day range shows Atlas's older evidence, still as needs review.
+        let ui = dashboard_to_ui(&db, "30d".into()).unwrap();
+        assert_eq!(
+            thread_summary(&ui),
+            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 1)])
+        );
+    }
+
+    #[test]
+    fn dashboard_threads_read_past_the_single_query_limit() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let mut events = (0..1_100)
+            .map(|index| {
+                focus_event(
+                    &format!("f{index}"),
+                    now - 60 - index,
+                    "Finder",
+                    "Downloads",
+                )
+            })
+            .collect::<Vec<_>>();
+        // The oldest event in the week is the only Knov evidence.
+        events.push(focus_event(
+            "k",
+            now - 5 * 86_400,
+            "Terminal",
+            "Knov — cargo test",
+        ));
+        db.insert_events(&events).unwrap();
+        save_projects(&db, &["Knov"]);
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(thread_summary(&ui), owned(&[("knov", "cooling", 1)]));
+    }
+
+    #[test]
+    fn dashboard_topics_naming_an_excluded_app_are_not_threads() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_events(&[
+            focus_event("a", now - 120, "Terminal", "Slack"),
+            focus_event("b", now - 60, "Terminal", "Slack"),
+        ])
+        .unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Slack".into()];
+            Ok(())
+        })
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(ui["recentActivity"].as_array().unwrap().len(), 2);
+        assert!(thread_summary(&ui).is_empty(), "{:?}", ui["threads"]);
+    }
+
+    #[test]
+    fn workspace_changes_attach_only_to_events_naming_the_workspace() {
+        let changes = HashMap::from([(
+            "code".to_string(),
+            ("knov".to_string(), vec![(100, "src/main.rs".to_string())]),
+        )]);
+        let editor = |title: &str| ActivityEvent {
+            app_name: "Code".into(),
+            window_title: Some(title.into()),
+            ..focus_event("x", 0, "Code", "").0
+        };
+        assert_eq!(
+            event_modified_files(&editor("App.tsx — knov"), &changes, 0),
+            ["src/main.rs"]
+        );
+        assert!(event_modified_files(&editor("payroll — export.py"), &changes, 0).is_empty());
+        assert!(event_modified_files(
+            &ActivityEvent {
+                app_name: "Terminal".into(),
+                ..editor("knov")
+            },
+            &changes,
+            0
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn one_workspace_scan_serves_today_and_the_thread_window() {
+        let today = 1_000_000;
+        let changes = HashMap::from([(
+            "code".to_string(),
+            (
+                "knov".to_string(),
+                vec![
+                    (today + 60, "src/today.rs".to_string()),
+                    (today - 3 * 86_400, "src/monday.rs".to_string()),
+                ],
+            ),
+        )]);
+        let event = ActivityEvent {
+            app_name: "Code".into(),
+            window_title: Some("today.rs — knov".into()),
+            ..focus_event("x", today + 120, "Code", "").0
+        };
+        // Today's activity (Now and Activity) sees only today's files…
+        assert_eq!(
+            event_modified_files(&event, &changes, today),
+            ["src/today.rs"]
+        );
+        // …while threads see the whole window.
+        assert_eq!(
+            event_modified_files(&event, &changes, i64::MIN),
+            ["src/today.rs", "src/monday.rs"]
+        );
+    }
+
+    #[test]
+    fn dashboard_topic_threads_ignore_knov_windows() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let today_start = range_bounds("today").unwrap().0;
+        db.insert_events(&[
+            focus_event("a", today_start.max(now - 120), "Knov", "Knov — Threads"),
+            focus_event("b", today_start.max(now - 60), "Knov", "Knov — Now"),
+        ])
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(ui["recentActivity"].as_array().unwrap().len(), 2);
+        assert!(thread_summary(&ui).is_empty(), "{:?}", ui["threads"]);
+    }
+
+    fn project_section(ui: &Value) -> Value {
+        ui["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["id"] == "projects")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn typed_project_corrections_drive_memory_and_threads() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_events(&[
+            focus_event("a", now - 3_600, "Terminal", "Knov alpha — cargo test"),
+            focus_event("b", now - 7_200, "Terminal", "Knov site — deploy"),
+            focus_event("c", now - 1_800, "Terminal", "Orion — plan"),
+            focus_event("d", now - 900, "Terminal", "Payroll — export"),
+        ])
+        .unwrap();
+        save_projects(&db, &["Knov alpha", "Knov site", "Payroll"]);
+        db.upsert_correction(&UserCorrection {
+            id: "note".into(),
+            subject: "Knov ships on Friday".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let saved = |kind: &str, name: &str, target: Option<&str>| {
+            save_project_correction_in(&db, kind, name, target, None).unwrap()
+        };
+        saved("project_rename", "Knov", Some("Knov alpha"));
+        saved("project_rename", "Knov", Some("Knov site"));
+        saved("project_add", "Orion", None);
+        let retired = saved("project_retire", "Payroll", None);
+        let retire_id = retired["savedCorrectionId"].as_str().unwrap().to_string();
+
+        let section = project_section(&profile_to_ui(&db).unwrap());
+        let items = section["items"].as_array().unwrap();
+        let labels = items
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Knov", "Orion"]);
+        assert_eq!(items[0]["provenance"], "user");
+        assert_eq!(items[0]["correctionKind"], "project_rename");
+        assert_eq!(items[0]["renamedFrom"], "Knov alpha");
+        assert_eq!(items[0]["description"], "Renamed from Knov alpha");
+        assert_eq!(items[0]["aliases"], json!(["Knov alpha", "Knov site"]));
+        assert_eq!(items[1]["correctionKind"], "project_add");
+        assert_eq!(section["retired"][0]["label"], "Payroll");
+        assert_eq!(section["retired"][0]["correctionId"], retire_id.as_str());
+        // Typed corrections live in the project section, notes in their own.
+        let ui = profile_to_ui(&db).unwrap();
+        let notes = ui["sections"][4]["items"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["label"], "Knov ships on Friday");
+
+        // Merged and renamed projects keep their evidence as one thread; the added
+        // project collects evidence; the retired one disappears.
+        let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
+        assert_eq!(
+            threads,
+            owned(&[("orion", "active", 1), ("knov", "active", 2)])
+        );
+
+        // Removing the retirement restores the project.
+        db.remove_correction(&retire_id).unwrap();
+        let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
+        assert_eq!(threads[0], ("payroll".into(), "active".into(), 1));
+    }
+
+    #[test]
+    fn adding_a_retired_project_restores_it() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Payroll"]);
+        let kinds = |db: &Database| {
+            db.corrections()
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.kind.as_str(), c.subject))
+                .collect::<Vec<_>>()
+        };
+        let labels = |ui: &Value| {
+            project_section(ui)["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["label"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        // A model project: the retirement is removed and nothing else is stored.
+        save_project_correction_in(&db, "project_retire", "Payroll", None, None).unwrap();
+        let ui = save_project_correction_in(&db, "project_add", "payroll", None, None).unwrap();
+        assert_eq!(ui["restoredProject"], "payroll");
+        assert_eq!(labels(&ui), ["Payroll"]);
+        assert!(kinds(&db).is_empty());
+
+        // A project the model no longer lists is added back too.
+        save_project_correction_in(&db, "project_retire", "Orion", None, None).unwrap();
+        let ui = save_project_correction_in(&db, "project_add", "Orion", None, None).unwrap();
+        assert_eq!(ui["restoredProject"], "Orion");
+        assert_eq!(labels(&ui), ["Payroll", "Orion"]);
+        assert_eq!(kinds(&db), [("project_add", "Orion".to_string())]);
+    }
+
+    #[test]
+    fn renaming_onto_a_retired_name_is_rejected() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Atlas"]);
+        save_project_correction_in(&db, "project_retire", "Orion", None, None).unwrap();
+        let error = save_project_correction_in(&db, "project_rename", "orion", Some("Atlas"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("orion is retired — restore it first."),
+            "{error}"
+        );
+        assert_eq!(db.corrections().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn project_corrections_are_validated() {
+        let db = Database::in_memory().unwrap();
+        for (kind, name, target) in [
+            ("project_add", "  ", None),
+            ("project_rename", "Knov", None),
+            ("project_rename", "Knov", Some("knov")),
+            ("project_retire", "Knov", Some("Atlas")),
+            ("note", "Knov", None),
+            ("project_merge", "Knov", None),
+        ] {
+            assert!(
+                save_project_correction_in(&db, kind, name, target, None).is_err(),
+                "{kind} {name} {target:?}"
+            );
+        }
+        assert!(db.corrections().unwrap().is_empty());
+
+        // Editing by id keeps one correction and its creation time.
+        let first = save_project_correction_in(&db, "project_add", " Orion ", None, None).unwrap();
+        let id = first["savedCorrectionId"].as_str().unwrap().to_string();
+        save_project_correction_in(&db, "project_add", "Orion 2", None, Some(id.clone())).unwrap();
+        let corrections = db.corrections().unwrap();
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(
+            (corrections[0].id.as_str(), corrections[0].subject.as_str()),
+            (id.as_str(), "Orion 2")
+        );
+    }
+
+    #[test]
+    fn memory_keeps_projects_that_corrections_only_mention() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Knov", "Payroll"]);
+        for subject in ["My main project is Knov", "I stopped working on Payroll"] {
+            db.upsert_correction(&UserCorrection {
+                id: subject.into(),
+                subject: subject.into(),
+                value: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let ui = profile_to_ui(&db).unwrap();
+        let projects = ui["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["id"] == "projects")
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(projects, ["Knov"]);
+    }
+
+    #[test]
+    fn profile_refresh_keeps_projects_that_corrections_only_mention() {
+        let db = Database::in_memory().unwrap();
+        db.upsert_correction(&UserCorrection {
+            id: "main".into(),
+            subject: "My main project is Knov".into(),
+            value: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let model = FakeModel::new(Some(PROFILE_REPLY));
+        tasks::refresh_profile(&model, &db, "manual").unwrap();
+        assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
+    }
+
     #[test]
     fn scheduler_builds_the_first_profile_once_setup_is_done_and_the_model_is_ready() {
         let db = Database::in_memory().unwrap();
         let lock = Arc::new(AtomicBool::new(false));
         let model = FakeModel::new(Some(PROFILE_REPLY));
-        let day = "2026-12-20";
+        // The scheduler passes the local day; the refresh records it from the same clock.
+        let local_day = || Local::now().format("%Y-%m-%d").to_string();
+        let day = local_day();
+        let day = day.as_str();
 
         // Setup not finished: nothing runs.
         assert_eq!(
@@ -2629,7 +3359,9 @@ mod tests {
         );
         let settings = db.settings().unwrap();
         assert!(settings.initial_profile_completed);
-        assert_eq!(settings.last_profile_refresh_day.as_deref(), Some(day));
+        let recorded = settings.last_profile_refresh_day.unwrap();
+        // Either side of a local midnight passing mid-test.
+        assert!(recorded == day || recorded == local_day(), "{recorded}");
         assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
         assert_eq!(
             db.get_setting::<Value>("bootstrap_status")
@@ -2639,7 +3371,7 @@ mod tests {
         );
         // Already refreshed today.
         assert_eq!(
-            run_scheduled_profile_work(&db, &model, &lock, day, 1_060).unwrap(),
+            run_scheduled_profile_work(&db, &model, &lock, &recorded, 1_060).unwrap(),
             None
         );
         assert_eq!(model.calls(), 1);

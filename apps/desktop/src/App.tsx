@@ -1,5 +1,6 @@
 import {
   Activity,
+  Archive,
   ArrowUpRight,
   BarChart3,
   Bot,
@@ -12,6 +13,7 @@ import {
   Copy,
   Eye,
   FileCode2,
+  FlaskConical,
   Inbox,
   Layers3,
   LayoutDashboard,
@@ -19,10 +21,12 @@ import {
   LockKeyhole,
   MessageSquareText,
   Pause,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -53,7 +57,7 @@ import { LocalModelCard, ModelNotReadyNotice, ModelSetupStep } from "./component
 import { useModelStatus } from "./hooks/useModelStatus";
 import { api, isDesktopRuntime } from "./lib/api";
 import { percent } from "./lib/agentFormat";
-import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./lib/format";
+import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
 import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
@@ -69,27 +73,38 @@ import type {
   ProfileData,
   PredictionDashboard,
   PredictionFeedback,
+  ProfileItem,
+  ProfileSection,
   RangeKey,
   Recommendation,
   SettingsData,
   ThreadContext,
   ThreadContextEvent,
+  TopicInsight,
   UsageSlice,
   WorkPrediction,
+  WorkThread,
 } from "./types";
 
+// Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
+// point, to what Knov knows (most refined → raw), to tools, Labs and settings.
 const navigation = [
-  { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Work" },
-  { to: "/threads", label: "Threads", icon: Layers3, group: "Work" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Work" },
-  { to: "/agents", label: "Agents", icon: Inbox, group: "Work" },
-  { to: "/ask", label: "Ask", icon: MessageSquareText, group: "Context" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "Context" },
-  { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
+  { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
+  { to: "/agents", label: "Agents", icon: Share2, group: "Home" },
+  { to: "/profile", label: "Memory", icon: Brain, group: "What Knov knows" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Knov knows" },
+  { to: "/threads", label: "Threads", icon: Layers3, group: "What Knov knows" },
+  { to: "/activity", label: "Activity", icon: Activity, group: "What Knov knows" },
+  { to: "/ask", label: "Ask", icon: MessageSquareText, group: "Tools" },
+  { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
-  { to: "/discovery", label: "Workflow Discovery", icon: MessageSquareText, group: "Work" },
-  { to: "/knowledge", label: "Knowledge", icon: Brain, group: "Context" },
 ];
+const UNLABELED_GROUPS = new Set(["Home", "System"]);
+const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
+
+function visibleNavigation(labs: boolean) {
+  return navigation.filter((item) => labs || !item.labs);
+}
 
 const ACTIVITY_PAGE_SIZE = 100;
 
@@ -132,14 +147,15 @@ function AppShell({ route }: { route: string }) {
         return;
       }
       const index = Number(event.key) - 1;
-      if (Number.isInteger(index) && navigation[index]) {
+      const items = visibleNavigation(labs);
+      if (Number.isInteger(index) && items[index]) {
         event.preventDefault();
-        window.location.hash = navigation[index].to;
+        window.location.hash = items[index].to;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [labs]);
 
   const page = {
     "/dashboard": <DashboardPage />,
@@ -159,7 +175,7 @@ function AppShell({ route }: { route: string }) {
       <Sidebar route={route} onOpenPalette={() => setPaletteOpen(true)} />
       <main className="main-stage" id="main">
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
-        {route === "/discovery" && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
+        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
       </main>
       <McpApprovals />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
@@ -220,7 +236,8 @@ function useCommands(): PaletteCommand[] {
   ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled]);
 }
 
-const validRoutes = new Set(navigation.map(({ to }) => to));
+// Knowledge has no sidebar entry (it is a tab inside Workflow Discovery) but stays routable.
+const validRoutes = new Set([...navigation.map(({ to }) => to), ...LABS_ROUTES]);
 
 function routeFromHash(): string {
   const candidate = window.location.hash.slice(1);
@@ -338,9 +355,10 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
 function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () => void }) {
   const { settings, mcp } = useAppStatus();
   const capture = useCaptureSummary();
-  const visibleNavigation = navigation.filter((item) => item.to !== "/discovery" || settings.data?.labsEnabled);
+  const items = visibleNavigation(settings.data?.labsEnabled ?? false);
+  const activeRoute = route === "/knowledge" ? "/discovery" : route;
   const badges: Record<string, number | undefined> = { "/agents": mcp.data?.pending.length || undefined };
-  const groups = [...new Set(visibleNavigation.map((item) => item.group))];
+  const groups = [...new Set(items.map((item) => item.group))];
 
   return (
     <aside className="sidebar">
@@ -355,9 +373,9 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       <nav className="sidebar-nav" aria-label="Primary navigation">
         {groups.map((group) => (
           <div className="nav-group" key={group}>
-            {group !== "System" && <span className="nav-group-label">{group}</span>}
-            {visibleNavigation.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
-              <a key={to} href={`#${to}`} className={`nav-link${route === to ? " active" : ""}`} aria-current={route === to ? "page" : undefined}>
+            {!UNLABELED_GROUPS.has(group) && <span className="nav-group-label">{group}</span>}
+            {items.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
+              <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={activeRoute === to ? "page" : undefined}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{label}</span>
                 {badges[to] !== undefined && <span className="nav-badge" title="Agent requests waiting">{badges[to]}</span>}
@@ -397,8 +415,8 @@ function LogoMark() {
 }
 
 function DashboardPage() {
-  const [range, setRange] = useState<RangeKey>("today");
-  const resource = useResource(() => api.dashboard(range), [range]);
+  // "Now" is fixed to today; browsing other ranges belongs to Threads and Activity.
+  const resource = useResource(() => api.dashboard("today"), []);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
 
@@ -423,12 +441,9 @@ function DashboardPage() {
         title="Pick up where you left off."
         description="Knov reconstructs useful work threads from minimal local signals—without screenshots, audio, keystrokes, or page contents."
         actions={
-          <>
-            <RangePicker value={range} onChange={setRange} />
-            <button className="icon-button" aria-label="Refresh profile" title="Refresh profile" disabled={refreshing} onClick={() => void refresh()}>
-              <RefreshCw size={17} className={refreshing ? "spin" : ""} />
-            </button>
-          </>
+          <button className="icon-button" aria-label="Refresh profile" title="Refresh profile" disabled={refreshing} onClick={() => void refresh()}>
+            <RefreshCw size={17} className={refreshing ? "spin" : ""} />
+          </button>
         }
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
@@ -440,61 +455,9 @@ function DashboardPage() {
   );
 }
 
-interface WorkThread {
-  id: string;
-  title: string;
-  summary: string;
-  nextMove: string;
-  events: ActivityEvent[];
-  totalSeconds: number;
-  lastActiveAt?: string;
-  status: "active" | "cooling" | "discovered";
-}
-
-function toThreadId(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "untitled";
-}
-
+// Threads are grouped natively (projects after Memory corrections, else local topics).
 function deriveThreads(data: DashboardData): WorkThread[] {
-  const groups = new Map<string, ActivityEvent[]>();
-  const softwareDevelopmentTopic = data.activeTopics.find(
-    (topic) => topic.name.toLocaleLowerCase() === "software development",
-  )?.name;
-  data.recentActivity.forEach((event) => {
-    const title = event.topic?.trim() || event.appName;
-    groups.set(title, [...(groups.get(title) ?? []), event]);
-    if (event.source === "editor" && softwareDevelopmentTopic && title !== softwareDevelopmentTopic) {
-      groups.set(softwareDevelopmentTopic, [...(groups.get(softwareDevelopmentTopic) ?? []), event]);
-    }
-  });
-  data.activeTopics.forEach((topic) => {
-    if (!groups.has(topic.name)) groups.set(topic.name, []);
-  });
-  const continuity = data.recommendations.find((item) => item.kind === "continuity");
-
-  return [...groups.entries()].map(([title, events], index) => {
-    const sortedEvents = [...events].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-    const apps = [...new Set(events.map((event) => event.appName))];
-    const status: WorkThread["status"] = index === 0 ? "active" : events.length ? "cooling" : "discovered";
-    return {
-      id: toThreadId(title),
-      title,
-      summary: index === 0 && continuity
-        ? continuity.body
-        : events.length
-          ? `${events.length} recent signal${events.length === 1 ? "" : "s"} across ${apps.slice(0, 3).join(", ")}.`
-          : "A recurring topic inferred from recent app, title, and domain signals.",
-      nextMove: index === 0 && continuity
-        ? continuity.title
-        : sortedEvents[0]
-          ? `Return to ${sortedEvents[0].pageTitle || sortedEvents[0].windowTitle || sortedEvents[0].appName}.`
-          : "Review this thread and confirm whether it is still active.",
-      events: sortedEvents,
-      totalSeconds: events.reduce((sum, event) => sum + event.durationSeconds, 0),
-      lastActiveAt: sortedEvents[0]?.startedAt,
-      status,
-    };
-  }).sort((a, b) => (Date.parse(b.lastActiveAt ?? "") || 0) - (Date.parse(a.lastActiveAt ?? "") || 0));
+  return data.threads;
 }
 
 function contextResource(event: ActivityEvent): string | undefined {
@@ -552,10 +515,10 @@ function makeThreadContext(thread: WorkThread): ThreadContext {
   return {
     version: 1,
     subject: thread.title,
-    signalCount: thread.events.length,
+    signalCount: thread.signalCount,
     apps: [...new Set(thread.events.map((event) => event.appName))].slice(0, 12),
     modifiedFiles,
-    observedFrom: thread.events[thread.events.length - 1]?.startedAt,
+    observedFrom: thread.firstActiveAt ?? thread.events[thread.events.length - 1]?.startedAt,
     observedThrough: thread.lastActiveAt,
     events,
   };
@@ -603,23 +566,41 @@ function formatContextDateTime(value: string): string {
   }).format(new Date(value));
 }
 
+/** The current time, refreshed every `intervalMs` so relative times stay current. */
+function useNow(intervalMs: number): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
 function DashboardContent({ data }: { data: DashboardData }) {
-  const threads = useMemo(() => deriveThreads(data), [data]);
+  // Now shows threads with recent evidence only; projects awaiting review stay on Threads.
+  const threads = useMemo(() => deriveThreads(data).filter((thread) => thread.status !== "discovered"), [data]);
   const { settings } = useAppStatus();
   const predictions = useResource(() => api.predictionsDashboard(), []);
-  const storedThread = localStorage.getItem("knov.selected-thread");
-  const [selectedId, setSelectedId] = useState(storedThread ?? threads[0]?.id);
+  const [selectedId, setSelectedId] = useState(() => localStorage.getItem("knov.selected-thread") ?? undefined);
   const [actionMessage, setActionMessage] = useState("");
   const [feedbackMessage, setFeedbackMessage] = useState("");
   const selected = threads.find((thread) => thread.id === selectedId) ?? threads[0];
-  const focusPercent = data.trackedSeconds ? (data.focusedSeconds / data.trackedSeconds) * 100 : 0;
+  const lastWorked = threads.find((thread) => thread.lastActiveAt);
+  const now = useNow(60_000);
+
+  useEffect(() => {
+    if (selectedId && !threads.some((thread) => thread.id === selectedId)) {
+      localStorage.removeItem("knov.selected-thread");
+      setSelectedId(undefined);
+    }
+  }, [selectedId, threads]);
 
   if (!selected) {
     return (
       <>
         <ContextSummary />
         <EmptyState title="No work threads yet" detail="Keep collection on while you work. Knov will group recent activity into reviewable threads." />
-        <RecommendationSection recommendations={data.recommendations} />
+        <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
       </>
     );
   }
@@ -699,21 +680,12 @@ function DashboardContent({ data }: { data: DashboardData }) {
 
   return (
     <>
-      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
-      <ContextSummary />
-      <section className="now-status" aria-label="Current context status">
-        <span><i className="status-light" /> {threads.length} active thread{threads.length === 1 ? "" : "s"}</span>
-        <span>{formatDuration(data.trackedSeconds)} observed</span>
-        <span>{formatPercentage(focusPercent)} sustained focus</span>
-        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
-      </section>
-
       <section className="resume-card">
-        <div className="resume-orbit" aria-hidden="true"><span /><span /><span /><span /></div>
         <div className="resume-content">
           <div className="resume-kicker"><span className={`thread-state ${selected.status}`} /> Continue where you left off</div>
           <h2>{selected.title}</h2>
           <p>{selected.summary}</p>
+          <ContextSummary variant="inline" />
           <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
           <div className="resume-actions">
             <button className="primary-button large" onClick={() => void resume()}>Resume thread <ArrowUpRight size={17} /></button>
@@ -736,7 +708,7 @@ function DashboardContent({ data }: { data: DashboardData }) {
 
       <section className="thread-section">
         <div className="section-title-row">
-          <div><div className="eyebrow">Your current landscape</div><h2>Active threads</h2></div>
+          <div><div className="eyebrow">Switch thread</div><h2>Recent threads</h2></div>
           <a className="section-link" href="#/threads">Explore all <ChevronRight size={15} /></a>
         </div>
         <div className="thread-grid">
@@ -744,17 +716,16 @@ function DashboardContent({ data }: { data: DashboardData }) {
         </div>
       </section>
 
-      <RecommendationSection recommendations={data.recommendations} />
+      <section className="now-status" aria-label="Current context status">
+        {lastWorked?.lastActiveAt && <span><i className="status-light" /> Last worked on: {lastWorked.title}, {formatRelativeTime(lastWorked.lastActiveAt, now)}</span>}
+        <span>{formatDuration(data.trackedSeconds)} observed today</span>
+        <a href="#/activity">See today’s activity <ChevronRight size={14} /></a>
+        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
+      </section>
 
-      <details className="attention-disclosure">
-        <summary><span><BarChart3 size={17} /> Attention details</span><small>Supporting evidence, not a productivity score</small></summary>
-        <div className="attention-grid">
-          <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
-          <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
-          <section className="panel attention-activity"><PanelHeader title="Recent evidence" subtitle="Observed facts from this Mac" link="#/activity" /><ActivityList events={data.recentActivity.slice(0, 4)} compact /></section>
-          <section className="panel"><PanelHeader title="Patterns worth reviewing" subtitle="Cautious inferences, not conclusions" /><div className="insight-list">{data.insights.map((insight) => <article className="insight-row" key={insight.id}><div className="insight-metric">{insight.metric}</div><div><h3>{insight.title}</h3><p>{insight.description}</p><span title={insight.evidence}>Evidence available</span></div></article>)}</div></section>
-        </div>
-      </details>
+      <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
+
+      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
     </>
   );
 }
@@ -896,7 +867,8 @@ function PredictionSection({
   );
 }
 
-function RecommendationSection({ recommendations }: { recommendations: Recommendation[] }) {
+/** One place for everything Knov suggests: dismissible recommendations, then cautious patterns. */
+function SuggestionSection({ recommendations, insights }: { recommendations: Recommendation[]; insights: TopicInsight[] }) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [pendingId, setPendingId] = useState<string>();
   const [message, setMessage] = useState("");
@@ -916,12 +888,12 @@ function RecommendationSection({ recommendations }: { recommendations: Recommend
     }
   };
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0 && insights.length === 0) return null;
   return (
-    <section className="recommendation-section" aria-label="Recommendations">
+    <section className="recommendation-section" aria-label="Suggestions">
       <div className="section-title-row">
         <div><div className="eyebrow">Suggestions</div><h2>From your recent activity</h2></div>
-        <small>Dismiss anything that doesn’t fit</small>
+        <small>Cautious inferences, not conclusions · dismiss anything that doesn’t fit</small>
       </div>
       <div className="recommendation-grid">
         {visible.map((recommendation) => (
@@ -934,6 +906,16 @@ function RecommendationSection({ recommendations }: { recommendations: Recommend
             <p>{recommendation.body}</p>
             <details><summary>Why Knov suggested this</summary><p>{recommendation.evidence}</p></details>
             <button disabled={pendingId === recommendation.id} className="recommendation-feedback" onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</button>
+          </article>
+        ))}
+        {insights.map((insight) => (
+          <article className="recommendation-card pattern" key={insight.id}>
+            <div className="recommendation-top">
+              <span><BarChart3 size={13} />Pattern · {insight.metric}</span>
+            </div>
+            <h3>{insight.title}</h3>
+            <p>{insight.description}</p>
+            <details><summary>Why Knov noticed this</summary><p>{insight.evidence}</p></details>
           </article>
         ))}
       </div>
@@ -1069,10 +1051,10 @@ function EvidenceRail({ events, previewEvent }: { events: ActivityEvent[]; previ
 function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
   return (
     <button className={`thread-card${selected ? " selected" : ""}`} onClick={onSelect}>
-      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "Needs review"}</small></span>
+      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "Needs review"}</small></span>
       <strong>{thread.title}</strong>
       <p>{thread.summary}</p>
-      <span className="thread-meta"><span>{thread.events.length} signals</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
+      <span className="thread-meta"><span>{thread.signalCount} signal{thread.signalCount === 1 ? "" : "s"}</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
     </button>
   );
 }
@@ -1101,7 +1083,7 @@ function ThreadsPage() {
                     <p>{selected.summary}</p>
                     <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
                     <EvidenceRail events={selected.events} />
-                    <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>
+                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
                   </>
                 ) : <EmptyState title="Choose a thread" detail="Select a thread to inspect the local evidence and suggested next move." />}
               </aside>
@@ -1118,6 +1100,7 @@ function ActivityPage() {
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const resource = useResource(() => api.activity(range, query), [range]);
+  const summary = useResource(() => api.dashboard(range), [range]);
   const filtered = useMemo(
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
@@ -1134,9 +1117,18 @@ function ActivityPage() {
         actions={<RangePicker value={range} onChange={setRange} />}
       />
       <div className="toolbar">
-        <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
+        <label className="search-field"><Search size={16} aria-hidden="true" /><input aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
         <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
       </div>
+      {summary.data && (
+        <details className="attention-disclosure">
+          <summary><span><BarChart3 size={17} /> Attention summary</span><small>Where observed time went · not a productivity score</small></summary>
+          <div className="attention-grid">
+            <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={summary.data.appUsage} /></section>
+            <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={summary.data.siteUsage} /></section>
+          </div>
+        </details>
+      )}
       <section className="panel activity-panel">
         <EditorChangeSummary events={filtered ?? []} />
         <ResourceState {...resource}>
@@ -1353,7 +1345,7 @@ function activityMeasure(event: ActivityEvent): string {
 
 function threadMeasure(thread: WorkThread): string {
   return thread.events.length > 0 && thread.events.every((event) => event.source === "editor")
-    ? `${thread.events.length} saves`
+    ? `${thread.editorSaves} saves`
     : formatDuration(thread.totalSeconds);
 }
 
@@ -1415,7 +1407,9 @@ function ProfilePage() {
               </div>
             </section>
             <div className="profile-sections">
-              {profile.sections.map((section) => (
+              {profile.sections.map((section) => section.id === "projects" ? (
+                <ProjectSection key={section.id} section={section} onSaved={resource.setData} />
+              ) : (
                 <section className="panel profile-section" key={section.id}>
                   <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
                   <div className="profile-items">
@@ -1476,6 +1470,124 @@ function ProfilePage() {
         </Modal>
       )}
     </div>
+  );
+}
+
+type ProjectForm =
+  | { mode: "add" }
+  | { mode: "rename"; target: string }
+  | { mode: "edit"; item: ProfileItem };
+
+/** Memory's "Active projects": add, rename, retire, and restore retired projects. */
+function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved: (profile: ProfileData) => void }) {
+  const [form, setForm] = useState<ProjectForm>();
+  const [name, setName] = useState("");
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ text: string; undoId?: string }>();
+  const retired = section.retired ?? [];
+
+  const run = async (work: Promise<ProfileData>, text?: string, undoable = false) => {
+    try {
+      const profile = await work;
+      onSaved(profile);
+      setMessage(text ? { text, undoId: undoable ? profile.savedCorrectionId : undefined } : undefined);
+      return true;
+    } catch (cause) {
+      setMessage({ text: errorMessage(cause) });
+      return false;
+    }
+  };
+  const open = (next: ProjectForm, initial = "") => {
+    setForm(next);
+    setName(initial);
+    setFormError("");
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const profile = form.mode === "add"
+        ? await api.saveProjectCorrection("project_add", name)
+        : form.mode === "rename"
+          ? await api.saveProjectCorrection("project_rename", name, form.target)
+          : form.item.correctionKind === "project_rename"
+            ? await api.saveProjectCorrection("project_rename", name, form.item.renamedFrom, form.item.correctionId)
+            : await api.saveProjectCorrection("project_add", name, undefined, form.item.correctionId);
+      onSaved(profile);
+      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Knov restored it.` } : undefined);
+      setForm(undefined);
+    } catch (cause) {
+      setFormError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="panel profile-section">
+      <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
+      <div className="profile-items">
+        {section.items.map((item) => (
+          <article key={item.id}>
+            <div>
+              <strong>{item.label}</strong>
+              {item.description && <p>{item.description}</p>}
+            </div>
+            <span className={`provenance ${item.provenance}`}>
+              {item.provenance === "user" ? <LockKeyhole size={13} /> : <Sparkles size={13} />}
+              {item.provenance}
+            </span>
+            <div className="row-actions">
+              <button className="row-action" aria-label={`Rename ${item.label}`} title="Rename" onClick={() => open({ mode: "rename", target: item.label }, item.label)}><Pencil size={15} /></button>
+              <button className="row-action" aria-label={`Retire ${item.label}`} title="Retire" onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)}><Archive size={15} /></button>
+              {item.correctionId ? (
+                <>
+                  <button className="row-action" aria-label={`Edit ${item.label}`} title="Edit" onClick={() => open({ mode: "edit", item }, item.label)}><Settings size={15} /></button>
+                  <button className="row-action" aria-label={`Remove correction for ${item.label}`} title="Remove" onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)}><Trash2 size={15} /></button>
+                </>
+              ) : (
+                <button className="row-action" aria-label={`Hide ${item.label}`} title="Hide inference" onClick={() => void run(api.dismissInference(item.id))}><X size={15} /></button>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+      {message && (
+        <p className="refresh-status" role="status">
+          {message.text}
+          {message.undoId && <> <button className="ghost-button" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</button></>}
+        </p>
+      )}
+      <div className="inline-actions">
+        <button className="ghost-button" onClick={() => open({ mode: "add" })}><Plus size={16} /> Add project</button>
+      </div>
+      {retired.length > 0 && (
+        <details>
+          <summary>Retired ({retired.length})</summary>
+          <div className="profile-items">
+            {retired.map((item) => (
+              <article key={item.id}>
+                <div><strong>{item.label}</strong></div>
+                <span className="provenance user"><LockKeyhole size={13} />user</span>
+                <button className="ghost-button" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</button>
+              </article>
+            ))}
+          </div>
+        </details>
+      )}
+      {form && (
+        <Modal title={form.mode === "add" ? "Add project" : form.mode === "rename" ? `Rename ${form.target}` : `Edit ${form.item.label}`} onClose={() => setForm(undefined)}>
+          <form className="stack-form" onSubmit={(event) => void submit(event)}>
+            <label>Project name<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label>
+            {formError && <p className="error-message" role="alert">{formError}</p>}
+            <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setForm(undefined)}>Cancel</button><button className="primary-button" disabled={saving}>Save project</button></div>
+          </form>
+        </Modal>
+      )}
+    </section>
   );
 }
 
@@ -1546,7 +1658,7 @@ function AskPage() {
           </div>
           {modelBlocked && !model.loading && <ModelNotReadyNotice status={model.status} error={model.error} consequence="Questions can be answered once it's ready." />}
           {retrievedMemories.length > 0 && <details className="active-context-preview"><summary>Retrieved memories</summary><ul>{retrievedMemories.map((memory) => <li key={memory.id}>{memory.text}</li>)}</ul></details>}
-          {error && <p className="ask-error error-message">{error}</p>}
+          {error && <p className="ask-error error-message" role="alert">{error}</p>}
           <form className="chat-composer" onSubmit={(event) => void submit(event)}>
             <textarea
               maxLength={4000}

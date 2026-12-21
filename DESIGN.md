@@ -212,7 +212,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Signature Now composition
 
-- A quiet top line: “Thursday, August 6 · 4 active threads · collection on.”
+- A quiet top line: “Thursday, August 6 · Last worked on: Knov onboarding, 12 minutes ago · collection on.”
 - A large focal card: **Continue: Knov onboarding** with a 2–3 sentence state summary.
 - An evidence rail below it: VS Code → Tauri docs → extension settings, with times and source labels.
 - Primary actions: **Resume thread**, **Ask with context**, **Copy brief**.

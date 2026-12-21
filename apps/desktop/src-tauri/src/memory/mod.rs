@@ -120,6 +120,7 @@ mod tests {
             value: "Privacy matters more than feature count.".into(),
             created_at: 1,
             updated_at: 2,
+            ..Default::default()
         }];
 
         let result = safe_local_search(&profile, &corrections, "What privacy priority matters?", 1);

@@ -80,7 +80,31 @@ export interface DashboardData {
   recentActivity: ActivityEvent[];
   insights: TopicInsight[];
   recommendations: Recommendation[];
+  /** Work threads over at least the last seven days, newest evidence first. */
+  threads: WorkThread[];
   generatedAt?: string;
+}
+
+/**
+ * A work stream anchored on a profile project (or a local topic when there are no
+ * projects). "discovered" means a project without qualifying recent evidence.
+ */
+export interface WorkThread {
+  id: string;
+  title: string;
+  summary: string;
+  nextMove: string;
+  status: "active" | "cooling" | "discovered";
+  origin: "project" | "topic";
+  /** Newest first; may be capped, see signalCount. */
+  events: ActivityEvent[];
+  signalCount: number;
+  /** Observed foreground seconds; browser-history and editor durations excluded. */
+  totalSeconds: number;
+  editorSaves: number;
+  lastActiveAt?: string;
+  /** Oldest evidence, even when `events` is capped. */
+  firstActiveAt?: string;
 }
 
 export interface ActiveTopic {
@@ -88,24 +112,37 @@ export interface ActiveTopic {
   count: number;
 }
 
+export type ProjectCorrectionKind = "project_add" | "project_rename" | "project_retire";
+
 export interface ProfileItem {
   id: string;
   label: string;
   description?: string;
   confidence?: number;
   provenance: "observed" | "inferred" | "user";
+  /** Project rows: the user's add, rename or retire correction behind the row. */
+  correctionId?: string;
+  correctionKind?: ProjectCorrectionKind;
+  renamedFrom?: string;
+  aliases?: string[];
 }
 
 export interface ProfileSection {
   id: string;
   title: string;
   items: ProfileItem[];
+  /** Projects section only: projects the user retired, restorable. */
+  retired?: ProfileItem[];
 }
 
 export interface ProfileData {
   summary: string;
   sections: ProfileSection[];
   updatedAt?: string;
+  /** Set by a project correction save, so the change can be undone. */
+  savedCorrectionId?: string;
+  /** Set when adding a retired project restored it. */
+  restoredProject?: string;
 }
 
 export interface BrowserProfile {

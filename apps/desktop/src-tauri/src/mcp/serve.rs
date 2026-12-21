@@ -64,8 +64,39 @@ fn profile(db: &Database, settings: &Settings, rules: &Exclusions) -> AppResult<
     profile.interests = section("interests", profile.interests);
     profile.skills = section("skills", profile.skills);
     profile.patterns = section("patterns", profile.patterns);
-    profile.active_projects = section("projects", profile.active_projects);
+    profile.active_projects = projects(db, settings, rules)?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     Ok(profile)
+}
+
+/// Effective project names with their earlier names, as shared with agents.
+fn projects(
+    db: &Database,
+    settings: &Settings,
+    rules: &Exclusions,
+) -> AppResult<Vec<(String, Vec<String>)>> {
+    let resolved = crate::projects::effective_projects(
+        &db.profile()?.active_projects,
+        &db.corrections()?,
+        &settings.suppressed_profile_items,
+        rules,
+    );
+    Ok(resolved
+        .active
+        .into_iter()
+        .filter_map(|project| {
+            let name = text(rules, &project.name, 300)?;
+            let aliases = project
+                .aliases
+                .iter()
+                .filter_map(|alias| text(rules, alias, 300))
+                .collect::<Vec<_>>();
+            Some((name, aliases))
+        })
+        .take(20)
+        .collect())
 }
 
 fn ranked<T>(
@@ -245,16 +276,18 @@ pub fn serve(
         }
         ToolName::GetProfile => {
             let profile = profile(db, &settings, &rules)?;
+            // Project corrections reach agents through get_projects.
             let preferences = db
                 .corrections()?
                 .iter()
+                .filter(|c| c.kind == crate::models::CorrectionKind::Note)
                 .filter_map(|c| text(&rules, &format!("{} — {}", c.subject, c.value), 300))
                 .take(20)
                 .collect::<Vec<_>>();
             json!({"summary":profile.summary,"interests":profile.interests,"skills":profile.skills,"patterns":profile.patterns,"preferences":preferences})
         }
         ToolName::GetProjects => {
-            let profile = profile(db, &settings, &rules)?;
+            let projects = projects(db, &settings, &rules)?;
             let workflows = agent::workflows(db)?.into_iter().filter(|w|w.status!="dismissed").filter_map(|w| {
                 let title = text(&rules,&w.title,300)?;
                 if w.steps.iter().any(|s|rules.mentions_excluded(&s.label)||rules.mentions_excluded(&s.title)||s.resource.as_deref().is_some_and(|r|rules.excludes_url(r))) {return None;}
@@ -268,7 +301,17 @@ pub fn serve(
                 .filter_map(|g| text(&rules, &g.title, 200))
                 .take(10)
                 .collect::<Vec<_>>();
-            json!({"activeProjects":profile.active_projects,"workflows":workflows,"goals":goals})
+            // `activeProjects` stays a list of names; earlier names are additive.
+            let aliases = projects
+                .iter()
+                .filter(|(_, aliases)| !aliases.is_empty())
+                .map(|(name, aliases)| (name.clone(), json!(aliases)))
+                .collect::<serde_json::Map<_, _>>();
+            let names = projects
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
+            json!({"activeProjects":names,"projectAliases":aliases,"workflows":workflows,"goals":goals})
         }
         ToolName::GetRecentActivity | ToolName::SearchContext | ToolName::GetRawActivity => {
             let rows = db.mcp_events(start.unwrap_or(now), now, 50_001)?;
@@ -371,8 +414,8 @@ pub fn serve(
                         Verdict::Allow { once: None, .. }
                     ) {
                         let profile = profile(db, &settings, &rules)?;
-                        let corrections = db
-                            .corrections()?
+                        // Notes only; projects come from the resolver via `profile`.
+                        let corrections = crate::projects::notes(db.corrections()?)
                             .into_iter()
                             .filter(|c| {
                                 !rules.mentions_excluded(&format!("{} {}", c.subject, c.value))
@@ -619,5 +662,97 @@ mod tests {
         let result = serve(&db, &query, false, &client(), &[]).unwrap();
         assert_eq!(result.content["data"]["omitted"], json!(["profile"]));
         assert!(result.content["data"].get("memories").is_none());
+    }
+    #[test]
+    fn search_memories_use_effective_projects_not_typed_corrections() {
+        use crate::models::CorrectionKind::*;
+        let db = Database::in_memory().unwrap();
+        let profile = ProfileDocument {
+            summary: "Builder".into(),
+            active_projects: vec!["Atlas".into(), "Payroll".into()],
+            ..Default::default()
+        };
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        let typed =
+            |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
+                id: id.into(),
+                kind,
+                subject: subject.into(),
+                target: target.map(Into::into),
+                ..Default::default()
+            };
+        db.upsert_project_correction(&typed("n", ProjectRename, "Orion", Some("Atlas")))
+            .unwrap();
+        db.upsert_project_correction(&typed("r", ProjectRetire, "Payroll", None))
+            .unwrap();
+        let mut query = ask(ToolName::SearchContext, Some(Range::D7));
+        query.query = Some("Orion Payroll Atlas".into());
+        let grants = [GrantView {
+            id: "g".into(),
+            client_id: None,
+            scope: Scope::Profile,
+            mode: "allow".into(),
+            max_range: None,
+            include_search_queries: false,
+            source: "user".into(),
+            created_at: 1,
+            expires_at: None,
+            revoked_at: None,
+        }];
+        let result = serve(&db, &query, false, &client(), &grants).unwrap();
+        let memories = result.content["data"]["memories"].as_array().unwrap();
+        let texts = memories
+            .iter()
+            .map(|memory| memory.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(texts.contains(&"Orion"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .all(|text| !text.contains("Payroll") && !text.contains("Atlas")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn get_projects_returns_effective_names_with_earlier_names() {
+        let db = Database::in_memory().unwrap();
+        let profile = ProfileDocument {
+            active_projects: vec!["Knov alpha".into(), "Payroll".into()],
+            ..Default::default()
+        };
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        let typed =
+            |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
+                id: id.into(),
+                kind,
+                subject: subject.into(),
+                target: target.map(Into::into),
+                ..Default::default()
+            };
+        use crate::models::CorrectionKind::*;
+        for correction in [
+            typed("n", ProjectRename, "Knov", Some("Knov alpha")),
+            typed("r", ProjectRetire, "Payroll", None),
+            typed("a", ProjectAdd, "Orion", None),
+        ] {
+            db.upsert_project_correction(&correction).unwrap();
+        }
+        let result = serve(
+            &db,
+            &ask(ToolName::GetProjects, None),
+            false,
+            &client(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            result.content["data"]["activeProjects"],
+            json!(["Knov", "Orion"])
+        );
+        assert_eq!(
+            result.content["data"]["projectAliases"],
+            json!({"Knov": ["Knov alpha"]})
+        );
     }
 }

@@ -200,7 +200,13 @@ pub fn refresh_profile(
         kind is \"continuity\" for resuming or advancing work, or \"behavioral\" for breaks and focus. \
         title is a specific headline of at most eight words naming the concrete action or project, never a generic label. \
         evidence must clearly distinguish observation from inference.";
-    let truth = serde_json::to_string(&corrections)?;
+    let note_corrections = crate::projects::notes(corrections.clone());
+    let truth = format!(
+        "{}\nPROJECT CORRECTIONS (authoritative; follow exactly):\n{}",
+        serde_json::to_string(&note_corrections)?,
+        crate::projects::project_truth(&corrections)
+    );
+    let suppressed = db.settings()?.suppressed_profile_items;
     // The digest is ordered by time spent, so the least significant rows are
     // dropped first until the request fits the context window.
     let raw = loop {
@@ -239,15 +245,22 @@ pub fn refresh_profile(
     for values in [
         &mut profile.interests,
         &mut profile.skills,
-        &mut profile.active_projects,
         &mut profile.patterns,
     ] {
+        // Only notes: a project name is not a statement about skills or interests.
         values.retain(|value| {
             !unsafe_guidance(value)
                 && !sensitive_inference(value)
-                && !conflicts_with_truth(value, &corrections)
+                && !conflicts_with_truth(value, &note_corrections)
         });
     }
+    // The model may still re-propose a retired or hidden project; the shared
+    // resolver decides, not the model. Renames and additions stay corrections.
+    profile.active_projects.retain(|value| {
+        !unsafe_guidance(value)
+            && !sensitive_inference(value)
+            && crate::projects::keep_model_project(value, &corrections, &suppressed)
+    });
     profile.updated_at = now.timestamp();
     // Corrections are intentionally not folded into inferred arrays: storing them separately
     // guarantees regeneration cannot overwrite user truth.
@@ -294,7 +307,12 @@ pub fn refresh_profile(
         })
         .take(8)
         .collect::<Vec<_>>();
-    let run_day = now.format("%Y-%m-%d").to_string();
+    // Local, like the scheduler's "today": a UTC day would differ every evening
+    // west of UTC and make the daily refresh run again on each tick.
+    let run_day = now
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d")
+        .to_string();
     let was_initial = !settings.initial_profile_completed;
     db.commit_profile_refresh(
         &profile,
@@ -706,6 +724,7 @@ mod tests {
                 value: "It is complete".into(),
                 created_at: 0,
                 updated_at: 0,
+                ..Default::default()
             }]
         ));
     }
@@ -978,5 +997,81 @@ mod tests {
             keys(&value["steps"][0]),
             required(&workflow["properties"]["steps"]["items"])
         );
+    }
+
+    #[test]
+    fn refresh_sends_project_corrections_and_still_enforces_them() {
+        use crate::models::CorrectionKind;
+        let db = Database::in_memory().unwrap();
+        let typed = |id: &str, kind, subject: &str, target: Option<&str>| UserCorrection {
+            id: id.into(),
+            kind,
+            subject: subject.into(),
+            target: target.map(Into::into),
+            ..Default::default()
+        };
+        for correction in [
+            typed("a", CorrectionKind::ProjectAdd, "Orion", None),
+            typed(
+                "n",
+                CorrectionKind::ProjectRename,
+                "Knov",
+                Some("Knov alpha"),
+            ),
+            typed("r", CorrectionKind::ProjectRetire, "Payroll", None),
+        ] {
+            db.upsert_project_correction(&correction).unwrap();
+        }
+        let model = ScriptedModel::new(
+            &json!({
+                "profile": {"summary":"s","interests":[],"skills":[],
+                    "activeProjects":["Payroll","Knov alpha","Atlas"],"patterns":[]},
+                "recommendations": []
+            })
+            .to_string(),
+        );
+        refresh_profile(&model, &db, "manual").unwrap();
+
+        let requests = model.requests.lock().unwrap();
+        let prompt = &requests[0].messages[0].content;
+        assert!(prompt.contains("user-added projects: Orion"), "{prompt}");
+        assert!(prompt.contains("Knov alpha → Knov"), "{prompt}");
+        assert!(
+            prompt.contains("retired projects (never list these): Payroll"),
+            "{prompt}"
+        );
+        // The model re-proposed a retired project; the resolver drops it anyway.
+        // Renames and additions stay corrections rather than being folded in.
+        assert_eq!(
+            db.profile().unwrap().active_projects,
+            ["Knov alpha", "Atlas"]
+        );
+    }
+
+    #[test]
+    fn project_names_never_filter_skills_or_interests() {
+        use crate::models::CorrectionKind;
+        let db = Database::in_memory().unwrap();
+        for (id, name) in [("a1", "Rust CLI"), ("a2", "Email campaign")] {
+            db.upsert_project_correction(&UserCorrection {
+                id: id.into(),
+                kind: CorrectionKind::ProjectAdd,
+                subject: name.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let model = ScriptedModel::new(
+            &json!({
+                "profile": {"summary":"s","interests":["AI"],"skills":["Rust"],
+                    "activeProjects":[],"patterns":[]},
+                "recommendations": []
+            })
+            .to_string(),
+        );
+        refresh_profile(&model, &db, "manual").unwrap();
+        let profile = db.profile().unwrap();
+        assert_eq!(profile.skills, ["Rust"]);
+        assert_eq!(profile.interests, ["AI"]);
     }
 }

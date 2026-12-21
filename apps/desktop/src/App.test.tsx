@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./lib/api";
-import { mockBrowsers, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings } from "./lib/mockData";
+import { mockBrowsers, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings, mockThread } from "./lib/mockData";
 import type { ActivityEvent, ChatMessage, ChatRunResult, ProfileData } from "./types";
 
 function clone<T>(value: T): T {
@@ -67,6 +67,7 @@ function dashboardWithPreviewEvents(events: ActivityEvent[]) {
     ...clone(mockDashboard),
     activeTopics: [{ name: "Classical music", count: events.length }],
     recentActivity: events,
+    threads: [mockThread("Classical music", events)],
     recommendations: [],
   });
 }
@@ -104,6 +105,29 @@ describe("application navigation", () => {
     await renderRoute("#/unknown");
 
     expect(await screen.findByRole("heading", { name: "Pick up where you left off." })).toBeInTheDocument();
+  });
+
+  it("orders the sidebar from Now to what Knov knows, and keeps Knowledge out of it", async () => {
+    await renderRoute("#/dashboard");
+
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    const labels = within(nav).getAllByRole("link").map((link) => link.textContent);
+    expect(labels).toEqual(["Now", "Agents", "Memory", "Workflows", "Threads", "Activity", "Ask", "Settings"]);
+  });
+
+  it("maps ⌘ number shortcuts to the on-screen order", async () => {
+    await renderRoute("#/dashboard");
+
+    fireEvent.keyDown(window, { key: "2", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/agents"));
+    fireEvent.keyDown(window, { key: "7", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/ask"));
+  });
+
+  it("keeps saved interview workflows behind Labs", async () => {
+    await renderRoute("#/knowledge");
+
+    expect(await screen.findByText("Labs is off")).toBeInTheDocument();
   });
 
   it("navigates from the dashboard to activity history", async () => {
@@ -160,8 +184,8 @@ describe("dashboard", () => {
 
     expect(await screen.findByText("Continue where you left off")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Knov implementation" })).toBeInTheDocument();
-    expect(screen.getByText("6h 06m observed")).toBeInTheDocument();
-    expect(screen.getByText("76.2% sustained focus")).toBeInTheDocument();
+    expect(screen.getByText("6h 06m observed today")).toBeInTheDocument();
+    expect(screen.queryByText(/sustained focus/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Resume thread/ })).toBeInTheDocument();
   });
 
@@ -203,10 +227,32 @@ describe("dashboard", () => {
     expect(await screen.findByText(/could not store that feedback/i)).toBeInTheDocument();
   });
 
+  it("puts the resume card before thread switching, status and suggestions", async () => {
+    await renderRoute("#/dashboard");
+
+    const resume = (await screen.findByText("Continue where you left off")).closest(".resume-card")!;
+    const threads = screen.getByRole("heading", { name: "Recent threads" });
+    const status = screen.getByRole("region", { name: "Current context status" });
+    const suggestions = screen.getByRole("region", { name: "Suggestions" });
+    const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(resume, threads)).toBe(true);
+    expect(follows(threads, status)).toBe(true);
+    expect(follows(status, suggestions)).toBe(true);
+    expect(screen.queryByText("Attention details")).not.toBeInTheDocument();
+  });
+
+  it("shows patterns alongside recommendations in one suggestions block", async () => {
+    await renderRoute("#/dashboard");
+
+    const suggestions = await screen.findByRole("region", { name: "Suggestions" });
+    expect(within(suggestions).getByText("Native desktop development")).toBeInTheDocument();
+    expect(within(suggestions).getByText("A short reset may help")).toBeInTheDocument();
+  });
+
   it("shows recommendation evidence and records irrelevant guidance", async () => {
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByRole("region", { name: "Recommendations" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Suggestions" })).toBeInTheDocument();
     expect(screen.getByText("A short reset may help")).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Not relevant" })[1]);
 
@@ -224,6 +270,7 @@ describe("dashboard", () => {
       ...clone(mockDashboard),
       activeTopics: [],
       recentActivity: [],
+      threads: [],
     });
 
     await renderRoute("#/dashboard");
@@ -300,13 +347,15 @@ describe("dashboard", () => {
   });
 
   it("keeps the context brief fallback when there is no meaningful resume target", async () => {
+    const noTarget = {
+      ...previewEvent("no-target", "2026-08-07T18:00:00.000Z", undefined),
+      appName: "Knov",
+    };
     vi.mocked(api.dashboard).mockResolvedValue({
       ...clone(mockDashboard),
       activeTopics: [{ name: "Classical music", count: 1 }],
-      recentActivity: [{
-        ...previewEvent("no-target", "2026-08-07T18:00:00.000Z", undefined),
-        appName: "Knov",
-      }],
+      recentActivity: [noTarget],
+      threads: [mockThread("Classical music", [noTarget])],
       recommendations: [],
     });
     await renderRoute("#/dashboard");
@@ -323,11 +372,83 @@ describe("dashboard", () => {
   it("lists reconstructed work threads and their evidence boundary", async () => {
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByRole("heading", { name: "Active threads" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Recent threads" })).toBeInTheDocument();
     expect(screen.getByText("Product planning")).toBeInTheDocument();
     expect(screen.getByText("Desktop development")).toBeInTheDocument();
     expect(screen.getByText("Why this thread?")).toBeInTheDocument();
     expect(screen.getByText("Detailed activity stays local")).toBeInTheDocument();
+  });
+
+  it("keeps projects without recent evidence off Now and marks them for review on Threads", async () => {
+    await renderRoute("#/dashboard");
+
+    expect(await screen.findByRole("heading", { name: "Recent threads" })).toBeInTheDocument();
+    expect(screen.queryByText("Knov website")).not.toBeInTheDocument();
+    expect(screen.queryByText("needs review")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: "Threads" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    expect(screen.getByText("needs review")).toBeInTheDocument();
+    expect(screen.getByText("Review this project in Memory and confirm whether it is still active.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Continue in Now/ })).not.toBeInTheDocument();
+  });
+
+  it("names the most recent thread instead of counting threads", async () => {
+    await renderRoute("#/dashboard");
+
+    const status = await screen.findByRole("region", { name: "Current context status" });
+    expect(within(status).getByText("Last worked on: Knov implementation, 12 minutes ago")).toBeInTheDocument();
+    expect(within(status).queryByText(/active thread/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the last-worked time current while the page stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await renderRoute("#/dashboard");
+      const status = await screen.findByRole("region", { name: "Current context status" });
+      expect(within(status).getByText(/12 minutes ago/)).toBeInTheDocument();
+
+      act(() => {
+        vi.setSystemTime(Date.now() + 60 * 60_000);
+        vi.advanceTimersByTime(60_000);
+      });
+
+      expect(within(status).getByText("Last worked on: Knov implementation, 1 hour ago")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("omits the last-worked line when there are no threads", async () => {
+    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [] });
+    await renderRoute("#/dashboard");
+
+    expect(await screen.findByText("No work threads yet")).toBeInTheDocument();
+    expect(screen.queryByText(/Last worked on/)).not.toBeInTheDocument();
+  });
+
+  it("restores a stored thread selection that still exists", async () => {
+    localStorage.setItem("knov.selected-thread", "product-planning");
+    await renderRoute("#/dashboard");
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Product planning" })).toBeInTheDocument();
+    expect(localStorage.getItem("knov.selected-thread")).toBe("product-planning");
+  });
+
+  it("falls back to the first thread and clears a stale stored selection", async () => {
+    localStorage.setItem("knov.selected-thread", "finder");
+    await renderRoute("#/dashboard");
+
+    expect(await screen.findByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
+    await waitFor(() => expect(localStorage.getItem("knov.selected-thread")).toBeNull());
+  });
+
+  it("shows each thread's own suggested next move", async () => {
+    await renderRoute("#/dashboard");
+
+    expect(await screen.findByText("Continue the native collector", { selector: ".next-move strong" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Product planning/ }));
+    expect(screen.getByText("Return to Knov launch notes.", { selector: ".next-move strong" })).toBeInTheDocument();
   });
 
   it("shows cross-app Snowflake activity as one subject thread", async () => {
@@ -343,6 +464,7 @@ describe("dashboard", () => {
       ...clone(mockDashboard),
       activeTopics: [{ name: "Snowflake", count: 5 }],
       recentActivity: snowflakeActivity,
+      threads: [mockThread("Snowflake", snowflakeActivity)],
       recommendations: [],
     });
 
@@ -368,7 +490,7 @@ describe("dashboard", () => {
       ],
     });
 
-    await renderRoute("#/dashboard");
+    await renderRoute("#/activity");
 
     expect(await screen.findByText("58.3%")).toBeInTheDocument();
     expect(screen.getByText("41.7%")).toBeInTheDocument();
@@ -377,25 +499,37 @@ describe("dashboard", () => {
     expect(screen.getByText("33.3%")).toBeInTheDocument();
   });
 
-  it("labels observed activity separately from cautious inferences", async () => {
+  it("labels suggestions as inferences and attention as not a productivity score", async () => {
     await renderRoute("#/dashboard");
+    expect(await screen.findByText(/Cautious inferences, not conclusions/)).toBeInTheDocument();
+  });
 
-    expect(await screen.findByText("Observed facts from this Mac")).toBeInTheDocument();
-    expect(screen.getByText("Cautious inferences, not conclusions")).toBeInTheDocument();
-    expect(screen.getByText("Supporting evidence, not a productivity score")).toBeInTheDocument();
+  it("shows the attention summary on the Activity page", async () => {
+    await renderRoute("#/activity");
+    expect(await screen.findByText("Attention summary")).toBeInTheDocument();
+    expect(screen.getByText(/not a productivity score/)).toBeInTheDocument();
   });
 
   it("uses local app placeholders without requesting remote favicons", async () => {
-    await renderRoute("#/dashboard");
+    await renderRoute("#/activity");
 
-    await screen.findByRole("heading", { name: "Pick up where you left off." });
+    await screen.findByRole("heading", { name: "Your local timeline" });
+    await waitFor(() => expect(document.querySelector(".activity-row")).toBeInTheDocument());
     expect(document.querySelector(".activity-row .app-token img")).not.toBeInTheDocument();
     expect(document.querySelector(".activity-row .app-token")?.textContent).toMatch(/[A-Z]/);
   });
 
-  it("requests new dashboard data when the range changes", async () => {
-    const dashboardSpy = vi.mocked(api.dashboard);
+  it("keeps Now fixed to today without a range picker", async () => {
     await renderRoute("#/dashboard");
+
+    await screen.findByText("Continue where you left off");
+    expect(api.dashboard).toHaveBeenCalledWith("today");
+    expect(screen.queryByRole("button", { name: "7 days" })).not.toBeInTheDocument();
+  });
+
+  it("requests a new attention summary when the Activity range changes", async () => {
+    const dashboardSpy = vi.mocked(api.dashboard);
+    await renderRoute("#/activity");
 
     fireEvent.click(await screen.findByRole("button", { name: "7 days" }));
 
@@ -561,6 +695,7 @@ describe("editor file changes", () => {
       ...clone(mockDashboard),
       activeTopics: [{ name: "Software development", count: events.length }],
       recentActivity: events,
+      threads: [mockThread("Software development", events)],
       recommendations: [],
     });
 
@@ -571,6 +706,106 @@ describe("editor file changes", () => {
     expect(within(summary).getByText("2 files · 3 saves")).toBeInTheDocument();
     expect(within(summary).getByText("src/App.tsx")).toBeInTheDocument();
     expect(within(summary).getByText("src/App.css")).toBeInTheDocument();
+  });
+});
+
+describe("memory projects", () => {
+  beforeEach(stubApi);
+
+  function projectsSection() {
+    return screen.getByRole("heading", { name: "Active projects" }).closest("section")!;
+  }
+
+  it("shows renamed and user-added projects as the user's", async () => {
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    const section = projectsSection();
+    expect(within(section).getByText("Renamed from Chrome companion")).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Edit Native capture" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Remove correction for Beta launch" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Hide Knov" })).toBeInTheDocument();
+    expect(within(section).queryByRole("button", { name: "Edit Knov" })).not.toBeInTheDocument();
+  });
+
+  it("adds a project", async () => {
+    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue(clone(mockProfile));
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: /Add project/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Orion" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_add", "Orion"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("says when adding a retired project restored it", async () => {
+    vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), restoredProject: "Payroll export" });
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: /Add project/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Payroll export" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+
+    expect(await within(projectsSection()).findByText("Payroll export was retired, so Knov restored it.")).toBeInTheDocument();
+  });
+
+  it("renames a project and edits an existing rename", async () => {
+    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue(clone(mockProfile));
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Knov" }));
+    const input = screen.getByRole("textbox", { name: "Project name" });
+    expect(input).toHaveValue("Knov");
+    fireEvent.change(input, { target: { value: "Knov core" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Knov core", "Knov"));
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Edit Native capture" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Capture" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Capture", "Chrome companion", "rename-capture"));
+  });
+
+  it("shows a rename error without closing the form", async () => {
+    vi.spyOn(api, "saveProjectCorrection").mockRejectedValue(new Error("Choose a different name to rename the project."));
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Knov" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Choose a different name");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("retires a project with undo, and restores retired projects", async () => {
+    const retired = clone(mockProfile);
+    const projects = retired.sections.find((section) => section.id === "projects")!;
+    projects.items = projects.items.filter((item) => item.label !== "Knov");
+    projects.retired = [...(projects.retired ?? []), { id: "retire-knov", label: "Knov", provenance: "user", correctionId: "retire-knov", correctionKind: "project_retire" }];
+    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...retired, savedCorrectionId: "retire-knov" });
+    const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
+    await renderRoute("#/profile");
+    await screen.findByRole("heading", { name: "Active projects" });
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Retire Knov" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_retire", "Knov"));
+    expect(await within(projectsSection()).findByText("Retired Knov.")).toBeInTheDocument();
+    expect(within(projectsSection()).getByText("Retired (2)")).toBeInTheDocument();
+
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-knov"));
+    expect(await within(projectsSection()).findByText("Restored.")).toBeInTheDocument();
+    expect(within(projectsSection()).getByText("Retired (1)")).toBeInTheDocument();
+
+    fireEvent.click(within(projectsSection()).getByText("Retired (1)"));
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Restore Payroll export" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-payroll"));
   });
 });
 
@@ -822,6 +1057,26 @@ describe("assistant chat", () => {
     expect(screen.queryByRole("button", { name: "Full Context" })).not.toBeInTheDocument();
     expect(await screen.findByText("Baseline answer.")).toBeInTheDocument();
     expect(screen.queryByText("Compare context payloads")).not.toBeInTheDocument();
+  });
+
+  it("reports the oldest thread evidence even when the event list is capped", async () => {
+    const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun({
+      id: "oldest-response",
+      role: "assistant",
+      content: "Used the full range.",
+      createdAt: "2026-07-27T17:05:00.000Z",
+    }));
+    const dashboard = clone(mockDashboard);
+    dashboard.threads[0] = { ...dashboard.threads[0], firstActiveAt: "2026-07-20T09:00:00.000Z" };
+    vi.mocked(api.dashboard).mockResolvedValue(dashboard);
+    await renderRoute("#/dashboard");
+
+    fireEvent.click(await screen.findByRole("link", { name: /Ask with context/ }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Question about your context" }), { target: { value: "Since when?" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    await waitFor(() => expect(chat).toHaveBeenCalledOnce());
+    expect(chat.mock.calls[0][2]?.observedFrom).toBe("2026-07-20T09:00:00.000Z");
   });
 
   it("passes the selected thread as inspectable local candidate evidence", async () => {
