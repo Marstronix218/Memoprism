@@ -1,0 +1,178 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
+import App from "./App";
+import { ApprovalModal } from "./pages/AgentsPage";
+import { api } from "./lib/api";
+import { mockContextOverview, mockSettings } from "./lib/mockData";
+import type { McpClient, McpClientKind, McpClientSetup, McpOverview, McpRequest } from "./types";
+
+const client: McpClient = { id: "c1", label: "My editor", kind: "cursor", status: "approved", tokenHint: "1234", reportedName: "Cursor", lastSeenAt: 1_800_000_000, grants: [{ id: "g1", clientId: "c1", scope: "recent_activity", mode: "allow", maxRange: "7d", includeSearchQueries: false, createdAt: 1 }] };
+const request: McpRequest = { id: "r1", clientId: "c1", kind: "scope", scope: "search", range: "7d", status: "pending", createdAt: 1, expiresAt: 2 };
+const snippets: McpClientSetup["snippets"] = {
+  claude_desktop: '{"mcpServers":{"knov":{"command":"/Applications/Knov.app/Contents/MacOS/knov-mcp","env":{"KNOV_CLIENT_TOKEN":"shown-once"}}}}',
+  cursor: '{"mcpServers":{"knov":{"command":"/Applications/Knov.app/Contents/MacOS/knov-mcp","env":{"KNOV_CLIENT_TOKEN":"shown-once"}}}}',
+  claude_code: "claude mcp add --transport stdio --scope user --env KNOV_CLIENT_TOKEN=shown-once knov -- '/Applications/My Knov.app/Contents/MacOS/knov-mcp'",
+  codex: '[mcp_servers.knov]\ncommand = "/Applications/Knov.app/Contents/MacOS/knov-mcp"\nargs = []\n[mcp_servers.knov.env]\nKNOV_CLIENT_TOKEN = "shown-once"',
+  other: "example",
+};
+let overview: McpOverview;
+beforeEach(() => {
+  overview = { clients: [structuredClone(client), { ...structuredClone(client), id: "c2", label: "New agent", status: "pending" }, { ...structuredClone(client), id: "c3", label: "Old agent", status: "revoked" }], pending: [], sharingPaused: false, serverRunning: true };
+  vi.spyOn(api, "settings").mockResolvedValue(structuredClone(mockSettings));
+  vi.spyOn(api, "contextOverview").mockResolvedValue(structuredClone(mockContextOverview));
+  vi.spyOn(api, "mcpOverview").mockImplementation(async () => structuredClone(overview));
+  vi.spyOn(api, "mcpAudit").mockResolvedValue([]);
+  vi.spyOn(api, "onMcpRequest").mockResolvedValue(() => undefined);
+  vi.spyOn(api, "exportMcpAudit").mockResolvedValue("/Downloads/knov-agent-audit.json");
+});
+async function agents() {
+  window.location.hash = "#/agents";
+  render(<App />);
+  await screen.findByRole("article", { name: "My editor" });
+}
+
+it("shows agent statuses and revokes with immediate row refresh", async () => {
+  const revoke = vi.spyOn(api, "revokeMcpClient").mockImplementation(async (id) => { overview.clients = overview.clients.map((row) => row.id === id ? { ...row, status: "revoked" } : row); });
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  expect(within(row).getByText("approved")).toBeInTheDocument();
+  expect(within(row).getByText("Recent activity · allow · 7d")).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "New agent" })).getByText("pending")).toBeInTheDocument();
+  fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith("c1"));
+  await waitFor(() => expect(within(row).getByText("revoked")).toBeInTheDocument());
+});
+
+it("shows raw approval with only the time-boxed allow choice and deny", async () => {
+  const decide = vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
+  const done = vi.fn();
+  render(<ApprovalModal request={{ ...request, kind: "raw", scope: "raw_activity", range: "1h" }} client={client} onDecided={done} />);
+  expect(screen.getByText("My editor (Cursor) wants raw activity, 1h.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Allow" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Always deny" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Allow for 1 hour" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledWith("r1", "allow_hour"));
+  expect(done).toHaveBeenCalled();
+});
+
+it("surfaces new approval events throughout the app", async () => {
+  let notify: () => void = () => undefined;
+  vi.mocked(api.onMcpRequest).mockImplementation(async (callback) => { notify = callback; return () => undefined; });
+  await agents();
+  overview.pending = [request];
+  await act(async () => notify());
+  expect(await screen.findByRole("dialog", { name: "Agent approval" })).toHaveTextContent("My editor (Cursor) wants search, 7d.");
+});
+
+it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])("connects %s and displays its exact returned snippet", async (kind) => {
+  const create = vi.spyOn(api, "createMcpClient").mockImplementation(async (value, label) => ({ client: { ...client, kind: value, label, status: "pending" }, token: "shown-once", snippets }));
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
+  const dialog = screen.getByRole("dialog", { name: "Connect an agent" });
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Agent" }), { target: { value: kind } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  expect(within(dialog).getByRole("combobox", { name: "Maximum time range" })).toHaveValue("7d");
+  expect(within(dialog).queryByLabelText("Raw activity")).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Create connection" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(kind, expect.any(String), expect.arrayContaining([expect.objectContaining({ scope: "profile", mode: "allow" })]), undefined));
+  await waitFor(() => expect(document.querySelector(".mcp-snippet")?.textContent).toBe(snippets[kind]));
+});
+
+it("filters the audit log and exports only on request", async () => {
+  await agents();
+  const audit = screen.getByRole("region", { name: "Agent audit log" });
+  fireEvent.change(within(audit).getByRole("combobox", { name: "Agent" }), { target: { value: "c1" } });
+  fireEvent.change(within(audit).getByRole("combobox", { name: "Decision" }), { target: { value: "denied" } });
+  fireEvent.change(within(audit).getByRole("combobox", { name: "Tool" }), { target: { value: "get_raw_activity" } });
+  fireEvent.change(within(audit).getByRole("combobox", { name: "Date" }), { target: { value: "90d" } });
+  await waitFor(() => expect(api.mcpAudit).toHaveBeenLastCalledWith({ clientId: "c1", decision: "denied", tool: "get_raw_activity", range: "90d", limit: 200 }));
+  expect(api.exportMcpAudit).not.toHaveBeenCalled();
+  fireEvent.click(within(audit).getByRole("button", { name: "Export JSON" }));
+  await waitFor(() => expect(api.exportMcpAudit).toHaveBeenCalledWith("json"));
+});
+
+it("hides experimental pages until Labs is enabled", async () => {
+  await agents();
+  expect(screen.queryByRole("link", { name: "Workflow Discovery" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...mockSettings, labsEnabled: true });
+  fireEvent.click(await screen.findByRole("checkbox", { name: /Labs/ }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ labsEnabled: true }));
+  expect(await screen.findByRole("link", { name: "Workflow Discovery" })).toBeInTheDocument();
+});
+
+it("keeps anonymous setup requests from blocking other approvals", async () => {
+  overview.clients.unshift({ ...client, id: "anonymous", label: "Unconfigured", tokenHint: undefined });
+  overview.pending = [{ ...request, id: "anon-request", clientId: "anonymous", kind: "connect" }, request];
+  await agents();
+  expect(await screen.findByRole("dialog", { name: "Agent approval" })).toHaveTextContent("My editor (Cursor) wants search");
+});
+
+it("retains workflow review and renaming while showing mined context", async () => {
+  const { mockWorkflows } = await import("./lib/mockData");
+  vi.spyOn(api, "workflows").mockResolvedValue(structuredClone(mockWorkflows));
+  const review = vi.spyOn(api, "reviewWorkflow").mockImplementation(async (id, status, title) => ({ ...mockWorkflows.find((row) => row.id === id)!, status, title: title ?? mockWorkflows.find((row) => row.id === id)!.title }));
+  window.location.hash = "#/workflows";
+  render(<App />);
+  const named = await screen.findByRole("article", { name: "Fix and test desktop issues" });
+  expect(named).toHaveTextContent("Named on this Mac");
+  expect(named).toHaveTextContent("Picks up a GitHub issue, edits the desktop code, then runs the tests.");
+  const card = await screen.findByRole("article", { name: "Research loop · Tauri security" });
+  expect(card).not.toHaveTextContent("Named on this Mac");
+  expect(within(card).getByRole("list", { name: "Workflow steps" })).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Confirm workflow" }));
+  await waitFor(() => expect(review).toHaveBeenCalledWith("wf-research", "confirmed", undefined));
+  fireEvent.click(within(card).getByRole("button", { name: "Rename" }));
+  fireEvent.change(within(card).getByRole("textbox", { name: "Workflow name" }), { target: { value: "Security research" } });
+  fireEvent.click(within(card).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(review).toHaveBeenCalledWith("wf-research", "confirmed", "Security research"));
+});
+
+it("approves a first connection before considering its requested raw scope", async () => {
+  vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
+  render(<ApprovalModal request={{ ...request, kind: "connect", scope: "raw_activity", range: "1h" }} client={client} onDecided={() => undefined} />);
+  expect(screen.getByText("My editor (Cursor) wants to connect.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Allow connection" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Allow for 1 hour" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Allow connection" }));
+  await waitFor(() => expect(api.decideMcpRequest).toHaveBeenCalledWith("r1", "allow"));
+});
+
+it("labels each connection by the agent that actually connects, not a stale raw client id", async () => {
+  // A token created while Codex was the anonymous caller, later given to Claude Code.
+  overview.clients.push(
+    { ...structuredClone(client), id: "c4", label: "codex-mcp-client", kind: "claude_desktop", reportedName: "claude-code" },
+    { ...structuredClone(client), id: "c5", label: "OpenAI Codex", kind: "codex", reportedName: "codex-mcp-client" },
+  );
+  await agents();
+  const claude = screen.getByRole("article", { name: "Claude Code" });
+  expect(within(claude).getByText(/Connected as Claude Code/)).toBeInTheDocument();
+  expect(within(claude).getByText("Reported name · claude-code")).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "OpenAI Codex" })).getByText(/Connected as Codex/)).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "codex-mcp-client" })).not.toBeInTheDocument();
+});
+
+it("presets setup of an anonymous caller from its reported client", async () => {
+  overview.clients.unshift({ ...client, id: "anonymous", label: "claude-code", kind: "other", status: "pending", tokenHint: undefined, reportedName: "claude-code" });
+  await agents();
+  fireEvent.click(within(screen.getByRole("article", { name: "Claude Code" })).getByRole("button", { name: "Set up this agent" }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+  expect(within(dialog).getByRole("combobox", { name: "Agent" })).toHaveValue("claude_code");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  expect(within(dialog).getByRole("textbox", { name: "Agent label" })).toHaveValue("Claude Code");
+});
+
+it("renders wizard checkboxes as inline rows whose label toggles the box", async () => {
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  const search = within(dialog).getByRole("checkbox", { name: "Search" });
+  const row = search.closest("label")!;
+  expect(row).toHaveClass("check-row");
+  expect(row.firstElementChild).toBe(search);
+  fireEvent.click(within(row).getByText("Search"));
+  expect(search).toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: "Include search queries" }).closest("label")).toHaveClass("check-row");
+});

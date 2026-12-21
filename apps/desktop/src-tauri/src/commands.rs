@@ -1,7 +1,7 @@
 //! Typed Tauri IPC boundary.
 //!
 //! Command names and argument casing intentionally mirror `apps/desktop/src/lib/api.ts`.
-//! Secrets are accepted only by `save_provider_key`; no command ever returns a key.
+//! Model-backed commands go through `AppState::model`, which only ever runs on this Mac.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -25,41 +25,47 @@ use tauri_plugin_autostart::ManagerExt;
 use uuid::Uuid;
 
 use crate::{
-    agent::{
-        self, ActionDecision, AgentOverview, AgentRun, AutonomyOverview, GrantRequest,
-        ProposalResponse, Skill, SkillUpdate, Workflow,
-    },
-    analytics::{estimated_cost_usd, estimated_tokens, provider_scaled_measurement, InferenceRun},
+    agent::{self, ContextOverview, Workflow},
+    analytics::{estimated_tokens, provider_scaled_measurement, InferenceRun},
+    capture::CaptureState,
     context::{
         build_baseline_context, build_optimized_context_package, compose_measured_prompt,
         configured_context_token_budget, configured_request_token_budget,
         CHAT_OUTPUT_TOKEN_RESERVE,
     },
-    db::Database,
+    db::{Database, PurgeCounts},
     error::{AppError, AppResult},
+    exclusions::{self, Exclusions, TimeWindow},
+    legacy_keys,
     memory::safe_local_search,
+    model::{
+        ensure_ready, is_ready,
+        llama::{LlamaServerModel, ModelInfo},
+        tasks, ModelProvider, ModelStatus,
+    },
     models::{
         ChatMessage, DashboardRequest, HistoryRequest, Settings, ThreadContext, UserCorrection,
     },
     platform::{
         collection_status, discover_chrome_profiles, ensure_pairing_token,
         import_selected_chrome_history, normalized_application_name, open_external_url,
-        open_native_application, recent_editor_workspace_changes, reopenable_web_url,
-        RuntimeStatus,
+        open_native_application, recent_editor_workspace, recent_editor_workspace_changes,
+        reopenable_web_url, RuntimeStatus,
     },
     prediction::{self, PredictionDashboard, PredictionHistoryItem},
-    providers::ProviderClient,
     threading::semantic_topics,
 };
 
 pub struct AppState {
     pub db: Arc<Database>,
-    pub providers: ProviderClient,
+    pub model: Arc<dyn ModelProvider>,
+    /// The same model as `model`, for download and lifecycle control.
+    pub local_model: Arc<LlamaServerModel>,
     pub runtime: Arc<RwLock<RuntimeStatus>>,
     pub refresh_lock: Arc<AtomicBool>,
     pub prediction_lock: Arc<AtomicBool>,
-    pub agent_host: Arc<dyn agent::ActionHost>,
-    pub agent_lock: Arc<AtomicBool>,
+    pub mcp: Arc<crate::mcp::hub::ConsentHub>,
+    pub mcp_running: bool,
 }
 
 fn acquire_prediction(lock: &Arc<AtomicBool>) -> AppResult<RefreshPermit> {
@@ -118,7 +124,15 @@ const MAX_CHAT_HISTORY_TOKENS: i64 = 2_000;
 #[tauri::command]
 pub async fn get_dashboard(range: String, state: State<'_, AppState>) -> AppResult<Value> {
     let db = state.db.clone();
-    blocking(move || dashboard_to_ui(&db, range)).await
+    blocking(move || {
+        crate::view_cache::views().get_or_compute(
+            &db,
+            &format!("dashboard:{range}"),
+            crate::view_cache::VIEW_TTL,
+            || dashboard_to_ui(&db, range.clone()),
+        )
+    })
+    .await
 }
 
 fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
@@ -133,9 +147,20 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         offset: None,
     })?;
     let semantic_topics = semantic_topics(&history);
-    let editor_workspace_changes = editor_workspace_changes_by_app(&history, start_at);
+    let settings = db.settings()?;
+    let thread_start = start_at.min(end_at - crate::work_threads::THREAD_LOOKBACK_SECONDS);
+    let rules = Exclusions::from_settings(&settings);
+    let thread_history = paged_history(db, thread_start, end_at, THREAD_HISTORY_CEILING)?
+        .into_iter()
+        .filter(|event| {
+            !rules.matches_event(event) && !crate::platform::is_knov_app(&event.app_name, None)
+        })
+        .collect::<Vec<_>>();
+    // One workspace scan serves both today's activity and the longer thread window.
+    let editor_workspace_changes =
+        editor_workspace_changes_by_app(db, &thread_history, thread_start);
     let palette = ["#4968a6", "#7c5c9e", "#399279", "#c07a3e", "#7e8798"];
-    let behavioral_guidance_enabled = db.settings()?.behavioral_guidance_enabled;
+    let behavioral_guidance_enabled = settings.behavioral_guidance_enabled;
     let usage = |values: Vec<crate::models::UsageItem>| {
         values
             .into_iter()
@@ -152,6 +177,18 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         .recommendations
         .into_iter()
         .filter(|item| behavioral_guidance_enabled || item.kind != "behavioral")
+        .collect::<Vec<_>>();
+    let threads = dashboard_threads(
+        db,
+        &settings,
+        &rules,
+        end_at,
+        &thread_history,
+        &editor_workspace_changes,
+        &recommendations,
+    )?;
+    let recommendations = recommendations
+        .into_iter()
         .map(|item| {
             json!({
                 "id":item.id,
@@ -219,16 +256,131 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         "siteUsage":usage(dashboard.websites),
         "recentActivity":recent.into_iter().map(|event| {
             let semantic_topic = event.id.and_then(|id| semantic_topics.get(&id));
-            let modified_files = editor_workspace_changes
-                .get(&event.app_name.to_ascii_lowercase())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), modified_files)
+            let modified_files = event_modified_files(&event, &editor_workspace_changes, start_at);
+            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), &modified_files)
         }).collect::<Vec<_>>(),
         "insights":insights,
         "recommendations":recommendations,
+        "threads":threads,
         "generatedAt":Utc::now().to_rfc3339()
     }))
+}
+
+/// Most evidence events serialized per thread; counts cover all of them.
+const THREAD_EVENT_LIMIT: usize = 100;
+/// Threads read at most this many of the newest events in their window; older
+/// events past it are left out of grouping and counts.
+const THREAD_HISTORY_CEILING: usize = 10_000;
+const HISTORY_PAGE_SIZE: usize = 1_000;
+
+/// Newest-first history for `[start_at, end_at]`, paged past the single-query limit
+/// up to `ceiling` events.
+fn paged_history(
+    db: &Database,
+    start_at: i64,
+    end_at: i64,
+    ceiling: usize,
+) -> AppResult<Vec<crate::models::ActivityEvent>> {
+    let mut events = Vec::new();
+    while events.len() < ceiling {
+        let page = db.history(&HistoryRequest {
+            start_at,
+            end_at,
+            search: None,
+            source: None,
+            limit: Some(HISTORY_PAGE_SIZE.min(ceiling - events.len()) as u32),
+            offset: Some(events.len() as u32),
+        })?;
+        let done = page.len() < HISTORY_PAGE_SIZE;
+        events.extend(page);
+        if done {
+            break;
+        }
+    }
+    Ok(events)
+}
+
+/// Work threads over the thread window, anchored on the user-corrected profile
+/// projects, or on local topics when there are none. Status always uses the
+/// 7-day lookback; a wider range only adds older evidence for review.
+fn dashboard_threads(
+    db: &Database,
+    settings: &Settings,
+    rules: &Exclusions,
+    end_at: i64,
+    history: &[crate::models::ActivityEvent],
+    editor_changes: &EditorChanges,
+    recommendations: &[crate::models::Recommendation],
+) -> AppResult<Vec<Value>> {
+    let semantic = semantic_topics(history);
+    let semantic_topic =
+        |event: &crate::models::ActivityEvent| event.id.and_then(|id| semantic.get(&id));
+    let allowed = |topic: Option<String>| topic.filter(|value| !rules.mentions_excluded(value));
+    let topics = history
+        .iter()
+        .map(|event| {
+            let semantic = semantic_topic(event).map(String::as_str);
+            crate::work_threads::EventTopics {
+                display: allowed(display_topic(event, semantic)),
+                matchable: allowed(matchable_topic(event, semantic)),
+            }
+        })
+        .collect::<Vec<_>>();
+    let projects = crate::projects::effective_projects(
+        &db.profile()?.active_projects,
+        &db.corrections()?,
+        &settings.suppressed_profile_items,
+        rules,
+    )
+    .active;
+    let continuity = recommendations
+        .iter()
+        .filter(|item| item.kind == "continuity")
+        .map(|item| crate::work_threads::Continuity {
+            title: recommendation_headline(&item.title, &item.text),
+            body: item.text.clone(),
+        })
+        .collect::<Vec<_>>();
+    let clock = crate::work_threads::ThreadClock {
+        now: end_at,
+        today_start: range_bounds("today")?.0,
+        recent_since: end_at - crate::work_threads::THREAD_LOOKBACK_SECONDS,
+    };
+    let threads =
+        crate::work_threads::build_threads(history, &topics, &projects, &continuity, clock);
+    Ok(threads
+        .into_iter()
+        .map(|thread| {
+            let events = thread
+                .events
+                .iter()
+                .take(THREAD_EVENT_LIMIT)
+                .map(|&index| {
+                    let event = &history[index];
+                    activity_to_ui_with_topic(
+                        event.clone(),
+                        semantic_topic(event).map(String::as_str),
+                        // The scan already starts at the thread window.
+                        &event_modified_files(event, editor_changes, i64::MIN),
+                    )
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "id":thread.id,
+                "title":thread.title,
+                "summary":thread.summary,
+                "nextMove":thread.next_move,
+                "status":thread.status.as_str(),
+                "origin":thread.origin.as_str(),
+                "signalCount":thread.events.len(),
+                "totalSeconds":thread.foreground_seconds,
+                "editorSaves":thread.editor_saves,
+                "lastActiveAt":thread.last_active_at.map(timestamp),
+                "firstActiveAt":thread.first_active_at.map(timestamp),
+                "events":events
+            })
+        })
+        .collect())
 }
 
 fn event_topic(
@@ -377,16 +529,13 @@ fn activity_history_to_ui(
         offset: None,
     })?;
     let semantic_topics = semantic_topics(&history);
-    let editor_workspace_changes = editor_workspace_changes_by_app(&history, start_at);
+    let editor_workspace_changes = editor_workspace_changes_by_app(db, &history, start_at);
     Ok(history
         .into_iter()
         .map(|event| {
             let semantic_topic = event.id.and_then(|id| semantic_topics.get(&id));
-            let modified_files = editor_workspace_changes
-                .get(&event.app_name.to_ascii_lowercase())
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), modified_files)
+            let modified_files = event_modified_files(&event, &editor_workspace_changes, start_at);
+            activity_to_ui_with_topic(event, semantic_topic.map(String::as_str), &modified_files)
         })
         .collect())
 }
@@ -634,11 +783,92 @@ pub fn get_bootstrap_status(state: State<'_, AppState>) -> AppResult<Value> {
 }
 
 #[tauri::command]
-pub fn set_collection_enabled(enabled: bool, state: State<'_, AppState>) -> AppResult<Value> {
-    let mut settings = state.db.settings()?;
-    settings.collection_enabled = enabled;
-    state.db.save_settings(&settings)?;
+pub fn set_collection_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state.db.update_settings(|settings| {
+        settings.collection_enabled = enabled;
+        Ok(())
+    })?;
+    crate::tray::refresh(&app);
     settings_to_ui(&state)
+}
+
+#[tauri::command]
+pub fn get_capture_state(state: State<'_, AppState>) -> AppResult<CaptureState> {
+    crate::tray::current_state(&state.db)
+}
+
+/// `duration`: "1h", "tomorrow" (06:00), "indefinite" or "resume".
+#[tauri::command]
+pub fn set_capture_pause(
+    duration: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<CaptureState> {
+    crate::tray::change_pause(&app, &state.db, &duration)
+}
+
+/// One exclusion (or several) whose already-stored matches may be purged.
+/// Omitted, the user's current exclusions are used.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExclusionSpec {
+    apps: Vec<String>,
+    domains: Vec<String>,
+    time_windows: Vec<TimeWindow>,
+}
+
+fn purge_rules(db: &Database, spec: Option<ExclusionSpec>) -> AppResult<Exclusions> {
+    Ok(match spec {
+        Some(spec) => {
+            let (apps, domains, windows) = exclusions::normalize_exclusion_lists(
+                &spec.apps,
+                &spec.domains,
+                &spec.time_windows,
+            )?;
+            Exclusions::new(&apps, &domains, &windows)
+        }
+        None => {
+            let settings = db.settings()?;
+            Exclusions::new(
+                &settings.excluded_apps,
+                &settings.excluded_domains,
+                &settings.excluded_time_windows,
+            )
+        }
+    })
+}
+
+#[tauri::command]
+pub async fn preview_exclusion_purge(
+    exclusion: Option<ExclusionSpec>,
+    state: State<'_, AppState>,
+) -> AppResult<PurgeCounts> {
+    let db = state.db.clone();
+    blocking(move || db.exclusion_purge_preview(&purge_rules(&db, exclusion)?)).await
+}
+
+#[tauri::command]
+pub async fn purge_excluded_data(
+    exclusion: Option<ExclusionSpec>,
+    state: State<'_, AppState>,
+) -> AppResult<PurgeCounts> {
+    let db = state.db.clone();
+    let mcp = state.mcp.clone();
+    blocking(move || {
+        mcp.with_policy_write(|| db.purge_excluded_data(&purge_rules(&db, exclusion)?))
+    })
+    .await
+}
+
+/// Apps seen in the last 30 days, for the exclusions picker.
+#[tauri::command]
+pub async fn get_recent_apps(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let db = state.db.clone();
+    blocking(move || db.recent_app_names(Utc::now().timestamp() - 30 * 86_400, 40)).await
 }
 
 #[tauri::command]
@@ -657,10 +887,14 @@ pub fn request_accessibility_permission(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 pub fn set_browser_profiles(profile_ids: Vec<String>, state: State<'_, AppState>) -> AppResult<()> {
     let available = available_profile_ids(&state.db)?;
-    let mut settings = state.db.settings()?;
-    settings.selected_chrome_profiles =
-        validated_profile_selection(&profile_ids, &available, &settings.selected_chrome_profiles)?;
-    state.db.save_settings(&settings)
+    state.db.update_settings(|settings| {
+        settings.selected_chrome_profiles = validated_profile_selection(
+            &profile_ids,
+            &available,
+            &settings.selected_chrome_profiles,
+        )?;
+        Ok(())
+    })
 }
 
 fn available_profile_ids(db: &Database) -> AppResult<Vec<String>> {
@@ -691,7 +925,7 @@ fn validated_profile_selection(
         .filter(|id| available.contains(id) && seen.insert(id.as_str()))
         .cloned()
         .collect::<Vec<_>>();
-    if selection.is_empty() {
+    if !requested.is_empty() && selection.is_empty() {
         return Err(AppError::InvalidInput(
             "Select at least one Chrome profile.".into(),
         ));
@@ -699,52 +933,56 @@ fn validated_profile_selection(
     Ok(selection)
 }
 
+/// Imports selected Chrome history, then builds the first profile when the
+/// local model is ready. Without a model only the 30-day retention window is
+/// imported, so no temporary bootstrap history lingers waiting for a profile;
+/// the scheduler builds the first profile (with the 90-day import) as soon as
+/// the model is ready.
 #[tauri::command]
 pub async fn start_bootstrap(state: State<'_, AppState>) -> AppResult<Value> {
     let _permit = acquire_refresh(&state.refresh_lock)?;
-    state.db.set_setting(
+    let (db, model) = (state.db.clone(), state.model.clone());
+    if !is_ready(model.as_ref()) {
+        return blocking(move || {
+            let imported = import_selected_chrome_history(&db, 30)?;
+            let value = json!({
+                "phase":"complete",
+                "importedEvents":imported,
+                "progress":100,
+                "message":"Local context is ready. Knov builds your first profile automatically once the local model is ready."
+            });
+            db.set_setting("bootstrap_status", &value)?;
+            Ok(value)
+        })
+        .await;
+    }
+    blocking(move || build_first_profile(&db, model.as_ref())).await
+}
+
+/// Imports up to 90 days of selected history and generates the first
+/// profile; days 31–90 are deleted once the profile is committed.
+fn build_first_profile(db: &Database, model: &dyn ModelProvider) -> AppResult<Value> {
+    db.set_setting(
         "bootstrap_status",
         &json!({"phase":"importing","importedEvents":0,"progress":20,"message":"Importing selected Chrome history…"}),
     )?;
-    let imported = import_selected_chrome_history(&state.db, 90)?;
-    state.db.set_setting(
+    let imported = import_selected_chrome_history(db, 90)?;
+    db.set_setting(
         "bootstrap_status",
         &json!({"phase":"profiling","importedEvents":imported,"progress":70,"message":"Generating the first profile…"}),
     )?;
-    let provider = selected_provider(&state.db)?;
-    match state
-        .providers
-        .refresh_profile(&state.db, &provider, "bootstrap")
-        .await
-    {
+    match tasks::refresh_profile(model, db, "bootstrap") {
         Ok(_) => {
             let value = json!({"phase":"complete","importedEvents":imported,"progress":100,"message":"Initial profile and recommendations are ready."});
-            state.db.set_setting("bootstrap_status", &value)?;
+            db.set_setting("bootstrap_status", &value)?;
             Ok(value)
         }
         Err(error) => {
             let value = json!({"phase":"error","importedEvents":imported,"progress":70,"message":error.to_string()});
-            state.db.set_setting("bootstrap_status", &value)?;
+            db.set_setting("bootstrap_status", &value)?;
             Err(error)
         }
     }
-}
-
-/// First-run path without an AI provider: imports only the 30-day retention
-/// window (no temporary bootstrap data) so local threads, workflows, and the
-/// agent work immediately. Profiles and chat wait until a key is added.
-#[tauri::command]
-pub async fn start_local_bootstrap(state: State<'_, AppState>) -> AppResult<Value> {
-    let _permit = acquire_refresh(&state.refresh_lock)?;
-    let imported = import_selected_chrome_history(&state.db, 30)?;
-    let value = json!({
-        "phase":"complete",
-        "importedEvents":imported,
-        "progress":100,
-        "message":"Local context is ready. Connect an AI provider later for profiles and chat."
-    });
-    state.db.set_setting("bootstrap_status", &value)?;
-    Ok(value)
 }
 
 #[tauri::command]
@@ -760,23 +998,22 @@ pub async fn reimport_chrome_history(state: State<'_, AppState>) -> AppResult<Va
         ))
     })??;
 
-    import_selected_chrome_history(&state.db, 30)?;
-    let provider = selected_provider(&state.db)?;
-    state
-        .providers
-        .refresh_profile(&state.db, &provider, "manual")
-        .await?;
+    let db = state.db.clone();
+    blocking(move || import_selected_chrome_history(&db, 30)).await?;
+    // The import is useful on its own; the profile refresh waits for the model.
+    if is_ready(state.model.as_ref()) {
+        let (db, model) = (state.db.clone(), state.model.clone());
+        blocking(move || tasks::refresh_profile(model.as_ref(), &db, "manual")).await?;
+    }
     profile_to_ui(&state.db)
 }
 
 #[tauri::command]
 pub async fn refresh_profile(state: State<'_, AppState>) -> AppResult<Value> {
+    ensure_ready(state.model.as_ref())?;
     let _permit = acquire_refresh(&state.refresh_lock)?;
-    let provider = selected_provider(&state.db)?;
-    state
-        .providers
-        .refresh_profile(&state.db, &provider, "manual")
-        .await?;
+    let (db, model) = (state.db.clone(), state.model.clone());
+    blocking(move || tasks::refresh_profile(model.as_ref(), &db, "manual")).await?;
     profile_to_ui(&state.db)
 }
 
@@ -807,6 +1044,7 @@ pub async fn save_profile_correction(
         value: description.unwrap_or_default().trim().into(),
         created_at: existing.map(|item| item.created_at).unwrap_or(now),
         updated_at: now,
+        ..Default::default()
     };
     state.db.upsert_correction(&correction)?;
     let mut profile = profile_to_ui(&state.db)?;
@@ -817,19 +1055,113 @@ pub async fn save_profile_correction(
     Ok(profile)
 }
 
+/// Adds, renames or retires a project. `kind` is `project_add`, `project_rename`
+/// (with `target`, the current name) or `project_retire`; `id` edits an existing
+/// correction. The response carries `savedCorrectionId` so the UI can undo, or
+/// `restoredProject` when adding a retired project restored it instead.
+#[tauri::command]
+pub async fn save_project_correction(
+    kind: String,
+    name: String,
+    target: Option<String>,
+    id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    // Projects are shared with agents, so a change goes through the policy lock
+    // and notifies connected clients, like removing a correction.
+    state.mcp.with_policy_write(|| {
+        save_project_correction_in(&state.db, &kind, &name, target.as_deref(), id)
+    })
+}
+
+fn save_project_correction_in(
+    db: &Database,
+    kind: &str,
+    name: &str,
+    target: Option<&str>,
+    id: Option<String>,
+) -> AppResult<Value> {
+    let kind = crate::models::CorrectionKind::parse(kind)
+        .filter(|kind| *kind != crate::models::CorrectionKind::Note)
+        .ok_or_else(|| AppError::InvalidInput("Unknown project correction.".into()))?;
+    let (name, target) = crate::projects::validate_project_correction(kind, name, target)
+        .map_err(AppError::InvalidInput)?;
+    let same = |value: &str| {
+        crate::work_threads::normalized_words(value) == crate::work_threads::normalized_words(&name)
+    };
+    let retirements = db
+        .corrections()?
+        .into_iter()
+        .filter(|item| {
+            item.kind == crate::models::CorrectionKind::ProjectRetire && same(&item.subject)
+        })
+        .collect::<Vec<_>>();
+    match kind {
+        crate::models::CorrectionKind::ProjectRename if !retirements.is_empty() => {
+            return Err(AppError::InvalidInput(format!(
+                "{name} is retired — restore it first."
+            )));
+        }
+        // Adding a retired project restores it; it is added only if restoring
+        // alone does not bring it back.
+        crate::models::CorrectionKind::ProjectAdd if !retirements.is_empty() => {
+            for retirement in &retirements {
+                db.remove_correction(&retirement.id)?;
+            }
+            let present = crate::projects::resolved(db)?
+                .active
+                .iter()
+                .any(|project| same(&project.name));
+            let mut profile = if present {
+                profile_to_ui(db)?
+            } else {
+                save_project_correction_in(db, kind.as_str(), &name, None, id)?
+            };
+            profile["restoredProject"] = json!(name);
+            return Ok(profile);
+        }
+        _ => {}
+    }
+    let now = Utc::now().timestamp();
+    let existing = id.as_deref().and_then(|candidate| {
+        db.corrections()
+            .ok()?
+            .into_iter()
+            .find(|item| item.id == candidate)
+    });
+    let correction = UserCorrection {
+        id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        kind,
+        subject: name,
+        target,
+        value: String::new(),
+        created_at: existing.map(|item| item.created_at).unwrap_or(now),
+        updated_at: now,
+    };
+    db.upsert_project_correction(&correction)?;
+    let mut profile = profile_to_ui(db)?;
+    profile["savedCorrectionId"] = json!(correction.id);
+    Ok(profile)
+}
+
 #[tauri::command]
 pub fn remove_profile_correction(id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.db.remove_correction(&id)?;
+    state
+        .mcp
+        .with_policy_write(|| state.db.remove_correction(&id))?;
     profile_to_ui(&state.db)
 }
 
 #[tauri::command]
 pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    let mut settings = state.db.settings()?;
-    if !settings.suppressed_profile_items.contains(&id) {
-        settings.suppressed_profile_items.push(id);
-        state.db.save_settings(&settings)?;
-    }
+    state.mcp.with_policy_write(|| {
+        state.db.update_settings(|settings| {
+            if !settings.suppressed_profile_items.contains(&id) {
+                settings.suppressed_profile_items.push(id);
+            }
+            Ok(())
+        })
+    })?;
     profile_to_ui(&state.db)
 }
 
@@ -842,31 +1174,45 @@ pub fn save_profile_summary(summary: String, state: State<'_, AppState>) -> AppR
     }
     let mut profile = state.db.profile()?;
     profile.summary = summary.trim().into();
-    state.db.update_latest_profile(&profile)?;
+    state
+        .mcp
+        .with_policy_write(|| state.db.update_latest_profile(&profile))?;
     profile_to_ui(&state.db)
 }
 
 #[tauri::command]
-pub fn save_provider_key(
-    provider: String,
-    key: String,
-    state: State<'_, AppState>,
-) -> AppResult<()> {
-    state.providers.save_key(&provider, &key)?;
-    let mut settings = state.db.settings()?;
-    settings.selected_provider = Some(provider);
-    state.db.save_settings(&settings)
+pub fn get_model_status(state: State<'_, AppState>) -> ModelStatus {
+    state.model.status()
 }
 
 #[tauri::command]
-pub fn remove_provider_key(provider: String, state: State<'_, AppState>) -> AppResult<()> {
-    state.providers.delete_key(&provider)
+pub fn get_model_info(state: State<'_, AppState>) -> ModelInfo {
+    state.local_model.info()
+}
+
+/// Starts or resumes the model download; once the model is installed this
+/// restarts the local runtime instead (the Retry action).
+#[tauri::command]
+pub fn download_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
+    state.local_model.download()?;
+    Ok(state.local_model.info())
+}
+
+/// Stops the download and keeps the partial file so it can resume later.
+#[tauri::command]
+pub fn cancel_model_download(state: State<'_, AppState>) -> ModelInfo {
+    state.local_model.cancel_download();
+    state.local_model.info()
 }
 
 #[tauri::command]
-pub async fn test_provider(provider: String, state: State<'_, AppState>) -> AppResult<String> {
-    state.providers.validate(&provider).await?;
-    Ok("Connection successful.".into())
+pub async fn delete_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
+    let model = state.local_model.clone();
+    blocking(move || {
+        model.delete()?;
+        Ok(model.info())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -875,69 +1221,106 @@ pub fn save_settings(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
-    let mut current = state.db.settings()?;
-    if let Some(provider) = settings.get("provider").and_then(Value::as_str) {
-        if !matches!(provider, "openai" | "anthropic" | "bedrock") {
-            return Err(AppError::InvalidInput("Unsupported provider.".into()));
-        }
-        current.selected_provider = Some(provider.into());
-    }
-    if let Some(enabled) = settings
-        .get("behavioralGuidanceEnabled")
-        .and_then(Value::as_bool)
-    {
-        current.behavioral_guidance_enabled = enabled;
-    }
-    if let Some(enabled) = settings
-        .get("predictionExperimentEnabled")
-        .and_then(Value::as_bool)
-    {
-        current.prediction_experiment_enabled = enabled;
-    }
-    if let Some(threshold) = settings
-        .get("predictionDisplayThreshold")
-        .and_then(Value::as_f64)
-    {
-        current.prediction_display_threshold = threshold.clamp(0.0, 1.0);
-    }
-    if let Some(budget) = settings
-        .get("agentMaxActionsPerHour")
-        .and_then(Value::as_i64)
-    {
-        current.agent_max_actions_per_hour = budget.clamp(1, 200);
-    }
-    if let Some(enabled) = settings.get("launchAtLogin").and_then(Value::as_bool) {
-        current.launch_at_login = enabled;
-        if enabled {
-            app.autolaunch().enable().map_err(|error| {
-                AppError::InvalidInput(format!("Could not enable launch at login: {error}"))
-            })?;
-        } else {
-            app.autolaunch().disable().map_err(|error| {
-                AppError::InvalidInput(format!("Could not disable launch at login: {error}"))
-            })?;
-        }
-    }
-    if let Some(values) = settings.get("excludedApps").and_then(Value::as_array) {
-        current.excluded_apps = string_array(values);
-    }
-    if let Some(values) = settings.get("excludedDomains").and_then(Value::as_array) {
-        current.excluded_domains = string_array(values)
-            .into_iter()
-            .filter_map(|value| normalize_domain(&value))
-            .collect();
-    }
-    if let Some(values) = settings
+    let requested_profiles = settings
         .get("selectedBrowserProfileIds")
         .and_then(Value::as_array)
-    {
-        current.selected_chrome_profiles = validated_profile_selection(
-            &string_array(values),
-            &available_profile_ids(&state.db)?,
-            &current.selected_chrome_profiles,
-        )?;
-    }
-    state.db.save_settings(&current)?;
+        .map(|values| string_array(values));
+    let available_profiles = match requested_profiles {
+        Some(_) => Some(available_profile_ids(&state.db)?),
+        None => None,
+    };
+    state.mcp.with_policy_write(|| {
+        state.db.update_settings(|current| {
+            if let Some(enabled) = settings
+                .get("behavioralGuidanceEnabled")
+                .and_then(Value::as_bool)
+            {
+                current.behavioral_guidance_enabled = enabled;
+            }
+            if let Some(enabled) = settings
+                .get("predictionExperimentEnabled")
+                .and_then(Value::as_bool)
+            {
+                current.prediction_experiment_enabled = enabled;
+            }
+            if let Some(threshold) = settings
+                .get("predictionDisplayThreshold")
+                .and_then(Value::as_f64)
+            {
+                current.prediction_display_threshold = threshold.clamp(0.0, 1.0);
+            }
+            if let Some(enabled) = settings
+                .get("crashReportingEnabled")
+                .and_then(Value::as_bool)
+            {
+                current.crash_reporting_enabled = enabled;
+            }
+            if let Some(enabled) = settings
+                .get("usageReportingEnabled")
+                .and_then(Value::as_bool)
+            {
+                if enabled && !current.usage_reporting_enabled {
+                    current.usage_reporting_started_at = Some(unix_now());
+                }
+                if !enabled {
+                    current.usage_reporting_started_at = None;
+                }
+                current.usage_reporting_enabled = enabled;
+            }
+            if let Some(enabled) = settings.get("labsEnabled").and_then(Value::as_bool) {
+                current.labs_enabled = enabled;
+            }
+            if let Some(enabled) = settings.get("launchAtLogin").and_then(Value::as_bool) {
+                current.launch_at_login = enabled;
+                if enabled {
+                    app.autolaunch().enable().map_err(|error| {
+                        AppError::InvalidInput(format!("Could not enable launch at login: {error}"))
+                    })?;
+                } else {
+                    app.autolaunch().disable().map_err(|error| {
+                        AppError::InvalidInput(format!(
+                            "Could not disable launch at login: {error}"
+                        ))
+                    })?;
+                }
+            }
+            let apps = settings
+                .get("excludedApps")
+                .and_then(Value::as_array)
+                .map(|values| raw_string_array(values));
+            let domains = settings
+                .get("excludedDomains")
+                .and_then(Value::as_array)
+                .map(|values| raw_string_array(values));
+            let windows = settings
+                .get("excludedTimeWindows")
+                .map(|value| serde_json::from_value::<Vec<TimeWindow>>(value.clone()))
+                .transpose()
+                .map_err(|_| AppError::InvalidInput("The time windows are invalid.".into()))?;
+            if apps.is_some() || domains.is_some() || windows.is_some() {
+                let (apps, domains, windows) = exclusions::normalize_exclusion_lists(
+                    apps.as_deref().unwrap_or(&current.excluded_apps),
+                    domains.as_deref().unwrap_or(&current.excluded_domains),
+                    windows.as_deref().unwrap_or(&current.excluded_time_windows),
+                )?;
+                current.excluded_apps = apps;
+                current.excluded_domains = domains;
+                current.excluded_time_windows = windows;
+            }
+            if let (Some(requested), Some(available)) = (&requested_profiles, &available_profiles) {
+                current.selected_chrome_profiles = validated_profile_selection(
+                    requested,
+                    available,
+                    &current.selected_chrome_profiles,
+                )?;
+            }
+            Ok(())
+        })?;
+        crate::diagnostics::set_crash_enabled(state.db.settings()?.crash_reporting_enabled);
+        Ok(())
+    })?;
+    // Time windows change whether capture is recording right now.
+    crate::tray::refresh(&app);
     settings_to_ui(&state)
 }
 
@@ -956,24 +1339,46 @@ pub fn record_product_event(
     thread_id: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    const ALLOWED_EVENTS: &[&str] = &[
-        "setup_completed",
-        "thread_resumed",
-        "thread_context_opened",
-        "thread_brief_copied",
-        "thread_feedback_helpful",
-        "thread_feedback_wrong",
-        "thread_feedback_not_now",
-    ];
-    if !ALLOWED_EVENTS.contains(&event_type.as_str()) {
-        return Err(AppError::InvalidInput("Unsupported product event.".into()));
-    }
-    let thread_id = thread_id
-        .map(|value| value.trim().chars().take(120).collect::<String>())
-        .filter(|value| !value.is_empty());
     state
         .db
         .record_product_event(&event_type, thread_id.as_deref(), Utc::now().timestamp())
+}
+
+#[tauri::command]
+pub fn get_diagnostic_report(
+    state: State<'_, AppState>,
+) -> AppResult<crate::diagnostics::DiagnosticReport> {
+    crate::diagnostics::report(
+        &state.db,
+        &crate::diagnostics::directory(&state.db),
+        unix_now(),
+    )
+}
+#[tauri::command]
+pub fn clear_crash_reports(state: State<'_, AppState>) -> AppResult<()> {
+    crate::diagnostics::clear(&crate::diagnostics::directory(&state.db))
+}
+#[tauri::command]
+pub fn open_feedback(
+    report: Option<crate::diagnostics::DiagnosticReport>,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    if let Some(report) = &report {
+        let settings = state.db.settings()?;
+        if (report.crashes.is_some() && !settings.crash_reporting_enabled)
+            || (report.usage.is_some() && !settings.usage_reporting_enabled)
+        {
+            return Err(AppError::InvalidInput(
+                "Diagnostics reporting was disabled. Review the current settings.".into(),
+            ));
+        }
+    }
+    if !open_external_url(&crate::diagnostics::mailto(report.as_ref())?)?.success() {
+        return Err(AppError::InvalidInput(
+            "Could not open the mail app.".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -999,10 +1404,14 @@ pub async fn get_prediction_history(
 #[tauri::command]
 pub async fn generate_predictions(state: State<'_, AppState>) -> AppResult<PredictionDashboard> {
     let _permit = acquire_prediction(&state.prediction_lock)?;
-    let settings = state.db.settings()?;
-    prediction::evaluate_due_predictions(&state.db, &settings, Utc::now().timestamp())?;
-    prediction::generate_prediction_set(&state.db, &state.providers, &settings).await?;
-    prediction::dashboard(&state.db, &settings, Utc::now().timestamp())
+    let (db, model) = (state.db.clone(), state.model.clone());
+    blocking(move || {
+        let settings = db.settings()?;
+        prediction::evaluate_due_predictions(&db, &settings, Utc::now().timestamp())?;
+        prediction::generate_prediction_set(&db, model.as_ref(), &settings)?;
+        prediction::dashboard(&db, &settings, Utc::now().timestamp())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1029,20 +1438,16 @@ fn unix_now() -> i64 {
     Utc::now().timestamp()
 }
 
-fn kick_executor(state: &AppState) {
-    agent::spawn_executor(
-        state.db.clone(),
-        state.agent_host.clone(),
-        state.agent_lock.clone(),
-    );
-}
-
 #[tauri::command]
-pub async fn get_agent_overview(state: State<'_, AppState>) -> AppResult<AgentOverview> {
+pub async fn get_context_overview(state: State<'_, AppState>) -> AppResult<ContextOverview> {
     let db = state.db.clone();
     blocking(move || {
-        let settings = db.settings()?;
-        agent::overview(&db, &settings, unix_now())
+        crate::view_cache::views().get_or_compute(
+            &db,
+            "context",
+            crate::view_cache::VIEW_TTL,
+            || agent::overview(&db, &db.settings()?, unix_now()),
+        )
     })
     .await
 }
@@ -1053,7 +1458,7 @@ pub async fn review_goal(
     status: String,
     title: Option<String>,
     state: State<'_, AppState>,
-) -> AppResult<AgentOverview> {
+) -> AppResult<ContextOverview> {
     let db = state.db.clone();
     blocking(move || {
         let settings = db.settings()?;
@@ -1101,152 +1506,227 @@ pub fn review_workflow(
     )
 }
 
+fn mcp_overview(state: &AppState) -> AppResult<Value> {
+    let now = unix_now();
+    state.db.mcp_sweep_requests(now)?;
+    let clients = state.db.mcp_clients()?;
+    let pending = state
+        .db
+        .mcp_requests()?
+        .into_iter()
+        .filter(|request| request.status == "pending")
+        .collect::<Vec<_>>();
+    let global_grants = state
+        .db
+        .mcp_grants()?
+        .into_iter()
+        .filter(|grant| {
+            grant.client_id.is_none()
+                && grant.revoked_at.is_none()
+                && grant.expires_at.is_none_or(|at| at > now)
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"clients":clients,"pending":pending,"globalGrants":global_grants,"sharingPaused":state.db.settings()?.agent_sharing_paused,"binaryPath":crate::mcp::config::mcp_binary_path().ok(),"serverRunning":state.mcp_running}),
+    )
+}
 #[tauri::command]
-pub async fn get_skills(state: State<'_, AppState>) -> AppResult<Vec<Skill>> {
-    let db = state.db.clone();
-    blocking(move || agent::skills(&db)).await
+pub fn get_mcp_overview(state: State<'_, AppState>) -> AppResult<Value> {
+    mcp_overview(&state)
 }
 
 #[tauri::command]
-pub fn create_skill(workflow_id: String, state: State<'_, AppState>) -> AppResult<Skill> {
-    agent::create_skill(&state.db, &workflow_id, unix_now())
-}
-
-#[tauri::command]
-pub fn update_skill(skill: SkillUpdate, state: State<'_, AppState>) -> AppResult<Skill> {
-    agent::update_skill(&state.db, skill, unix_now())
-}
-
-#[tauri::command]
-pub fn delete_skill(skill_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    agent::delete_skill(&state.db, &skill_id, unix_now())
-}
-
-/// Plans a manual run and stores it for review. Nothing executes until the
-/// user approves it with `decide_agent_run`.
-#[tauri::command]
-pub async fn preview_skill_run(
-    skill_id: String,
+pub fn create_mcp_client(
+    kind: String,
+    label: String,
+    grants: Vec<crate::mcp::store::GrantInput>,
+    client_id: Option<String>,
     state: State<'_, AppState>,
-) -> AppResult<AgentRun> {
+) -> AppResult<Value> {
+    let path = crate::mcp::config::mcp_binary_path()?;
+    let (client, token) = state
+        .mcp
+        .create_client(&kind, &label, client_id.as_deref(), &grants)?;
+    Ok(json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}))
+}
+#[tauri::command]
+pub fn rotate_mcp_client_token(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    let path = crate::mcp::config::mcp_binary_path()?;
+    let token = state.mcp.rotate_client_token(&client_id)?;
+    let client = state
+        .db
+        .mcp_client(&client_id)?
+        .ok_or_else(|| AppError::InvalidInput("Agent not found".into()))?;
+    Ok(json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}))
+}
+#[tauri::command]
+pub fn revoke_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    state.mcp.revoke_client(&client_id)?;
+    mcp_overview(&state)
+}
+#[tauri::command]
+pub fn remove_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    state.mcp.remove_client(&client_id)?;
+    mcp_overview(&state)
+}
+#[tauri::command]
+pub fn set_mcp_grant(
+    client_id: Option<String>,
+    input: crate::mcp::store::GrantInput,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state.mcp.set_grant(client_id.as_deref(), &input)?;
+    mcp_overview(&state)
+}
+#[tauri::command]
+pub fn revoke_mcp_grant(grant_id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    state.mcp.revoke_grant(&grant_id)?;
+    mcp_overview(&state)
+}
+#[tauri::command]
+pub fn decide_mcp_request(
+    request_id: String,
+    decision: String,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state.mcp.decide_request(
+        &request_id,
+        if decision == "allow_hour" {
+            "allow_1h"
+        } else {
+            &decision
+        },
+    )?;
+    mcp_overview(&state)
+}
+#[tauri::command]
+pub fn set_agent_sharing_paused(paused: bool, state: State<'_, AppState>) -> AppResult<Value> {
+    state.mcp.set_sharing_paused(paused)?;
+    mcp_overview(&state)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAuditFilter {
+    client_id: Option<String>,
+    decision: Option<String>,
+    tool: Option<String>,
+    range: Option<String>,
+    before_id: Option<i64>,
+    limit: Option<usize>,
+}
+#[tauri::command]
+pub fn get_mcp_audit(
+    filter: McpAuditFilter,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::mcp::store::AuditRow>> {
+    let days = match filter.range.as_deref() {
+        Some("24h") => 1,
+        Some("7d") => 7,
+        Some("30d") => 30,
+        Some("90d") | None => 90,
+        _ => return Err(AppError::InvalidInput("Invalid audit date range".into())),
+    };
+    state.db.mcp_audit(&crate::mcp::store::AuditFilter {
+        client_id: filter.client_id,
+        decision: filter.decision,
+        tool: filter.tool,
+        since: Some(unix_now() - days * 86400),
+        before_id: filter.before_id,
+        limit: filter.limit,
+    })
+}
+#[tauri::command]
+pub async fn export_mcp_audit(format: String, state: State<'_, AppState>) -> AppResult<String> {
+    if !matches!(format.as_str(), "csv" | "json") {
+        return Err(AppError::InvalidInput("Choose CSV or JSON".into()));
+    }
     let db = state.db.clone();
     blocking(move || {
-        let settings = db.settings()?;
-        agent::start_run(&db, &settings, &skill_id, "manual", unix_now())
+        let mut filter = crate::mcp::store::AuditFilter {
+            since: Some(unix_now() - 90 * 86400),
+            limit: Some(200),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        loop {
+            let page = db.mcp_audit(&filter)?;
+            if page.is_empty() {
+                break;
+            }
+            filter.before_id = page.last().map(|row| row.id);
+            rows.extend(page);
+        }
+        let directory = dirs::download_dir()
+            .ok_or_else(|| AppError::InvalidInput("Downloads folder unavailable".into()))?;
+        let stem = format!("knov-agent-audit-{}", Local::now().format("%Y%m%d"));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut path = directory.join(format!("{stem}.{format}"));
+        let mut suffix = 1;
+        let mut file = loop {
+            match options.open(&path) {
+                Ok(file) => break file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = directory.join(format!("{stem}-{suffix}.{format}"));
+                    suffix += 1;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        };
+        use std::io::Write;
+        if format == "json" {
+            serde_json::to_writer_pretty(&mut file, &rows)?;
+        } else {
+            let columns = [
+                "id",
+                "at",
+                "clientId",
+                "clientLabel",
+                "reportedName",
+                "tool",
+                "scope",
+                "range",
+                "queryPreview",
+                "decision",
+                "reason",
+                "grantId",
+                "requestId",
+                "itemCount",
+                "bytes",
+                "durationMs",
+            ];
+            writeln!(file, "{}", columns.join(","))?;
+            for row in rows {
+                let value = serde_json::to_value(row)?;
+                let cells = columns
+                    .into_iter()
+                    .map(|c| {
+                        let v = &value[c];
+                        let mut s = if v.is_null() {
+                            String::new()
+                        } else if let Some(s) = v.as_str() {
+                            s.to_owned()
+                        } else {
+                            v.to_string()
+                        };
+                        if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+                            s.insert(0, '\'');
+                        }
+                        format!("\"{}\"", s.replace('"', "\"\""))
+                    })
+                    .collect::<Vec<_>>();
+                writeln!(file, "{}", cells.join(","))?;
+            }
+        }
+        file.sync_all()?;
+        Ok(path.to_string_lossy().into_owned())
     })
     .await
-}
-
-#[tauri::command]
-pub fn decide_agent_run(
-    run_id: String,
-    decisions: Vec<ActionDecision>,
-    state: State<'_, AppState>,
-) -> AppResult<AgentRun> {
-    let run = agent::decide_run(&state.db, &run_id, &decisions, unix_now())?;
-    kick_executor(&state);
-    Ok(run)
-}
-
-#[tauri::command]
-pub fn cancel_agent_run(run_id: String, state: State<'_, AppState>) -> AppResult<AgentRun> {
-    agent::cancel_run(&state.db, &run_id, unix_now())
-}
-
-#[tauri::command]
-pub fn acknowledge_agent_run(run_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    agent::acknowledge_run(&state.db, &run_id, unix_now())
-}
-
-#[tauri::command]
-pub async fn get_agent_runs(
-    limit: Option<i64>,
-    state: State<'_, AppState>,
-) -> AppResult<Vec<AgentRun>> {
-    let db = state.db.clone();
-    blocking(move || agent::runs(&db, limit.unwrap_or(30))).await
-}
-
-#[tauri::command]
-pub async fn get_agent_run(run_id: String, state: State<'_, AppState>) -> AppResult<AgentRun> {
-    let db = state.db.clone();
-    blocking(move || agent::run(&db, &run_id)).await
-}
-
-#[tauri::command]
-pub fn rollback_agent_action(action_id: String, state: State<'_, AppState>) -> AppResult<AgentRun> {
-    agent::rollback_action(&state.db, state.agent_host.as_ref(), &action_id, unix_now())
-}
-
-#[tauri::command]
-pub fn open_agent_draft(action_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    agent::open_draft(&state.db, state.agent_host.as_ref(), &action_id)
-}
-
-#[tauri::command]
-pub async fn get_autonomy(state: State<'_, AppState>) -> AppResult<AutonomyOverview> {
-    let db = state.db.clone();
-    blocking(move || {
-        let settings = db.settings()?;
-        agent::autonomy(&db, &settings, unix_now())
-    })
-    .await
-}
-
-/// The agent kill switch. Pausing also stops anything already approved but
-/// not yet started; collection is unaffected.
-#[tauri::command]
-pub fn set_agent_paused(paused: bool, state: State<'_, AppState>) -> AppResult<AutonomyOverview> {
-    let mut settings = state.db.settings()?;
-    settings.agent_paused = paused;
-    state.db.save_settings(&settings)?;
-    kick_executor(&state);
-    agent::autonomy(&state.db, &settings, unix_now())
-}
-
-#[tauri::command]
-pub fn save_autonomy_grant(
-    grant: GrantRequest,
-    state: State<'_, AppState>,
-) -> AppResult<AutonomyOverview> {
-    let settings = state.db.settings()?;
-    agent::put_grant(&state.db, &settings, grant, unix_now())
-}
-
-#[tauri::command]
-pub fn revoke_autonomy_grant(
-    grant_id: String,
-    state: State<'_, AppState>,
-) -> AppResult<AutonomyOverview> {
-    let settings = state.db.settings()?;
-    agent::revoke_grant(&state.db, &settings, &grant_id, unix_now())
-}
-
-#[tauri::command]
-pub fn respond_autonomy_proposal(
-    response: ProposalResponse,
-    state: State<'_, AppState>,
-) -> AppResult<AutonomyOverview> {
-    let settings = state.db.settings()?;
-    agent::respond_proposal(&state.db, &settings, response, unix_now())
-}
-
-#[tauri::command]
-pub fn approve_agent_workspace(
-    path: String,
-    state: State<'_, AppState>,
-) -> AppResult<AutonomyOverview> {
-    let settings = state.db.settings()?;
-    agent::approve_workspace(&state.db, &settings, &path, unix_now())
-}
-
-#[tauri::command]
-pub fn remove_agent_workspace(
-    workspace_id: String,
-    state: State<'_, AppState>,
-) -> AppResult<AutonomyOverview> {
-    let settings = state.db.settings()?;
-    agent::remove_workspace(&state.db, &settings, &workspace_id, unix_now())
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1291,8 +1771,14 @@ pub async fn chat(
                 .into(),
         ));
     }
-    let thread_context = validated_thread_context(thread_context)?;
-    let request_budget = configured_request_token_budget();
+    ensure_ready(state.model.as_ref())?;
+    let mut thread_context = validated_thread_context(thread_context)?;
+    if let Some(context) = thread_context.as_mut() {
+        context.modified_files = allowed_thread_modified_files(&state.db.settings()?, context);
+    }
+    // Never plan for more than the local model's context window.
+    let request_budget =
+        configured_request_token_budget().min(i64::from(state.model.context_window()));
     let question_tokens = estimated_tokens(&last.content);
     let history_token_budget = MAX_CHAT_HISTORY_TOKENS.min(
         request_budget
@@ -1323,7 +1809,6 @@ pub async fn chat(
                 .into(),
         ));
     }
-    let provider = selected_provider(&state.db)?;
     let now = Utc::now().timestamp();
     let (today_start, _) = range_bounds("today")?;
     let activity_summary = json!({
@@ -1331,8 +1816,7 @@ pub async fn chat(
         "7d":state.db.chat_activity_summary(now - 7 * 86_400, now)?,
         "30d":state.db.chat_activity_summary(now - 30 * 86_400, now)?
     });
-    let profile = state.db.profile()?;
-    let corrections = state.db.corrections()?;
+    let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = safe_local_search(&profile, &corrections, &memory_query, 8);
@@ -1365,56 +1849,44 @@ pub async fn chat(
         &retrieved_memories,
         &activity_facts,
         thread_context.as_ref(),
-        configured_context_token_budget().min(available_context_tokens),
+        // The packer counts with the analytics estimate; three quarters keeps
+        // the package inside the budget under the stricter estimate the model
+        // gate applies, which allows up to a third more tokens.
+        configured_context_token_budget().min(available_context_tokens * 3 / 4),
     );
     let optimized_context = &optimized_package.text;
     let baseline_prompt =
         compose_measured_prompt(&baseline_context, &conversation_text, &last.content);
     let optimized_prompt =
         compose_measured_prompt(optimized_context, &conversation_text, &last.content);
-    let selected_context = optimized_context;
-    let provider_started = Instant::now();
-    let completion = state
-        .providers
-        .chat(
-            &provider,
-            selected_context,
-            &history,
-            &last.content,
-            request_budget.saturating_sub(CHAT_OUTPUT_TOKEN_RESERVE),
-        )
-        .await?;
-    let latency_ms = provider_started.elapsed().as_millis() as i64;
-    let full_prompt_input_tokens = completion
-        .preflight_input_tokens
-        .or(completion.input_tokens);
+    let (system, question) = (optimized_context.clone(), last.content.clone());
+    let model = state.model.clone();
+    let started = Instant::now();
+    let completion =
+        blocking(move || tasks::chat(model.as_ref(), &system, &history, &question)).await?;
+    let latency_ms = started.elapsed().as_millis() as i64;
+    let actual_input_tokens = completion.input_tokens.map(i64::from);
     let measurement = provider_scaled_measurement(
         &baseline_prompt,
         &optimized_prompt,
-        full_prompt_input_tokens,
+        actual_input_tokens,
         &mode,
     );
-    let query_id = Uuid::new_v4().to_string();
     let output_tokens = completion
         .output_tokens
+        .map(i64::from)
         .or_else(|| Some(estimated_tokens(&completion.text)));
     let run = InferenceRun {
-        id: query_id.clone(),
+        id: Uuid::new_v4().to_string(),
         timestamp: Utc::now().to_rfc3339(),
         model: completion.model.clone(),
         baseline_input_tokens: measurement.baseline_input_tokens,
         optimized_input_tokens: measurement.optimized_input_tokens,
         tokens_saved: measurement.tokens_saved(),
         reduction_percent: measurement.reduction_percent(),
-        actual_input_tokens: completion.input_tokens,
+        actual_input_tokens,
         output_tokens,
         latency_ms,
-        estimated_cost_usd: estimated_cost_usd(
-            completion.input_tokens,
-            output_tokens,
-            completion.cache_read_input_tokens,
-            completion.cache_write_input_tokens,
-        ),
         memory_count: retrieved_memories.len() as i64,
         context_budget_tokens: optimized_package.manifest.budget_tokens,
         context_estimated_tokens: optimized_package.manifest.estimated_tokens,
@@ -1422,15 +1894,11 @@ pub async fn chat(
         context_units_sent: optimized_package.manifest.units_sent as i64,
         context_units_omitted: optimized_package.manifest.units_omitted as i64,
         context_detail_level: optimized_package.manifest.detail_level.clone(),
-        provider_preflight_input_tokens: completion.preflight_input_tokens,
-        cache_read_input_tokens: completion.cache_read_input_tokens,
-        cache_write_input_tokens: completion.cache_write_input_tokens,
-        mode: mode.clone(),
+        mode,
         memory_provider: memory_provider.into(),
-        measurement_method: measurement.measurement_method.clone(),
+        measurement_method: measurement.measurement_method,
     };
     state.db.record_inference_run(&run)?;
-    let telemetry_status = "stored-locally";
     Ok(json!({
         "message":{
             "id":Uuid::new_v4().to_string(),
@@ -1438,34 +1906,7 @@ pub async fn chat(
             "content":completion.text,
             "createdAt":Utc::now().to_rfc3339()
         },
-        "retrievedMemories":retrieved_memories,
-        "economics":{
-            "queryId":query_id,
-            "mode":mode,
-            "model":completion.model,
-            "baselineInputTokens":measurement.baseline_input_tokens,
-            "optimizedInputTokens":measurement.optimized_input_tokens,
-            "tokensSaved":measurement.tokens_saved(),
-            "reductionPercent":measurement.reduction_percent(),
-            "actualInputTokens":completion.input_tokens,
-            "outputTokens":output_tokens,
-            "latencyMs":latency_ms,
-            "estimatedCostUsd":run.estimated_cost_usd,
-            "memoryCount":retrieved_memories.len(),
-            "contextBudgetTokens":optimized_package.manifest.budget_tokens,
-            "contextEstimatedTokens":optimized_package.manifest.estimated_tokens,
-            "contextUnitsConsidered":optimized_package.manifest.units_considered,
-            "contextUnitsSent":optimized_package.manifest.units_sent,
-            "contextUnitsOmitted":optimized_package.manifest.units_omitted,
-            "contextDetailLevel":optimized_package.manifest.detail_level,
-            "providerPreflightInputTokens":completion.preflight_input_tokens,
-            "cacheReadInputTokens":completion.cache_read_input_tokens,
-            "cacheWriteInputTokens":completion.cache_write_input_tokens,
-            "measurementMethod":measurement.measurement_method,
-            "telemetryStatus":telemetry_status,
-            "baselineContextPreview":baseline_context,
-            "optimizedContextPreview":optimized_context
-        }
+        "retrievedMemories":retrieved_memories
     }))
 }
 
@@ -1524,26 +1965,143 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
 }
 
 #[tauri::command]
-pub fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
-    // Credentials live outside SQLite and are explicitly included in single-action deletion.
-    state.providers.delete_key("openai")?;
-    state.providers.delete_key("anthropic")?;
-    state.providers.delete_key("bedrock")?;
-    state.db.delete_all_local_data()?;
-    let drafts = state.agent_host.drafts_dir();
-    if drafts.exists() {
-        std::fs::remove_dir_all(drafts)?;
+pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
+    // API keys stored by earlier versions live outside SQLite. Removing them
+    // runs `/usr/bin/security`, so it stays off the main thread.
+    let keys_removed = blocking(|| Ok(legacy_keys::purge())).await?;
+    let db = state.db.clone();
+    let mcp = state.mcp.clone();
+    let drafts = db
+        .path()
+        .parent()
+        .unwrap_or(std::path::Path::new("."))
+        .join("drafts");
+    blocking(move || {
+        mcp.delete_all_local_data()?;
+        crate::diagnostics::set_crash_enabled(false);
+        crate::diagnostics::clear(&crate::diagnostics::directory(&db))?;
+        if drafts.exists() {
+            std::fs::remove_dir_all(drafts)?;
+        }
+        ensure_pairing_token(&db)?;
+        if keys_removed {
+            db.update_settings(|settings| {
+                settings.legacy_keys_purged = true;
+                Ok(())
+            })?;
+        }
+        if let Some(home) = dirs::home_dir() {
+            let manifest = home.join(
+                "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.knov.companion.json",
+            );
+            if manifest.exists() {
+                std::fs::remove_file(manifest)?;
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    if keys_removed {
+        Ok(())
+    } else {
+        Err(AppError::InvalidInput(
+            "Local data was deleted, but API keys saved by an earlier Knov version could not be removed from the Keychain. Delete the “com.knov.desktop.llm” items in Keychain Access."
+                .into(),
+        ))
     }
-    ensure_pairing_token(&state.db)?;
-    if let Some(home) = dirs::home_dir() {
-        let manifest = home.join(
-            "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.knov.companion.json",
-        );
-        if manifest.exists() {
-            std::fs::remove_file(manifest)?;
+}
+
+/// Consecutive failed scheduled profile builds, used to back off retries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefreshFailures {
+    count: u32,
+    last_failed_at: i64,
+}
+
+const REFRESH_FAILURES_KEY: &str = "profile_refresh_failures";
+/// Wait after the first failure, then after every further failure.
+const REFRESH_RETRY_AFTER_FIRST_FAILURE: i64 = 3_600;
+const REFRESH_RETRY_AFTER_REPEATED_FAILURES: i64 = 6 * 3_600;
+
+fn refresh_backoff_elapsed(failures: RefreshFailures, now: i64) -> bool {
+    let wait = match failures.count {
+        0 => return true,
+        1 => REFRESH_RETRY_AFTER_FIRST_FAILURE,
+        _ => REFRESH_RETRY_AFTER_REPEATED_FAILURES,
+    };
+    now.saturating_sub(failures.last_failed_at) >= wait
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileWork {
+    /// The user finished setup but no profile exists yet.
+    FirstBuild,
+    Nightly,
+}
+
+fn due_profile_work(
+    settings: &Settings,
+    setup_finished: bool,
+    model_ready: bool,
+    failures: RefreshFailures,
+    today: &str,
+    now: i64,
+) -> Option<ProfileWork> {
+    if !model_ready || !refresh_backoff_elapsed(failures, now) {
+        return None;
+    }
+    if !settings.initial_profile_completed {
+        return setup_finished.then_some(ProfileWork::FirstBuild);
+    }
+    scheduled_refresh_due(settings, today).then_some(ProfileWork::Nightly)
+}
+
+/// One scheduler pass over profile generation: builds the first profile once
+/// the model is ready, then refreshes nightly, backing off after failures.
+fn run_scheduled_profile_work(
+    db: &Database,
+    model: &dyn ModelProvider,
+    refresh_lock: &Arc<AtomicBool>,
+    today: &str,
+    now: i64,
+) -> AppResult<Option<ProfileWork>> {
+    let settings = db.settings()?;
+    let failures = db
+        .get_setting::<RefreshFailures>(REFRESH_FAILURES_KEY)?
+        .unwrap_or_default();
+    let setup_finished = db.get_setting::<Value>("bootstrap_status")?.is_some();
+    let Some(work) = due_profile_work(
+        &settings,
+        setup_finished,
+        is_ready(model),
+        failures,
+        today,
+        now,
+    ) else {
+        return Ok(None);
+    };
+    let Ok(_permit) = acquire_refresh(refresh_lock) else {
+        return Ok(None);
+    };
+    let result = match work {
+        ProfileWork::FirstBuild => build_first_profile(db, model).map(|_| ()),
+        ProfileWork::Nightly => tasks::refresh_profile(model, db, "nightly").map(|_| ()),
+    };
+    match result {
+        Ok(()) => db.set_setting(REFRESH_FAILURES_KEY, &RefreshFailures::default())?,
+        Err(error) => {
+            eprintln!("scheduled profile refresh did not complete: {error}");
+            db.set_setting(
+                REFRESH_FAILURES_KEY,
+                &RefreshFailures {
+                    count: failures.count.saturating_add(1),
+                    last_failed_at: now,
+                },
+            )?;
         }
     }
-    Ok(())
+    Ok(Some(work))
 }
 
 pub fn start_scheduler(state: Arc<AppState>) {
@@ -1558,44 +2116,40 @@ pub fn start_scheduler(state: Arc<AppState>) {
         {
             eprintln!("scheduled prediction evaluation did not complete: {error}");
         }
-        // The baseline and workflow sources are local, so a provider key is
-        // optional; provider candidates are added only when one is configured.
+        // The baseline and workflow sources are local, so the model is
+        // optional; model candidates are added only when it is ready.
         if prediction_generation_due(&state.db, &settings) {
             if let Ok(_permit) = acquire_prediction(&state.prediction_lock) {
-                if let Err(error) = tauri::async_runtime::block_on(
-                    prediction::generate_prediction_set(&state.db, &state.providers, &settings),
-                ) {
+                if let Err(error) =
+                    prediction::generate_prediction_set(&state.db, state.model.as_ref(), &settings)
+                {
                     eprintln!("scheduled prediction generation did not complete: {error}");
                 }
             }
         }
-        if let Err(error) = agent::scheduler_tick(
+        if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
+            eprintln!("workflow mining tick did not complete: {error}");
+        }
+        // Readable names for mined workflows; skipped while the model is not
+        // ready, and the rule-based titles stay meanwhile.
+        if let Err(error) = agent::name_workflows_tick(
             &state.db,
-            &state.agent_host,
-            &state.agent_lock,
+            state.model.as_ref(),
+            agent::WORKFLOW_NAMES_PER_TICK,
+        ) {
+            eprintln!("workflow naming did not complete: {error}");
+        }
+        // Without a ready model the work is skipped silently and retried on
+        // a later tick, so an uninstalled model never produces an error loop.
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        if let Err(error) = run_scheduled_profile_work(
+            &state.db,
+            state.model.as_ref(),
+            &state.refresh_lock,
+            &today,
             Utc::now().timestamp(),
         ) {
-            eprintln!("agent scheduler tick did not complete: {error}");
-        }
-        let today = Local::now().format("%Y-%m-%d").to_string();
-        if !scheduled_refresh_due(&settings, &today) {
-            continue;
-        }
-        let Some(provider) = settings.selected_provider else {
-            continue;
-        };
-        if !state.providers.has_key(&provider) {
-            continue;
-        }
-        if let Ok(_permit) = acquire_refresh(&state.refresh_lock) {
-            let result = tauri::async_runtime::block_on(
-                state
-                    .providers
-                    .refresh_profile(&state.db, &provider, "nightly"),
-            );
-            if let Err(error) = result {
-                eprintln!("scheduled profile refresh did not complete: {error}");
-            }
+            eprintln!("scheduled profile work could not be checked: {error}");
         }
     });
 }
@@ -1621,22 +2175,20 @@ fn scheduled_refresh_due(settings: &Settings, today: &str) -> bool {
 fn settings_to_ui(state: &AppState) -> AppResult<Value> {
     let settings = state.db.settings()?;
     let status = collection_status(&state.db, &state.runtime)?;
-    let provider = settings
-        .selected_provider
-        .clone()
-        .unwrap_or_else(|| "openai".into());
     Ok(json!({
-        "provider":provider,
-        "hasProviderKey":state.providers.has_key(&provider),
         "behavioralGuidanceEnabled":settings.behavioral_guidance_enabled,
         "predictionExperimentEnabled":settings.prediction_experiment_enabled,
         "predictionDisplayThreshold":settings.prediction_display_threshold,
-        "agentPaused":settings.agent_paused,
-        "agentMaxActionsPerHour":settings.agent_max_actions_per_hour,
+        "agentSharingPaused":settings.agent_sharing_paused,
+        "labsEnabled":settings.labs_enabled,
+        "crashReportingEnabled":settings.crash_reporting_enabled,
+        "usageReportingEnabled":settings.usage_reporting_enabled,
         "launchAtLogin":settings.launch_at_login,
         "selectedBrowserProfileIds":settings.selected_chrome_profiles,
         "excludedApps":settings.excluded_apps,
         "excludedDomains":settings.excluded_domains,
+        "excludedTimeWindows":settings.excluded_time_windows,
+        "captureState":crate::capture::capture_state(&settings, Local::now()),
         "collectionStatus":{
             "enabled":status.enabled,
             "accessibilityGranted":status.accessibility_available,
@@ -1648,7 +2200,8 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
 
 fn profile_to_ui(db: &Database) -> AppResult<Value> {
     let profile = db.profile()?;
-    let suppressed = db.settings()?.suppressed_profile_items;
+    let settings = db.settings()?;
+    let suppressed = &settings.suppressed_profile_items;
     let inferred = |section: &str, values: Vec<String>| {
         values
             .into_iter()
@@ -1659,9 +2212,52 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             })
             .collect::<Vec<_>>()
     };
-    let corrections = db
-        .corrections()?
+    let corrections = db.corrections()?;
+    let resolved = crate::projects::effective_projects(
+        &profile.active_projects,
+        &corrections,
+        suppressed,
+        &Exclusions::from_settings(&settings),
+    );
+    let projects = resolved
+        .active
+        .iter()
+        .map(|project| {
+            // The user's add or rename is what the row edits and removes.
+            let (correction_id, correction_kind) = match (&project.renamed, &project.added_by) {
+                (Some((id, _)), _) => (Some(id.as_str()), Some("project_rename")),
+                (None, Some(id)) => (Some(id.as_str()), Some("project_add")),
+                (None, None) => (None, None),
+            };
+            let id = correction_id.map(str::to_string).unwrap_or_else(|| {
+                stable_profile_id(
+                    "projects",
+                    project.model_name.as_deref().unwrap_or(&project.name),
+                )
+            });
+            json!({
+                "id":id,
+                "label":project.name,
+                "description":project.renamed.as_ref().map(|(_, from)| format!("Renamed from {from}")),
+                "confidence":correction_id.is_none().then_some(0.7),
+                "provenance":if correction_id.is_some() { "user" } else { "inferred" },
+                "correctionId":correction_id,
+                "correctionKind":correction_kind,
+                "renamedFrom":project.renamed.as_ref().map(|(_, from)| from),
+                "aliases":project.aliases,
+            })
+        })
+        .collect::<Vec<_>>();
+    let retired = resolved
+        .retired
+        .iter()
+        .map(|item| {
+            json!({"id":item.correction_id,"label":item.name,"provenance":"user","correctionId":item.correction_id,"correctionKind":"project_retire"})
+        })
+        .collect::<Vec<_>>();
+    let notes = corrections
         .into_iter()
+        .filter(|item| item.kind == crate::models::CorrectionKind::Note)
         .map(|item| {
             json!({"id":item.id,"label":item.subject,"description":item.value,"provenance":"user"})
         })
@@ -1671,15 +2267,15 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
         "sections":[
             {"id":"interests","title":"Interests","items":inferred("interests",profile.interests)},
             {"id":"skills","title":"Skills","items":inferred("skills",profile.skills)},
-            {"id":"projects","title":"Active projects","items":inferred("projects",profile.active_projects)},
+            {"id":"projects","title":"Active projects","items":projects,"retired":retired},
             {"id":"patterns","title":"Patterns","items":inferred("patterns",profile.patterns)},
-            {"id":"corrections","title":"Your authoritative corrections","items":corrections}
+            {"id":"corrections","title":"Your authoritative corrections","items":notes}
         ],
         "updatedAt":(profile.updated_at>0).then(|| timestamp(profile.updated_at))
     }))
 }
 
-fn stable_profile_id(section: &str, value: &str) -> String {
+pub(crate) fn stable_profile_id(section: &str, value: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(section.as_bytes());
     digest.update([0]);
@@ -1687,12 +2283,21 @@ fn stable_profile_id(section: &str, value: &str) -> String {
     format!("inferred-{:x}", digest.finalize())
 }
 
+/// Per editor app: its most recent workspace and that workspace's changes since `since`.
 fn editor_workspace_changes_by_app(
+    db: &Database,
     history: &[crate::models::ActivityEvent],
     since: i64,
-) -> HashMap<String, Vec<String>> {
+) -> EditorChanges {
     let mut changes = HashMap::new();
+    let Ok(settings) = db.settings() else {
+        return changes;
+    };
+    let rules = Exclusions::from_settings(&settings);
     for event in history {
+        if rules.matches_event(event) {
+            continue;
+        }
         let key = event.app_name.to_ascii_lowercase();
         if changes.contains_key(&key)
             || !matches!(
@@ -1702,39 +2307,67 @@ fn editor_workspace_changes_by_app(
         {
             continue;
         }
-        let paths = cached_editor_workspace_changes(&key, &event.app_name, since);
-        if !paths.is_empty() {
-            changes.insert(key, paths);
+        if let Some(workspace) = recent_editor_workspace(&settings, &event.app_name, since, 8) {
+            changes.insert(key, workspace);
         }
     }
     changes
 }
 
-type EditorChangesCache = HashMap<(String, i64), (Instant, Vec<String>)>;
+/// Per editor app (lowercase): its workspace folder name and changed files with
+/// modification times, newest first.
+type EditorChanges = HashMap<String, (String, Vec<(i64, String)>)>;
 
-static EDITOR_CHANGES_CACHE: OnceLock<Mutex<EditorChangesCache>> = OnceLock::new();
-const EDITOR_CHANGES_TTL: Duration = Duration::from_secs(60);
+/// The workspace's files changed since `since`, only for an event of that editor
+/// whose window title names the workspace, so one project's files never appear on
+/// another's. One scan can serve consumers with different windows.
+fn event_modified_files(
+    event: &crate::models::ActivityEvent,
+    changes: &EditorChanges,
+    since: i64,
+) -> Vec<String> {
+    changes
+        .get(&event.app_name.to_ascii_lowercase())
+        .filter(|(workspace, _)| {
+            event
+                .window_title
+                .as_deref()
+                .is_some_and(|title| crate::work_threads::mentions_phrase(title, workspace))
+        })
+        .map(|(_, files)| {
+            files
+                .iter()
+                .filter(|(modified, _)| *modified >= since)
+                .map(|(_, path)| path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
-/// Scanning editor workspaces spawns several `git` processes, so results are
-/// reused briefly instead of being recomputed on every page load.
-fn cached_editor_workspace_changes(key: &str, app_name: &str, since: i64) -> Vec<String> {
-    let cache = EDITOR_CHANGES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // Rolling 7d/30d ranges move `since` every second; bucket it so they can hit.
-    let cache_key = (key.to_string(), since.div_euclid(60));
-    if let Some((computed_at, paths)) = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&cache_key)
-    {
-        if computed_at.elapsed() < EDITOR_CHANGES_TTL {
-            return paths.clone();
-        }
-    }
-    let paths = recent_editor_workspace_changes(app_name, since, 8);
-    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, (computed_at, _)| computed_at.elapsed() < EDITOR_CHANGES_TTL);
-    cache.insert(cache_key, (Instant::now(), paths.clone()));
-    paths
+/// The event's semantic topic, else its editor workspace: evidence about the work.
+fn matchable_topic(
+    event: &crate::models::ActivityEvent,
+    semantic_topic: Option<&str>,
+) -> Option<String> {
+    semantic_topic.map(str::to_string).or_else(|| {
+        (event.source == crate::models::ActivitySource::EditorHistory)
+            .then_some(event.window_title.as_deref())
+            .flatten()
+            .and_then(|title| title.split_once(" — "))
+            .map(|(workspace, _)| workspace.to_string())
+    })
+}
+
+/// [`matchable_topic`], else a heuristic topic label.
+fn display_topic(
+    event: &crate::models::ActivityEvent,
+    semantic_topic: Option<&str>,
+) -> Option<String> {
+    matchable_topic(event, semantic_topic).or_else(|| {
+        (event.source != crate::models::ActivitySource::EditorHistory)
+            .then(|| inferred_topic(event).map(str::to_string))
+            .flatten()
+    })
 }
 
 fn activity_to_ui_with_topic(
@@ -1742,17 +2375,7 @@ fn activity_to_ui_with_topic(
     semantic_topic: Option<&str>,
     modified_files: &[String],
 ) -> Value {
-    let topic = semantic_topic.map(str::to_string).or_else(|| {
-        if event.source == crate::models::ActivitySource::EditorHistory {
-            event.window_title.as_deref().and_then(|title| {
-                title
-                    .split_once(" — ")
-                    .map(|(workspace, _)| workspace.to_string())
-            })
-        } else {
-            inferred_topic(&event).map(str::to_string)
-        }
-    });
+    let topic = display_topic(&event, semantic_topic);
     json!({
         "id":event.id.unwrap_or_default().to_string(),
         "appName":event.app_name,
@@ -1772,12 +2395,6 @@ fn activity_to_ui_with_topic(
             crate::models::ActivitySource::EditorHistory=>"editor",
         }
     })
-}
-
-fn selected_provider(db: &Database) -> AppResult<String> {
-    db.settings()?
-        .selected_provider
-        .ok_or(AppError::ProviderNotConfigured)
 }
 
 fn range_bounds(range: &str) -> AppResult<(i64, i64)> {
@@ -1835,14 +2452,71 @@ fn activity_query_text(
     parts.join(" ")
 }
 
+fn allowed_thread_modified_files(
+    settings: &crate::models::Settings,
+    context: &ThreadContext,
+) -> Vec<String> {
+    let rules = Exclusions::from_settings(settings);
+    if !crate::capture::capture_allowed(settings, Utc::now().timestamp())
+        || context.apps.iter().any(|app| rules.excludes_app(app))
+    {
+        return Vec::new();
+    }
+    let start = context
+        .observed_from
+        .as_deref()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.timestamp());
+    let end = context
+        .observed_through
+        .as_deref()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.timestamp());
+    // Stored file names have no individual timestamps. Keep them only when
+    // their entire observed interval is covered by the current policy.
+    let Some((start, end)) = start.zip(end) else {
+        return Vec::new();
+    };
+    let event = crate::models::ActivityEvent {
+        id: None,
+        occurred_at: start,
+        ended_at: Some(end),
+        duration_seconds: end.saturating_sub(start),
+        app_name: String::new(),
+        window_title: None,
+        url: None,
+        page_title: None,
+        search_query: None,
+        browser_profile_id: None,
+        source: crate::models::ActivitySource::EditorHistory,
+        is_bootstrap: false,
+    };
+    if end < start || rules.matches_event(&event) {
+        return Vec::new();
+    }
+    context
+        .modified_files
+        .iter()
+        .filter(|file| !rules.mentions_excluded(file))
+        .cloned()
+        .collect()
+}
+
 fn chat_modified_files(
     db: &Database,
     thread_context: Option<&ThreadContext>,
     start_at: i64,
     end_at: i64,
 ) -> Vec<String> {
+    let Ok(settings) = db.settings() else {
+        return Vec::new();
+    };
+    if !crate::capture::capture_allowed(&settings, Utc::now().timestamp()) {
+        return Vec::new();
+    }
+    let rules = Exclusions::from_settings(&settings);
     if let Some(files) = thread_context
-        .map(|context| context.modified_files.clone())
+        .map(|context| allowed_thread_modified_files(&settings, context))
         .filter(|files| !files.is_empty())
     {
         return files;
@@ -1862,7 +2536,12 @@ fn chat_modified_files(
             offset: None,
         })
         .unwrap_or_default();
-    apps.extend(recent_activity.into_iter().map(|event| event.app_name));
+    apps.extend(
+        recent_activity
+            .into_iter()
+            .filter(|event| !rules.matches_event(event))
+            .map(|event| event.app_name),
+    );
     apps.extend(
         ["Code", "Cursor", "Cortex Code", "Xcode"]
             .into_iter()
@@ -1879,7 +2558,7 @@ fn chat_modified_files(
         })
         .filter(|app| seen.insert(app.trim().to_ascii_lowercase()))
         .find_map(|app| {
-            let files = recent_editor_workspace_changes(&app, start_at, 16);
+            let files = recent_editor_workspace_changes(&settings, &app, start_at, 16);
             (!files.is_empty()).then_some(files)
         })
         .unwrap_or_default()
@@ -2040,20 +2719,14 @@ fn string_array(values: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn normalize_domain(value: &str) -> Option<String> {
-    let value = value.trim().to_ascii_lowercase();
-    if value.is_empty() {
-        return None;
-    }
-    let candidate = if value.contains("://") {
-        value
-    } else {
-        format!("https://{value}")
-    };
-    url::Url::parse(&candidate)
-        .ok()?
-        .host_str()
-        .map(|host| host.trim_matches('.').to_string())
+/// String values as entered; validation happens in the exclusion matcher so
+/// empty entries are rejected rather than silently dropped.
+fn raw_string_array(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn format_duration(seconds: i64) -> String {
@@ -2068,6 +2741,43 @@ fn format_duration(seconds: i64) -> String {
 mod tests {
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
+
+    #[test]
+    fn stored_thread_files_follow_current_exclusions_and_pause_history() {
+        let context = ThreadContext {
+            version: 1,
+            subject: "Project".into(),
+            signal_count: 1,
+            apps: vec!["Code".into()],
+            modified_files: vec!["src/main.rs".into()],
+            observed_from: Some("2026-01-09T10:00:00Z".into()),
+            observed_through: Some("2026-01-09T10:01:00Z".into()),
+            events: vec![],
+        };
+        let mut settings = crate::models::Settings {
+            collection_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            allowed_thread_modified_files(&settings, &context),
+            ["src/main.rs"]
+        );
+        settings.excluded_apps = vec!["Visual Studio Code".into()];
+        assert!(allowed_thread_modified_files(&settings, &context).is_empty());
+        settings.excluded_apps.clear();
+        let at = chrono::DateTime::parse_from_rfc3339("2026-01-09T10:00:30Z")
+            .unwrap()
+            .timestamp();
+        settings.capture_pause_history = vec![crate::exclusions::PauseSpan {
+            start: at,
+            end: at + 10,
+        }];
+        assert!(allowed_thread_modified_files(&settings, &context).is_empty());
+        settings.capture_pause_history.clear();
+        settings.capture_paused_at = Some(Utc::now().timestamp() - 60);
+        settings.capture_paused_until = Some(crate::capture::PAUSE_UNTIL_RESUMED);
+        assert!(allowed_thread_modified_files(&settings, &context).is_empty());
+    }
 
     #[test]
     fn recommendation_headline_prefers_title_and_falls_back_to_opening_clause() {
@@ -2121,7 +2831,9 @@ mod tests {
         // Never-seen IDs and selections that would end up empty are rejected.
         assert!(validated_profile_selection(&ids(&["Profile 99"]), &available, &previous).is_err());
         assert!(validated_profile_selection(&ids(&["Profile 7"]), &available, &previous).is_err());
-        assert!(validated_profile_selection(&[], &available, &previous).is_err());
+        assert!(validated_profile_selection(&[], &available, &previous)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2134,6 +2846,616 @@ mod tests {
 
         settings.last_profile_refresh_day = Some("2026-07-27".into());
         assert!(!scheduled_refresh_due(&settings, "2026-07-27"));
+    }
+
+    /// Answers every request with `reply`, or fails when `reply` is `None`.
+    struct FakeModel {
+        reply: Option<String>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeModel {
+        fn new(reply: Option<&str>) -> Self {
+            Self {
+                reply: reply.map(String::from),
+                calls: Default::default(),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ModelProvider for FakeModel {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn status(&self) -> ModelStatus {
+            ModelStatus::Ready
+        }
+        fn locality(&self) -> crate::model::Locality {
+            crate::model::Locality::OnDevice
+        }
+        fn context_window(&self) -> u32 {
+            8_192
+        }
+        fn complete(
+            &self,
+            _req: crate::model::CompletionRequest,
+            _access: crate::model::ModelAccess,
+        ) -> AppResult<crate::model::Completion> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let text = self
+                .reply
+                .clone()
+                .ok_or_else(|| AppError::Model("scripted failure".into()))?;
+            Ok(crate::model::Completion {
+                text,
+                input_tokens: None,
+                output_tokens: None,
+                model: "fake".into(),
+            })
+        }
+    }
+
+    const PROFILE_REPLY: &str = r#"{"profile":{"summary":"Builds Knov","interests":[],"skills":[],"activeProjects":["Knov"],"patterns":[]},"recommendations":[]}"#;
+
+    #[test]
+    fn profile_work_waits_for_setup_and_the_model_then_backs_off() {
+        let fresh = Settings::default();
+        let none = RefreshFailures::default();
+        let day = "2026-12-20";
+        assert_eq!(due_profile_work(&fresh, true, false, none, day, 0), None);
+        assert_eq!(due_profile_work(&fresh, false, true, none, day, 0), None);
+        assert_eq!(
+            due_profile_work(&fresh, true, true, none, day, 0),
+            Some(ProfileWork::FirstBuild)
+        );
+        let mut built = Settings {
+            initial_profile_completed: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            due_profile_work(&built, true, true, none, day, 0),
+            Some(ProfileWork::Nightly)
+        );
+        built.last_profile_refresh_day = Some(day.into());
+        assert_eq!(due_profile_work(&built, true, true, none, day, 0), None);
+
+        let once = RefreshFailures {
+            count: 1,
+            last_failed_at: 1_000,
+        };
+        assert!(!refresh_backoff_elapsed(once, 1_000 + 3_599));
+        assert!(refresh_backoff_elapsed(once, 1_000 + 3_600));
+        let twice = RefreshFailures {
+            count: 2,
+            last_failed_at: 1_000,
+        };
+        assert!(!refresh_backoff_elapsed(twice, 1_000 + 3_600));
+        assert!(!refresh_backoff_elapsed(twice, 1_000 + 6 * 3_600 - 1));
+        assert!(refresh_backoff_elapsed(twice, 1_000 + 6 * 3_600));
+        assert_eq!(
+            due_profile_work(&fresh, true, true, twice, day, 1_000 + 3_600),
+            None
+        );
+    }
+
+    fn focus_event(id: &str, at: i64, app: &str, title: &str) -> (ActivityEvent, String) {
+        (
+            ActivityEvent {
+                id: None,
+                occurred_at: at,
+                ended_at: Some(at + 600),
+                duration_seconds: 600,
+                app_name: app.into(),
+                window_title: Some(title.into()),
+                url: None,
+                page_title: None,
+                search_query: None,
+                browser_profile_id: None,
+                source: ActivitySource::AppFocus,
+                is_bootstrap: false,
+            },
+            id.to_string(),
+        )
+    }
+
+    fn save_projects(db: &Database, projects: &[&str]) {
+        let profile = crate::models::ProfileDocument {
+            active_projects: projects.iter().map(|value| value.to_string()).collect(),
+            ..Default::default()
+        };
+        db.commit_profile_refresh(&profile, &[], "2026-12-20", "manual", None)
+            .unwrap();
+    }
+
+    fn thread_summary(ui: &Value) -> Vec<(String, String, u64)> {
+        ui["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|thread| {
+                (
+                    thread["id"].as_str().unwrap().to_string(),
+                    thread["status"].as_str().unwrap().to_string(),
+                    thread["signalCount"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn owned(rows: &[(&str, &str, u64)]) -> Vec<(String, String, u64)> {
+        rows.iter()
+            .map(|(id, status, count)| (id.to_string(), status.to_string(), *count))
+            .collect()
+    }
+
+    // Non-editor app names keep these tests from reading the host's editor
+    // workspaces or running git.
+    #[test]
+    fn dashboard_threads_use_a_week_of_project_evidence_even_for_today() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let today_start = range_bounds("today").unwrap().0;
+        // Inside today however close to midnight the test runs, and ending by
+        // now so the window does not clip it.
+        let finder_start = today_start.max(now - 600);
+        let mut finder = focus_event("c", finder_start, "Finder", "Downloads");
+        finder.0.duration_seconds = now - finder_start;
+        finder.0.ended_at = Some(now);
+        db.insert_events(&[
+            focus_event("a", now - 3 * 86_400, "Terminal", "Knov — cargo test"),
+            focus_event("b", now - 10 * 86_400, "Notion", "Atlas roadmap"),
+            finder,
+            focus_event("d", now - 2 * 86_400, "Knov", "Knov — Now"),
+        ])
+        .unwrap();
+        save_projects(&db, &["Knov", "Atlas", "Hidden"]);
+        db.update_settings(|settings| {
+            settings.suppressed_profile_items = vec![stable_profile_id("projects", "Hidden")];
+            Ok(())
+        })
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        // Knov was worked on three days ago (Knov's own window does not count);
+        // Atlas only before the 7-day lookback; the hidden project and the Finder
+        // event never become threads.
+        assert_eq!(
+            thread_summary(&ui),
+            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 0)])
+        );
+        assert_eq!(ui["threads"][0]["events"][0]["appName"], "Terminal");
+        // Today's attention stats are unaffected by the thread lookback.
+        assert_eq!(ui["trackedSeconds"], now - finder_start);
+
+        // A 30-day range shows Atlas's older evidence, still as needs review.
+        let ui = dashboard_to_ui(&db, "30d".into()).unwrap();
+        assert_eq!(
+            thread_summary(&ui),
+            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 1)])
+        );
+    }
+
+    #[test]
+    fn dashboard_threads_read_past_the_single_query_limit() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let mut events = (0..1_100)
+            .map(|index| {
+                focus_event(
+                    &format!("f{index}"),
+                    now - 60 - index,
+                    "Finder",
+                    "Downloads",
+                )
+            })
+            .collect::<Vec<_>>();
+        // The oldest event in the week is the only Knov evidence.
+        events.push(focus_event(
+            "k",
+            now - 5 * 86_400,
+            "Terminal",
+            "Knov — cargo test",
+        ));
+        db.insert_events(&events).unwrap();
+        save_projects(&db, &["Knov"]);
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(thread_summary(&ui), owned(&[("knov", "cooling", 1)]));
+    }
+
+    #[test]
+    fn dashboard_topics_naming_an_excluded_app_are_not_threads() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_events(&[
+            focus_event("a", now - 120, "Terminal", "Slack"),
+            focus_event("b", now - 60, "Terminal", "Slack"),
+        ])
+        .unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Slack".into()];
+            Ok(())
+        })
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(ui["recentActivity"].as_array().unwrap().len(), 2);
+        assert!(thread_summary(&ui).is_empty(), "{:?}", ui["threads"]);
+    }
+
+    #[test]
+    fn workspace_changes_attach_only_to_events_naming_the_workspace() {
+        let changes = HashMap::from([(
+            "code".to_string(),
+            ("knov".to_string(), vec![(100, "src/main.rs".to_string())]),
+        )]);
+        let editor = |title: &str| ActivityEvent {
+            app_name: "Code".into(),
+            window_title: Some(title.into()),
+            ..focus_event("x", 0, "Code", "").0
+        };
+        assert_eq!(
+            event_modified_files(&editor("App.tsx — knov"), &changes, 0),
+            ["src/main.rs"]
+        );
+        assert!(event_modified_files(&editor("payroll — export.py"), &changes, 0).is_empty());
+        assert!(event_modified_files(
+            &ActivityEvent {
+                app_name: "Terminal".into(),
+                ..editor("knov")
+            },
+            &changes,
+            0
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn one_workspace_scan_serves_today_and_the_thread_window() {
+        let today = 1_000_000;
+        let changes = HashMap::from([(
+            "code".to_string(),
+            (
+                "knov".to_string(),
+                vec![
+                    (today + 60, "src/today.rs".to_string()),
+                    (today - 3 * 86_400, "src/monday.rs".to_string()),
+                ],
+            ),
+        )]);
+        let event = ActivityEvent {
+            app_name: "Code".into(),
+            window_title: Some("today.rs — knov".into()),
+            ..focus_event("x", today + 120, "Code", "").0
+        };
+        // Today's activity (Now and Activity) sees only today's files…
+        assert_eq!(
+            event_modified_files(&event, &changes, today),
+            ["src/today.rs"]
+        );
+        // …while threads see the whole window.
+        assert_eq!(
+            event_modified_files(&event, &changes, i64::MIN),
+            ["src/today.rs", "src/monday.rs"]
+        );
+    }
+
+    #[test]
+    fn dashboard_topic_threads_ignore_knov_windows() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let today_start = range_bounds("today").unwrap().0;
+        db.insert_events(&[
+            focus_event("a", today_start.max(now - 120), "Knov", "Knov — Threads"),
+            focus_event("b", today_start.max(now - 60), "Knov", "Knov — Now"),
+        ])
+        .unwrap();
+
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        assert_eq!(ui["recentActivity"].as_array().unwrap().len(), 2);
+        assert!(thread_summary(&ui).is_empty(), "{:?}", ui["threads"]);
+    }
+
+    fn project_section(ui: &Value) -> Value {
+        ui["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["id"] == "projects")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn typed_project_corrections_drive_memory_and_threads() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_events(&[
+            focus_event("a", now - 3_600, "Terminal", "Knov alpha — cargo test"),
+            focus_event("b", now - 7_200, "Terminal", "Knov site — deploy"),
+            focus_event("c", now - 1_800, "Terminal", "Orion — plan"),
+            focus_event("d", now - 900, "Terminal", "Payroll — export"),
+        ])
+        .unwrap();
+        save_projects(&db, &["Knov alpha", "Knov site", "Payroll"]);
+        db.upsert_correction(&UserCorrection {
+            id: "note".into(),
+            subject: "Knov ships on Friday".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let saved = |kind: &str, name: &str, target: Option<&str>| {
+            save_project_correction_in(&db, kind, name, target, None).unwrap()
+        };
+        saved("project_rename", "Knov", Some("Knov alpha"));
+        saved("project_rename", "Knov", Some("Knov site"));
+        saved("project_add", "Orion", None);
+        let retired = saved("project_retire", "Payroll", None);
+        let retire_id = retired["savedCorrectionId"].as_str().unwrap().to_string();
+
+        let section = project_section(&profile_to_ui(&db).unwrap());
+        let items = section["items"].as_array().unwrap();
+        let labels = items
+            .iter()
+            .map(|item| item["label"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Knov", "Orion"]);
+        assert_eq!(items[0]["provenance"], "user");
+        assert_eq!(items[0]["correctionKind"], "project_rename");
+        assert_eq!(items[0]["renamedFrom"], "Knov alpha");
+        assert_eq!(items[0]["description"], "Renamed from Knov alpha");
+        assert_eq!(items[0]["aliases"], json!(["Knov alpha", "Knov site"]));
+        assert_eq!(items[1]["correctionKind"], "project_add");
+        assert_eq!(section["retired"][0]["label"], "Payroll");
+        assert_eq!(section["retired"][0]["correctionId"], retire_id.as_str());
+        // Typed corrections live in the project section, notes in their own.
+        let ui = profile_to_ui(&db).unwrap();
+        let notes = ui["sections"][4]["items"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0]["label"], "Knov ships on Friday");
+
+        // Merged and renamed projects keep their evidence as one thread; the added
+        // project collects evidence; the retired one disappears.
+        let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
+        assert_eq!(
+            threads,
+            owned(&[("orion", "active", 1), ("knov", "active", 2)])
+        );
+
+        // Removing the retirement restores the project.
+        db.remove_correction(&retire_id).unwrap();
+        let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
+        assert_eq!(threads[0], ("payroll".into(), "active".into(), 1));
+    }
+
+    #[test]
+    fn adding_a_retired_project_restores_it() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Payroll"]);
+        let kinds = |db: &Database| {
+            db.corrections()
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.kind.as_str(), c.subject))
+                .collect::<Vec<_>>()
+        };
+        let labels = |ui: &Value| {
+            project_section(ui)["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["label"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        // A model project: the retirement is removed and nothing else is stored.
+        save_project_correction_in(&db, "project_retire", "Payroll", None, None).unwrap();
+        let ui = save_project_correction_in(&db, "project_add", "payroll", None, None).unwrap();
+        assert_eq!(ui["restoredProject"], "payroll");
+        assert_eq!(labels(&ui), ["Payroll"]);
+        assert!(kinds(&db).is_empty());
+
+        // A project the model no longer lists is added back too.
+        save_project_correction_in(&db, "project_retire", "Orion", None, None).unwrap();
+        let ui = save_project_correction_in(&db, "project_add", "Orion", None, None).unwrap();
+        assert_eq!(ui["restoredProject"], "Orion");
+        assert_eq!(labels(&ui), ["Payroll", "Orion"]);
+        assert_eq!(kinds(&db), [("project_add", "Orion".to_string())]);
+    }
+
+    #[test]
+    fn renaming_onto_a_retired_name_is_rejected() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Atlas"]);
+        save_project_correction_in(&db, "project_retire", "Orion", None, None).unwrap();
+        let error = save_project_correction_in(&db, "project_rename", "orion", Some("Atlas"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("orion is retired — restore it first."),
+            "{error}"
+        );
+        assert_eq!(db.corrections().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn project_corrections_are_validated() {
+        let db = Database::in_memory().unwrap();
+        for (kind, name, target) in [
+            ("project_add", "  ", None),
+            ("project_rename", "Knov", None),
+            ("project_rename", "Knov", Some("knov")),
+            ("project_retire", "Knov", Some("Atlas")),
+            ("note", "Knov", None),
+            ("project_merge", "Knov", None),
+        ] {
+            assert!(
+                save_project_correction_in(&db, kind, name, target, None).is_err(),
+                "{kind} {name} {target:?}"
+            );
+        }
+        assert!(db.corrections().unwrap().is_empty());
+
+        // Editing by id keeps one correction and its creation time.
+        let first = save_project_correction_in(&db, "project_add", " Orion ", None, None).unwrap();
+        let id = first["savedCorrectionId"].as_str().unwrap().to_string();
+        save_project_correction_in(&db, "project_add", "Orion 2", None, Some(id.clone())).unwrap();
+        let corrections = db.corrections().unwrap();
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(
+            (corrections[0].id.as_str(), corrections[0].subject.as_str()),
+            (id.as_str(), "Orion 2")
+        );
+    }
+
+    #[test]
+    fn memory_keeps_projects_that_corrections_only_mention() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Knov", "Payroll"]);
+        for subject in ["My main project is Knov", "I stopped working on Payroll"] {
+            db.upsert_correction(&UserCorrection {
+                id: subject.into(),
+                subject: subject.into(),
+                value: String::new(),
+                created_at: 0,
+                updated_at: 0,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let ui = profile_to_ui(&db).unwrap();
+        let projects = ui["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|section| section["id"] == "projects")
+            .unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(projects, ["Knov"]);
+    }
+
+    #[test]
+    fn profile_refresh_keeps_projects_that_corrections_only_mention() {
+        let db = Database::in_memory().unwrap();
+        db.upsert_correction(&UserCorrection {
+            id: "main".into(),
+            subject: "My main project is Knov".into(),
+            value: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let model = FakeModel::new(Some(PROFILE_REPLY));
+        tasks::refresh_profile(&model, &db, "manual").unwrap();
+        assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
+    }
+
+    #[test]
+    fn scheduler_builds_the_first_profile_once_setup_is_done_and_the_model_is_ready() {
+        let db = Database::in_memory().unwrap();
+        let lock = Arc::new(AtomicBool::new(false));
+        let model = FakeModel::new(Some(PROFILE_REPLY));
+        // The scheduler passes the local day; the refresh records it from the same clock.
+        let local_day = || Local::now().format("%Y-%m-%d").to_string();
+        let day = local_day();
+        let day = day.as_str();
+
+        // Setup not finished: nothing runs.
+        assert_eq!(
+            run_scheduled_profile_work(&db, &model, &lock, day, 1_000).unwrap(),
+            None
+        );
+        assert_eq!(model.calls(), 0);
+
+        db.set_setting("bootstrap_status", &json!({"phase":"complete"}))
+            .unwrap();
+        assert_eq!(
+            run_scheduled_profile_work(&db, &model, &lock, day, 1_000).unwrap(),
+            Some(ProfileWork::FirstBuild)
+        );
+        let settings = db.settings().unwrap();
+        assert!(settings.initial_profile_completed);
+        let recorded = settings.last_profile_refresh_day.unwrap();
+        // Either side of a local midnight passing mid-test.
+        assert!(recorded == day || recorded == local_day(), "{recorded}");
+        assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
+        assert_eq!(
+            db.get_setting::<Value>("bootstrap_status")
+                .unwrap()
+                .unwrap()["phase"],
+            "complete"
+        );
+        // Already refreshed today.
+        assert_eq!(
+            run_scheduled_profile_work(&db, &model, &lock, &recorded, 1_060).unwrap(),
+            None
+        );
+        assert_eq!(model.calls(), 1);
+        assert!(!lock.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn failed_scheduled_refreshes_wait_an_hour_then_six_hours() {
+        let db = Database::in_memory().unwrap();
+        db.set_setting("bootstrap_status", &json!({"phase":"complete"}))
+            .unwrap();
+        let lock = Arc::new(AtomicBool::new(false));
+        let failing = FakeModel::new(None);
+        let day = "2026-12-20";
+        let start = 10_000;
+
+        assert!(run_scheduled_profile_work(&db, &failing, &lock, day, start)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            db.get_setting::<RefreshFailures>(REFRESH_FAILURES_KEY)
+                .unwrap(),
+            Some(RefreshFailures {
+                count: 1,
+                last_failed_at: start
+            })
+        );
+        // Every scheduler tick within the hour is skipped.
+        for minute in 1..60 {
+            assert_eq!(
+                run_scheduled_profile_work(&db, &failing, &lock, day, start + minute * 60).unwrap(),
+                None
+            );
+        }
+        assert_eq!(failing.calls(), 1);
+        let second = start + 3_600;
+        assert!(
+            run_scheduled_profile_work(&db, &failing, &lock, day, second)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(failing.calls(), 2);
+        assert_eq!(
+            run_scheduled_profile_work(&db, &failing, &lock, day, second + 5 * 3_600).unwrap(),
+            None
+        );
+        let working = FakeModel::new(Some(PROFILE_REPLY));
+        assert!(
+            run_scheduled_profile_work(&db, &working, &lock, day, second + 6 * 3_600)
+                .unwrap()
+                .is_some()
+        );
+        assert!(db.settings().unwrap().initial_profile_completed);
+        assert_eq!(
+            db.get_setting::<RefreshFailures>(REFRESH_FAILURES_KEY)
+                .unwrap(),
+            Some(RefreshFailures::default())
+        );
     }
 
     #[test]
@@ -2488,20 +3810,9 @@ pub async fn advance_discovery_interview(
     answer: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::discovery::InterviewSession> {
-    let provider = if action == "end" {
-        String::new()
-    } else {
-        selected_provider(&state.db)?
-    };
-    crate::discovery::advance(
-        &state.db,
-        &state.providers,
-        &provider,
-        &session_id,
-        &action,
-        answer,
-    )
-    .await
+    let (db, model) = (state.db.clone(), state.model.clone());
+    blocking(move || crate::discovery::advance(&db, model.as_ref(), &session_id, &action, answer))
+        .await
 }
 #[tauri::command]
 pub fn set_discovery_interview_status(

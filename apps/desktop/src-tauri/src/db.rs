@@ -10,8 +10,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::{
     analytics::InferenceRun,
     error::{AppError, AppResult},
+    exclusions::Exclusions,
     models::{
-        ActivityEvent, ActivitySource, Dashboard, DashboardRequest, HistoryRequest,
+        ActivityEvent, ActivitySource, CorrectionKind, Dashboard, DashboardRequest, HistoryRequest,
         ProfileDocument, QueryActivityFacts, Recommendation, Settings, UsageItem, UserCorrection,
     },
 };
@@ -44,6 +45,134 @@ macro_rules! predictions_v2_columns {
   observed_outcome TEXT, match_score REAL, user_feedback TEXT, feedback_reason TEXT, evaluated_at INTEGER"
     };
 }
+
+const MIGRATION_DROP_AGENT_EXECUTION: &str = r#"DROP TABLE IF EXISTS agent_actions; DROP TABLE IF EXISTS agent_runs; DROP TABLE IF EXISTS skills;
+DROP TABLE IF EXISTS autonomy_grants; DROP TABLE IF EXISTS autonomy_proposal_dismissals;
+DROP TABLE IF EXISTS approved_workspaces; DROP TABLE IF EXISTS state_snapshots;
+
+"#;
+/// Typed project corrections. Uniqueness moves from `subject` to the kind: a note
+/// and a retirement may name the same project, and a rename is keyed by the
+/// project it renames so two projects can be renamed onto one (a merge).
+/// Existing rows become notes.
+const MIGRATION_TYPED_CORRECTIONS: &str = r#"
+CREATE TABLE user_corrections_next (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'note'
+    CHECK(kind IN ('note','project_add','project_rename','project_retire')),
+  subject TEXT NOT NULL,
+  target TEXT,
+  value TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK((kind = 'project_rename') = (target IS NOT NULL))
+);
+INSERT INTO user_corrections_next (id,kind,subject,target,value,created_at,updated_at)
+SELECT id,'note',subject,NULL,value,created_at,updated_at FROM user_corrections;
+DROP TABLE user_corrections;
+ALTER TABLE user_corrections_next RENAME TO user_corrections;
+CREATE UNIQUE INDEX user_corrections_subject_idx ON user_corrections(kind, subject)
+  WHERE kind <> 'project_rename';
+CREATE UNIQUE INDEX user_corrections_rename_idx ON user_corrections(target COLLATE NOCASE)
+  WHERE kind = 'project_rename';
+"#;
+
+/// Names the local model writes for mined workflows, between the user's own
+/// title and the rule-based one. `model_input` is a hash of the payload the
+/// name was made from, so a workflow is only renamed when that changes. The
+/// table is created first for databases that only got it from schema repair.
+const MIGRATION_WORKFLOW_MODEL_NAMES: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  generated_title TEXT NOT NULL,
+  user_title TEXT,
+  status TEXT NOT NULL DEFAULT 'discovered' CHECK(status IN ('discovered','confirmed','dismissed')),
+  active INTEGER NOT NULL DEFAULT 1,
+  steps_json TEXT NOT NULL,
+  stats_json TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+ALTER TABLE workflows ADD COLUMN model_title TEXT;
+ALTER TABLE workflows ADD COLUMN model_summary TEXT;
+ALTER TABLE workflows ADD COLUMN model_input TEXT;
+"#;
+const MIGRATION_MCP_CONSENT: &str = r#"CREATE TABLE IF NOT EXISTS mcp_clients (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),
+  kind TEXT NOT NULL CHECK(kind IN ('claude_desktop','claude_code','cursor','codex','other')),
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','revoked')),
+  token_hash TEXT UNIQUE CHECK(token_hash IS NULL OR length(token_hash)=64),
+  token_hint TEXT, token_created_at INTEGER,
+  reported_name TEXT, reported_version TEXT, approved_name TEXT,
+  created_at INTEGER NOT NULL, approved_at INTEGER, revoked_at INTEGER, last_seen_at INTEGER,
+  CHECK((status='revoked') = (revoked_at IS NOT NULL)),
+  CHECK(status<>'approved' OR (token_hash IS NOT NULL AND approved_at IS NOT NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_clients_anon_idx ON mcp_clients(COALESCE(reported_name,'')) WHERE token_hash IS NULL AND status='pending';
+CREATE INDEX IF NOT EXISTS mcp_clients_status_idx ON mcp_clients(status, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_grants (
+  id TEXT PRIMARY KEY,
+  client_id TEXT REFERENCES mcp_clients(id) ON DELETE CASCADE,  -- NULL = all agents
+  scope TEXT NOT NULL CHECK(scope IN ('profile','projects','recent_activity','search','raw_activity')),
+  mode TEXT NOT NULL CHECK(mode IN ('allow','ask','deny')),
+  max_range TEXT CHECK(max_range IS NULL OR max_range IN ('1h','24h','7d','30d')),
+  include_search_queries INTEGER NOT NULL DEFAULT 0 CHECK(include_search_queries IN (0,1)),
+  source TEXT NOT NULL CHECK(source IN ('wizard','user','approval')),
+  created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER,
+  CHECK(expires_at IS NULL OR expires_at > created_at),
+  CHECK(mode='deny' OR scope IN ('profile','projects') OR max_range IS NOT NULL),
+  CHECK(scope<>'raw_activity' OR mode<>'allow' OR (client_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at-created_at<=86400 AND max_range IN ('1h','24h'))));
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS mcp_requests (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES mcp_clients(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('connect','scope','widen','raw','once')),
+  scope TEXT, range TEXT, tool TEXT,
+  dedupe_key TEXT NOT NULL,  -- client|kind|scope|range
+  status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','expired','cancelled')),
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER, consumed_at INTEGER,
+  CHECK(expires_at > created_at), CHECK((status='pending') = (decided_at IS NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_requests_open_idx ON mcp_requests(dedupe_key) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS mcp_requests_recent_idx ON mcp_requests(client_id, status, decided_at DESC);
+
+CREATE TABLE IF NOT EXISTS mcp_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+  client_id TEXT, client_label TEXT NOT NULL, reported_name TEXT,  -- no FK; outlives removal
+  tool TEXT NOT NULL, scope TEXT, range TEXT, query_preview TEXT,
+  decision TEXT NOT NULL CHECK(decision IN ('allowed','denied','pending','error','unavailable')),
+  reason TEXT NOT NULL, grant_id TEXT, request_id TEXT,
+  item_count INTEGER NOT NULL DEFAULT 0 CHECK(item_count>=0),
+  bytes INTEGER NOT NULL DEFAULT 0 CHECK(bytes>=0),
+  duration_ms INTEGER NOT NULL DEFAULT 0 CHECK(duration_ms>=0));
+CREATE INDEX IF NOT EXISTS mcp_audit_time_idx ON mcp_audit(at DESC);
+CREATE INDEX IF NOT EXISTS mcp_audit_client_idx ON mcp_audit(client_id, at DESC);
+"#;
+const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  generated_title TEXT NOT NULL,
+  user_title TEXT,
+  status TEXT NOT NULL DEFAULT 'discovered' CHECK(status IN ('discovered','confirmed','dismissed')),
+  active INTEGER NOT NULL DEFAULT 1,
+  steps_json TEXT NOT NULL,
+  stats_json TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  model_title TEXT,
+  model_summary TEXT,
+  model_input TEXT
+);
+CREATE TABLE IF NOT EXISTS goal_reviews (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK(status IN ('confirmed','dismissed','completed')),
+  user_title TEXT,
+  updated_at INTEGER NOT NULL
+);
+"#;
 
 const MIGRATIONS: &[&str] = &[
     r#"
@@ -296,12 +425,11 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
 "#
     ),
     r#"ALTER TABLE recommendations ADD COLUMN title TEXT NOT NULL DEFAULT '';"#,
+    MIGRATION_DROP_AGENT_EXECUTION,
+    MIGRATION_MCP_CONSENT,
+    MIGRATION_TYPED_CORRECTIONS,
+    MIGRATION_WORKFLOW_MODEL_NAMES,
 ];
-
-/// Index of the idempotent agent-schema migration, re-applied after
-/// migrating so a database whose `user_version` diverged (for example from
-/// another branch sharing the app-data directory) still gets every table.
-const AGENT_SCHEMA_MIGRATION: usize = 6;
 
 const SCHEMA_REPAIR: &str = concat!(
     "CREATE TABLE IF NOT EXISTS predictions (", predictions_v2_columns!(), ");\n",
@@ -311,6 +439,54 @@ const SCHEMA_REPAIR: &str = concat!(
     "  thread_id TEXT, occurred_at INTEGER NOT NULL);\n",
 );
 
+/// Number of pre-migration backups kept in `<app_data>/backups`.
+const BACKUP_RETENTION: usize = 3;
+
+/// A backup is needed before any write to an existing database (one that
+/// already has user tables) when migrations are pending or the every-open
+/// schema repair would change the schema. Fresh installs and databases that
+/// are already in shape skip it.
+fn needs_backup(
+    has_user_tables: bool,
+    pending_migrations: bool,
+    repair_changes_schema: bool,
+) -> bool {
+    has_user_tables && (pending_migrations || repair_changes_schema)
+}
+
+/// Deletes old backups in `dir`, keeping the newest `keep` plus the earliest
+/// backup of each schema version, so repeated failed starts never evict the
+/// only pristine copy. Names are `knov-v{version}-{timestamp}.sqlite3` with a
+/// sortable UTC timestamp, so ordering does not depend on mtime. Zero-length
+/// files are never considered.
+fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
+    let mut backups: Vec<(String, String, PathBuf)> = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            let stem = name.strip_prefix("knov-v")?.strip_suffix(".sqlite3")?;
+            let (version, timestamp) = stem.split_once('-')?;
+            Some((version.to_string(), timestamp.to_string(), path))
+        })
+        .collect();
+    backups.sort_by(|a, b| b.1.cmp(&a.1));
+    // Walking oldest-first, the first backup seen for a version is its earliest.
+    let mut seen_versions = HashSet::new();
+    let protected: HashSet<&PathBuf> = backups
+        .iter()
+        .rev()
+        .filter(|(version, _, _)| seen_versions.insert(version.as_str()))
+        .map(|(_, _, path)| path)
+        .collect();
+    for (_, _, path) in backups.iter().skip(keep) {
+        if !protected.contains(path) {
+            std::fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Database {
     connection: Mutex<Connection>,
     path: PathBuf,
@@ -318,6 +494,10 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
+        Self::open_with_migrations(path, MIGRATIONS)
+    }
+
+    fn open_with_migrations(path: impl AsRef<Path>, migrations: &[&str]) -> AppResult<Self> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -339,7 +519,7 @@ impl Database {
             connection: Mutex::new(connection),
             path,
         };
-        db.migrate()?;
+        db.migrate(migrations)?;
         db.ensure_defaults()?;
         Ok(db)
     }
@@ -351,7 +531,7 @@ impl Database {
             connection: Mutex::new(connection),
             path: PathBuf::from(":memory:"),
         };
-        db.migrate()?;
+        db.migrate(MIGRATIONS)?;
         db.ensure_defaults()?;
         Ok(db)
     }
@@ -360,20 +540,101 @@ impl Database {
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn migrate(&self) -> AppResult<()> {
+    fn migrate(&self, migrations: &[&str]) -> AppResult<()> {
         let mut conn = self.conn();
         let current: usize = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        // In-memory databases (tests) have no file to back up.
+        let has_user_tables = self.path != Path::new(":memory:")
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%')",
+                [],
+                |row| row.get(0),
+            )?;
+        let pending = current < migrations.len();
+        // Kept generic on purpose: Phase 5 appends migrations that drop agent
+        // tables and stops re-running AGENT_SCHEMA_MIGRATION, so the decision
+        // is based on whether the repair changes the schema at all, not on a
+        // list of expected tables.
+        let repair_changes_schema = has_user_tables && !pending && {
+            let transaction = conn.transaction()?;
+            let before: i64 =
+                transaction.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+            Self::repair_schema(&transaction)?;
+            let after: i64 =
+                transaction.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+            transaction.rollback()?;
+            before != after
+        };
+        if needs_backup(has_user_tables, pending, repair_changes_schema) {
+            self.backup_before_migration(&conn, current)?;
+        }
+        for (index, sql) in migrations.iter().enumerate().skip(current) {
             let transaction = conn.transaction()?;
             transaction.execute_batch(sql)?;
             transaction.pragma_update(None, "user_version", index + 1)?;
             transaction.commit()?;
         }
         let transaction = conn.transaction()?;
-        transaction.execute_batch(MIGRATIONS[AGENT_SCHEMA_MIGRATION])?;
-        transaction.execute_batch(SCHEMA_REPAIR)?;
-        crate::discovery::initialize_schema(&transaction)?;
+        Self::repair_schema(&transaction)?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Idempotent schema repair re-applied on every open.
+    fn repair_schema(conn: &Connection) -> AppResult<()> {
+        conn.execute_batch(CONTEXT_SCHEMA_REPAIR)?;
+        conn.execute_batch(MIGRATION_DROP_AGENT_EXECUTION)?;
+        conn.execute_batch(MIGRATION_MCP_CONSENT)?;
+        conn.execute_batch(SCHEMA_REPAIR)?;
+        crate::discovery::initialize_schema(conn)?;
+        Ok(())
+    }
+
+    /// Writes a consistent copy of the database to
+    /// `<app_data>/backups/knov-v{version}-{UTC timestamp}.sqlite3`. Any failure
+    /// aborts the migration so user data is never migrated without a backup.
+    fn backup_before_migration(&self, conn: &Connection, version: usize) -> AppResult<()> {
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let dir = parent.join("backups");
+        std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let timestamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+        // Create the empty target first so it never exists with looser permissions;
+        // VACUUM INTO accepts an existing empty file.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut target = dir.join(format!("knov-v{version}-{timestamp}.sqlite3"));
+        if let Err(error) = options.open(&target) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error.into());
+            }
+            // Same-millisecond name collision: retry once with a suffix that
+            // still sorts after the original timestamp.
+            target = dir.join(format!("knov-v{version}-{timestamp}.1.sqlite3"));
+            options.open(&target)?;
+        }
+        if let Err(error) = conn.execute("VACUUM INTO ?1", [target.to_string_lossy()]) {
+            if let Err(remove_error) = std::fs::remove_file(&target) {
+                eprintln!(
+                    "partial database backup {} could not be removed: {remove_error}",
+                    target.display()
+                );
+            }
+            return Err(error.into());
+        }
+        // The new backup exists; failing to delete old ones must not block startup.
+        if let Err(error) = prune_backups(&dir, BACKUP_RETENTION) {
+            eprintln!("old database backups could not be pruned: {error}");
+        }
         Ok(())
     }
 
@@ -417,24 +678,115 @@ impl Database {
         self.set_setting("settings", settings)
     }
 
-    pub fn insert_event(&self, event: &ActivityEvent, fingerprint: &str) -> AppResult<bool> {
+    /// Read-modify-write of the settings document under the connection lock,
+    /// so concurrent writers (a settings save, a background job recording a
+    /// flag) cannot overwrite each other's changes. Nothing is written when
+    /// `change` fails. `change` must not call back into the database.
+    pub fn update_settings<R>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> AppResult<R>,
+    ) -> AppResult<R> {
         let conn = self.conn();
-        upsert_event(&conn, event, fingerprint)
+        let mut settings = read_settings(&conn)?;
+        let result = change(&mut settings)?;
+        write_settings(&conn, &settings)?;
+        Ok(result)
     }
 
+    /// Stores one event. Exclusions and pauses are enforced here as well as in
+    /// every collector, so no write path can store excluded activity: an
+    /// excluded event is dropped (returns `false`) and one that overlaps an
+    /// excluded time is clipped.
+    pub fn insert_event(&self, event: &ActivityEvent, fingerprint: &str) -> AppResult<bool> {
+        let conn = self.conn();
+        let settings = read_settings(&conn)?;
+        if crate::capture::is_paused(&settings, Utc::now().timestamp()) {
+            // Only an already stored foreground event may be closed at the
+            // pause boundary. A collector racing the pause cannot backfill
+            // even historical events until capture resumes.
+            let closing = event.source == ActivitySource::AppFocus
+                && settings.capture_paused_at.is_some_and(|start| event.occurred_at < start)
+                && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM activity_events WHERE fingerprint=?1 AND source='app_focus')",
+                    [fingerprint],
+                    |row| row.get::<_, bool>(0),
+                )?;
+            if !closing {
+                return Ok(false);
+            }
+        }
+        let exclusions = Exclusions::from_settings(&settings);
+        match exclusions.apply(event) {
+            Some(event) => upsert_event(&conn, &event, fingerprint),
+            None => Ok(false),
+        }
+    }
+
+    /// Batch form of [`Self::insert_event`]; exclusions are read once.
     pub fn insert_events(&self, events: &[(ActivityEvent, String)]) -> AppResult<usize> {
         if events.is_empty() {
             return Ok(0);
         }
 
         let mut conn = self.conn();
+        let settings = read_settings(&conn)?;
+        if crate::capture::is_paused(&settings, Utc::now().timestamp()) {
+            return Ok(0);
+        }
+        let exclusions = Exclusions::from_settings(&settings);
         let transaction = conn.transaction()?;
         let mut inserted = 0;
         for (event, fingerprint) in events {
-            inserted += upsert_event(&transaction, event, fingerprint)? as usize;
+            if let Some(event) = exclusions.apply(event) {
+                inserted += upsert_event(&transaction, &event, fingerprint)? as usize;
+            }
         }
         transaction.commit()?;
         Ok(inserted)
+    }
+
+    /// Apps seen in foreground or editor activity since `since`, most used
+    /// first (for the exclusions picker).
+    pub fn recent_app_names(&self, since: i64, limit: usize) -> AppResult<Vec<String>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT app_name FROM activity_events
+             WHERE occurred_at>=?1 AND source IN ('app_focus','editor_history')
+             GROUP BY app_name ORDER BY SUM(duration_seconds) DESC, MAX(occurred_at) DESC
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![since, limit as i64], |row| row.get(0))?;
+        rows.collect::<Result<Vec<String>, _>>()
+            .map_err(AppError::from)
+    }
+
+    /// How much stored data `exclusions` matches; nothing is changed.
+    pub fn exclusion_purge_preview(&self, exclusions: &Exclusions) -> AppResult<PurgeCounts> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let matches = excluded_rows(&tx, exclusions)?;
+        Ok(matches.counts())
+    }
+
+    /// Deletes stored data `exclusions` matches: activity events (any
+    /// overlap with an excluded time counts), plus derived rows that name an
+    /// excluded app or site (predictions and workflows).
+    pub fn purge_excluded_data(&self, exclusions: &Exclusions) -> AppResult<PurgeCounts> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let matches = excluded_rows(&tx, exclusions)?;
+        for (table, ids) in [
+            ("activity_events", &matches.activity_events),
+            ("predictions", &matches.predictions),
+            ("workflows", &matches.workflows),
+        ] {
+            let mut statement = tx.prepare(&format!("DELETE FROM {table} WHERE id=?1"))?;
+            for id in ids {
+                statement.execute([id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(matches.counts())
     }
 
     pub fn history(&self, request: &HistoryRequest) -> AppResult<Vec<ActivityEvent>> {
@@ -452,7 +804,7 @@ impl Database {
                AND (?3='' OR app_name LIKE ?4 OR COALESCE(window_title,'') LIKE ?4
                     OR COALESCE(url,'') LIKE ?4 OR COALESCE(page_title,'') LIKE ?4)
                AND (?5 IS NULL OR source=?5)
-             ORDER BY occurred_at DESC LIMIT ?6 OFFSET ?7",
+             ORDER BY occurred_at DESC, id DESC LIMIT ?6 OFFSET ?7",
         )?;
         let rows = statement.query_map(
             params![
@@ -470,67 +822,33 @@ impl Database {
     }
 
     pub fn dashboard(&self, request: &DashboardRequest) -> AppResult<Dashboard> {
-        let conn = self.conn();
-        let total: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')",
-            params![request.start_at, request.end_at],
-            |r| r.get(0),
-        )?;
-        let focused: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-               AND duration_seconds>=300",
-            params![request.start_at, request.end_at],
-            |r| r.get(0),
-        )?;
-        let aggregate = |expression: &str, source_filter: &str| -> AppResult<Vec<UsageItem>> {
-            let denominator_sql = format!(
-                "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-                 WHERE occurred_at BETWEEN ?1 AND ?2
-                   AND {source_filter}
-                   AND {expression} IS NOT NULL"
-            );
-            let denominator: i64 = conn.query_row(
-                &denominator_sql,
-                params![request.start_at, request.end_at],
-                |row| row.get(0),
-            )?;
-            let sql = format!(
-                "SELECT {expression},SUM(duration_seconds) AS seconds FROM activity_events
-                 WHERE occurred_at BETWEEN ?1 AND ?2
-                   AND {source_filter}
-                   AND {expression} IS NOT NULL
-                 GROUP BY {expression} ORDER BY seconds DESC LIMIT 25"
-            );
-            let mut statement = conn.prepare(&sql)?;
-            let rows = statement.query_map(params![request.start_at, request.end_at], |r| {
-                let seconds: i64 = r.get(1)?;
-                Ok(UsageItem {
-                    key: r.get(0)?,
-                    seconds,
-                    percentage: if denominator == 0 {
-                        0.0
-                    } else {
-                        seconds as f64 * 100.0 / denominator as f64
-                    },
-                })
-            })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        };
-        let applications = aggregate("app_name", "source IN ('app_focus','chrome_extension')")?;
-        let websites = aggregate(
-            "CASE WHEN url LIKE 'http%' THEN
-               replace(substr(url,instr(url,'//')+2,
-                 CASE WHEN instr(substr(url,instr(url,'//')+2),'/')=0
-                   THEN length(url)
-                   ELSE instr(substr(url,instr(url,'//')+2),'/')-1 END),'www.','')
-             END",
-            "source IN ('chrome_history','chrome_extension')",
-        )?;
-        drop(conn);
+        let (start_at, end_at) = (request.start_at, request.end_at);
+        let events = events_between(&self.conn(), start_at, end_at)?;
+        // Concurrent intervals are attributed once, so totals stay within the
+        // wall-clock length of the window.
+        let shares = attribute_time(&events, start_at, end_at);
+        let total = whole_seconds(shares.app.iter().sum());
+        let focused = whole_seconds(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| event.duration_seconds >= 300)
+                .map(|(_, seconds)| *seconds)
+                .sum(),
+        );
+        let applications = usage_items(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| is_live(event))
+                .map(|(event, seconds)| (Some(event.app_name.clone()), *seconds)),
+        );
+        let websites = usage_items(
+            events
+                .iter()
+                .zip(&shares.site)
+                .map(|(event, seconds)| (event.url.as_deref().and_then(url_domain), *seconds)),
+        );
         Ok(Dashboard {
             total_seconds: total,
             focused_seconds: focused,
@@ -549,21 +867,8 @@ impl Database {
         };
         let conn = self.conn();
         let purged = conn.execute(sql, [cutoff])?;
-        // Derived agent state follows the same 30-day window; the action
-        // journal is an audit trail and is kept for 90 days.
-        conn.execute(
-            "DELETE FROM state_snapshots WHERE created_at < ?1",
-            [cutoff],
-        )?;
-        let journal_cutoff = now - 90 * 86_400;
-        conn.execute(
-            "DELETE FROM agent_actions WHERE run_id IN (SELECT id FROM agent_runs WHERE created_at < ?1)",
-            [journal_cutoff],
-        )?;
-        conn.execute(
-            "DELETE FROM agent_runs WHERE created_at < ?1",
-            [journal_cutoff],
-        )?;
+        conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
+        conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
         Ok(purged)
     }
 
@@ -596,11 +901,13 @@ impl Database {
         Ok(())
     }
 
+    /// Saves a note; a note with the same subject is updated in place.
     pub fn upsert_correction(&self, correction: &UserCorrection) -> AppResult<()> {
         self.conn().execute(
-            "INSERT INTO user_corrections(id,subject,value,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5)
-             ON CONFLICT(subject) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+            "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
+             VALUES(?1,'note',?2,NULL,?3,?4,?5)
+             ON CONFLICT(kind,subject) WHERE kind <> 'project_rename'
+             DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
             params![
                 correction.id,
                 correction.subject,
@@ -612,19 +919,58 @@ impl Database {
         Ok(())
     }
 
+    /// Saves a typed project correction under its id. Another correction with the
+    /// same key (kind and name, or the renamed project) is replaced, so editing
+    /// never leaves two answers to one question.
+    pub fn upsert_project_correction(&self, correction: &UserCorrection) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM user_corrections WHERE id<>?1 AND kind=?2 AND (
+               (kind <> 'project_rename' AND subject=?3)
+               OR (kind = 'project_rename' AND target=?4 COLLATE NOCASE))",
+            params![
+                correction.id,
+                correction.kind.as_str(),
+                correction.subject,
+                correction.target
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,subject=excluded.subject,
+               target=excluded.target,value=excluded.value,updated_at=excluded.updated_at",
+            params![
+                correction.id,
+                correction.kind.as_str(),
+                correction.subject,
+                correction.target,
+                correction.value,
+                correction.created_at,
+                correction.updated_at
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn corrections(&self) -> AppResult<Vec<UserCorrection>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT id,subject,value,created_at,updated_at FROM user_corrections ORDER BY subject",
+            "SELECT id,kind,subject,target,value,created_at,updated_at FROM user_corrections
+             ORDER BY created_at,subject,id",
         )?;
         let values = stmt
             .query_map([], |r| {
                 Ok(UserCorrection {
                     id: r.get(0)?,
-                    subject: r.get(1)?,
-                    value: r.get(2)?,
-                    created_at: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    kind: CorrectionKind::parse(&r.get::<_, String>(1)?).unwrap_or_default(),
+                    subject: r.get(2)?,
+                    target: r.get(3)?,
+                    value: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -637,11 +983,13 @@ impl Database {
         Ok(())
     }
 
+    /// Stores a generated profile and marks the refresh in settings. The
+    /// settings are re-read inside the transaction so changes saved while the
+    /// model was running are kept.
     pub fn commit_profile_refresh(
         &self,
         profile: &ProfileDocument,
         recommendations: &[Recommendation],
-        settings: &Settings,
         run_day: &str,
         run_kind: &str,
         bootstrap_cutoff: Option<i64>,
@@ -684,11 +1032,10 @@ impl Database {
                 [cutoff],
             )?;
         }
-        tx.execute(
-            "INSERT INTO settings(key,value) VALUES('settings',?1)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [serde_json::to_string(settings)?],
-        )?;
+        let mut settings = read_settings(&tx)?;
+        settings.initial_profile_completed = true;
+        settings.last_profile_refresh_day = Some(run_day.into());
+        write_settings(&tx, &settings)?;
         tx.commit()?;
         Ok(())
     }
@@ -725,23 +1072,36 @@ impl Database {
     }
 
     pub fn profile_digest(&self, since: i64) -> AppResult<serde_json::Value> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT app_name,COALESCE(window_title,''),COALESCE(url,''),SUM(duration_seconds),COUNT(*)
-             FROM activity_events WHERE occurred_at>=?1
-             GROUP BY app_name,window_title,url ORDER BY SUM(duration_seconds) DESC LIMIT 200",
-        )?;
-        let entries = stmt
-            .query_map([since], |r| {
-                Ok(serde_json::json!({
-                    "app": r.get::<_,String>(0)?,
-                    "title": redact(&r.get::<_,String>(1)?),
-                    "site": domain_only(&r.get::<_,String>(2)?),
-                    "seconds": r.get::<_,i64>(3)?,
-                    "occurrences": r.get::<_,i64>(4)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let now = Utc::now().timestamp();
+        let events = events_between(&self.conn(), since, now)?;
+        // Overlapping focus rows share time instead of each claiming it, so
+        // per-app totals never exceed wall-clock time. History visits keep
+        // their occurrence counts but claim no app time, as on the dashboard.
+        let shares = attribute_time(&events, since, now);
+        let entries = ranked_usage(
+            events.iter().zip(&shares.app).map(|(event, seconds)| {
+                (
+                    (
+                        event.app_name.clone(),
+                        event.window_title.clone().unwrap_or_default(),
+                        event.url.clone().unwrap_or_default(),
+                    ),
+                    *seconds,
+                )
+            }),
+            200,
+        )
+        .into_iter()
+        .map(|((app, title, url), seconds, occurrences)| {
+            serde_json::json!({
+                "app": app,
+                "title": redact(&title),
+                "site": domain_only(&url),
+                "seconds": seconds,
+                "occurrences": occurrences
+            })
+        })
+        .collect::<Vec<_>>();
         Ok(serde_json::json!({ "activitySummary": entries }))
     }
 
@@ -751,61 +1111,49 @@ impl Database {
         end_at: i64,
     ) -> AppResult<serde_json::Value> {
         let conn = self.conn();
-        let tracked_seconds: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')",
-            params![start_at, end_at],
-            |row| row.get(0),
-        )?;
-        let sustained_seconds: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-               AND duration_seconds>=300",
-            params![start_at, end_at],
-            |row| row.get(0),
-        )?;
+        let events = events_between(&conn, start_at, end_at)?;
+        let shares = attribute_time(&events, start_at, end_at);
+        let tracked_seconds = whole_seconds(shares.app.iter().sum());
+        let sustained_seconds = whole_seconds(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| event.duration_seconds >= 300)
+                .map(|(_, seconds)| *seconds)
+                .sum(),
+        );
+        let applications = ranked_usage(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| is_live(event))
+                .map(|(event, seconds)| (event.app_name.clone(), *seconds)),
+            15,
+        )
+        .into_iter()
+        .map(|(name, seconds, sessions)| {
+            serde_json::json!({"name":name,"seconds":seconds,"sessions":sessions})
+        })
+        .collect::<Vec<_>>();
 
-        let mut app_statement = conn.prepare(
-            "SELECT app_name,SUM(duration_seconds),COUNT(*) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-             GROUP BY app_name ORDER BY SUM(duration_seconds) DESC LIMIT 15",
-        )?;
-        let applications = app_statement
-            .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "name":row.get::<_,String>(0)?,
-                    "seconds":row.get::<_,i64>(1)?,
-                    "sessions":row.get::<_,i64>(2)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let tabs = events
+            .iter()
+            .zip(&shares.site)
+            .filter(|(e, _)| e.source == ActivitySource::ChromeExtension)
+            .filter_map(|(e, seconds)| Some((e.url.as_deref().and_then(url_domain)?, *seconds)))
+            .collect::<Vec<_>>();
+        let live_browser_seconds = whole_seconds(tabs.iter().map(|(_, seconds)| seconds).sum());
+        let live_sites = ranked_usage(tabs, 15)
+        .into_iter()
+        .map(|(domain, seconds, sessions)| {
+            serde_json::json!({"domain":domain,"seconds":seconds,"sessions":sessions})
+        })
+        .collect::<Vec<_>>();
 
         let domain_expression = "replace(substr(url,instr(url,'//')+2,
                CASE WHEN instr(substr(url,instr(url,'//')+2),'/')=0
                  THEN length(url)
                  ELSE instr(substr(url,instr(url,'//')+2),'/')-1 END),'www.','')";
-        let mut live_site_statement = conn.prepare(&format!(
-            "SELECT {domain_expression},SUM(duration_seconds),COUNT(*) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source='chrome_extension' AND url LIKE 'http%'
-             GROUP BY {domain_expression} ORDER BY SUM(duration_seconds) DESC LIMIT 15"
-        ))?;
-        let live_sites = live_site_statement
-            .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "domain":row.get::<_,String>(0)?,
-                    "seconds":row.get::<_,i64>(1)?,
-                    "sessions":row.get::<_,i64>(2)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let live_browser_seconds = live_sites
-            .iter()
-            .filter_map(|site| site.get("seconds").and_then(serde_json::Value::as_i64))
-            .sum::<i64>();
 
         let mut history_site_statement = conn.prepare(&format!(
             "SELECT {domain_expression},COUNT(*) FROM activity_events
@@ -910,7 +1258,7 @@ impl Database {
             let mut app_focus_seconds = 0_i64;
             let mut live_browser_seconds = 0_i64;
             let mut historical_visits = 0_i64;
-            let mut historical_reported_seconds = 0_i64;
+            let mut history_intervals = Vec::new();
             let mut editor_changes = 0_i64;
 
             for row in rows {
@@ -955,8 +1303,13 @@ impl Database {
                     }
                     ActivitySource::ChromeHistory => {
                         historical_visits += 1;
-                        historical_reported_seconds =
-                            historical_reported_seconds.saturating_add(duration_seconds.max(0));
+                        // Concurrent tabs overlap; count their union, not their sum.
+                        history_intervals.push((
+                            occurred_at.max(start_at),
+                            occurred_at
+                                .saturating_add(duration_seconds.max(0))
+                                .min(end_at),
+                        ));
                     }
                     ActivitySource::EditorHistory => editor_changes += 1,
                 }
@@ -984,7 +1337,7 @@ impl Database {
                 app_focus_seconds,
                 live_browser_seconds,
                 historical_visits,
-                historical_reported_seconds,
+                historical_reported_seconds: merged_interval_seconds(&mut history_intervals),
                 editor_changes,
                 modified_files: Vec::new(),
                 coverage_start_at: start_at,
@@ -1007,11 +1360,10 @@ impl Database {
              (id,timestamp,model,baseline_input_tokens,optimized_input_tokens,tokens_saved,
               reduction_percent,actual_input_tokens,output_tokens,context_budget_tokens,
               context_estimated_tokens,context_units_considered,context_units_sent,
-              context_units_omitted,context_detail_level,provider_preflight_input_tokens,
-              cache_read_input_tokens,cache_write_input_tokens,latency_ms,estimated_cost_usd,
+              context_units_omitted,context_detail_level,latency_ms,
               memory_count,mode,memory_provider,measurement_method,stored_locally,persistence_error)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,
-                    ?19,?20,?21,?22,?23,?24,?25,?26)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
+                    ?21,?22)",
             params![
                 run.id,
                 run.timestamp,
@@ -1028,11 +1380,7 @@ impl Database {
                 run.context_units_sent,
                 run.context_units_omitted,
                 run.context_detail_level,
-                run.provider_preflight_input_tokens,
-                run.cache_read_input_tokens,
-                run.cache_write_input_tokens,
                 run.latency_ms,
-                run.estimated_cost_usd,
                 run.memory_count,
                 run.mode,
                 run.memory_provider,
@@ -1047,13 +1395,19 @@ impl Database {
     pub fn record_product_event(
         &self,
         event_type: &str,
-        thread_id: Option<&str>,
+        _thread_id: Option<&str>,
         occurred_at: i64,
     ) -> AppResult<()> {
-        self.conn().execute(
-            "INSERT INTO product_events(event_type,thread_id,occurred_at) VALUES(?1,?2,?3)",
-            params![event_type, thread_id, occurred_at],
-        )?;
+        let conn = self.conn();
+        if !crate::diagnostics::PRODUCT_EVENTS.contains(&event_type) {
+            return Err(AppError::InvalidInput("Unsupported product event.".into()));
+        }
+        if read_settings(&conn)?.usage_reporting_enabled {
+            conn.execute(
+                "INSERT INTO product_events(event_type,thread_id,occurred_at) VALUES(?1,NULL,?2)",
+                params![event_type, occurred_at],
+            )?;
+        }
         Ok(())
     }
 
@@ -1076,15 +1430,12 @@ impl Database {
             "inference_runs",
             "product_events",
             "predictions",
-            "agent_actions",
-            "agent_runs",
-            "skills",
             "workflows",
-            "autonomy_grants",
-            "autonomy_proposal_dismissals",
-            "approved_workspaces",
             "goal_reviews",
-            "state_snapshots",
+            "mcp_audit",
+            "mcp_requests",
+            "mcp_grants",
+            "mcp_clients",
             "extension_state",
             "settings",
         ] {
@@ -1200,6 +1551,27 @@ impl Database {
     }
 }
 
+fn read_settings(conn: &Connection) -> AppResult<Settings> {
+    let raw: Option<String> = conn
+        .query_row("SELECT value FROM settings WHERE key='settings'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw
+        .map(|value| serde_json::from_str(&value))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES('settings',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [serde_json::to_string(settings)?],
+    )?;
+    Ok(())
+}
+
 fn upsert_event(conn: &Connection, event: &ActivityEvent, fingerprint: &str) -> AppResult<bool> {
     let existed: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM activity_events WHERE fingerprint=?1)",
@@ -1237,6 +1609,89 @@ fn upsert_event(conn: &Connection, event: &ActivityEvent, fingerprint: &str) -> 
     Ok(!existed)
 }
 
+/// Rows a retroactive purge would delete, per table.
+#[derive(Default)]
+struct ExcludedRows {
+    activity_events: Vec<rusqlite::types::Value>,
+    predictions: Vec<rusqlite::types::Value>,
+    workflows: Vec<rusqlite::types::Value>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PurgeCounts {
+    pub activity_events: usize,
+    /// Predictions and workflows naming an excluded app or site.
+    pub derived_items: usize,
+    pub total: usize,
+}
+
+impl ExcludedRows {
+    fn counts(&self) -> PurgeCounts {
+        let derived_items = self.predictions.len() + self.workflows.len();
+        PurgeCounts {
+            activity_events: self.activity_events.len(),
+            derived_items,
+            total: self.activity_events.len() + derived_items,
+        }
+    }
+}
+
+fn excluded_rows(conn: &Connection, exclusions: &Exclusions) -> AppResult<ExcludedRows> {
+    let mut rows = ExcludedRows::default();
+    if exclusions.is_empty() {
+        return Ok(rows);
+    }
+    let mut statement = conn.prepare(
+        "SELECT id,occurred_at,ended_at,duration_seconds,app_name,window_title,url,page_title,
+                search_query,browser_profile_id,source,is_bootstrap
+         FROM activity_events",
+    )?;
+    for event in statement.query_map([], map_activity)? {
+        let event = event?;
+        if let Some(id) = event.id.filter(|_| exclusions.matches_event(&event)) {
+            rows.activity_events.push(id.into());
+        }
+    }
+    // Derived tables keep free text rather than events, so they are matched
+    // by mention of an excluded app or site.
+    let derived = |table: &str, text_sql: &str| -> AppResult<Vec<rusqlite::types::Value>> {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(Vec::new());
+        }
+        let mut statement = conn.prepare(&format!("SELECT id,{text_sql} FROM {table}"))?;
+        let found = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, rusqlite::types::Value>(0)?,
+                    row.get::<_, String>(1)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, text)| exclusions.mentions_excluded(text))
+            .map(|(id, _)| id)
+            .collect();
+        Ok(found)
+    };
+    rows.predictions = derived(
+        "predictions",
+        "COALESCE(predicted_resource_label,'')||' '||COALESCE(predicted_resource_locator,'')||' '||\
+         predicted_intent||' '||predicted_action||' '||evidence_json||' '||sanitized_state_summary",
+    )?;
+    rows.workflows = derived(
+        "workflows",
+        "generated_title||' '||COALESCE(user_title,'')||' '||COALESCE(model_title,'')||' '||\
+         COALESCE(model_summary,'')||' '||steps_json||' '||evidence_json",
+    )?;
+    Ok(rows)
+}
+
 pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivityEvent> {
     let source: String = row.get(10)?;
     Ok(ActivityEvent {
@@ -1268,7 +1723,7 @@ fn map_fact_event(
     ))
 }
 
-fn metadata_contains_query_term(text: &str, term: &str) -> bool {
+pub(crate) fn metadata_contains_query_term(text: &str, term: &str) -> bool {
     let tokens = text
         .split(|character: char| !character.is_alphanumeric())
         .filter(|token| !token.is_empty())
@@ -1286,7 +1741,7 @@ fn query_subject_priority(subject: &str) -> usize {
     ) as usize
 }
 
-fn meaningful_query_terms(query: &str) -> Vec<String> {
+pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     for term in query
@@ -1388,7 +1843,7 @@ fn is_activity_query_stopword(value: &str) -> bool {
     )
 }
 
-fn activity_metric_intent(query: &str) -> bool {
+pub(crate) fn activity_metric_intent(query: &str) -> bool {
     let query = query.to_ascii_lowercase();
     let words = query
         .split(|character: char| !character.is_alphanumeric())
@@ -1439,7 +1894,7 @@ fn display_query_subject(value: &str) -> String {
     }
 }
 
-fn merged_interval_seconds(intervals: &mut [(i64, i64)]) -> i64 {
+pub(crate) fn merged_interval_seconds(intervals: &mut [(i64, i64)]) -> i64 {
     intervals.sort_unstable_by_key(|(start, _)| *start);
     let mut total = 0_i64;
     let mut current: Option<(i64, i64)> = None;
@@ -1462,6 +1917,208 @@ fn merged_interval_seconds(intervals: &mut [(i64, i64)]) -> i64 {
         total = total.saturating_add(end.saturating_sub(start));
     }
     total
+}
+
+/// Overlap-free time shares per event, in input order (fractional seconds).
+pub(crate) struct Attribution {
+    /// Foreground app time: app focus outranks the live Chrome extension.
+    /// Imported history never counts as app time, since Chrome's
+    /// `visit_duration` keeps running for background tabs.
+    pub app: Vec<f64>,
+    /// Site time for rows with a URL. Focus on a non-browser app blocks it;
+    /// focus on the browser itself does not, so history and live tabs can
+    /// say which site that browser time went to.
+    pub site: Vec<f64>,
+}
+
+/// Attributes `[window_start, window_end)` so concurrent activity (several
+/// open tabs, Chrome focus plus its extension, a background tab while another
+/// app is focused) is never counted twice. Each pass sums to at most the
+/// union of its clipped intervals, and site time is never credited while a
+/// non-browser app has focus.
+pub(crate) fn attribute_time(
+    events: &[ActivityEvent],
+    window_start: i64,
+    window_end: i64,
+) -> Attribution {
+    // A browser is any app that has produced URL-bearing activity.
+    let browsers = events
+        .iter()
+        .filter(|event| {
+            event.url.is_some()
+                || matches!(
+                    event.source,
+                    ActivitySource::ChromeHistory | ActivitySource::ChromeExtension
+                )
+        })
+        .map(|event| event.app_name.as_str())
+        .collect::<HashSet<_>>();
+    let span = |event: &ActivityEvent| {
+        (
+            event.occurred_at.max(window_start),
+            event
+                .occurred_at
+                .saturating_add(event.duration_seconds.max(0))
+                .min(window_end),
+        )
+    };
+    let app = shared_seconds(events.iter().map(|event| {
+        let tier = match event.source {
+            ActivitySource::AppFocus => Some(2),
+            ActivitySource::ChromeExtension => Some(1),
+            ActivitySource::ChromeHistory | ActivitySource::EditorHistory => None,
+        };
+        (span(event), tier)
+    }));
+    let blocks = |event: &ActivityEvent| {
+        event.source == ActivitySource::AppFocus
+            && event.url.is_none()
+            && !browsers.contains(event.app_name.as_str())
+    };
+    let mut site = shared_seconds(events.iter().map(|event| {
+        let tier = match event.source {
+            ActivitySource::AppFocus if event.url.is_some() || blocks(event) => Some(2),
+            ActivitySource::ChromeExtension => Some(1),
+            ActivitySource::ChromeHistory => Some(0),
+            ActivitySource::AppFocus | ActivitySource::EditorHistory => None,
+        };
+        (span(event), tier)
+    }));
+    for (share, event) in site.iter_mut().zip(events) {
+        if blocks(event) {
+            *share = 0.0;
+        }
+    }
+    Attribution { app, site }
+}
+
+/// Even sharing among the highest tier active at each instant (tiers 0..=2;
+/// `None` takes no part). Per tier, an accumulator tracks the time one member
+/// has received so far, so each event's share is the accumulator's growth
+/// between its start and end: O(n log n) overall.
+fn shared_seconds(intervals: impl IntoIterator<Item = ((i64, i64), Option<usize>)>) -> Vec<f64> {
+    let intervals = intervals.into_iter().collect::<Vec<_>>();
+    let mut points = Vec::with_capacity(intervals.len() * 2);
+    for (index, &((start, end), tier)) in intervals.iter().enumerate() {
+        if tier.is_some() && end > start {
+            // Ends sort before starts at the same instant.
+            points.push((start, 1_u8, index));
+            points.push((end, 0_u8, index));
+        }
+    }
+    points.sort_unstable();
+    let mut shares = vec![0_f64; intervals.len()];
+    let mut members = [0_usize; 3];
+    let mut received = [0_f64; 3];
+    let mut previous = None;
+    for (time, is_start, index) in points {
+        if let Some(previous) = previous.filter(|&previous| time > previous) {
+            if let Some(top) = (0..3).rev().find(|&tier| members[tier] > 0) {
+                received[top] += (time - previous) as f64 / members[top] as f64;
+            }
+        }
+        previous = Some(time);
+        let Some(tier) = intervals[index].1 else {
+            continue;
+        };
+        if is_start == 1 {
+            members[tier] += 1;
+            shares[index] = -received[tier];
+        } else {
+            members[tier] -= 1;
+            shares[index] += received[tier];
+        }
+    }
+    shares
+}
+
+fn is_live(event: &ActivityEvent) -> bool {
+    matches!(
+        event.source,
+        ActivitySource::AppFocus | ActivitySource::ChromeExtension
+    )
+}
+
+/// Whole seconds from summed fractional shares; flooring keeps totals within
+/// wall-clock time.
+fn whole_seconds(seconds: f64) -> i64 {
+    (seconds + 1e-6).floor() as i64
+}
+
+/// Host of an http(s) URL without `www.`, matching the SQL domain expression.
+fn url_domain(url: &str) -> Option<String> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let rest = url.find("//").map_or(url, |index| &url[index + 2..]);
+    let host = rest.split('/').next().unwrap_or_default();
+    Some(host.replace("www.", ""))
+}
+
+/// Groups fractional seconds by key into usage rows, largest first.
+fn usage_items(entries: impl IntoIterator<Item = (Option<String>, f64)>) -> Vec<UsageItem> {
+    let mut totals = HashMap::<String, f64>::new();
+    for (key, seconds) in entries {
+        if let Some(key) = key {
+            *totals.entry(key).or_default() += seconds;
+        }
+    }
+    let totals = totals
+        .into_iter()
+        .map(|(key, seconds)| (key, whole_seconds(seconds)))
+        .collect::<Vec<_>>();
+    let denominator = totals.iter().map(|(_, seconds)| seconds).sum::<i64>();
+    let mut items = totals
+        .into_iter()
+        .map(|(key, seconds)| UsageItem {
+            key,
+            seconds,
+            percentage: if denominator == 0 {
+                0.0
+            } else {
+                seconds as f64 * 100.0 / denominator as f64
+            },
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.key.cmp(&b.key)));
+    items.truncate(25);
+    items
+}
+
+/// Groups fractional seconds by key as `(key, seconds, occurrences)`, largest
+/// first.
+fn ranked_usage<K: Ord + std::hash::Hash>(
+    entries: impl IntoIterator<Item = (K, f64)>,
+    limit: usize,
+) -> Vec<(K, i64, i64)> {
+    let mut totals = HashMap::<K, (f64, i64)>::new();
+    for (key, seconds) in entries {
+        let total = totals.entry(key).or_default();
+        total.0 += seconds;
+        total.1 += 1;
+    }
+    let mut rows = totals
+        .into_iter()
+        .map(|(key, (seconds, count))| (key, whole_seconds(seconds), count))
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    rows.truncate(limit);
+    rows
+}
+
+/// Only the columns time attribution and grouping read are loaded.
+fn events_between(conn: &Connection, start_at: i64, end_at: i64) -> AppResult<Vec<ActivityEvent>> {
+    let mut statement = conn.prepare(
+        "SELECT NULL,occurred_at,NULL,duration_seconds,app_name,window_title,url,NULL,
+                NULL,NULL,source,0
+         FROM activity_events WHERE occurred_at BETWEEN ?1 AND ?2",
+    )?;
+    let rows = statement.query_map(params![start_at, end_at], map_activity)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
 }
 
 fn domain_only(value: &str) -> String {
@@ -1546,6 +2203,499 @@ mod tests {
         assert_eq!(count(&db), 1);
     }
 
+    const FIXTURE_TABLES: &[&str] = &[
+        "activity_events",
+        "settings",
+        "profile_versions",
+        "user_corrections",
+        "chrome_profiles",
+        "extension_state",
+        "workflows",
+        "goal_reviews",
+    ];
+
+    /// Builds a realistic database at user_version 9 (the first nine
+    /// migrations) populated with representative user data.
+    fn build_v9_fixture(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        for sql in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 9).unwrap();
+        // Settings as written by versions that still had cloud providers.
+        let mut settings = serde_json::to_value(Settings::default()).unwrap();
+        settings["selectedProvider"] = "anthropic".into();
+        settings["collectionEnabled"] = true.into();
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES('settings',?1)",
+            [settings.to_string()],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO activity_events (occurred_at,ended_at,duration_seconds,app_name,window_title,
+               url,page_title,source,is_bootstrap)
+             VALUES (100,160,60,'Code','Knov',NULL,NULL,'app_focus',0),
+                    (200,260,60,'Google Chrome',NULL,'https://example.com','Example','chrome_history',1);
+             INSERT INTO profile_versions (created_at,run_day,run_kind,document)
+             VALUES (300,'2026-12-01','daily','{\"summary\":\"builder\"}');
+             INSERT INTO user_corrections (id,subject,value,created_at,updated_at)
+             VALUES ('c1','role','Founder',400,400);
+             INSERT INTO chrome_profiles (id,name,path,selected)
+             VALUES ('Default','Person 1','/tmp/Default',1);
+             INSERT INTO extension_state (singleton,pairing_token,last_seen_at,extension_id)
+             VALUES (1,'token-hash',500,'ext-1');
+             INSERT INTO workflows (id,generated_title,steps_json,stats_json,evidence_json,
+               first_seen_at,last_seen_at,updated_at)
+             VALUES ('wf-1','Triage inbox','[]','{}','[]',600,700,700);
+             INSERT INTO skills (id,workflow_id,definition_json,created_at,updated_at)
+             VALUES ('skill-1','wf-1','{\"name\":\"triage\"}',800,800);
+             INSERT INTO goal_reviews (id,status,updated_at) VALUES ('goal-1','confirmed',800);",
+        )
+        .unwrap();
+    }
+
+    fn table_counts(conn: &Connection) -> Vec<i64> {
+        FIXTURE_TABLES
+            .iter()
+            .map(|table| {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+            })
+            .collect()
+    }
+
+    fn backup_files(directory: &Path) -> Vec<PathBuf> {
+        match std::fs::read_dir(directory.join("backups")) {
+            Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn needs_backup_only_for_existing_databases_that_will_change() {
+        // Fresh install: nothing to protect, whatever would run.
+        assert!(!needs_backup(false, true, false));
+        assert!(!needs_backup(false, false, true));
+        // Existing data with pending migrations (including user_version 0 with tables).
+        assert!(needs_backup(true, true, false));
+        // Divergent or downgraded database whose schema repair would change it.
+        assert!(needs_backup(true, false, true));
+        // Existing database already in shape.
+        assert!(!needs_backup(true, false, false));
+    }
+
+    #[test]
+    fn prune_backups_keeps_newest_and_earliest_per_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let names = [
+            "knov-v10-20261130T000000000Z.sqlite3",
+            "knov-v9-20261201T000000000Z.sqlite3",
+            "knov-v10-20261202T000000000Z.sqlite3",
+            "knov-v8-20261203T000000000Z.sqlite3",
+            "knov-v9-20261204T000000000Z.sqlite3",
+            "knov-v9-20261205T000000000Z.sqlite3",
+            "knov-v9-20261206T000000000Z.sqlite3",
+            "knov-v9-20261206T000000000Z.1.sqlite3",
+            "unrelated.txt",
+        ];
+        for name in names {
+            std::fs::write(directory.path().join(name), b"x").unwrap();
+        }
+        // A zero-length (partial) file is neither counted nor deleted.
+        std::fs::write(
+            directory.path().join("knov-v9-20261207T000000000Z.sqlite3"),
+            b"",
+        )
+        .unwrap();
+        prune_backups(directory.path(), 3).unwrap();
+        let mut remaining: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            [
+                // Earliest per version, protected.
+                "knov-v10-20261130T000000000Z.sqlite3",
+                "knov-v8-20261203T000000000Z.sqlite3",
+                "knov-v9-20261201T000000000Z.sqlite3",
+                // Newest three.
+                "knov-v9-20261205T000000000Z.sqlite3",
+                "knov-v9-20261206T000000000Z.1.sqlite3",
+                "knov-v9-20261206T000000000Z.sqlite3",
+                "knov-v9-20261207T000000000Z.sqlite3",
+                "unrelated.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn fresh_install_and_current_database_take_no_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        drop(Database::open(&path).unwrap());
+        drop(Database::open(&path).unwrap());
+        assert!(!directory.path().join("backups").exists());
+    }
+
+    #[test]
+    fn resurrected_agent_tables_are_backed_up_before_removal() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE skills (id TEXT PRIMARY KEY); INSERT INTO skills VALUES ('legacy');",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(
+            db.conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name='skills'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        let backup = Connection::open(&backups[0]).unwrap();
+        assert_eq!(
+            backup
+                .query_row("SELECT COUNT(*) FROM skills", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        drop(db);
+        drop(Database::open(&path).unwrap());
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn newer_user_version_with_complete_schema_takes_no_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", MIGRATIONS.len() + 3)
+            .unwrap();
+        drop(Database::open(&path).unwrap());
+        assert!(backup_files(directory.path()).is_empty());
+    }
+
+    #[test]
+    fn divergent_database_missing_context_table_is_backed_up_before_repair() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        drop(Database::open(&path).unwrap());
+        let version = MIGRATIONS.len() + 3;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE workflows;").unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let restored: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='workflows'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(restored, 1);
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        let name = backups[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(&format!("knov-v{version}-")));
+        let missing: i64 = Connection::open(&backups[0])
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='workflows'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(missing, 0);
+    }
+
+    #[test]
+    fn version_zero_database_with_tables_is_backed_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE legacy_notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                 INSERT INTO legacy_notes (body) VALUES ('keep me');",
+            )
+            .unwrap();
+        }
+        drop(Database::open(&path).unwrap());
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        let name = backups[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("knov-v0-"));
+        let legacy: i64 = Connection::open(&backups[0])
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM legacy_notes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(legacy, 1);
+    }
+
+    #[test]
+    fn pending_migration_backs_up_v9_data_and_preserves_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        build_v9_fixture(&path);
+        // A second connection holds rows that exist only in the WAL while Knov opens.
+        let writer = Connection::open(&path).unwrap();
+        writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        writer
+            .execute(
+                "INSERT INTO activity_events (occurred_at,duration_seconds,app_name,source)
+                 VALUES (900,0,'Uncheckpointed','app_focus')",
+                [],
+            )
+            .unwrap();
+        let wal = directory.path().join("knov.sqlite3-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        let original = table_counts(&writer);
+        assert!(original.iter().all(|count| *count > 0));
+
+        let mut migrations = MIGRATIONS.to_vec();
+        migrations.push("CREATE TABLE migration_probe (id INTEGER PRIMARY KEY);");
+        let db = Database::open_with_migrations(&path, &migrations).unwrap();
+
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() + 1);
+        assert_eq!(table_counts(&db.conn()), original);
+        for table in [
+            "skills",
+            "agent_actions",
+            "agent_runs",
+            "autonomy_grants",
+            "autonomy_proposal_dismissals",
+            "approved_workspaces",
+            "state_snapshots",
+        ] {
+            assert!(!db
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+                    [table],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap());
+        }
+        for table in ["mcp_clients", "mcp_grants", "mcp_requests", "mcp_audit"] {
+            assert!(db
+                .conn()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+                    [table],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap());
+        }
+        let settings = db.get_setting::<Settings>("settings").unwrap().unwrap();
+        assert!(settings.collection_enabled);
+
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        let name = backups[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("knov-v9-") && name.ends_with(".sqlite3"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&backups[0]), 0o600);
+            assert_eq!(mode(&directory.path().join("backups")), 0o700);
+        }
+        let backup = Connection::open(&backups[0]).unwrap();
+        let backup_version: usize = backup
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(backup_version, 9);
+        assert_eq!(table_counts(&backup), original);
+        let uncheckpointed: i64 = backup
+            .query_row(
+                "SELECT COUNT(*) FROM activity_events WHERE app_name='Uncheckpointed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(uncheckpointed, 1);
+        let probe: i64 = backup
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='migration_probe'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(probe, 0);
+        drop(writer);
+    }
+
+    #[test]
+    fn typed_corrections_migration_keeps_notes_and_allows_project_kinds() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        build_v9_fixture(&path);
+        let db = Database::open(&path).unwrap();
+
+        let existing = db.corrections().unwrap();
+        assert_eq!(existing.len(), 1);
+        assert_eq!(existing[0].kind, CorrectionKind::Note);
+        assert_eq!(existing[0].target, None);
+        assert_eq!(
+            (existing[0].subject.as_str(), existing[0].value.as_str()),
+            ("role", "Founder")
+        );
+
+        // Notes still update in place by subject.
+        db.upsert_correction(&UserCorrection {
+            id: "c2".into(),
+            subject: "role".into(),
+            value: "CEO".into(),
+            created_at: 401,
+            updated_at: 401,
+            ..Default::default()
+        })
+        .unwrap();
+        let typed = |id: &str, kind, subject: &str, target: Option<&str>| UserCorrection {
+            id: id.into(),
+            kind,
+            subject: subject.into(),
+            target: target.map(Into::into),
+            created_at: 500,
+            updated_at: 500,
+            ..Default::default()
+        };
+        // A note, an addition and a retirement may all name one project, and two
+        // projects may be renamed onto one name.
+        for correction in [
+            typed("note", CorrectionKind::Note, "Orion", None),
+            typed("add", CorrectionKind::ProjectAdd, "Orion", None),
+            typed("retire", CorrectionKind::ProjectRetire, "Orion", None),
+            typed(
+                "r1",
+                CorrectionKind::ProjectRename,
+                "Knov",
+                Some("Knov app"),
+            ),
+            typed(
+                "r2",
+                CorrectionKind::ProjectRename,
+                "Knov",
+                Some("Knov site"),
+            ),
+        ] {
+            if correction.kind == CorrectionKind::Note {
+                db.upsert_correction(&correction).unwrap();
+            } else {
+                db.upsert_project_correction(&correction).unwrap();
+            }
+        }
+        // Renaming one project again replaces its earlier rename.
+        db.upsert_project_correction(&typed(
+            "r3",
+            CorrectionKind::ProjectRename,
+            "Knov 2",
+            Some("KNOV APP"),
+        ))
+        .unwrap();
+        let rows = db
+            .corrections()
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.id, c.kind.as_str(), c.subject, c.target, c.value))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("c1".into(), "note", "role".into(), None, "CEO".into()),
+                (
+                    "r2".into(),
+                    "project_rename",
+                    "Knov".into(),
+                    Some("Knov site".into()),
+                    String::new()
+                ),
+                (
+                    "r3".into(),
+                    "project_rename",
+                    "Knov 2".into(),
+                    Some("KNOV APP".into()),
+                    String::new()
+                ),
+                (
+                    "add".into(),
+                    "project_add",
+                    "Orion".into(),
+                    None,
+                    String::new()
+                ),
+                ("note".into(), "note", "Orion".into(), None, String::new()),
+                (
+                    "retire".into(),
+                    "project_retire",
+                    "Orion".into(),
+                    None,
+                    String::new()
+                ),
+            ]
+        );
+        // A rename needs its original name, and unknown kinds are rejected.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO user_corrections(id,kind,subject,value,created_at,updated_at)
+                 VALUES('bad','project_rename','X','',1,1)",
+                [],
+            )
+            .is_err());
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO user_corrections(id,kind,subject,value,created_at,updated_at)
+                 VALUES('bad','project_merge','X','',1,1)",
+                [],
+            )
+            .is_err());
+        db.delete_all_local_data().unwrap();
+        assert!(db.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_backup_aborts_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        build_v9_fixture(&path);
+        // A regular file where the backups directory belongs makes the backup fail.
+        std::fs::write(directory.path().join("backups"), b"").unwrap();
+        let mut migrations = MIGRATIONS.to_vec();
+        migrations.push("CREATE TABLE migration_probe (id INTEGER PRIMARY KEY);");
+        assert!(Database::open_with_migrations(&path, &migrations).is_err());
+        let version: usize = Connection::open(&path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
+    }
+
     #[test]
     fn divergent_schema_history_still_opens_with_every_required_table() {
         // Mirrors a database where another branch used migration slots 5–6
@@ -1565,8 +2715,10 @@ mod tests {
         for table in [
             "predictions",
             "workflows",
-            "agent_runs",
-            "agent_actions",
+            "mcp_clients",
+            "mcp_grants",
+            "mcp_requests",
+            "mcp_audit",
             "business_records",
         ] {
             let exists: bool = db
@@ -1660,11 +2812,7 @@ mod tests {
             context_units_sent: 18,
             context_units_omitted: 12,
             context_detail_level: "detailed".into(),
-            provider_preflight_input_tokens: Some(128),
-            cache_read_input_tokens: Some(48),
-            cache_write_input_tokens: Some(16),
             latency_ms: 40,
-            estimated_cost_usd: Some(0.02),
             memory_count: 6,
             mode: "optimized".into(),
             memory_provider: "local".into(),
@@ -1679,7 +2827,7 @@ mod tests {
                 "SELECT context_budget_tokens, context_estimated_tokens,
                         context_units_considered, context_units_sent, context_units_omitted,
                         context_detail_level, provider_preflight_input_tokens,
-                        cache_read_input_tokens, cache_write_input_tokens
+                        cache_read_input_tokens, cache_write_input_tokens, estimated_cost_usd
                  FROM inference_runs WHERE id=?1",
                 [&run.id],
                 |row| {
@@ -1693,11 +2841,13 @@ mod tests {
                         row.get::<_, Option<i64>>(6)?,
                         row.get::<_, Option<i64>>(7)?,
                         row.get::<_, Option<i64>>(8)?,
+                        row.get::<_, Option<f64>>(9)?,
                     ))
                 },
             )
             .unwrap();
 
+        // Cost and cloud cache columns remain in the schema but are no longer written.
         assert_eq!(
             persisted,
             (
@@ -1707,9 +2857,10 @@ mod tests {
                 18,
                 12,
                 "detailed".into(),
-                Some(128),
-                Some(48),
-                Some(16)
+                None,
+                None,
+                None,
+                None
             )
         );
     }
@@ -1717,6 +2868,11 @@ mod tests {
     #[test]
     fn product_events_are_local_and_removed_by_delete_everything() {
         let db = Database::in_memory().unwrap();
+        db.update_settings(|settings| {
+            settings.usage_reporting_enabled = true;
+            Ok(())
+        })
+        .unwrap();
         db.record_product_event("thread_feedback_helpful", Some("knov-implementation"), 42)
             .unwrap();
 
@@ -1728,14 +2884,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(
-            persisted,
-            (
-                "thread_feedback_helpful".into(),
-                Some("knov-implementation".into()),
-                42,
-            )
-        );
+        assert_eq!(persisted, ("thread_feedback_helpful".into(), None, 42,));
 
         db.delete_all_local_data().unwrap();
         let remaining: i64 = db
@@ -1770,7 +2919,7 @@ mod tests {
             path: PathBuf::from(":memory:"),
         };
 
-        db.migrate().unwrap();
+        db.migrate(MIGRATIONS).unwrap();
 
         let migrated = db
             .conn()
@@ -1921,16 +3070,186 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(dashboard.total_seconds, 960);
-        assert_eq!(dashboard.focused_seconds, 900);
+        // The live rows overlap between 100 and 700, so they count once.
+        assert_eq!(dashboard.total_seconds, 600);
+        assert_eq!(dashboard.focused_seconds, 570);
         assert_eq!(
             dashboard
                 .applications
                 .iter()
                 .map(|item| item.seconds)
                 .sum::<i64>(),
-            960
+            600
         );
+    }
+
+    fn chrome_visit(at: i64, seconds: i64, url: &str) -> ActivityEvent {
+        let mut visit = event(at, false);
+        visit.app_name = "Google Chrome".into();
+        visit.window_title = None;
+        visit.url = Some(url.into());
+        visit.duration_seconds = seconds;
+        visit.ended_at = Some(at + seconds);
+        visit.source = ActivitySource::ChromeHistory;
+        visit
+    }
+
+    #[test]
+    fn three_tabs_open_for_the_same_hour_count_sixty_minutes() {
+        let visits = [
+            chrome_visit(0, 3_600, "https://a.example/"),
+            chrome_visit(0, 3_600, "https://b.example/"),
+            chrome_visit(0, 3_600, "https://c.example/"),
+        ];
+        let shares = attribute_time(&visits, 0, 3_600);
+        assert_eq!(shares.site, vec![1_200.0, 1_200.0, 1_200.0]);
+        // History alone is never foreground app time.
+        assert_eq!(shares.app, vec![0.0, 0.0, 0.0]);
+
+        let db = Database::in_memory().unwrap();
+        for (index, visit) in visits.iter().enumerate() {
+            db.insert_event(visit, &format!("tab-{index}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 86_400,
+            })
+            .unwrap();
+        assert_eq!(
+            dashboard
+                .websites
+                .iter()
+                .map(|item| item.seconds)
+                .sum::<i64>(),
+            3_600
+        );
+    }
+
+    #[test]
+    fn overlapping_visits_share_time_and_focus_outranks_history() {
+        let visits = [
+            chrome_visit(0, 3_600, "https://long.example/"),
+            chrome_visit(600, 600, "https://short.example/"),
+        ];
+        // Both tabs share 600..1200; the long tab keeps its lead.
+        assert_eq!(
+            attribute_time(&visits, 0, 86_400).site,
+            vec![3_300.0, 300.0]
+        );
+
+        let mut focus = event(1_800, false);
+        focus.duration_seconds = 600;
+        let mixed = [visits[0].clone(), focus];
+        // Background tab time while another app is focused is not site time.
+        let shares = attribute_time(&mixed, 0, 86_400);
+        assert_eq!(shares.site, vec![3_000.0, 0.0]);
+        assert_eq!(shares.app, vec![0.0, 600.0]);
+
+        // Focus on the browser itself does not hide which site it was on.
+        let mut chrome_focus = event(0, false);
+        chrome_focus.app_name = "Google Chrome".into();
+        chrome_focus.duration_seconds = 3_600;
+        let browsing = [visits[0].clone(), chrome_focus];
+        let shares = attribute_time(&browsing, 0, 86_400);
+        assert_eq!(shares.site, vec![3_600.0, 0.0]);
+        assert_eq!(shares.app, vec![0.0, 3_600.0]);
+    }
+
+    #[test]
+    fn background_history_under_a_non_browser_app_earns_no_site_time() {
+        let db = Database::in_memory().unwrap();
+        let mut code = event(9 * 3_600, false);
+        code.app_name = "Visual Studio Code".into();
+        code.duration_seconds = 8 * 3_600;
+        db.insert_event(&code, "code").unwrap();
+        db.insert_event(
+            &chrome_visit(9 * 3_600, 8 * 3_600, "https://docs.rs/"),
+            "docs",
+        )
+        .unwrap();
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 86_400,
+            })
+            .unwrap();
+        assert_eq!(dashboard.applications.len(), 1);
+        assert_eq!(dashboard.applications[0].key, "Visual Studio Code");
+        assert_eq!(dashboard.applications[0].seconds, 8 * 3_600);
+        assert_eq!(
+            dashboard
+                .websites
+                .iter()
+                .map(|item| item.seconds)
+                .sum::<i64>(),
+            0
+        );
+    }
+
+    #[test]
+    fn fractional_shares_are_floored_per_site_not_per_visit() {
+        let db = Database::in_memory().unwrap();
+        for tab in 0..3 {
+            let visit = chrome_visit(0, 1_000, &format!("https://same.example/{tab}"));
+            db.insert_event(&visit, &format!("tab-{tab}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 1_000,
+            })
+            .unwrap();
+        assert_eq!(dashboard.websites[0].key, "same.example");
+        assert_eq!(dashboard.websites[0].seconds, 1_000);
+    }
+
+    #[test]
+    fn thirty_days_of_concurrent_chrome_history_cannot_exceed_wall_clock() {
+        let db = Database::in_memory().unwrap();
+        let window = 30 * 86_400;
+        let mut count = 0;
+        // Five tabs, each reopened every 30 minutes for the 12-hour maximum.
+        for slot in 0..(window / 1_800) {
+            for tab in 0..5 {
+                let visit = chrome_visit(
+                    slot * 1_800 + tab,
+                    12 * 3_600,
+                    &format!("https://site{tab}.example/{slot}"),
+                );
+                db.insert_event(&visit, &format!("visit-{count}")).unwrap();
+                count += 1;
+            }
+            let mut live = event(slot * 1_800, false);
+            live.app_name = "Google Chrome".into();
+            live.duration_seconds = 1_800;
+            db.insert_event(&live, &format!("focus-{slot}")).unwrap();
+            live.source = ActivitySource::ChromeExtension;
+            live.url = Some(format!("https://site0.example/{slot}"));
+            db.insert_event(&live, &format!("tab-{slot}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: window,
+            })
+            .unwrap();
+        let limit = 43_200 * 60;
+        assert_eq!(dashboard.total_seconds, limit);
+        assert!(
+            dashboard
+                .applications
+                .iter()
+                .map(|i| i.seconds)
+                .sum::<i64>()
+                <= limit
+        );
+        assert!(dashboard.websites.iter().map(|i| i.seconds).sum::<i64>() <= limit);
+
+        let summary = db.chat_activity_summary(0, window).unwrap();
+        assert_eq!(summary["trackedSeconds"], limit);
+        assert_eq!(summary["applicationTime"][0]["seconds"], limit);
+        assert_eq!(summary["liveBrowserSeconds"], limit);
     }
 
     #[test]
@@ -2041,7 +3360,8 @@ mod tests {
         assert_eq!(facts.app_focus_seconds, 300);
         assert_eq!(facts.live_browser_seconds, 600);
         assert_eq!(facts.historical_visits, 1);
-        assert_eq!(facts.historical_reported_seconds, 50_000);
+        // Clipped to the 0..1000 query window.
+        assert_eq!(facts.historical_reported_seconds, 900);
         assert_eq!(facts.editor_changes, 1);
 
         let serialized = serde_json::to_string(facts).unwrap();
@@ -2177,7 +3497,6 @@ mod tests {
         db.commit_profile_refresh(
             &ProfileDocument::default(),
             &[],
-            &db.settings().unwrap(),
             "1970-04-11",
             "bootstrap",
             Some(now - 30 * 86_400),
@@ -2214,5 +3533,249 @@ mod tests {
         assert!(!db
             .authenticate_native_extension("wrong", first, 13)
             .unwrap());
+    }
+
+    #[test]
+    fn concurrent_settings_updates_are_not_lost() {
+        let db = std::sync::Arc::new(Database::in_memory().unwrap());
+        let threads = (0..8)
+            .map(|index| {
+                let db = db.clone();
+                std::thread::spawn(move || {
+                    for item in 0..25 {
+                        db.update_settings(|settings| {
+                            settings
+                                .suppressed_profile_items
+                                .push(format!("{index}-{item}"));
+                            Ok(())
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        db.update_settings(|settings| {
+            settings.legacy_keys_purged = true;
+            Ok(())
+        })
+        .unwrap();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let settings = db.settings().unwrap();
+        assert_eq!(settings.suppressed_profile_items.len(), 200);
+        assert!(settings.legacy_keys_purged);
+
+        let failed: AppResult<()> = db.update_settings(|settings| {
+            settings.collection_enabled = true;
+            Err(AppError::InvalidInput("rejected".into()))
+        });
+        assert!(failed.is_err());
+        assert!(!db.settings().unwrap().collection_enabled);
+    }
+
+    #[test]
+    fn a_profile_commit_keeps_settings_saved_during_inference() {
+        let db = Database::in_memory().unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Mail".into()];
+            Ok(())
+        })
+        .unwrap();
+        db.commit_profile_refresh(
+            &ProfileDocument::default(),
+            &[],
+            "2026-12-20",
+            "manual",
+            None,
+        )
+        .unwrap();
+        let settings = db.settings().unwrap();
+        assert_eq!(settings.excluded_apps, ["Mail"]);
+        assert!(settings.initial_profile_completed);
+        assert_eq!(
+            settings.last_profile_refresh_day.as_deref(),
+            Some("2026-12-20")
+        );
+    }
+
+    fn guard_event(app: &str, url: Option<&str>, start: i64, seconds: i64) -> ActivityEvent {
+        ActivityEvent {
+            id: None,
+            occurred_at: start,
+            ended_at: Some(start + seconds),
+            duration_seconds: seconds,
+            app_name: app.into(),
+            window_title: None,
+            url: url.map(Into::into),
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        }
+    }
+
+    fn stored_events(db: &Database) -> Vec<ActivityEvent> {
+        db.history(&HistoryRequest {
+            start_at: i64::MIN,
+            end_at: i64::MAX,
+            search: None,
+            source: None,
+            limit: Some(1000),
+            offset: None,
+        })
+        .unwrap()
+    }
+
+    fn local_time(day: u32, hour: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(2026, 1, day, hour, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn write_path_drops_and_clips_excluded_events_for_every_caller() {
+        let db = Database::in_memory().unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Slack".into()];
+            settings.excluded_domains = vec!["bank.example".into()];
+            // Friday 2026-01-09 22:00 – Saturday 07:00.
+            settings.excluded_time_windows = vec![crate::exclusions::TimeWindow {
+                days: vec![5],
+                start_minute: 22 * 60,
+                end_minute: 7 * 60,
+            }];
+            Ok(())
+        })
+        .unwrap();
+        let morning = local_time(9, 10);
+        assert!(!db
+            .insert_event(&guard_event("slack", None, morning, 60), "slack")
+            .unwrap());
+        assert!(!db
+            .insert_event(
+                &guard_event("Safari", Some("https://app.bank.example/"), morning, 60),
+                "bank"
+            )
+            .unwrap());
+        let inserted = db
+            .insert_events(&[
+                (guard_event("Notes", None, morning, 60), "notes".into()),
+                (
+                    guard_event("Notes", None, local_time(9, 23), 60),
+                    "night".into(),
+                ),
+                (
+                    guard_event("Terminal", None, local_time(9, 21), 7_200),
+                    "straddle".into(),
+                ),
+                (
+                    guard_event("Slack", None, morning + 60, 60),
+                    "slack-batch".into(),
+                ),
+            ])
+            .unwrap();
+        assert_eq!(inserted, 2);
+        let mut stored = stored_events(&db)
+            .into_iter()
+            .map(|event| (event.app_name, event.occurred_at, event.ended_at))
+            .collect::<Vec<_>>();
+        stored.sort();
+        assert_eq!(
+            stored,
+            [
+                ("Notes".to_string(), morning, Some(morning + 60)),
+                (
+                    "Terminal".to_string(),
+                    local_time(9, 21),
+                    Some(local_time(9, 22))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn purge_previews_and_deletes_only_matching_events_and_derived_rows() {
+        let db = Database::in_memory().unwrap();
+        let morning = local_time(9, 10);
+        db.insert_events(&[
+            (guard_event("Notes", None, morning, 60), "a".into()),
+            (guard_event("Slack", None, morning + 60, 60), "b".into()),
+            (
+                guard_event(
+                    "Google Chrome",
+                    Some("https://www.bank.example/x"),
+                    morning + 120,
+                    60,
+                ),
+                "c".into(),
+            ),
+            (
+                guard_event("Notes", None, local_time(9, 23), 60),
+                "d".into(),
+            ),
+        ])
+        .unwrap();
+        {
+            let conn = db.conn();
+            conn.execute(
+                "INSERT INTO workflows(id,generated_title,steps_json,stats_json,evidence_json,first_seen_at,last_seen_at,updated_at) VALUES('w3','Read bank.example','[]','{}','[]',1,1,1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO workflows(id,generated_title,steps_json,stats_json,evidence_json,first_seen_at,last_seen_at,updated_at)
+                 VALUES('w1','Reply in Slack','[]','{}','[]',1,1,1),('w2','Write notes','[]','{}','[]',1,1,1)",
+                [],
+            )
+            .unwrap();
+        }
+        let rules = Exclusions::new(
+            &["slack".into()],
+            &["bank.example".into()],
+            &[crate::exclusions::TimeWindow {
+                days: vec![5],
+                start_minute: 22 * 60,
+                end_minute: 7 * 60,
+            }],
+        );
+
+        let preview = db.exclusion_purge_preview(&rules).unwrap();
+        assert_eq!(
+            preview,
+            PurgeCounts {
+                activity_events: 3,
+                derived_items: 2,
+                total: 5
+            }
+        );
+        assert_eq!(stored_events(&db).len(), 4, "preview must not delete");
+
+        assert_eq!(db.purge_excluded_data(&rules).unwrap(), preview);
+        let remaining = stored_events(&db);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].occurred_at, morning);
+        let conn = db.conn();
+        let workflows: Vec<String> = conn
+            .prepare("SELECT id FROM workflows")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(workflows, vec!["w2".to_string()]);
+        drop(conn);
+        assert_eq!(
+            db.exclusion_purge_preview(&rules).unwrap(),
+            PurgeCounts::default()
+        );
+        assert_eq!(
+            db.exclusion_purge_preview(&Exclusions::default()).unwrap(),
+            PurgeCounts::default()
+        );
     }
 }

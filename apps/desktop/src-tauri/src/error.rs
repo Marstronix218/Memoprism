@@ -8,14 +8,10 @@ pub enum AppError {
     Io(#[from] std::io::Error),
     #[error("serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
-    #[error("provider request failed: {0}")]
-    Http(#[from] reqwest::Error),
-    #[error("credential operation failed")]
-    Credential,
-    #[error("provider is not configured")]
-    ProviderNotConfigured,
-    #[error("provider rejected the request: {0}")]
-    Provider(String),
+    #[error("{0}")]
+    ModelUnavailable(String),
+    #[error("the local model returned an unusable response: {0}")]
+    Model(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
 }

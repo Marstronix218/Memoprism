@@ -1,5 +1,7 @@
 import {
   DEFAULT_CONFIG,
+  effectiveCollectionEnabled,
+  effectiveExcludedDomains,
   isExcludedUrl,
   normalizeDomains,
   normalizeLoopbackEndpoint
@@ -90,9 +92,9 @@ async function evaluateActivity(): Promise<void> {
     current,
     page,
     {
-      collectionEnabled: config.collectionEnabled && Boolean(config.browserProfileId),
+      collectionEnabled: effectiveCollectionEnabled(config),
       chromeFocused: focused,
-      excludedDomains: config.excludedDomains,
+      excludedDomains: effectiveExcludedDomains(config),
       browserProfileId: config.browserProfileId
     },
     new Date(),
@@ -111,6 +113,7 @@ async function checkpointActivity(): Promise<void> {
   const session = await loadSession();
   if (!session) {
     await evaluateActivity();
+    void attemptFlush();
     return;
   }
 
@@ -120,9 +123,9 @@ async function checkpointActivity(): Promise<void> {
     session,
     undefined,
     {
-      collectionEnabled: config.collectionEnabled && Boolean(config.browserProfileId),
+      collectionEnabled: effectiveCollectionEnabled(config),
       chromeFocused: false,
-      excludedDomains: config.excludedDomains,
+      excludedDomains: effectiveExcludedDomains(config),
       browserProfileId: config.browserProfileId
     },
     now,
@@ -150,12 +153,11 @@ async function performFlush(): Promise<void> {
   try {
     const response = await testConnection(config);
     const syncedConfig = await applyDesktopPolicy(config, response);
-    if (response.collectionEnabled !== false) {
+    if (effectiveCollectionEnabled(syncedConfig)) {
+      const excluded = effectiveExcludedDomains(syncedConfig);
       await sendEvents(
         syncedConfig,
-        events.filter(
-          (event) => !isExcludedUrl(event.url, syncedConfig.excludedDomains)
-        )
+        events.filter((event) => !isExcludedUrl(event.url, excluded))
       );
     }
   } catch {
@@ -171,13 +173,19 @@ async function applyDesktopPolicy(
 ): Promise<ExtensionConfig> {
   const next = configWithDesktopPolicy(config, response);
   const changed =
-    next.collectionEnabled !== config.collectionEnabled ||
-    next.excludedDomains.length !== config.excludedDomains.length ||
-    next.excludedDomains.some(
-      (domain, index) => domain !== config.excludedDomains[index]
+    next.desktopCollectionAllowed !== config.desktopCollectionAllowed ||
+    next.desktopExcludedDomains.length !== config.desktopExcludedDomains.length ||
+    next.desktopExcludedDomains.some(
+      (domain, index) => domain !== config.desktopExcludedDomains[index]
     );
   if (changed) {
     await saveConfig(next);
+  }
+  if (!effectiveCollectionEnabled(next)) {
+    // A session observed before the policy refresh may span the pause.
+    // Drop it and its queued checkpoints so none can be sent after resume.
+    pendingEvents = [];
+    await saveSession(undefined);
   }
   if (response.excludedDomains !== undefined || changed) {
     await evaluateActivity();
@@ -201,7 +209,8 @@ async function getStatus(): Promise<RuntimeStatus> {
     loadSession()
   ]);
   return {
-    collectionEnabled: config.collectionEnabled && Boolean(config.browserProfileId),
+    collectionEnabled: effectiveCollectionEnabled(config),
+    pausedByDesktop: config.collectionEnabled && !config.desktopCollectionAllowed,
     connection: connection.state,
     connectionMessage: connection.message,
     lastConnectedAt: connection.lastConnectedAt,
@@ -230,7 +239,9 @@ async function updateAction(): Promise<void> {
     chrome.action.setTitle({
       title: status.collectionEnabled
         ? `Knov: ${status.connectionMessage}`
-        : "Knov: collection paused"
+        : status.pausedByDesktop
+          ? "Knov: paused in the Mac app"
+          : "Knov: collection paused"
     })
   ]);
 }

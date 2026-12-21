@@ -1,5 +1,6 @@
 import {
   Activity,
+  Archive,
   ArrowUpRight,
   BarChart3,
   Bot,
@@ -12,19 +13,20 @@ import {
   Copy,
   Eye,
   FileCode2,
+  FlaskConical,
   Inbox,
-  KeyRound,
   Layers3,
   LayoutDashboard,
   LoaderCircle,
   LockKeyhole,
   MessageSquareText,
   Pause,
-  Play,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -33,8 +35,11 @@ import {
 } from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
 import "./App.css";
-import { AgentInbox } from "./components/agent/AgentInbox";
+import { ContextSummary } from "./components/ContextSummary";
+import { CapturePauseControls, SidebarCaptureCard, useCaptureSummary } from "./components/CaptureControls";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
+import { DiagnosticsSettings, FeedbackButton } from "./components/DiagnosticsSettings";
+import { ExclusionsSettings } from "./components/ExclusionsSettings";
 import { MarkdownMessage } from "./components/MarkdownMessage";
 import {
   EmptyState,
@@ -44,14 +49,17 @@ import {
   PanelHeader,
   RangePicker,
   ResourceState,
+  Segmented,
   SettingsHeading,
   Toggle,
 } from "./components/ui";
 import { useResource } from "./hooks/useResource";
+import { LocalModelCard, ModelNotReadyNotice, ModelSetupStep } from "./components/LocalModel";
+import { useModelStatus } from "./hooks/useModelStatus";
 import { api, isDesktopRuntime } from "./lib/api";
 import { percent } from "./lib/agentFormat";
-import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./lib/format";
-import { AgentPage } from "./pages/AgentPage";
+import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
+import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
@@ -60,48 +68,46 @@ import type {
   ActivityEvent,
   BrowserProfile,
   ChatMessage,
-  ContextEconomics,
   DashboardData,
   MemoryRecord,
+  McpClientSetup,
   ProfileData,
-  Provider,
   PredictionDashboard,
   PredictionFeedback,
+  ProfileItem,
+  ProfileSection,
   RangeKey,
   Recommendation,
   SettingsData,
   ThreadContext,
   ThreadContextEvent,
+  TopicInsight,
   UsageSlice,
   WorkPrediction,
+  WorkThread,
 } from "./types";
 
+// Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
+// point, to what Knov knows (most refined → raw), to tools, Labs and settings.
 const navigation = [
-  { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Work" },
-  { to: "/threads", label: "Threads", icon: Layers3, group: "Work" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Work" },
-  { to: "/agent", label: "Agent", icon: Inbox, group: "Work" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "Context" },
-  { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
+  { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
+  { to: "/agents", label: "Agents", icon: Share2, group: "Home" },
+  { to: "/profile", label: "Memory", icon: Brain, group: "What Knov knows" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Knov knows" },
+  { to: "/threads", label: "Threads", icon: Layers3, group: "What Knov knows" },
+  { to: "/activity", label: "Activity", icon: Activity, group: "What Knov knows" },
+  { to: "/ask", label: "Ask", icon: MessageSquareText, group: "Tools" },
+  { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
-  { to: "/discovery", label: "Workflow Discovery", icon: MessageSquareText, group: "Work" },
-  { to: "/knowledge", label: "Knowledge", icon: Brain, group: "Context" },
 ];
+const UNLABELED_GROUPS = new Set(["Home", "System"]);
+const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
 
-const providers: Provider[] = ["openai", "anthropic", "bedrock"];
+function visibleNavigation(labs: boolean) {
+  return navigation.filter((item) => labs || !item.labs);
+}
+
 const ACTIVITY_PAGE_SIZE = 100;
-
-function providerLabel(provider: Provider): string {
-  if (provider === "openai") return "OpenAI";
-  if (provider === "anthropic") return "Anthropic";
-  return "AWS Bedrock";
-}
-
-function providerKeyPlaceholder(provider: Provider): string {
-  if (provider === "openai") return "sk-…";
-  if (provider === "anthropic") return "sk-ant-…";
-  return "ABSK…";
-}
 
 function App() {
   const [setupComplete, setSetupComplete] = useState(
@@ -111,12 +117,12 @@ function App() {
 
   if (!setupComplete) {
     return (
-      <SetupWizard
+      <AppStatusProvider><SetupWizard
         onComplete={() => {
           localStorage.setItem("knov.setup-complete", "true");
           setSetupComplete(true);
         }}
-      />
+      /></AppStatusProvider>
     );
   }
 
@@ -130,6 +136,8 @@ function App() {
 function AppShell({ route }: { route: string }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const commands = useCommands();
+  const { settings } = useAppStatus();
+  const labs = settings.data?.labsEnabled ?? false;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -140,14 +148,15 @@ function AppShell({ route }: { route: string }) {
         return;
       }
       const index = Number(event.key) - 1;
-      if (Number.isInteger(index) && navigation[index]) {
+      const items = visibleNavigation(labs);
+      if (Number.isInteger(index) && items[index]) {
         event.preventDefault();
-        window.location.hash = navigation[index].to;
+        window.location.hash = items[index].to;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [labs]);
 
   const page = {
     "/dashboard": <DashboardPage />,
@@ -155,10 +164,10 @@ function AppShell({ route }: { route: string }) {
     "/workflows": <WorkflowsPage />,
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
     "/knowledge": <KnowledgePage />,
-    "/agent": <AgentPage />,
+    "/agents": <AgentsPage />,
     "/activity": <ActivityPage />,
     "/profile": <ProfilePage />,
-    "/assistant": <AssistantPage />,
+    "/ask": <AskPage />,
     "/settings": <SettingsPage />,
   }[route];
 
@@ -167,19 +176,20 @@ function AppShell({ route }: { route: string }) {
       <Sidebar route={route} onOpenPalette={() => setPaletteOpen(true)} />
       <main className="main-stage" id="main">
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
-        {page}
+        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
       </main>
+      <McpApprovals />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
     </div>
   );
 }
 
 function useCommands(): PaletteCommand[] {
-  const { settings, agent, setCollectionEnabled, setAgentPaused, refreshAgent } = useAppStatus();
+  const { settings, setCollectionEnabled, setCapturePause, refreshContext } = useAppStatus();
   const collecting = settings.data?.collectionStatus.enabled ?? false;
-  const paused = agent.data?.paused ?? settings.data?.agentPaused ?? false;
+  const captureMode = useCaptureSummary().mode;
   return useMemo(() => [
-    ...navigation.map((item, index) => ({
+    ...navigation.filter((item) => item.to !== "/discovery" || settings.data?.labsEnabled).map((item, index) => ({
       id: `go-${item.label.toLowerCase()}`,
       label: `Go to ${item.label}`,
       group: "Navigate",
@@ -188,10 +198,10 @@ function useCommands(): PaletteCommand[] {
     })),
     {
       id: "ask",
-      label: "Ask with current context",
-      group: "Assistant",
+      label: "Ask about your context",
+      group: "Context",
       keywords: "chat question ai",
-      run: () => { window.location.hash = "/assistant"; },
+      run: () => { window.location.hash = "/ask"; },
     },
     {
       id: "collection",
@@ -200,32 +210,39 @@ function useCommands(): PaletteCommand[] {
       keywords: "capture recording stop start",
       run: () => setCollectionEnabled(!collecting),
     },
-    {
-      id: "agent",
-      label: paused ? "Resume agent" : "Pause agent",
-      group: "Agent",
-      keywords: "kill switch stop autonomy",
-      run: () => setAgentPaused(!paused),
-    },
+    ...(captureMode === "off" ? [] : captureMode === "paused" ? [{
+      id: "capture-resume",
+      label: "Resume capture",
+      group: "Privacy",
+      keywords: "pause recording start",
+      run: () => setCapturePause("resume"),
+    }] : [{
+      id: "capture-pause-hour",
+      label: "Pause capture for 1 hour",
+      group: "Privacy",
+      keywords: "pause recording stop break",
+      run: () => setCapturePause("1h"),
+    }]),
     {
       id: "rescan",
       label: "Rescan workflows",
-      group: "Agent",
+      group: "Context",
       keywords: "mine discover patterns",
       run: async () => {
         await api.rescanWorkflows();
-        await refreshAgent();
+        await refreshContext();
         window.location.hash = "/workflows";
       },
     },
-  ], [collecting, paused, setCollectionEnabled, setAgentPaused, refreshAgent]);
+  ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled]);
 }
 
-const validRoutes = new Set([...navigation.map(({ to }) => to), "/assistant"]);
+// Knowledge has no sidebar entry (it is a tab inside Workflow Discovery) but stays routable.
+const validRoutes = new Set([...navigation.map(({ to }) => to), ...LABS_ROUTES]);
 
 function routeFromHash(): string {
   const candidate = window.location.hash.slice(1);
-  return validRoutes.has(candidate) ? candidate : "/dashboard";
+  return candidate === "/assistant" ? "/ask" : validRoutes.has(candidate) ? candidate : "/dashboard";
 }
 
 function useHashRoute(): string {
@@ -234,7 +251,9 @@ function useHashRoute(): string {
   useEffect(() => {
     const syncRoute = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", syncRoute);
-    if (!validRoutes.has(window.location.hash.slice(1))) {
+    if (window.location.hash === "#/assistant") {
+      window.history.replaceState(null, "", "#/ask");
+    } else if (!validRoutes.has(window.location.hash.slice(1))) {
       window.history.replaceState(null, "", "#/dashboard");
     }
     return () => window.removeEventListener("hashchange", syncRoute);
@@ -245,37 +264,30 @@ function useHashRoute(): string {
 
 function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState(0);
-  const [provider, setProvider] = useState<Provider>("openai");
-  const [providerKey, setProviderKey] = useState("");
   const [selectedProfiles, setSelectedProfiles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
+  const [connect, setConnect] = useState(false);
+  const [setup, setSetup] = useState<McpClientSetup>();
+  const { settings, mcp } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
 
-  const steps = ["Welcome", "Permissions", "Browser profiles", "AI provider"];
+  const steps = ["Collection", "Exclusions", "Local model", "Connect agent"];
 
-  const finish = async (withProvider: boolean) => {
+  const finish = async () => {
     setBusy(true);
     setMessage("");
     try {
-      if (withProvider && providerKey.trim()) {
-        setProgress("Saving your key to macOS Keychain…");
-        await api.saveProviderKey(provider, providerKey.trim());
-      }
       await api.setBrowserProfiles(selectedProfiles);
-      if (withProvider) {
-        setProgress("Importing selected history and building your first profile. This can take a minute…");
-        await api.startBootstrap();
-      } else {
-        setProgress("Importing the last 30 days of selected history…");
-        await api.startLocalBootstrap();
-      }
+      // Exclusions have been saved before collection or import can begin.
       await api.setCollectionEnabled(true);
+      setProgress("Importing selected history. This can take a minute…");
+      await api.startBootstrap();
       void api.recordProductEvent("setup_completed").catch(() => undefined);
       onComplete();
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : String(cause));
+      setMessage(errorMessage(cause));
     } finally {
       setBusy(false);
       setProgress("");
@@ -285,7 +297,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   return (
     <div className="setup-shell">
       <section className="setup-panel">
-        <div className="setup-brand"><LogoMark /><strong>Knov</strong></div>
+        <div className="setup-brand"><LogoMark /><strong>Knov</strong><span className="beta-badge">Beta</span></div>
         <div className="setup-progress">
           {steps.map((label, index) => (
             <div className={index <= step ? "active" : ""} key={label}>
@@ -294,126 +306,79 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
             </div>
           ))}
         </div>
-
-        {step === 0 && (
-          <div className="setup-content">
-            <div className="setup-icon"><ShieldCheck size={30} /></div>
-            <div className="eyebrow">Your context stays yours</div>
-            <h1>An assistant that learns from how you actually work.</h1>
-            <p>Knov observes foreground apps, permitted window titles, and selected browser activity. Raw history stays on this Mac. When you select a thread, a visible, sanitized detail packet is packed under a token budget for the AI provider.</p>
-            <div className="consent-grid">
-              <article><LockKeyhole size={18} /><strong>Local raw data</strong><span>SQLite on this Mac, detailed history retained for 30 days.</span></article>
-              <article><Eye size={18} /><strong>Visible collection</strong><span>Pause, exclude, inspect, edit, or delete at any time.</span></article>
-              <article><KeyRound size={18} /><strong>Your API key</strong><span>Stored in macOS Keychain and sent only to your provider.</span></article>
-              <article><ShieldCheck size={18} /><strong>Acts only with permission</strong><span>Learns repeated work locally and asks before doing anything for you.</span></article>
-            </div>
-          </div>
-        )}
-
-        {step === 1 && (
-          <div className="setup-content narrow">
-            <div className="setup-icon"><Eye size={30} /></div>
-            <div className="eyebrow">macOS permission</div>
-            <h1>Allow window titles—only if you want richer context.</h1>
-            <p>Accessibility permission lets Knov read the title of the focused window. It does not grant access to keystrokes, document bodies, screenshots, or the clipboard. Without it, app-duration tracking still works.</p>
-            <button className="primary-button setup-action" onClick={() => void api.requestAccessibility()}>Open macOS permission prompt</button>
-            <span className="setup-skip">You can grant or revoke this later in System Settings.</span>
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="setup-content">
-            <div className="eyebrow">Cold-start context</div>
-            <h1>Select browser profiles.</h1>
-            <p>Knov can temporarily inspect up to 90 days of selected history to build the first profile. Days 31–90 are deleted after that first profile succeeds.</p>
-            <ResourceState {...browsers}>
-              {(profiles) => (
-                <div className="setup-browser-grid">
-                  {profiles.map((profile) => (
-                    <label className={selectedProfiles.includes(profile.id) ? "selected" : ""} key={profile.id}>
-                      <input
-                        type="checkbox"
-                        checked={selectedProfiles.includes(profile.id)}
-                        onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))}
-                      />
-                      <div className="browser-icon">{profile.browser.slice(0, 1).toUpperCase()}</div>
-                      <span><strong>{profile.name}</strong><small>{profile.browser} · {profile.support}</small></span>
-                      {selectedProfiles.includes(profile.id) && <Check size={16} />}
-                    </label>
-                  ))}
-                </div>
-              )}
-            </ResourceState>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="setup-content narrow">
-            <div className="setup-icon"><KeyRound size={30} /></div>
-            <div className="eyebrow">Bring your own key</div>
-            <h1>Connect an AI provider.</h1>
-            <p>Your key is stored in macOS Keychain. Provider calls originate in the native core, never the browser extension or React interface. You can also skip this: threads, workflows, and the work agent run entirely on this Mac. Profiles and chat wait until you add a key.</p>
-            <div className="provider-tabs">
-              {providers.map((item) => <button className={provider === item ? "selected" : ""} key={item} onClick={() => setProvider(item)}>{providerLabel(item)}</button>)}
-            </div>
-            <label className="secret-field">API key<input type="password" value={providerKey} onChange={(event) => setProviderKey(event.target.value)} placeholder={providerKeyPlaceholder(provider)} /></label>
-            {progress && <p className="setup-progress-note" role="status"><LoaderCircle size={14} className="spin" /> {progress}</p>}
-            {message && <p className="error-message" role="alert">{message}</p>}
-          </div>
-        )}
-
+        {step === 0 && <div className="setup-content">
+          <div className="setup-icon"><ShieldCheck size={30} /></div>
+          <h1>Your context, on your terms.</h1>
+          <p>Knov records foreground apps, window titles, browser URLs, timestamps and durations on this Mac. Choose what to share with AI agents. Screenshots, audio, keystrokes and page contents are never recorded.</p>
+          <h2>Window titles</h2>
+          <p>Accessibility permission lets Knov read the title of the focused window. App tracking works without this permission.</p>
+          <button className="ghost-button setup-action" onClick={() => void api.requestAccessibility()}>Open macOS permission prompt</button>
+          <h2>Browser profiles</h2>
+          <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
+          <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-grid">
+            {profiles.map((profile) => <label className={selectedProfiles.includes(profile.id) ? "selected" : ""} key={profile.id}>
+              <input type="checkbox" checked={selectedProfiles.includes(profile.id)} onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))} />
+              <div className="browser-icon">{profile.browser.slice(0, 1).toUpperCase()}</div>
+              <span><strong>{profile.name}</strong><small>{profile.browser} · {profile.support}</small></span>
+              {selectedProfiles.includes(profile.id) && <Check size={16} />}
+            </label>)}
+          </div>}</ResourceState>
+        </div>}
+        {step === 1 && <div className="setup-content">
+          <h1>Choose what stays out.</h1>
+          <ResourceState {...settings}>{(value) => <ExclusionsSettings settings={value} onSaved={settings.setData} />}</ResourceState>
+        </div>}
+        {step === 2 && <ModelSetupStep />}
+        {step === 3 && <div className="setup-content narrow">
+          <div className="setup-icon"><Inbox size={30} /></div>
+          <h1>Connect an AI agent.</h1>
+          <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
+          <button className="primary-button" onClick={() => setConnect(true)}>Connect an agent</button>
+          <p className="setup-skip">You can also connect one later from Agents.</p>
+          {progress && <p className="setup-progress-note" role="status"><LoaderCircle size={14} className="spin" /> {progress}</p>}
+          {message && <p className="error-message" role="alert">{message}</p>}
+        </div>}
         <footer className="setup-footer">
-          <button className="ghost-button" disabled={step === 0} onClick={() => setStep((value) => value - 1)}>Back</button>
+          <button className="ghost-button" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</button>
           <span>{step + 1} of {steps.length}</span>
           {step < steps.length - 1
-            ? <button className="primary-button" disabled={step === 2 && selectedProfiles.length === 0} onClick={() => setStep((value) => value + 1)}>Continue <ChevronRight size={15} /></button>
-            : (
-              <span className="setup-finish">
-                <button className="ghost-button" disabled={busy || selectedProfiles.length === 0} onClick={() => void finish(false)}>Skip AI for now</button>
-                <button className="primary-button" disabled={busy || !providerKey.trim() || selectedProfiles.length === 0} onClick={() => void finish(true)}>{busy ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />} Build my first profile</button>
-              </span>
-            )}
+            ? <button className="primary-button" disabled={step === 1 && !settings.data} onClick={() => setStep((value) => value + 1)}>Continue <ChevronRight size={15} /></button>
+            : <button className="primary-button" disabled={busy} onClick={() => void finish()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />} Finish setup</button>}
         </footer>
       </section>
+      {connect && <ConnectWizard onClose={() => setConnect(false)} onCreated={(value) => { setSetup(value); setConnect(false); void mcp.reload(); }} />}
+      {setup && <SetupSnippet setup={setup} onClose={() => setSetup(undefined)} />}
+      <McpApprovals />
     </div>
   );
 }
 
 function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () => void }) {
-  const { settings, agent, setCollectionEnabled, setAgentPaused } = useAppStatus();
-  const [error, setError] = useState("");
-  const collecting = settings.data?.collectionStatus.enabled ?? false;
-  const agentPaused = agent.data?.paused ?? settings.data?.agentPaused ?? false;
-  const badges: Record<string, number | undefined> = {
-    "/agent": agent.data?.awaitingCount || undefined,
-    "/workflows": agent.data?.opportunityCount || undefined,
-  };
-  const groups = [...new Set(navigation.map((item) => item.group))];
-
-  const guarded = (work: () => Promise<void>) => {
-    setError("");
-    void work().catch((cause) => setError(errorMessage(cause)));
-  };
+  const { settings, mcp } = useAppStatus();
+  const items = visibleNavigation(settings.data?.labsEnabled ?? false);
+  const activeRoute = route === "/knowledge" ? "/discovery" : route;
+  const badges: Record<string, number | undefined> = { "/agents": mcp.data?.pending.length || undefined };
+  const groups = [...new Set(items.map((item) => item.group))];
 
   return (
     <aside className="sidebar">
       <div className="brand-lockup">
         <LogoMark />
         <div>
-          <div className="brand-name">Knov</div>
-          <div className="brand-caption">Remembers more. Sends less.</div>
+          <div className="brand-name">Knov <span className="beta-badge">Beta</span></div>
+          <div className="brand-caption">Your context, your rules.</div>
         </div>
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary navigation">
         {groups.map((group) => (
           <div className="nav-group" key={group}>
-            {group !== "System" && <span className="nav-group-label">{group}</span>}
-            {navigation.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
-              <a key={to} href={`#${to}`} className={`nav-link${route === to ? " active" : ""}`} aria-current={route === to ? "page" : undefined}>
+            {!UNLABELED_GROUPS.has(group) && <span className="nav-group-label">{group}</span>}
+            {items.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
+              <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={activeRoute === to ? "page" : undefined}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{label}</span>
-                {badges[to] !== undefined && <span className="nav-badge" title={to === "/agent" ? "Runs waiting for your decision" : "New automation opportunities without a skill"}>{badges[to]}</span>}
+                {badges[to] !== undefined && <span className="nav-badge" title="Agent requests waiting">{badges[to]}</span>}
               </a>
             ))}
           </div>
@@ -426,23 +391,9 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
         <Command size={14} aria-hidden="true" /> <span>Command menu</span> <kbd>⌘K</kbd>
       </button>
 
-      <div className={`capture-card ${collecting ? "live" : "paused"}`}>
-        <div className="capture-status">
-          <span className="pulse-dot" />
-          <span>{collecting ? "Collection active" : "Collection paused"}</span>
-        </div>
-        <p>{collecting ? "Activity stays on this Mac." : "No new activity is being stored."}</p>
-        <button className="ghost-button full" onClick={() => guarded(() => setCollectionEnabled(!collecting))}>
-          {collecting ? <Pause size={15} /> : <Play size={15} />}
-          {collecting ? "Pause" : "Resume"}
-        </button>
-        <div className={`agent-switch ${agentPaused ? "paused" : "live"}`}>
-          <span><i aria-hidden="true" />{agentPaused ? "Agent paused" : "Agent ready"}</span>
-          <button type="button" onClick={() => guarded(() => setAgentPaused(!agentPaused))}>{agentPaused ? "Resume" : "Pause"}</button>
-        </div>
-        {error && <small className="sidebar-error" role="alert">{error}</small>}
-      </div>
+      <SidebarCaptureCard />
 
+      <FeedbackButton />
       <div className="privacy-note">
         <ShieldCheck size={16} />
         <span>Local-first by design</span>
@@ -456,8 +407,8 @@ function LogoMark() {
 }
 
 function DashboardPage() {
-  const [range, setRange] = useState<RangeKey>("today");
-  const resource = useResource(() => api.dashboard(range), [range]);
+  // "Now" is fixed to today; browsing other ranges belongs to Threads and Activity.
+  const resource = useResource(() => api.dashboard("today"), [], "dashboard:today");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
 
@@ -482,12 +433,9 @@ function DashboardPage() {
         title="Pick up where you left off."
         description="Knov reconstructs useful work threads from minimal local signals—without screenshots, audio, keystrokes, or page contents."
         actions={
-          <>
-            <RangePicker value={range} onChange={setRange} />
-            <button className="icon-button" aria-label="Refresh profile" title="Refresh profile" disabled={refreshing} onClick={() => void refresh()}>
-              <RefreshCw size={17} className={refreshing ? "spin" : ""} />
-            </button>
-          </>
+          <button className="icon-button" aria-label="Refresh profile" title="Refresh profile" disabled={refreshing} onClick={() => void refresh()}>
+            <RefreshCw size={17} className={refreshing ? "spin" : ""} />
+          </button>
         }
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
@@ -499,61 +447,9 @@ function DashboardPage() {
   );
 }
 
-interface WorkThread {
-  id: string;
-  title: string;
-  summary: string;
-  nextMove: string;
-  events: ActivityEvent[];
-  totalSeconds: number;
-  lastActiveAt?: string;
-  status: "active" | "cooling" | "discovered";
-}
-
-function toThreadId(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "untitled";
-}
-
+// Threads are grouped natively (projects after Memory corrections, else local topics).
 function deriveThreads(data: DashboardData): WorkThread[] {
-  const groups = new Map<string, ActivityEvent[]>();
-  const softwareDevelopmentTopic = data.activeTopics.find(
-    (topic) => topic.name.toLocaleLowerCase() === "software development",
-  )?.name;
-  data.recentActivity.forEach((event) => {
-    const title = event.topic?.trim() || event.appName;
-    groups.set(title, [...(groups.get(title) ?? []), event]);
-    if (event.source === "editor" && softwareDevelopmentTopic && title !== softwareDevelopmentTopic) {
-      groups.set(softwareDevelopmentTopic, [...(groups.get(softwareDevelopmentTopic) ?? []), event]);
-    }
-  });
-  data.activeTopics.forEach((topic) => {
-    if (!groups.has(topic.name)) groups.set(topic.name, []);
-  });
-  const continuity = data.recommendations.find((item) => item.kind === "continuity");
-
-  return [...groups.entries()].map(([title, events], index) => {
-    const sortedEvents = [...events].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-    const apps = [...new Set(events.map((event) => event.appName))];
-    const status: WorkThread["status"] = index === 0 ? "active" : events.length ? "cooling" : "discovered";
-    return {
-      id: toThreadId(title),
-      title,
-      summary: index === 0 && continuity
-        ? continuity.body
-        : events.length
-          ? `${events.length} recent signal${events.length === 1 ? "" : "s"} across ${apps.slice(0, 3).join(", ")}.`
-          : "A recurring topic inferred from recent app, title, and domain signals.",
-      nextMove: index === 0 && continuity
-        ? continuity.title
-        : sortedEvents[0]
-          ? `Return to ${sortedEvents[0].pageTitle || sortedEvents[0].windowTitle || sortedEvents[0].appName}.`
-          : "Review this thread and confirm whether it is still active.",
-      events: sortedEvents,
-      totalSeconds: events.reduce((sum, event) => sum + event.durationSeconds, 0),
-      lastActiveAt: sortedEvents[0]?.startedAt,
-      status,
-    };
-  }).sort((a, b) => (Date.parse(b.lastActiveAt ?? "") || 0) - (Date.parse(a.lastActiveAt ?? "") || 0));
+  return data.threads;
 }
 
 function contextResource(event: ActivityEvent): string | undefined {
@@ -611,10 +507,10 @@ function makeThreadContext(thread: WorkThread): ThreadContext {
   return {
     version: 1,
     subject: thread.title,
-    signalCount: thread.events.length,
+    signalCount: thread.signalCount,
     apps: [...new Set(thread.events.map((event) => event.appName))].slice(0, 12),
     modifiedFiles,
-    observedFrom: thread.events[thread.events.length - 1]?.startedAt,
+    observedFrom: thread.firstActiveAt ?? thread.events[thread.events.length - 1]?.startedAt,
     observedThrough: thread.lastActiveAt,
     events,
   };
@@ -638,7 +534,7 @@ function makeContextBrief(context: ThreadContext): string {
       event.searchQuery && `search=${event.searchQuery}`,
       event.observedActiveSeconds !== undefined && `observed-active=${event.observedActiveSeconds}s`,
     ].filter(Boolean).join(" | ")),
-    "The selected thread subject is used for local memory retrieval. Sanitized event details go only to the selected AI provider when you ask with context.",
+    "The selected thread subject is used for local memory retrieval. Sanitized event details are read only by the on-device model when you ask with context.",
     "Browser-history duration remains excluded because it is not reliable foreground time. Treat metadata as provisional evidence, not confirmed intent or completion.",
   ].join("\n\n");
 }
@@ -662,22 +558,41 @@ function formatContextDateTime(value: string): string {
   }).format(new Date(value));
 }
 
+/** The current time, refreshed every `intervalMs` so relative times stay current. */
+function useNow(intervalMs: number): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
 function DashboardContent({ data }: { data: DashboardData }) {
-  const threads = useMemo(() => deriveThreads(data), [data]);
+  // Now shows threads with recent evidence only; projects awaiting review stay on Threads.
+  const threads = useMemo(() => deriveThreads(data).filter((thread) => thread.status !== "discovered"), [data]);
+  const { settings } = useAppStatus();
   const predictions = useResource(() => api.predictionsDashboard(), []);
-  const storedThread = localStorage.getItem("knov.selected-thread");
-  const [selectedId, setSelectedId] = useState(storedThread ?? threads[0]?.id);
+  const [selectedId, setSelectedId] = useState(() => localStorage.getItem("knov.selected-thread") ?? undefined);
   const [actionMessage, setActionMessage] = useState("");
   const [feedbackMessage, setFeedbackMessage] = useState("");
   const selected = threads.find((thread) => thread.id === selectedId) ?? threads[0];
-  const focusPercent = data.trackedSeconds ? (data.focusedSeconds / data.trackedSeconds) * 100 : 0;
+  const lastWorked = threads.find((thread) => thread.lastActiveAt);
+  const now = useNow(60_000);
+
+  useEffect(() => {
+    if (selectedId && !threads.some((thread) => thread.id === selectedId)) {
+      localStorage.removeItem("knov.selected-thread");
+      setSelectedId(undefined);
+    }
+  }, [selectedId, threads]);
 
   if (!selected) {
     return (
       <>
-        <AgentInbox />
+        <ContextSummary />
         <EmptyState title="No work threads yet" detail="Keep collection on while you work. Knov will group recent activity into reviewable threads." />
-        <RecommendationSection recommendations={data.recommendations} />
+        <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
       </>
     );
   }
@@ -732,7 +647,7 @@ function DashboardContent({ data }: { data: DashboardData }) {
     setActionMessage("Detailed context packet copied.");
     recordThreadEvent("thread_brief_copied");
   };
-  const prepareAssistant = () => {
+  const prepareAsk = () => {
     sessionStorage.setItem(
       "knov.active-thread-context",
       JSON.stringify(makeThreadContext(selected)),
@@ -757,25 +672,16 @@ function DashboardContent({ data }: { data: DashboardData }) {
 
   return (
     <>
-      <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />
-      <AgentInbox />
-      <section className="now-status" aria-label="Current context status">
-        <span><i className="status-light" /> {threads.length} active thread{threads.length === 1 ? "" : "s"}</span>
-        <span>{formatDuration(data.trackedSeconds)} observed</span>
-        <span>{formatPercentage(focusPercent)} sustained focus</span>
-        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
-      </section>
-
       <section className="resume-card">
-        <div className="resume-orbit" aria-hidden="true"><span /><span /><span /><span /></div>
         <div className="resume-content">
           <div className="resume-kicker"><span className={`thread-state ${selected.status}`} /> Continue where you left off</div>
           <h2>{selected.title}</h2>
           <p>{selected.summary}</p>
+          <ContextSummary variant="inline" />
           <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
           <div className="resume-actions">
             <button className="primary-button large" onClick={() => void resume()}>Resume thread <ArrowUpRight size={17} /></button>
-            <a className="ghost-button large" href="#/assistant" onClick={prepareAssistant}><MessageSquareText size={17} /> Ask with context</a>
+            <a className="ghost-button large" href="#/ask" onClick={prepareAsk}><MessageSquareText size={17} /> Ask with context</a>
             <button className="ghost-button large" onClick={() => void copyBrief()}><Copy size={17} /> Copy brief</button>
           </div>
           {actionMessage && <p className="action-message" role="status">{actionMessage}</p>}
@@ -794,7 +700,7 @@ function DashboardContent({ data }: { data: DashboardData }) {
 
       <section className="thread-section">
         <div className="section-title-row">
-          <div><div className="eyebrow">Your current landscape</div><h2>Active threads</h2></div>
+          <div><div className="eyebrow">Switch thread</div><h2>Recent threads</h2></div>
           <a className="section-link" href="#/threads">Explore all <ChevronRight size={15} /></a>
         </div>
         <div className="thread-grid">
@@ -802,17 +708,16 @@ function DashboardContent({ data }: { data: DashboardData }) {
         </div>
       </section>
 
-      <RecommendationSection recommendations={data.recommendations} />
+      <section className="now-status" aria-label="Current context status">
+        {lastWorked?.lastActiveAt && <span><i className="status-light" /> Last worked on: {lastWorked.title}, {formatRelativeTime(lastWorked.lastActiveAt, now)}</span>}
+        <span>{formatDuration(data.trackedSeconds)} observed today</span>
+        <a href="#/activity">See today’s activity <ChevronRight size={14} /></a>
+        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
+      </section>
 
-      <details className="attention-disclosure">
-        <summary><span><BarChart3 size={17} /> Attention details</span><small>Supporting evidence, not a productivity score</small></summary>
-        <div className="attention-grid">
-          <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
-          <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
-          <section className="panel attention-activity"><PanelHeader title="Recent evidence" subtitle="Observed facts from this Mac" link="#/activity" /><ActivityList events={data.recentActivity.slice(0, 4)} compact /></section>
-          <section className="panel"><PanelHeader title="Patterns worth reviewing" subtitle="Cautious inferences, not conclusions" /><div className="insight-list">{data.insights.map((insight) => <article className="insight-row" key={insight.id}><div className="insight-metric">{insight.metric}</div><div><h3>{insight.title}</h3><p>{insight.description}</p><span title={insight.evidence}>Evidence available</span></div></article>)}</div></section>
-        </div>
-      </details>
+      <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
+
+      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
     </>
   );
 }
@@ -954,7 +859,8 @@ function PredictionSection({
   );
 }
 
-function RecommendationSection({ recommendations }: { recommendations: Recommendation[] }) {
+/** One place for everything Knov suggests: dismissible recommendations, then cautious patterns. */
+function SuggestionSection({ recommendations, insights }: { recommendations: Recommendation[]; insights: TopicInsight[] }) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [pendingId, setPendingId] = useState<string>();
   const [message, setMessage] = useState("");
@@ -974,12 +880,12 @@ function RecommendationSection({ recommendations }: { recommendations: Recommend
     }
   };
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0 && insights.length === 0) return null;
   return (
-    <section className="recommendation-section" aria-label="Recommendations">
+    <section className="recommendation-section" aria-label="Suggestions">
       <div className="section-title-row">
         <div><div className="eyebrow">Suggestions</div><h2>From your recent activity</h2></div>
-        <small>Dismiss anything that doesn’t fit</small>
+        <small>Cautious inferences, not conclusions · dismiss anything that doesn’t fit</small>
       </div>
       <div className="recommendation-grid">
         {visible.map((recommendation) => (
@@ -992,6 +898,16 @@ function RecommendationSection({ recommendations }: { recommendations: Recommend
             <p>{recommendation.body}</p>
             <details><summary>Why Knov suggested this</summary><p>{recommendation.evidence}</p></details>
             <button disabled={pendingId === recommendation.id} className="recommendation-feedback" onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</button>
+          </article>
+        ))}
+        {insights.map((insight) => (
+          <article className="recommendation-card pattern" key={insight.id}>
+            <div className="recommendation-top">
+              <span><BarChart3 size={13} />Pattern · {insight.metric}</span>
+            </div>
+            <h3>{insight.title}</h3>
+            <p>{insight.description}</p>
+            <details><summary>Why Knov noticed this</summary><p>{insight.evidence}</p></details>
           </article>
         ))}
       </div>
@@ -1127,17 +1043,17 @@ function EvidenceRail({ events, previewEvent }: { events: ActivityEvent[]; previ
 function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
   return (
     <button className={`thread-card${selected ? " selected" : ""}`} onClick={onSelect}>
-      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "Needs review"}</small></span>
+      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "Needs review"}</small></span>
       <strong>{thread.title}</strong>
       <p>{thread.summary}</p>
-      <span className="thread-meta"><span>{thread.events.length} signals</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
+      <span className="thread-meta"><span>{thread.signalCount} signal{thread.signalCount === 1 ? "" : "s"}</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
     </button>
   );
 }
 
 function ThreadsPage() {
   const [range, setRange] = useState<RangeKey>("7d");
-  const resource = useResource(() => api.dashboard(range), [range]);
+  const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
   return (
     <div className="page threads-page">
@@ -1159,7 +1075,7 @@ function ThreadsPage() {
                     <p>{selected.summary}</p>
                     <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
                     <EvidenceRail events={selected.events} />
-                    <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>
+                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
                   </>
                 ) : <EmptyState title="Choose a thread" detail="Select a thread to inspect the local evidence and suggested next move." />}
               </aside>
@@ -1173,9 +1089,11 @@ function ThreadsPage() {
 
 function ActivityPage() {
   const [range, setRange] = useState<RangeKey>("today");
+  const [tab, setTab] = useState<"timeline" | "attention">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const resource = useResource(() => api.activity(range, query), [range]);
+  const summary = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const filtered = useMemo(
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
@@ -1191,28 +1109,52 @@ function ActivityPage() {
         description="Exactly what Knov recorded—no hidden content, no reconstructed stories."
         actions={<RangePicker value={range} onChange={setRange} />}
       />
-      <div className="toolbar">
-        <label className="search-field"><Search size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
-        <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
+      <div className="activity-tabs">
+        <Segmented
+          label="Activity view"
+          value={tab}
+          onChange={setTab}
+          options={[{ value: "timeline", label: "Timeline" }, { value: "attention", label: "Attention" }]}
+        />
       </div>
-      <section className="panel activity-panel">
-        <EditorChangeSummary events={filtered ?? []} />
-        <ResourceState {...resource}>
-          {() => (
-            <>
-              <ActivityList events={visibleEvents} />
-              {hasMore && (
-                <div className="activity-load-more">
-                  <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
-                  <button className="ghost-button" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
-                    Show more
-                  </button>
-                </div>
+      {tab === "attention" ? (
+        <section className="attention-view" aria-label="Attention summary">
+          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
+          <ResourceState {...summary}>
+            {(data) => (
+              <div className="attention-grid">
+                <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
+                <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
+              </div>
+            )}
+          </ResourceState>
+        </section>
+      ) : (
+        <>
+          <div className="toolbar">
+            <label className="search-field"><Search size={16} aria-hidden="true" /><input aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
+            <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
+          </div>
+          <section className="panel activity-panel">
+            <EditorChangeSummary events={filtered ?? []} />
+            <ResourceState {...resource}>
+              {() => (
+                <>
+                  <ActivityList events={visibleEvents} />
+                  {hasMore && (
+                    <div className="activity-load-more">
+                      <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
+                      <button className="ghost-button" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                        Show more
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
-            </>
-          )}
-        </ResourceState>
-      </section>
+            </ResourceState>
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -1411,12 +1353,12 @@ function activityMeasure(event: ActivityEvent): string {
 
 function threadMeasure(thread: WorkThread): string {
   return thread.events.length > 0 && thread.events.every((event) => event.source === "editor")
-    ? `${thread.events.length} saves`
+    ? `${thread.editorSaves} saves`
     : formatDuration(thread.totalSeconds);
 }
 
 function ProfilePage() {
-  const resource = useResource(() => api.profile(), []);
+  const resource = useResource(() => api.profile(), [], "profile");
   const [showForm, setShowForm] = useState(false);
   const [label, setLabel] = useState("");
   const [description, setDescription] = useState("");
@@ -1473,7 +1415,9 @@ function ProfilePage() {
               </div>
             </section>
             <div className="profile-sections">
-              {profile.sections.map((section) => (
+              {profile.sections.map((section) => section.id === "projects" ? (
+                <ProjectSection key={section.id} section={section} onSaved={resource.setData} />
+              ) : (
                 <section className="panel profile-section" key={section.id}>
                   <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
                   <div className="profile-items">
@@ -1537,28 +1481,139 @@ function ProfilePage() {
   );
 }
 
-function AssistantPage() {
+type ProjectForm =
+  | { mode: "add" }
+  | { mode: "rename"; target: string }
+  | { mode: "edit"; item: ProfileItem };
+
+/** Memory's "Active projects": add, rename, retire, and restore retired projects. */
+function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved: (profile: ProfileData) => void }) {
+  const [form, setForm] = useState<ProjectForm>();
+  const [name, setName] = useState("");
+  const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ text: string; undoId?: string }>();
+  const retired = section.retired ?? [];
+
+  const run = async (work: Promise<ProfileData>, text?: string, undoable = false) => {
+    try {
+      const profile = await work;
+      onSaved(profile);
+      setMessage(text ? { text, undoId: undoable ? profile.savedCorrectionId : undefined } : undefined);
+      return true;
+    } catch (cause) {
+      setMessage({ text: errorMessage(cause) });
+      return false;
+    }
+  };
+  const open = (next: ProjectForm, initial = "") => {
+    setForm(next);
+    setName(initial);
+    setFormError("");
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const profile = form.mode === "add"
+        ? await api.saveProjectCorrection("project_add", name)
+        : form.mode === "rename"
+          ? await api.saveProjectCorrection("project_rename", name, form.target)
+          : form.item.correctionKind === "project_rename"
+            ? await api.saveProjectCorrection("project_rename", name, form.item.renamedFrom, form.item.correctionId)
+            : await api.saveProjectCorrection("project_add", name, undefined, form.item.correctionId);
+      onSaved(profile);
+      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Knov restored it.` } : undefined);
+      setForm(undefined);
+    } catch (cause) {
+      setFormError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="panel profile-section">
+      <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
+      <div className="profile-items">
+        {section.items.map((item) => (
+          <article key={item.id}>
+            <div>
+              <strong>{item.label}</strong>
+              {item.description && <p>{item.description}</p>}
+            </div>
+            <span className={`provenance ${item.provenance}`}>
+              {item.provenance === "user" ? <LockKeyhole size={13} /> : <Sparkles size={13} />}
+              {item.provenance}
+            </span>
+            <div className="row-actions">
+              <button className="row-action" aria-label={`Rename ${item.label}`} title="Rename" onClick={() => open({ mode: "rename", target: item.label }, item.label)}><Pencil size={15} /></button>
+              <button className="row-action" aria-label={`Retire ${item.label}`} title="Retire" onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)}><Archive size={15} /></button>
+              {item.correctionId ? (
+                <>
+                  <button className="row-action" aria-label={`Edit ${item.label}`} title="Edit" onClick={() => open({ mode: "edit", item }, item.label)}><Settings size={15} /></button>
+                  <button className="row-action" aria-label={`Remove correction for ${item.label}`} title="Remove" onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)}><Trash2 size={15} /></button>
+                </>
+              ) : (
+                <button className="row-action" aria-label={`Hide ${item.label}`} title="Hide inference" onClick={() => void run(api.dismissInference(item.id))}><X size={15} /></button>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+      {message && (
+        <p className="refresh-status" role="status">
+          {message.text}
+          {message.undoId && <> <button className="ghost-button" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</button></>}
+        </p>
+      )}
+      <div className="inline-actions">
+        <button className="ghost-button" onClick={() => open({ mode: "add" })}><Plus size={16} /> Add project</button>
+      </div>
+      {retired.length > 0 && (
+        <details>
+          <summary>Retired ({retired.length})</summary>
+          <div className="profile-items">
+            {retired.map((item) => (
+              <article key={item.id}>
+                <div><strong>{item.label}</strong></div>
+                <span className="provenance user"><LockKeyhole size={13} />user</span>
+                <button className="ghost-button" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</button>
+              </article>
+            ))}
+          </div>
+        </details>
+      )}
+      {form && (
+        <Modal title={form.mode === "add" ? "Add project" : form.mode === "rename" ? `Rename ${form.target}` : `Edit ${form.item.label}`} onClose={() => setForm(undefined)}>
+          <form className="stack-form" onSubmit={(event) => void submit(event)}>
+            <label>Project name<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label>
+            {formError && <p className="error-message" role="alert">{formError}</p>}
+            <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setForm(undefined)}>Cancel</button><button className="primary-button" disabled={saving}>Save project</button></div>
+          </form>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
+function AskPage() {
   const activeThreadContext = loadThreadContext();
   const activeContextBrief = activeThreadContext ? makeContextBrief(activeThreadContext) : undefined;
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      content: activeContextBrief
-        ? "Your selected thread is ready. I’ll retrieve only the memories relevant to your question and keep the provisional brief visible."
-        : "Ask anything. I’ll retrieve only the approved memories relevant to this request.",
-      createdAt: new Date().toISOString(),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const [economics, setEconomics] = useState<ContextEconomics>();
   const [retrievedMemories, setRetrievedMemories] = useState<MemoryRecord[]>([]);
   const [error, setError] = useState("");
+  const model = useModelStatus();
+  // Browser preview answers with sample text, so only the desktop app waits for the model.
+  const modelBlocked = isDesktopRuntime() && model.status?.state !== "ready";
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!draft.trim() || sending) return;
+    if (!draft.trim() || sending || modelBlocked) return;
     const userMessage: ChatMessage = { id: crypto.randomUUID(), role: "user", content: draft.trim(), createdAt: new Date().toISOString() };
     const next = [...messages, userMessage];
     setMessages(next);
@@ -1568,7 +1623,6 @@ function AssistantPage() {
     try {
       const result = await api.chat(next, "optimized", activeThreadContext);
       setMessages([...next, result.message]);
-      setEconomics(result.economics);
       setRetrievedMemories(result.retrievedMemories);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -1578,22 +1632,23 @@ function AssistantPage() {
   };
 
   return (
-    <div className="page assistant-page">
+    <div className="page ask-page">
       <PageHeader
-        eyebrow="Memory-efficient personal AI"
-        title="Remembers more. Sends less."
-        description="One question shows the full-context baseline, the memories Knov selected, and the resulting token reduction."
+        eyebrow="On-device"
+        title="Ask about your context"
+        description="Answers from your local activity and memory, on this Mac."
         actions={(
-          <div className="assistant-header-actions">
+          <div className="ask-header-actions">
             <a className="ghost-button" href="#/dashboard">Back to Now</a>
           </div>
         )}
       />
-      <div className="assistant-workspace">
+      <div className="ask-workspace">
         <section className="chat-shell">
-          <div className="chat-context"><ShieldCheck size={15} /><span>Local memory + token-budgeted selected evidence</span><small>Full raw logs stay on this Mac</small></div>
+          <div className="chat-context"><ShieldCheck size={15} /><span>On-device model</span><small>Raw activity stays on this Mac</small></div>
           {activeContextBrief && <details className="active-context-preview"><summary>Review local candidate evidence</summary><pre>{activeContextBrief}</pre></details>}
           <div className="message-list">
+            {messages.length === 0 && <p className="ask-empty">Ask about your recent activity, projects, or patterns.</p>}
             {messages.map((message) => (
               <article className={`message ${message.role}`} key={message.id}>
                 <div className="message-avatar">{message.role === "assistant" ? <Bot size={18} /> : <CircleUserRound size={18} />}</div>
@@ -1609,7 +1664,9 @@ function AssistantPage() {
             ))}
             {sending && <article className="message assistant"><div className="message-avatar"><Bot size={18} /></div><div className="typing"><i /><i /><i /></div></article>}
           </div>
-          {error && <p className="assistant-error error-message">{error}</p>}
+          {modelBlocked && !model.loading && <ModelNotReadyNotice status={model.status} error={model.error} consequence="Questions can be answered once it's ready." />}
+          {retrievedMemories.length > 0 && <details className="active-context-preview"><summary>Retrieved memories</summary><ul>{retrievedMemories.map((memory) => <li key={memory.id}>{memory.text}</li>)}</ul></details>}
+          {error && <p className="ask-error error-message" role="alert">{error}</p>}
           <form className="chat-composer" onSubmit={(event) => void submit(event)}>
             <textarea
               maxLength={4000}
@@ -1621,81 +1678,21 @@ function AssistantPage() {
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              placeholder="What should I prioritize when building the production version?"
+              aria-label="Question about your context"
+              placeholder="What have I been working on recently?"
               rows={2}
             />
-            <button className="primary-button" disabled={!draft.trim() || sending}>{sending ? <LoaderCircle size={16} className="spin" /> : "Send"} {!sending && <ChevronRight size={16} />}</button>
+            <button className="primary-button" disabled={!draft.trim() || sending || modelBlocked}>{sending ? <LoaderCircle size={16} className="spin" /> : "Send"} {!sending && <ChevronRight size={16} />}</button>
           </form>
         </section>
-        <ContextEconomicsPanel
-          economics={economics}
-          memories={retrievedMemories}
-        />
       </div>
     </div>
   );
 }
 
-function ContextEconomicsPanel({
-  economics,
-  memories,
-}: {
-  economics?: ContextEconomics;
-  memories: MemoryRecord[];
-}) {
-  return (
-    <aside className="economics-panel" aria-label="Context Economics">
-      <div className="economics-title"><BarChart3 size={17} /><div><span>Context Economics</span><small>Cost of Intelligence</small></div></div>
-      {economics ? (
-        <>
-          <div className="economics-hero"><strong>{economics.reductionPercent.toFixed(1)}%</strong><span>fewer input tokens</span></div>
-          <div className="economics-grid">
-            <article><span>Full Context comparison</span><strong>{formatTokenCount(economics.baselineInputTokens)}</strong></article>
-            <article className="optimized"><span>Packed prompt</span><strong>{formatTokenCount(economics.optimizedInputTokens)}</strong></article>
-            <article><span>Tokens Saved</span><strong>{formatTokenCount(economics.tokensSaved)}</strong></article>
-            <article><span>Memories</span><strong>{economics.memoryCount}</strong></article>
-            <article><span>Context units</span><strong>{economics.contextUnitsSent}/{economics.contextUnitsConsidered}</strong></article>
-            <article><span>Context budget</span><strong>{formatTokenCount(economics.contextEstimatedTokens)}/{formatTokenCount(economics.contextBudgetTokens)}</strong></article>
-            <article><span>Cache read</span><strong>{formatTokenCount(economics.cacheReadInputTokens ?? 0)}</strong></article>
-            <article><span>Detail level</span><strong>{economics.contextDetailLevel.replace(/-/g, " ")}</strong></article>
-          </div>
-          <div className="run-meta"><span>{economics.model}</span><span>{economics.latencyMs.toLocaleString()} ms</span><span>{economics.measurementMethod.replace(/_/g, " ")}</span></div>
-          <section className="remembered-list">
-            <div className="economics-section-title"><Brain size={15} /><span>Knov remembered</span></div>
-            {memories.length > 0 ? memories.map((memory) => (
-              <article key={memory.id}>
-                <div><strong>{memory.text}</strong><small>{memory.memoryType} · {memory.source}</small></div>
-                {memory.score !== undefined && <span>{Math.round(memory.score * 100)}%</span>}
-              </article>
-            )) : <p>No relevant memories were retrieved for this query.</p>}
-          </section>
-          <details className="context-comparison"><summary>Compare context payloads</summary><div><span>Full Context comparison</span><small>Computed locally and never sent to the AI provider.</small><pre>{economics.baselineContextPreview}</pre></div><div><span>System context (sent)</span><small>The bounded conversation and current question are sent separately.</small><pre>{economics.optimizedContextPreview}</pre></div></details>
-          <div className="telemetry-line"><span className="status-ok">{economics.telemetryStatus}</span><small>Query {economics.queryId.slice(0, 8)}</small></div>
-        </>
-      ) : (
-        <div className="economics-empty">
-          <strong>Ask one question.</strong>
-              <p>Knov will pack the richest relevant context that fits the configured token budget and compare it with the larger baseline.</p>
-        </div>
-      )}
-      <div className="integration-status">
-        <article><span className="status-light" /><div><strong>Local memory</strong><small>Profile facts and corrections are retrieved on-device.</small></div></article>
-        <article><span className="status-light" /><div><strong>Local economics</strong><small>Aggregate inference metrics stay in Knov's SQLite database.</small></div></article>
-      </div>
-    </aside>
-  );
-}
-
-function formatTokenCount(value: number): string {
-  return new Intl.NumberFormat("en-US").format(value);
-}
-
 function SettingsPage() {
-  const { settings: resource, setCollectionEnabled, setAgentPaused } = useAppStatus();
+  const { settings: resource, setCollectionEnabled } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
-  const [key, setKey] = useState("");
-  const [providerMessage, setProviderMessage] = useState<{ tone: "ok" | "error"; text: string }>();
-  const [providerBusy, setProviderBusy] = useState(false);
   const [settingsError, setSettingsError] = useState("");
   const [historyImportMessage, setHistoryImportMessage] = useState("");
   const [historyImportError, setHistoryImportError] = useState(false);
@@ -1717,20 +1714,6 @@ function SettingsPage() {
     resource.setData(await api.saveSettings(settings));
   });
 
-  const providerAction = async (work: () => Promise<string>, reload = false) => {
-    setProviderBusy(true);
-    setProviderMessage(undefined);
-    try {
-      const text = await work();
-      setProviderMessage({ tone: "ok", text });
-      if (reload) await resource.reload();
-    } catch (cause) {
-      setProviderMessage({ tone: "error", text: errorMessage(cause) });
-    } finally {
-      setProviderBusy(false);
-    }
-  };
-
   const deleteEverything = async () => {
     setDeleting(true);
     setDeleteError("");
@@ -1751,7 +1734,7 @@ function SettingsPage() {
     setHistoryImportMessage("Re-importing the last 30 days of Chrome history…");
     try {
       await api.reimportChromeHistory();
-      setHistoryImportMessage("Chrome durations imported and your profile was refreshed.");
+      setHistoryImportMessage("Chrome durations imported.");
     } catch (cause) {
       setHistoryImportError(true);
       setHistoryImportMessage(cause instanceof Error ? cause.message : String(cause));
@@ -1766,39 +1749,16 @@ function SettingsPage() {
       <ResourceState {...resource}>
         {(settings) => (
           <div className="settings-grid">
-            <section className="panel settings-card">
-              <SettingsHeading icon={<KeyRound />} title="AI provider" detail="Your key goes directly from this Mac to the selected provider." />
-              <p className="status-detail">Profile digests and chat are sent only when needed. OpenAI disables optional storage. AWS Bedrock uses model-specific token preflight and eligible prompt caching; provider processing remains governed by your account policy.</p>
-              <div className="provider-tabs">
-                {providers.map((provider) => (
-                  <button className={settings.provider === provider ? "selected" : ""} key={provider} onClick={() => void patch({ provider })}>
-                    {providerLabel(provider)}
-                  </button>
-                ))}
-              </div>
-              <label className="secret-field">API key<input type="password" value={key} onChange={(event) => setKey(event.target.value)} placeholder={settings.hasProviderKey ? "Key stored in macOS Keychain" : "Paste your key"} /></label>
-              <div className="inline-actions">
-                <button className="primary-button" disabled={!key.trim() || providerBusy} onClick={() => void providerAction(async () => {
-                  await api.saveProviderKey(settings.provider, key.trim());
-                  setKey("");
-                  return "Saved securely in Keychain.";
-                }, true)}>Save key</button>
-                <button className="ghost-button" disabled={providerBusy} onClick={() => void providerAction(() => api.testProvider(settings.provider))}>
-                  {providerBusy && <LoaderCircle size={14} className="spin" />} Test connection
-                </button>
-                {settings.hasProviderKey && <button className="ghost-button" disabled={providerBusy} onClick={() => void providerAction(async () => {
-                  await api.removeProviderKey(settings.provider);
-                  return "Key removed from Keychain.";
-                }, true)}>Remove key</button>}
-              </div>
-              {providerMessage && (providerMessage.tone === "ok"
-                ? <p className="success-message"><Check size={14} />{providerMessage.text}</p>
-                : <p className="error-message" role="alert">{providerMessage.text}</p>)}
-            </section>
+            <LocalModelCard />
+            <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 
             <section className="panel settings-card">
               <SettingsHeading icon={<Eye />} title="Collection" detail="Foreground app, window title, selected Chrome history, and editor workspace-change metadata." />
               <Toggle label="Collection active" detail="Collect local foreground activity and backfill selected browser and editor metadata." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
+              <div className="permission-row capture-pause-row">
+                <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
+                <CapturePauseControls />
+              </div>
               <Toggle label="Behavioral guidance" detail="Break and focus suggestions; work-continuity guidance stays on." checked={settings.behavioralGuidanceEnabled} onChange={(behavioralGuidanceEnabled) => void patch({ behavioralGuidanceEnabled })} />
               <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
               <div className="permission-row">
@@ -1812,22 +1772,16 @@ function SettingsPage() {
             </section>
 
             <section className="panel settings-card">
-              <SettingsHeading icon={<Inbox />} title="Work agent" detail="Learns repeated workflows locally and acts only with your approval or explicit permission." />
-              <Toggle
-                label="Agent execution"
-                detail="The kill switch: off stops everything the agent would run, immediately. Collection is separate."
-                checked={!settings.agentPaused}
-                onChange={(on) => void guard(() => setAgentPaused(!on))}
-              />
-              <p className="status-detail">Activity-based workflow mining, goals, and the action journal stay local. Workflow Discovery sends bounded interview context only when you answer or skip. The agent cannot send messages, delete data, or change repositories.</p>
-              <a className="ghost-button" href="#/agent">Permissions and history <ChevronRight size={14} /></a>
+              <SettingsHeading icon={<Inbox />} title="Agents" detail="Control the context connected agents may read." />
+              <a className="ghost-button" href="#/agents">Sharing permissions and audit log <ChevronRight size={14} /></a>
+              <Toggle label="Labs" detail="Show experimental Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
             </section>
 
-            <PredictionSettings
+            {settings.labsEnabled && <PredictionSettings
               enabled={settings.predictionExperimentEnabled}
               collectionEnabled={settings.collectionStatus.enabled}
               onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
-            />
+            />}
 
             <section className="panel settings-card full-width">
               <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome profiles for history import and continuous backfill." />
@@ -1861,18 +1815,13 @@ function SettingsPage() {
               </ResourceState>
             </section>
 
-            <section className="panel settings-card">
-              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Excluded applications and domains are dropped locally before they can affect your profile." />
-              <ExclusionEditor
-                settings={settings}
-                onSave={async (excludedApps, excludedDomains) => {
-                  resource.setData(await api.saveSettings({ excludedApps, excludedDomains }));
-                }}
-              />
+            <section className="panel settings-card full-width">
+              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Checked before anything is written: in live collection, Chrome history import, editor activity, and the browser extension." />
+              <ExclusionsSettings settings={settings} onSaved={resource.setData} />
             </section>
 
             <section className="panel settings-card full-width danger-card">
-              <SettingsHeading icon={<Trash2 />} title="Delete local Knov data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and provider credentials." />
+              <SettingsHeading icon={<Trash2 />} title="Delete local Knov data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
               <button className="danger-button" onClick={() => setConfirmDelete(true)}>Delete everything</button>
             </section>
             {settingsError && <p className="notice error full-width" role="alert">{settingsError}</p>}
@@ -1881,7 +1830,7 @@ function SettingsPage() {
       </ResourceState>
       {confirmDelete && (
         <Modal title="Delete everything?" onClose={() => setConfirmDelete(false)}>
-          <p className="modal-copy">This cannot be undone from within Knov. Local app data, learned workflows, skills, permissions, the action journal, agent drafts, and provider credentials stored in Keychain will be removed.</p>
+          <p className="modal-copy">This cannot be undone from within Knov. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
           {deleteError && <p className="error-message" role="alert">{deleteError}</p>}
           <div className="modal-actions"><button className="ghost-button" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</button><button className="danger-button" disabled={deleting} onClick={() => void deleteEverything()}>{deleting && <LoaderCircle size={14} className="spin" />} Delete permanently</button></div>
         </Modal>
@@ -1927,7 +1876,7 @@ function PredictionSettings({
       <SettingsHeading icon={<Sparkles />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
       <Toggle
         label="Prediction experiment"
-        detail="Creates predictions at a limited cadence while collection is active. Only sanitized, minimized context may go to your configured provider. Knov never acts automatically."
+        detail="Creates predictions at a limited cadence while collection is active. Model-based candidates use the on-device model when it is ready. Knov never acts automatically."
         checked={enabled}
         onChange={(next) => void onToggle(next)}
       />
@@ -2032,10 +1981,6 @@ function BrowserProfileList({
   const missing = savedIds.filter((id) => !available.has(id));
 
   const save = async (next: string[], success: string) => {
-    if (!next.length) {
-      setStatus({ tone: "error", text: "Keep at least one Chrome profile selected. To stop importing history, pause collection instead." });
-      return;
-    }
     setSaving(true);
     setStatus(undefined);
     try {
@@ -2085,38 +2030,6 @@ function BrowserProfileList({
         ? <p className="success-message" role="status"><Check size={14} />{status.text}</p>
         : <p className="error-message" role="alert">{status.text}</p>)}
     </>
-  );
-}
-
-function ExclusionEditor({
-  settings,
-  onSave,
-}: {
-  settings: SettingsData;
-  onSave: (apps: string[], domains: string[]) => Promise<void>;
-}) {
-  const [apps, setApps] = useState(settings.excludedApps.join(", "));
-  const [domains, setDomains] = useState(settings.excludedDomains.join(", "));
-  const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string }>();
-  const split = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
-  const save = async () => {
-    setStatus(undefined);
-    try {
-      await onSave(split(apps), split(domains));
-      setStatus({ tone: "ok", text: "Exclusions saved. They apply to new activity, workflows, and predictions." });
-    } catch (cause) {
-      setStatus({ tone: "error", text: errorMessage(cause) });
-    }
-  };
-  return (
-    <div className="stack-form">
-      <label>Applications<input value={apps} onChange={(event) => { setApps(event.target.value); setStatus(undefined); }} placeholder="Mail, Messages" /></label>
-      <label>Domains<input value={domains} onChange={(event) => { setDomains(event.target.value); setStatus(undefined); }} placeholder="bank.example, health.example" /></label>
-      <button className="ghost-button" onClick={() => void save()}>Save exclusions</button>
-      {status && (status.tone === "ok"
-        ? <p className="success-message"><Check size={14} />{status.text}</p>
-        : <p className="error-message" role="alert">{status.text}</p>)}
-    </div>
   );
 }
 

@@ -1,0 +1,748 @@
+use super::{
+    catalog::{Range, Scope},
+    consent::{request_key, CallAsk, ClientView, GrantView, RequestKind, RequestView},
+};
+use crate::{
+    db::Database,
+    error::{AppError, AppResult},
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rusqlite::{params, OptionalExtension};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantInput {
+    pub scope: Scope,
+    pub mode: String,
+    pub max_range: Option<Range>,
+    #[serde(default)]
+    pub include_search_queries: bool,
+    pub expires_at: Option<i64>,
+}
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AuditFilter {
+    pub client_id: Option<String>,
+    pub decision: Option<String>,
+    pub tool: Option<String>,
+    pub since: Option<i64>,
+    pub before_id: Option<i64>,
+    pub limit: Option<usize>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRow {
+    pub id: i64,
+    pub at: i64,
+    pub client_id: Option<String>,
+    pub client_label: String,
+    pub reported_name: Option<String>,
+    pub tool: String,
+    pub scope: Option<String>,
+    pub range: Option<String>,
+    pub query_preview: Option<String>,
+    pub decision: String,
+    pub reason: String,
+    pub grant_id: Option<String>,
+    pub request_id: Option<String>,
+    pub item_count: u32,
+    pub bytes: u32,
+    pub duration_ms: u64,
+}
+fn decode<T: DeserializeOwned>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
+    let value: String = row.get(index)?;
+    serde_json::from_value(serde_json::Value::String(value)).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+fn optional_decode<T: DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let value: Option<String> = row.get(index)?;
+    value
+        .map(|value| {
+            serde_json::from_value(serde_json::Value::String(value)).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    index,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })
+        .transpose()
+}
+const CLIENT_COLUMNS: &str = "id,label,kind,status,token_hint,reported_name,reported_version,approved_name,created_at,approved_at,revoked_at,last_seen_at";
+fn client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientView> {
+    Ok(ClientView {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        kind: row.get(2)?,
+        status: row.get(3)?,
+        token_hint: row.get(4)?,
+        reported_name: row.get(5)?,
+        reported_version: row.get(6)?,
+        approved_name: row.get(7)?,
+        created_at: row.get(8)?,
+        approved_at: row.get(9)?,
+        revoked_at: row.get(10)?,
+        last_seen_at: row.get(11)?,
+        grants: vec![],
+    })
+}
+fn grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantView> {
+    Ok(GrantView {
+        id: row.get(0)?,
+        client_id: row.get(1)?,
+        scope: decode(row, 2)?,
+        mode: row.get(3)?,
+        max_range: optional_decode(row, 4)?,
+        include_search_queries: row.get(5)?,
+        source: row.get(6)?,
+        created_at: row.get(7)?,
+        expires_at: row.get(8)?,
+        revoked_at: row.get(9)?,
+    })
+}
+fn request_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestView> {
+    Ok(RequestView {
+        id: row.get(0)?,
+        client_id: row.get(1)?,
+        kind: decode(row, 2)?,
+        scope: optional_decode(row, 3)?,
+        range: optional_decode(row, 4)?,
+        tool: row.get(5)?,
+        dedupe_key: row.get(6)?,
+        status: row.get(7)?,
+        created_at: row.get(8)?,
+        expires_at: row.get(9)?,
+        decided_at: row.get(10)?,
+        consumed_at: row.get(11)?,
+    })
+}
+const REQUEST_COLUMNS: &str = "id,client_id,kind,scope,range,tool,dedupe_key,status,created_at,expires_at,decided_at,consumed_at";
+fn token() -> AppResult<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| AppError::Io(std::io::Error::other(error.to_string())))?;
+    Ok(format!("knov_mcp_{}", URL_SAFE_NO_PAD.encode(bytes)))
+}
+fn token_hash(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+fn invalid(message: &str) -> AppError {
+    AppError::InvalidInput(message.into())
+}
+
+impl Database {
+    pub fn mcp_clients(&self) -> AppResult<Vec<ClientView>> {
+        let mut clients = self
+            .conn()
+            .prepare(&format!(
+                "SELECT {CLIENT_COLUMNS} FROM mcp_clients ORDER BY created_at,id"
+            ))?
+            .query_map([], client_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let grants = self.mcp_grants()?;
+        for client in &mut clients {
+            client.grants = grants
+                .iter()
+                .filter(|grant| grant.client_id.as_deref() == Some(&client.id))
+                .cloned()
+                .collect();
+        }
+        Ok(clients)
+    }
+    pub fn mcp_client(&self, id: &str) -> AppResult<Option<ClientView>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE id=?1"),
+                [id],
+                client_row,
+            )
+            .optional()?)
+    }
+    pub fn mcp_lookup_token(&self, token: &str) -> AppResult<Option<ClientView>> {
+        Ok(self
+            .conn()
+            .query_row(
+                &format!("SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE token_hash=?1"),
+                [token_hash(token)],
+                client_row,
+            )
+            .optional()?)
+    }
+    pub fn mcp_anonymous_client(
+        &self,
+        name: &str,
+        version: &str,
+        now: i64,
+    ) -> AppResult<ClientView> {
+        let conn = self.conn();
+        conn.execute("INSERT OR IGNORE INTO mcp_clients(id,label,kind,status,reported_name,reported_version,created_at,last_seen_at) VALUES(?1,?2,'other','pending',?3,?4,?5,?5)",params![Uuid::new_v4().to_string(),name.chars().take(80).collect::<String>(),name,version,now])?;
+        Ok(conn.query_row(&format!("SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE token_hash IS NULL AND status='pending' AND reported_name=?1"),[name],client_row)?)
+    }
+    pub fn mcp_create_client(
+        &self,
+        kind: &str,
+        label: &str,
+        anonymous_id: Option<&str>,
+        now: i64,
+    ) -> AppResult<(ClientView, String)> {
+        self.mcp_create_client_with_grants(kind, label, anonymous_id, &[], now)
+    }
+    pub fn mcp_create_client_with_grants(
+        &self,
+        kind: &str,
+        label: &str,
+        anonymous_id: Option<&str>,
+        grants: &[GrantInput],
+        now: i64,
+    ) -> AppResult<(ClientView, String)> {
+        let label = label.trim();
+        if label.is_empty()
+            || label.chars().count() > 80
+            || !["claude_desktop", "claude_code", "cursor", "codex", "other"].contains(&kind)
+        {
+            return Err(invalid("Choose a valid agent type and label."));
+        }
+        let token = token()?;
+        let hash = token_hash(&token);
+        let hint = &token[token.len() - 4..];
+        let id = anonymous_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            if anonymous_id.is_some() {
+                if tx.execute("UPDATE mcp_clients SET label=?2,kind=?3,token_hash=?4,token_hint=?5,token_created_at=?6,reported_name=NULL,reported_version=NULL WHERE id=?1 AND status='pending' AND token_hash IS NULL",params![id,label,kind,hash,hint,now])? != 1 { return Err(invalid("This pending agent has already been set up.")); }
+                tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
+            } else {
+                tx.execute("INSERT INTO mcp_clients(id,label,kind,status,token_hash,token_hint,token_created_at,created_at) VALUES(?1,?2,?3,'pending',?4,?5,?6,?6)",params![id,label,kind,hash,hint,now])?;
+            }
+            for input in grants {
+                put_grant(&tx, Some(&id), input, "wizard", now)?;
+            }
+            tx.commit()?;
+        }
+        Ok((
+            self.mcp_client(&id)?
+                .ok_or_else(|| invalid("Agent no longer exists."))?,
+            token,
+        ))
+    }
+    pub fn mcp_rotate_token(&self, id: &str, now: i64) -> AppResult<String> {
+        let token = token()?;
+        if self.conn().execute("UPDATE mcp_clients SET token_hash=?2,token_hint=?3,token_created_at=?4 WHERE id=?1 AND status<>'revoked'",params![id,token_hash(&token),&token[token.len()-4..],now])? != 1 { return Err(invalid("Agent is unavailable.")); }
+        Ok(token)
+    }
+    pub fn mcp_touch_client(&self, id: &str, name: &str, version: &str, now: i64) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        // Invalidate the approval shown for a different reported identity.
+        tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?3 WHERE client_id=?1 AND kind='connect' AND status='pending' AND EXISTS(SELECT 1 FROM mcp_clients WHERE id=?1 AND reported_name IS NOT ?2)",params![id,name,now])?;
+        tx.execute("UPDATE mcp_clients SET reported_name=?2,reported_version=?3,last_seen_at=?4 WHERE id=?1",params![id,name,version,now])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn mcp_grants(&self) -> AppResult<Vec<GrantView>> {
+        Ok(self.conn().prepare("SELECT id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at,revoked_at FROM mcp_grants WHERE revoked_at IS NULL")?.query_map([],grant_row)?.collect::<Result<Vec<_>,_>>()?)
+    }
+    pub fn mcp_put_grant(
+        &self,
+        client_id: Option<&str>,
+        input: &GrantInput,
+        source: &str,
+        now: i64,
+    ) -> AppResult<GrantView> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let id = put_grant(&tx, client_id, input, source, now)?;
+        tx.commit()?;
+        drop(conn);
+        self.mcp_grants()?
+            .into_iter()
+            .find(|grant| grant.id == id)
+            .ok_or_else(|| invalid("Grant was removed."))
+    }
+    pub fn mcp_revoke_grant(&self, id: &str, now: i64) -> AppResult<()> {
+        self.conn().execute(
+            "UPDATE mcp_grants SET revoked_at=?2 WHERE id=?1 AND revoked_at IS NULL",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+    pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE mcp_clients SET status='revoked',revoked_at=?2 WHERE id=?1",
+            params![id, now],
+        )?;
+        tx.execute(
+            "UPDATE mcp_grants SET revoked_at=?2 WHERE client_id=?1 AND revoked_at IS NULL",
+            params![id, now],
+        )?;
+        tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn mcp_remove_client(&self, id: &str) -> AppResult<()> {
+        self.conn()
+            .execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+        Ok(())
+    }
+    pub fn mcp_requests(&self) -> AppResult<Vec<RequestView>> {
+        Ok(self
+            .conn()
+            .prepare(&format!(
+                "SELECT {REQUEST_COLUMNS} FROM mcp_requests ORDER BY created_at,id"
+            ))?
+            .query_map([], request_row)?
+            .collect::<Result<Vec<_>, _>>()?)
+    }
+    pub fn mcp_sweep_requests(&self, now: i64) -> AppResult<()> {
+        self.conn().execute("UPDATE mcp_requests SET status='expired',decided_at=?1 WHERE status='pending' AND expires_at<=?1",[now])?;
+        Ok(())
+    }
+    pub fn mcp_pending_request(
+        &self,
+        client_id: &str,
+        kind: RequestKind,
+        ask: &CallAsk,
+        now: i64,
+    ) -> AppResult<(RequestView, bool)> {
+        let key = request_key(client_id, kind, ask);
+        let (scope, range) = if kind == RequestKind::Connect {
+            (None, None)
+        } else {
+            (ask.scope, ask.range)
+        };
+        let conn = self.conn();
+        let inserted=conn.execute("INSERT OR IGNORE INTO mcp_requests(id,client_id,kind,scope,range,tool,dedupe_key,status,created_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8,?9)",params![Uuid::new_v4().to_string(),client_id,kind.as_str(),scope.map(|v|v.as_str()),range.map(|v|v.as_str()),ask.tool.as_str(),key,now,now+600])?==1;
+        let request=conn.query_row(&format!("SELECT {REQUEST_COLUMNS} FROM mcp_requests WHERE dedupe_key=?1 AND status='pending'"),[key],request_row)?;
+        Ok((request, inserted))
+    }
+    pub fn mcp_consume_once(&self, id: &str, now: i64) -> AppResult<bool> {
+        Ok(self.conn().execute("UPDATE mcp_requests SET consumed_at=?2 WHERE id=?1 AND status='approved' AND kind='once' AND consumed_at IS NULL AND expires_at>?2 AND decided_at>?2-600",params![id,now])?==1)
+    }
+    pub fn mcp_decide_request(&self, id: &str, decision: &str, now: i64) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let request = tx.query_row(
+            &format!("SELECT {REQUEST_COLUMNS} FROM mcp_requests WHERE id=?1"),
+            [id],
+            request_row,
+        )?;
+        if request.status != "pending" || request.expires_at <= now {
+            return Err(invalid(
+                "This approval request has expired or was already decided.",
+            ));
+        }
+        let client = tx.query_row(
+            &format!("SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE id=?1"),
+            [&request.client_id],
+            client_row,
+        )?;
+        if client.status == "revoked" {
+            return Err(invalid("This agent was revoked."));
+        }
+        if request.kind == RequestKind::Connect {
+            if decision != "allow" && decision != "deny" {
+                return Err(invalid("Approve or deny this connection."));
+            }
+            if decision == "allow" {
+                if client.token_hint.is_none() || client.reported_name.is_none() {
+                    return Err(invalid("Set up this agent with a token first."));
+                }
+                tx.execute("UPDATE mcp_clients SET status='approved',approved_at=?2,approved_name=reported_name WHERE id=?1",params![client.id,now])?;
+            }
+        } else {
+            if request.scope == Some(Scope::RawActivity)
+                && !["allow_1h", "deny"].contains(&decision)
+            {
+                return Err(invalid("Raw activity requires a one-hour approval."));
+            }
+            match decision {
+                "allow_once" => {}
+                "allow" | "allow_1h" | "always_deny" => {
+                    let input = GrantInput {
+                        scope: request
+                            .scope
+                            .ok_or_else(|| invalid("Request has no scope."))?,
+                        mode: if decision == "always_deny" {
+                            "deny"
+                        } else {
+                            "allow"
+                        }
+                        .into(),
+                        max_range: request.range,
+                        include_search_queries: false,
+                        expires_at: (decision == "allow_1h").then_some(now + 3600),
+                    };
+                    put_grant(&tx, Some(&client.id), &input, "approval", now)?;
+                }
+                "deny" => {}
+                _ => return Err(invalid("Choose a valid approval decision.")),
+            }
+        }
+        let denied = matches!(decision, "deny" | "always_deny");
+        tx.execute("UPDATE mcp_requests SET status=?2,decided_at=?3,kind=CASE WHEN ?4 THEN 'once' ELSE kind END WHERE id=?1",params![id,if denied {"denied"} else {"approved"},now,decision=="allow_once"])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn mcp_append_audit(&self, row: &AuditRow) -> AppResult<()> {
+        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms])?;
+        Ok(())
+    }
+    pub fn mcp_audit(&self, filter: &AuditFilter) -> AppResult<Vec<AuditRow>> {
+        Ok(self.conn().prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?}))?.collect::<Result<Vec<_>,_>>()?)
+    }
+}
+fn put_grant(
+    conn: &rusqlite::Connection,
+    client_id: Option<&str>,
+    input: &GrantInput,
+    source: &str,
+    now: i64,
+) -> AppResult<String> {
+    if !["allow", "ask", "deny"].contains(&input.mode.as_str())
+        || !["wizard", "user", "approval"].contains(&source)
+    {
+        return Err(invalid("Invalid grant mode or source."));
+    }
+    if source == "wizard" && input.scope == Scope::RawActivity {
+        return Err(invalid("Raw activity is approved only when requested."));
+    }
+    if matches!(input.scope, Scope::RecentActivity | Scope::Search)
+        && input.mode != "deny"
+        && input.max_range == Some(Range::H1)
+    {
+        return Err(invalid("This scope requires at least a 24-hour range."));
+    }
+    let id = Uuid::new_v4().to_string();
+    conn.execute("UPDATE mcp_grants SET revoked_at=?3 WHERE client_id IS ?1 AND scope=?2 AND revoked_at IS NULL",params![client_id,input.scope.as_str(),now])?;
+    conn.execute("INSERT INTO mcp_grants(id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![id,client_id,input.scope.as_str(),input.mode,input.max_range.map(|v|v.as_str()),input.include_search_queries,source,now,input.expires_at])?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::ToolName;
+    use super::*;
+    const NOW: i64 = 10_000;
+    fn profile(mode: &str) -> GrantInput {
+        GrantInput {
+            scope: Scope::Profile,
+            mode: mode.into(),
+            max_range: None,
+            include_search_queries: false,
+            expires_at: None,
+        }
+    }
+    fn ask(scope: Scope) -> CallAsk {
+        CallAsk {
+            tool: if scope == Scope::RawActivity {
+                ToolName::GetRawActivity
+            } else {
+                ToolName::GetProfile
+            },
+            scope: Some(scope),
+            range: (scope == Scope::RawActivity).then_some(Range::H1),
+            query: None,
+            limit: 100,
+        }
+    }
+    fn client(db: &Database) -> ClientView {
+        db.mcp_create_client("codex", "Codex", None, NOW).unwrap().0
+    }
+    fn connect(db: &Database, client: &ClientView) {
+        db.mcp_touch_client(&client.id, "Codex", "1", NOW).unwrap();
+        let (request, _) = db
+            .mcp_pending_request(&client.id, RequestKind::Connect, &ask(Scope::Profile), NOW)
+            .unwrap();
+        db.mcp_decide_request(&request.id, "allow", NOW + 1)
+            .unwrap();
+    }
+    #[test]
+    fn tokens_are_hashed_rotated_and_never_in_persistent_columns() {
+        let db = Database::in_memory().unwrap();
+        let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        assert!(token.starts_with("knov_mcp_"));
+        assert_eq!(db.mcp_lookup_token(&token).unwrap().unwrap().id, client.id);
+        let stored: String = db
+            .conn()
+            .query_row(
+                "SELECT token_hash FROM mcp_clients WHERE id=?1",
+                [&client.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, token_hash(&token));
+        assert!(!stored.contains(&token));
+        let rotated = db.mcp_rotate_token(&client.id, NOW + 1).unwrap();
+        assert_ne!(rotated, token);
+        assert!(db.mcp_lookup_token(&token).unwrap().is_none());
+        assert_eq!(
+            db.mcp_lookup_token(&rotated).unwrap().unwrap().status,
+            "pending"
+        );
+    }
+    #[test]
+    fn anonymous_setup_is_deduplicated_and_cannot_approve_without_token() {
+        let db = Database::in_memory().unwrap();
+        let first = db.mcp_anonymous_client("Codex", "1", NOW).unwrap();
+        assert_eq!(
+            db.mcp_anonymous_client("Codex", "2", NOW).unwrap().id,
+            first.id
+        );
+        let (request, _) = db
+            .mcp_pending_request(&first.id, RequestKind::Connect, &ask(Scope::Profile), NOW)
+            .unwrap();
+        assert!(db
+            .mcp_decide_request(&request.id, "allow", NOW + 1)
+            .is_err());
+        let (setup, token) = db
+            .mcp_create_client("codex", "My Codex", Some(&first.id), NOW + 1)
+            .unwrap();
+        assert_eq!(setup.id, first.id);
+        assert!(db.mcp_lookup_token(&token).unwrap().is_some());
+        assert!(db
+            .mcp_decide_request(&request.id, "allow", NOW + 2)
+            .is_err());
+        db.mcp_touch_client(&first.id, "Codex", "2", NOW + 2)
+            .unwrap();
+        let (request, _) = db
+            .mcp_pending_request(
+                &first.id,
+                RequestKind::Connect,
+                &ask(Scope::Profile),
+                NOW + 2,
+            )
+            .unwrap();
+        db.mcp_decide_request(&request.id, "allow", NOW + 2)
+            .unwrap();
+        let approved = db.mcp_client(&first.id).unwrap().unwrap();
+        assert_eq!(approved.status, "approved");
+        assert_eq!(approved.approved_name.as_deref(), Some("Codex"));
+    }
+    #[test]
+    fn grant_replace_is_atomic_and_checks_reject_invalid_raw_or_missing_range() {
+        let db = Database::in_memory().unwrap();
+        let client = client(&db);
+        let first = db
+            .mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        let replacement = db
+            .mcp_put_grant(Some(&client.id), &profile("ask"), "user", NOW + 1)
+            .unwrap();
+        assert_ne!(first.id, replacement.id);
+        assert_eq!(db.mcp_grants().unwrap().len(), 1);
+        let mut invalid = profile("allow");
+        invalid.expires_at = Some(NOW);
+        assert!(db
+            .mcp_put_grant(Some(&client.id), &invalid, "user", NOW + 2)
+            .is_err());
+        assert_eq!(db.mcp_grants().unwrap()[0].id, replacement.id);
+        let mut raw = GrantInput {
+            scope: Scope::RawActivity,
+            mode: "allow".into(),
+            max_range: Some(Range::H1),
+            include_search_queries: false,
+            expires_at: Some(NOW + 3600),
+        };
+        assert!(db.mcp_put_grant(None, &raw, "user", NOW).is_err());
+        raw.expires_at = Some(NOW + 86_401);
+        assert!(db
+            .mcp_put_grant(Some(&client.id), &raw, "user", NOW)
+            .is_err());
+        raw.expires_at = Some(NOW + 3600);
+        raw.max_range = Some(Range::D7);
+        assert!(db
+            .mcp_put_grant(Some(&client.id), &raw, "user", NOW)
+            .is_err());
+        raw.scope = Scope::Search;
+        raw.max_range = None;
+        assert!(db
+            .mcp_put_grant(Some(&client.id), &raw, "user", NOW)
+            .is_err());
+    }
+    #[test]
+    fn wizard_failure_rolls_back_client_and_all_grants() {
+        let db = Database::in_memory().unwrap();
+        let bad = GrantInput {
+            scope: Scope::RawActivity,
+            mode: "allow".into(),
+            max_range: Some(Range::H1),
+            include_search_queries: false,
+            expires_at: Some(NOW + 3600),
+        };
+        assert!(db
+            .mcp_create_client_with_grants(
+                "codex",
+                "Codex",
+                None,
+                &[profile("allow"), bad.clone()],
+                NOW
+            )
+            .is_err());
+        assert!(db.mcp_clients().unwrap().is_empty());
+        assert!(db.mcp_grants().unwrap().is_empty());
+        let anon = db.mcp_anonymous_client("Codex", "1", NOW).unwrap();
+        assert!(db
+            .mcp_create_client_with_grants("codex", "Codex", Some(&anon.id), &[bad], NOW)
+            .is_err());
+        assert!(db
+            .mcp_client(&anon.id)
+            .unwrap()
+            .unwrap()
+            .token_hint
+            .is_none());
+    }
+    #[test]
+    fn request_dedupe_once_consumption_expiry_and_raw_choices() {
+        let db = Database::in_memory().unwrap();
+        let client = client(&db);
+        connect(&db, &client);
+        let ask = ask(Scope::Profile);
+        let (first, inserted) = db
+            .mcp_pending_request(&client.id, RequestKind::Scope, &ask, NOW + 2)
+            .unwrap();
+        assert!(inserted);
+        let (same, inserted) = db
+            .mcp_pending_request(&client.id, RequestKind::Scope, &ask, NOW + 3)
+            .unwrap();
+        assert!(!inserted);
+        assert_eq!(same.id, first.id);
+        db.mcp_decide_request(&first.id, "allow_once", NOW + 4)
+            .unwrap();
+        assert!(db.mcp_consume_once(&first.id, NOW + 5).unwrap());
+        assert!(!db.mcp_consume_once(&first.id, NOW + 5).unwrap());
+        let (raw, _) = db
+            .mcp_pending_request(
+                &client.id,
+                RequestKind::Raw,
+                &super::tests::ask(Scope::RawActivity),
+                NOW + 2,
+            )
+            .unwrap();
+        assert!(db
+            .mcp_decide_request(&raw.id, "allow_once", NOW + 3)
+            .is_err());
+        assert!(db.mcp_decide_request(&raw.id, "allow", NOW + 3).is_err());
+        db.mcp_decide_request(&raw.id, "allow_1h", NOW + 3).unwrap();
+        let grant = db
+            .mcp_grants()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.scope == Scope::RawActivity)
+            .unwrap();
+        assert_eq!(grant.expires_at, Some(NOW + 3603));
+        let (expired, _) = db
+            .mcp_pending_request(&client.id, RequestKind::Scope, &ask, NOW + 10)
+            .unwrap();
+        db.mcp_sweep_requests(NOW + 611).unwrap();
+        assert!(db
+            .mcp_decide_request(&expired.id, "allow", NOW + 611)
+            .is_err());
+    }
+    #[test]
+    fn revoke_cancels_requests_and_grants_and_remove_keeps_audit() {
+        let db = Database::in_memory().unwrap();
+        let client = client(&db);
+        connect(&db, &client);
+        db.mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW + 2)
+            .unwrap();
+        db.mcp_pending_request(
+            &client.id,
+            RequestKind::Scope,
+            &ask(Scope::Profile),
+            NOW + 2,
+        )
+        .unwrap();
+        db.mcp_revoke_client(&client.id, NOW + 3).unwrap();
+        assert_eq!(
+            db.mcp_client(&client.id).unwrap().unwrap().status,
+            "revoked"
+        );
+        assert!(db.mcp_grants().unwrap().is_empty());
+        assert!(!db
+            .mcp_requests()
+            .unwrap()
+            .iter()
+            .any(|v| v.status == "pending"));
+        db.mcp_remove_client(&client.id).unwrap();
+        assert!(db.mcp_client(&client.id).unwrap().is_none());
+        assert!(db.mcp_requests().unwrap().is_empty());
+    }
+    #[test]
+    fn audit_filters_paginate_retention_and_delete_all() {
+        let db = Database::in_memory().unwrap();
+        let client = client(&db);
+        let now = chrono::Utc::now().timestamp();
+        for (at, decision) in [
+            (now - 91 * 86_400, "allowed"),
+            (now, "denied"),
+            (now, "allowed"),
+        ] {
+            db.mcp_append_audit(&AuditRow {
+                id: 0,
+                at,
+                client_id: Some(client.id.clone()),
+                client_label: "Codex".into(),
+                reported_name: Some("Codex".into()),
+                tool: "get_profile".into(),
+                scope: Some("profile".into()),
+                range: None,
+                query_preview: None,
+                decision: decision.into(),
+                reason: "test".into(),
+                grant_id: None,
+                request_id: None,
+                item_count: 0,
+                bytes: 0,
+                duration_ms: 0,
+            })
+            .unwrap();
+        }
+        let page = db
+            .mcp_audit(&AuditFilter {
+                limit: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(
+            db.mcp_audit(&AuditFilter {
+                before_id: Some(page[0].id),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(
+            db.mcp_audit(&AuditFilter {
+                decision: Some("denied".into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+        db.purge_expired(now, true).unwrap();
+        assert_eq!(db.mcp_audit(&AuditFilter::default()).unwrap().len(), 2);
+        db.delete_all_local_data().unwrap();
+        assert!(db.mcp_audit(&AuditFilter::default()).unwrap().is_empty());
+        assert!(db.mcp_clients().unwrap().is_empty());
+    }
+}

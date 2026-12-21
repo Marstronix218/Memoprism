@@ -213,7 +213,6 @@ pub(crate) fn match_progress(
                 total_steps: total as i64,
                 next_step: workflow.steps[matched].clone(),
                 confidence: (confidence * 100.0).round() / 100.0,
-                skill_id: workflow.skill_id.clone(),
             };
             let better = best.as_ref().is_none_or(|(score, length, _)| {
                 confidence > *score || (confidence == *score && matched > *length)
@@ -231,7 +230,7 @@ pub(crate) fn match_progress(
 mod tests {
     use super::*;
     use crate::agent::{
-        models::{OpportunityScore, WorkflowStats, WorkflowStep},
+        models::{WorkflowStats, WorkflowStep},
         workflows::tests::step,
     };
 
@@ -240,6 +239,8 @@ mod tests {
             id: "wf-test".into(),
             title: "Build and test · Knov desktop".into(),
             generated_title: "Build and test · Knov desktop".into(),
+            title_source: "rule".into(),
+            summary: None,
             status: "confirmed".into(),
             active: true,
             steps: keys
@@ -260,8 +261,6 @@ mod tests {
                 ..WorkflowStats::default()
             },
             evidence: vec![],
-            opportunity: OpportunityScore::default(),
-            skill_id: Some("skill-1".into()),
             first_seen_at: 0,
             last_seen_at: 0,
             updated_at: 0,

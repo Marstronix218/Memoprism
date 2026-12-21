@@ -13,3 +13,6 @@ target/
 .omx/
 *.log
 apps/desktop/src-tauri/gen/schemas/
+
+# llama-server fetched by apps/desktop/scripts/fetch-llama.sh
+apps/desktop/src-tauri/resources/llama/

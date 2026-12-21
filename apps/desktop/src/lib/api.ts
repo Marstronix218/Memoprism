@@ -1,43 +1,45 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { clearResourceCache } from "../hooks/useResource";
 import type {
   GraphRevision,
   InterviewGraph,
   InterviewSession,
   WorkflowDocument,
-  ActionDecision,
   ActivityEvent,
   ActivityPreview,
-  AgentOverview,
-  AgentRun,
-  AutonomyOverview,
+  ContextOverview,
+  McpOverview, McpClientKind, McpGrantInput, McpClientSetup, McpDecision, McpAuditFilter, McpAuditEntry,
   BootstrapStatus,
   BrowserProfile,
+  CaptureState,
   ChatMode,
   ChatMessage,
   ChatRunResult,
   DashboardData,
-  GrantRequest,
+  DiagnosticReport,
+  ExclusionSpec,
+  ModelInfo,
+  ModelStatus,
   ProfileData,
-  Provider,
   PredictionDashboard,
   PredictionFeedback,
   PredictionHistoryItem,
+  PauseRequest,
+  ProjectCorrectionKind,
+  PurgeCounts,
   RangeKey,
   SettingsData,
-  Skill,
-  SkillUpdate,
   ThreadContext,
   Workflow,
 } from "../types";
 import {
   mockActivity,
-  mockAgentOverview,
-  mockAutonomy,
-  mockRuns,
-  mockSkills,
+  mockContextOverview,
   mockWorkflows,
   mockBrowsers,
   mockDashboard,
+  mockModelInfo,
   mockProfile,
   mockPredictionDashboard,
   mockPredictions,
@@ -68,15 +70,25 @@ function browserPreview(url: string): ActivityPreview {
   return { kind: "link", url };
 }
 
+/** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$)/;
+
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
+  const invalidates = INVALIDATING_COMMAND.test(command);
+  if (invalidates) clearResourceCache();
   if (!isTauri()) {
     return fallback === undefined ? (undefined as T) : structuredClone(fallback);
   }
-  return invoke<T>(command, args);
+  try {
+    return await invoke<T>(command, args);
+  } finally {
+    // Again after the change lands, so a read that raced it is not kept.
+    if (invalidates) clearResourceCache();
+  }
 }
 
 async function discoveryCall<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauri()) throw new Error("Workflow Discovery requires the desktop app. Browser preview cannot save interviews or call your provider.");
+  if (!isTauri()) throw new Error("Workflow Discovery requires the desktop app. Browser preview cannot save interviews or run the local model.");
   return invoke<T>(command, args);
 }
 
@@ -138,28 +150,59 @@ export const api = {
   requestAccessibility: () => call<boolean>("request_accessibility_permission", undefined, false),
   setBrowserProfiles: (profileIds: string[]) =>
     call<void>("set_browser_profiles", { profileIds }, undefined),
-  startBootstrap: () => call<BootstrapStatus>("start_bootstrap", undefined, undefined),
+  startBootstrap: () =>
+    call<BootstrapStatus>("start_bootstrap", undefined, {
+      phase: "complete",
+      importedEvents: 0,
+      progress: 100,
+      message: "Local context is ready.",
+    }),
   reimportChromeHistory: () =>
     call<ProfileData>("reimport_chrome_history", undefined, mockProfile),
   refreshProfile: () => call<ProfileData>("refresh_profile", undefined, mockProfile),
   saveCorrection: (label: string, description?: string, id?: string) =>
     call<ProfileData>("save_profile_correction", { id, label, description }, mockProfile),
+  saveProjectCorrection: (kind: ProjectCorrectionKind, name: string, target?: string, id?: string) =>
+    call<ProfileData>("save_project_correction", { kind, name, target, id }, mockProfile),
   removeCorrection: (id: string) =>
     call<ProfileData>("remove_profile_correction", { id }, mockProfile),
   dismissInference: (id: string) =>
     call<ProfileData>("dismiss_profile_inference", { id }, mockProfile),
   saveProfileSummary: (summary: string) =>
     call<ProfileData>("save_profile_summary", { summary }, { ...mockProfile, summary }),
-  saveProviderKey: (provider: Provider, key: string) =>
-    call<void>("save_provider_key", { provider, key }, undefined),
-  removeProviderKey: (provider: Provider) =>
-    call<void>("remove_provider_key", { provider }, undefined),
-  testProvider: (provider: Provider) =>
-    call<string>("test_provider", { provider }, "Connection successful."),
+  modelStatus: () => call<ModelStatus>("get_model_status", undefined, { state: "notInstalled" }),
+  modelInfo: () => call<ModelInfo>("get_model_info", undefined, mockModelInfo),
+  downloadModel: () => call<ModelInfo>("download_model", undefined, mockModelInfo),
+  cancelModelDownload: () => call<ModelInfo>("cancel_model_download", undefined, mockModelInfo),
+  deleteModel: () => call<ModelInfo>("delete_model", undefined, mockModelInfo),
+  /** Subscribes to live `model-status` events; resolves to an unsubscribe function. */
+  onModelStatus: async (handler: (status: ModelStatus) => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen<ModelStatus>("model-status", (event) => handler(event.payload));
+  },
+  captureState: () =>
+    call<CaptureState>("get_capture_state", undefined, { state: "capturing", inExcludedWindow: false, label: "Capturing" }),
+  setCapturePause: (duration: PauseRequest) =>
+    call<CaptureState>("set_capture_pause", { duration }, duration === "resume"
+      ? { state: "capturing", inExcludedWindow: false, label: "Capturing" }
+      : { state: "paused", inExcludedWindow: false, label: "Paused (preview)" }),
+  /** Subscribes to live `capture-state` events; resolves to an unsubscribe function. */
+  onCaptureState: async (handler: (state: CaptureState) => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen<CaptureState>("capture-state", (event) => handler(event.payload));
+  },
+  previewExclusionPurge: (exclusion?: ExclusionSpec) =>
+    call<PurgeCounts>("preview_exclusion_purge", { exclusion }, { activityEvents: 0, derivedItems: 0, total: 0 }),
+  purgeExcludedData: (exclusion?: ExclusionSpec) =>
+    call<PurgeCounts>("purge_excluded_data", { exclusion }, { activityEvents: 0, derivedItems: 0, total: 0 }),
+  recentApps: () => call<string[]>("get_recent_apps", undefined, ["Slack", "Mail", "Visual Studio Code", "Google Chrome"]),
   saveSettings: (settings: Partial<SettingsData>) =>
     call<SettingsData>("save_settings", { settings }, { ...mockSettings, ...settings }),
   dismissRecommendation: (id: string, feedback?: string) =>
     call<void>("dismiss_recommendation", { id, feedback }, undefined),
+  diagnosticReport: () => call<DiagnosticReport>("get_diagnostic_report", undefined, { version: "0.1.0", platform: "macos", architecture: "aarch64", periodDays: 30, crashes: 0, usage: null }),
+  clearCrashReports: () => call<void>("clear_crash_reports"),
+  openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),
   chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext) =>
@@ -171,7 +214,7 @@ export const api = {
           id: crypto.randomUUID(),
           role: "assistant",
           content:
-            "I’m running in browser preview mode, so this is a sample Knov answer. The native app retrieves relevant profile memories and records aggregate context economics locally.",
+            "I’m running in browser preview mode, so this is a sample Knov answer. The native app retrieves relevant profile memories and answers with the on-device model.",
           createdAt: new Date().toISOString(),
         },
         retrievedMemories: [
@@ -184,91 +227,47 @@ export const api = {
             score: 0.94,
           },
         ],
-        economics: {
-          queryId: crypto.randomUUID(),
-          mode,
-          model: "preview-model",
-          baselineInputTokens: 3842,
-          optimizedInputTokens: 721,
-          tokensSaved: 3121,
-          reductionPercent: 81.23,
-          outputTokens: 84,
-          latencyMs: 620,
-          memoryCount: 1,
-          contextBudgetTokens: 6000,
-          contextEstimatedTokens: 721,
-          contextUnitsConsidered: 8,
-          contextUnitsSent: 8,
-          contextUnitsOmitted: 0,
-          contextDetailLevel: "selected-event-metadata",
-          measurementMethod: "preview_sample",
-          telemetryStatus: "preview-only",
-          baselineContextPreview: "Sample full profile and summarized activity context.",
-          optimizedContextPreview: "Sample local profile memory plus compact query-specific local activity facts.",
-        },
       },
     ),
   deleteAllData: () => call<void>("delete_all_data", undefined, undefined),
-  startLocalBootstrap: () =>
-    call<BootstrapStatus>("start_local_bootstrap", undefined, {
-      phase: "complete",
-      importedEvents: 0,
-      progress: 100,
-      message: "Local context is ready.",
-    }),
 
-  agentOverview: () => call<AgentOverview>("get_agent_overview", undefined, mockAgentOverview),
+  contextOverview: () => call<ContextOverview>("get_context_overview", undefined, mockContextOverview),
   reviewGoal: (goalId: string, status: "confirmed" | "dismissed" | "completed" | "inferred", title?: string) =>
-    call<AgentOverview>("review_goal", { goalId, status, title }, previewGoalReview(goalId, status, title)),
+    call<ContextOverview>("review_goal", { goalId, status, title }, previewGoalReview(goalId, status, title)),
   workflows: () => call<Workflow[]>("get_workflows", undefined, mockWorkflows),
   rescanWorkflows: () => call<Workflow[]>("rescan_workflows", undefined, mockWorkflows),
   reviewWorkflow: (workflowId: string, status: Workflow["status"], title?: string) =>
     call<Workflow>("review_workflow", { workflowId, status, title }, previewWorkflowReview(workflowId, status, title)),
-  skills: () => call<Skill[]>("get_skills", undefined, mockSkills),
-  createSkill: (workflowId: string) =>
-    call<Skill>("create_skill", { workflowId }, previewSkillFromWorkflow(workflowId)),
-  updateSkill: (skill: SkillUpdate) => call<Skill>("update_skill", { skill }, previewSkillUpdate(skill)),
-  deleteSkill: (skillId: string) => call<void>("delete_skill", { skillId }, undefined),
-  previewSkillRun: (skillId: string) =>
-    call<AgentRun>("preview_skill_run", { skillId }, previewRunFor(skillId)),
-  decideRun: (runId: string, decisions: ActionDecision[]) =>
-    call<AgentRun>("decide_agent_run", { runId, decisions }, previewDecidedRun(runId, decisions)),
-  cancelRun: (runId: string) => call<AgentRun>("cancel_agent_run", { runId }, previewCancelledRun(runId)),
-  acknowledgeRun: (runId: string) => call<void>("acknowledge_agent_run", { runId }, undefined),
-  agentRuns: (limit = 30) => call<AgentRun[]>("get_agent_runs", { limit }, mockRuns),
-  agentRun: (runId: string) => call<AgentRun>("get_agent_run", { runId }, previewRunById(runId)),
-  rollbackAction: (actionId: string) =>
-    call<AgentRun>("rollback_agent_action", { actionId }, previewRolledBack(actionId)),
-  openDraft: async (actionId: string) => {
-    if (!isTauri()) throw new Error("Drafts open in the desktop app.");
-    await invoke<void>("open_agent_draft", { actionId });
+
+  mcpOverview: () => call<McpOverview>("get_mcp_overview", undefined, { clients: [], pending: [], sharingPaused: false, serverRunning: false }),
+  createMcpClient: async (kind: McpClientKind, label: string, grants: McpGrantInput[], clientId?: string) => {
+    if (!isTauri()) throw new Error("Connect agents in the Knov desktop app.");
+    return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
   },
-  autonomy: () => call<AutonomyOverview>("get_autonomy", undefined, mockAutonomy),
-  setAgentPaused: (paused: boolean) =>
-    call<AutonomyOverview>("set_agent_paused", { paused }, { ...mockAutonomy, paused }),
-  saveGrant: (grant: GrantRequest) =>
-    call<AutonomyOverview>("save_autonomy_grant", { grant }, mockAutonomy),
-  revokeGrant: (grantId: string) =>
-    call<AutonomyOverview>("revoke_autonomy_grant", { grantId }, {
-      ...mockAutonomy,
-      grants: mockAutonomy.grants.filter((grant) => grant.id !== grantId),
-    }),
-  respondProposal: (response: { actionType: string; scopeKind: string; scopeValue?: string; accept: boolean }) =>
-    call<AutonomyOverview>("respond_autonomy_proposal", { response }, { ...mockAutonomy, proposals: [] }),
-  approveWorkspace: (path: string) =>
-    call<AutonomyOverview>("approve_agent_workspace", { path }, mockAutonomy),
-  removeWorkspace: (workspaceId: string) =>
-    call<AutonomyOverview>("remove_agent_workspace", { workspaceId }, {
-      ...mockAutonomy,
-      workspaces: mockAutonomy.workspaces.filter((workspace) => workspace.id !== workspaceId),
-    }),
+  rotateMcpClientToken: async (clientId: string) => {
+    if (!isTauri()) throw new Error("Rotate agent tokens in the Knov desktop app.");
+    return invoke<McpClientSetup>("rotate_mcp_client_token", { clientId });
+  },
+  revokeMcpClient: (clientId: string) => call<void>("revoke_mcp_client", { clientId }, undefined),
+  removeMcpClient: (clientId: string) => call<void>("remove_mcp_client", { clientId }, undefined),
+  setMcpGrant: (clientId: string | undefined, input: McpGrantInput) => call<void>("set_mcp_grant", { clientId, input }, undefined),
+  revokeMcpGrant: (grantId: string) => call<void>("revoke_mcp_grant", { grantId }, undefined),
+  decideMcpRequest: (requestId: string, decision: McpDecision) => call<void>("decide_mcp_request", { requestId, decision }, undefined),
+  mcpAudit: (filter: McpAuditFilter) => call<McpAuditEntry[]>("get_mcp_audit", { filter }, []),
+  exportMcpAudit: (format: "csv" | "json") => call<string>("export_mcp_audit", { format }),
+  setAgentSharingPaused: (paused: boolean) => call<void>("set_agent_sharing_paused", { paused }, undefined),
+  onMcpRequest: async (handler: () => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen("mcp://request", handler);
+  },
+
 };
 
 /* Browser-preview fallbacks: deterministic sample transitions so the
    preview can demonstrate approval, execution, and rollback states. */
 
-function previewGoalReview(goalId: string, status: string, title?: string): AgentOverview {
-  const overview = structuredClone(mockAgentOverview);
+function previewGoalReview(goalId: string, status: string, title?: string): ContextOverview {
+  const overview = structuredClone(mockContextOverview);
   const goals = overview.state.goals
     .filter((goal) => !(goal.id === goalId && (status === "dismissed" || status === "completed")))
     .map((goal) => goal.id === goalId
@@ -282,105 +281,4 @@ function previewGoalReview(goalId: string, status: string, title?: string): Agen
 function previewWorkflowReview(workflowId: string, status: Workflow["status"], title?: string): Workflow {
   const workflow = structuredClone(mockWorkflows.find((item) => item.id === workflowId) ?? mockWorkflows[0]);
   return { ...workflow, status, title: title?.trim() || workflow.title };
-}
-
-function previewSkillFromWorkflow(workflowId: string): Skill {
-  const existing = mockSkills.find((skill) => skill.workflowId === workflowId);
-  if (existing) return structuredClone(existing);
-  const workflow = mockWorkflows.find((item) => item.id === workflowId) ?? mockWorkflows[0];
-  return {
-    ...structuredClone(mockSkills[0]),
-    id: `skill-${workflowId}`,
-    name: workflow.title,
-    workflowId,
-    thread: workflow.stats.thread,
-    trigger: { kind: "manual" },
-    stats: { runs: 0, completed: 0, needsAttention: 0, failed: 0, rolledBack: 0 },
-    steps: workflow.steps.map((step, index) => ({
-      id: `step-${index + 1}`,
-      title: step.title,
-      category: step.category,
-      enabled: true,
-      action: step.kind === "app"
-        ? { type: "open_application" as const, app: step.label }
-        : step.resource ? { type: "open_url" as const, url: step.resource } : undefined,
-    })),
-  };
-}
-
-function previewSkillUpdate(update: SkillUpdate): Skill {
-  const skill = structuredClone(mockSkills.find((item) => item.id === update.id) ?? mockSkills[0]);
-  return {
-    ...skill,
-    name: update.name.trim() || skill.name,
-    trigger: update.trigger,
-    onException: update.onException,
-    enabled: update.enabled,
-    steps: skill.steps.map((step) => ({
-      ...step,
-      enabled: update.steps.find((candidate) => candidate.id === step.id)?.enabled ?? step.enabled,
-    })),
-  };
-}
-
-function previewRunFor(skillId: string): AgentRun {
-  const run = structuredClone(mockRuns[0]);
-  return {
-    ...run,
-    id: `run-preview-${skillId}`,
-    skillId,
-    origin: "manual",
-    status: "awaiting_approval",
-    actions: run.actions.map((action) => ({
-      ...action,
-      runId: `run-preview-${skillId}`,
-      status: "awaiting_approval",
-      decision: action.decision === "auto" ? "auto" : "pending",
-      resultSummary: undefined,
-      outputExcerpt: undefined,
-      verification: undefined,
-      rollbackAvailable: false,
-      canOpen: false,
-    })),
-  };
-}
-
-function previewRunById(runId: string): AgentRun {
-  return structuredClone(mockRuns.find((run) => run.id === runId) ?? mockRuns[0]);
-}
-
-function previewDecidedRun(runId: string, decisions: ActionDecision[]): AgentRun {
-  const run = previewRunById(runId);
-  run.id = runId;
-  run.actions = run.actions.map((action) => {
-    const choice = decisions.find((decision) => decision.actionId === action.id);
-    if (!choice || action.status !== "awaiting_approval") return action;
-    return choice.approved
-      ? {
-        ...action,
-        status: "succeeded",
-        decision: action.decision === "auto" ? "auto" : "approved",
-        resultSummary: `Preview: ${action.title}`,
-        verification: { passed: true, checks: ["Browser preview: no action was taken on your Mac"] },
-      }
-      : { ...action, status: "rejected", decision: "rejected" };
-  });
-  run.status = run.actions.some((action) => action.status === "needs_attention") ? "completed_with_exceptions" : "completed";
-  run.summary = "Preview run finished";
-  return run;
-}
-
-function previewCancelledRun(runId: string): AgentRun {
-  const run = previewRunById(runId);
-  run.actions = run.actions.map((action) => action.status === "awaiting_approval" ? { ...action, status: "skipped", decision: "cancelled" } : action);
-  run.status = "cancelled";
-  return run;
-}
-
-function previewRolledBack(actionId: string): AgentRun {
-  const run = structuredClone(mockRuns.find((candidate) => candidate.actions.some((action) => action.id === actionId)) ?? mockRuns[0]);
-  run.actions = run.actions.map((action) => action.id === actionId
-    ? { ...action, status: "rolled_back", rollbackAvailable: false, canOpen: false, resultSummary: "Draft deleted." }
-    : action);
-  return run;
 }

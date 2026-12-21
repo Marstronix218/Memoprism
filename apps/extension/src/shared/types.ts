@@ -16,7 +16,15 @@ export interface ExtensionConfig {
   transport: TransportMode;
   endpoint: string;
   pairingToken: string;
+  /** Sites excluded here, in the extension's own options. */
   excludedDomains: string[];
+  /** Sites excluded in the Knov Mac app; merged with `excludedDomains`. */
+  desktopExcludedDomains: string[];
+  /**
+   * False while the Mac app is off, paused, or inside an excluded time
+   * window. Never changes the user's own `collectionEnabled` choice.
+   */
+  desktopCollectionAllowed: boolean;
 }
 
 export interface ActivePage {
@@ -48,6 +56,7 @@ export interface BrowserActivityEvent {
 
 export interface RuntimeStatus {
   collectionEnabled: boolean;
+  pausedByDesktop: boolean;
   connection: ConnectionState;
   connectionMessage: string;
   lastConnectedAt?: string;
@@ -90,4 +99,7 @@ export interface NativeResponse {
   acceptedEventIds?: string[];
   collectionEnabled?: boolean;
   excludedDomains?: string[];
+  captureState?: "capturing" | "paused" | "off";
+  pausedUntil?: number | null;
+  inExcludedWindow?: boolean;
 }

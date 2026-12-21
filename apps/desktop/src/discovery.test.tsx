@@ -4,7 +4,7 @@ import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { WorkflowEditor } from "./pages/WorkflowEditor";
 import { api } from "./lib/api";
-import { mockDashboard, mockSettings } from "./lib/mockData";
+import { mockDashboard } from "./lib/mockData";
 import type { InterviewGraph, InterviewSession, ThreadContext, WorkflowDocument } from "./types";
 
 const workflow: WorkflowDocument = {
@@ -21,7 +21,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
   vi.spyOn(api, "dashboard").mockResolvedValue(mockDashboard);
-  vi.spyOn(api, "settings").mockResolvedValue({ ...mockSettings, hasProviderKey: true });
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
   vi.spyOn(api, "discoverySessions").mockResolvedValue([]);
   vi.spyOn(api, "discoveredWorkflows").mockResolvedValue([structuredClone(workflow)]);
   vi.spyOn(api, "interviewGraph").mockResolvedValue(graph);
@@ -53,8 +53,8 @@ describe("Workflow Discovery", () => {
     expect(status).toHaveBeenCalledWith("session-1", "active");
   });
 
-  it("loads saved sessions and permits local finishing without a provider key", async () => {
-    vi.spyOn(api, "settings").mockResolvedValue({ ...mockSettings, hasProviderKey: false });
+  it("loads saved sessions and permits local finishing while the model is unavailable", async () => {
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
     vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
     const advance = vi.spyOn(api, "advanceDiscovery").mockResolvedValue({ ...session, status: "completed" });
     renderDiscovery();
@@ -66,14 +66,14 @@ describe("Workflow Discovery", () => {
     expect(advance).toHaveBeenCalledWith("session-1", "end", undefined);
   });
 
-  it("keeps an unsent answer after a provider failure and allows retry", async () => {
+  it("keeps an unsent answer after a model failure and allows retry", async () => {
     vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
-    vi.spyOn(api, "advanceDiscovery").mockRejectedValue(new Error("Provider unavailable"));
+    vi.spyOn(api, "advanceDiscovery").mockRejectedValue(new Error("The local model isn't ready yet."));
     renderDiscovery();
     fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation.*active/ }));
     fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Our ledger" } });
     fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Provider unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The local model isn't ready yet.");
     expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
     expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled();
   });

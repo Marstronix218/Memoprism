@@ -1,5 +1,3 @@
-use std::env;
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,11 +40,7 @@ pub struct InferenceRun {
     pub context_units_sent: i64,
     pub context_units_omitted: i64,
     pub context_detail_level: String,
-    pub provider_preflight_input_tokens: Option<i64>,
-    pub cache_read_input_tokens: Option<i64>,
-    pub cache_write_input_tokens: Option<i64>,
     pub latency_ms: i64,
-    pub estimated_cost_usd: Option<f64>,
     pub memory_count: i64,
     pub mode: String,
     pub memory_provider: String,
@@ -100,40 +94,6 @@ pub fn estimated_tokens(value: &str) -> i64 {
     (((prose_chars + 3) / 4) + ((dense_chars + 1) / 2)).max(1)
 }
 
-pub fn estimated_cost_usd(
-    input_tokens: Option<i64>,
-    output_tokens: Option<i64>,
-    cache_read_input_tokens: Option<i64>,
-    cache_write_input_tokens: Option<i64>,
-) -> Option<f64> {
-    let input_rate = non_empty_env("KNOV_INPUT_COST_PER_MILLION")?
-        .parse::<f64>()
-        .ok()?;
-    let output_rate = non_empty_env("KNOV_OUTPUT_COST_PER_MILLION")?
-        .parse::<f64>()
-        .ok()?;
-    let cache_read_rate = non_empty_env("KNOV_CACHE_READ_COST_PER_MILLION")
-        .and_then(|value| value.parse::<f64>().ok())
-        .unwrap_or(input_rate);
-    let cache_write_rate = non_empty_env("KNOV_CACHE_WRITE_COST_PER_MILLION")
-        .and_then(|value| value.parse::<f64>().ok());
-    if cache_write_input_tokens.unwrap_or_default() > 0 && cache_write_rate.is_none() {
-        return None;
-    }
-    Some(
-        input_tokens.unwrap_or_default() as f64 * input_rate / 1_000_000.0
-            + cache_read_input_tokens.unwrap_or_default() as f64 * cache_read_rate / 1_000_000.0
-            + cache_write_input_tokens.unwrap_or_default() as f64
-                * cache_write_rate.unwrap_or(input_rate)
-                / 1_000_000.0
-            + output_tokens.unwrap_or_default() as f64 * output_rate / 1_000_000.0,
-    )
-}
-
-fn non_empty_env(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|value| !value.trim().is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,11 +136,7 @@ mod tests {
             context_units_sent: 8,
             context_units_omitted: 4,
             context_detail_level: "detailed".into(),
-            provider_preflight_input_tokens: Some(64),
-            cache_read_input_tokens: Some(20),
-            cache_write_input_tokens: None,
             latency_ms: 25,
-            estimated_cost_usd: Some(0.01),
             memory_count: 3,
             mode: "optimized".into(),
             memory_provider: "local-profile".into(),
@@ -190,8 +146,6 @@ mod tests {
         let value = serde_json::to_value(run).unwrap();
         assert_eq!(value["contextBudgetTokens"], 80);
         assert_eq!(value["contextUnitsOmitted"], 4);
-        assert_eq!(value["providerPreflightInputTokens"], 64);
-        assert_eq!(value["cacheReadInputTokens"], 20);
-        assert!(value["cacheWriteInputTokens"].is_null());
+        assert_eq!(value["latencyMs"], 25);
     }
 }

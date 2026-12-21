@@ -77,11 +77,50 @@ pub struct ProfileDocument {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a correction says. Notes are free text; project kinds are typed edits of
+/// the project list (`subject` is the project name).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CorrectionKind {
+    #[default]
+    Note,
+    ProjectAdd,
+    /// `subject` is the new name and `target` the original one.
+    ProjectRename,
+    ProjectRetire,
+}
+
+impl CorrectionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::ProjectAdd => "project_add",
+            Self::ProjectRename => "project_rename",
+            Self::ProjectRetire => "project_retire",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::Note,
+            Self::ProjectAdd,
+            Self::ProjectRename,
+            Self::ProjectRetire,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserCorrection {
     pub id: String,
+    #[serde(default)]
+    pub kind: CorrectionKind,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub value: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -143,9 +182,19 @@ pub struct HistoryRequest {
 pub struct Settings {
     pub collection_enabled: bool,
     pub sampling_interval_seconds: u64,
-    pub selected_provider: Option<String>,
     pub excluded_apps: Vec<String>,
     pub excluded_domains: Vec<String>,
+    /// Recurring local-time windows during which nothing is captured.
+    pub excluded_time_windows: Vec<crate::exclusions::TimeWindow>,
+    /// `None` = not paused; `Some(PAUSE_UNTIL_RESUMED)` (i64::MAX) = paused
+    /// until the user resumes; otherwise a Unix timestamp. A timestamp in the
+    /// past means the pause has expired (capture resumes automatically).
+    pub capture_paused_until: Option<i64>,
+    /// When the current pause started; set together with `capture_paused_until`.
+    pub capture_paused_at: Option<i64>,
+    /// Recent finished pauses, so a later backfill (Chrome history) never
+    /// imports activity that happened while capture was paused.
+    pub capture_pause_history: Vec<crate::exclusions::PauseSpan>,
     pub selected_chrome_profiles: Vec<String>,
     pub behavioral_guidance_enabled: bool,
     pub launch_at_login: bool,
@@ -155,10 +204,15 @@ pub struct Settings {
     pub prediction_experiment_enabled: bool,
     pub prediction_display_threshold: f64,
     pub prediction_cooldown_minutes: i64,
-    /// Kill switch for agent execution; independent of activity collection.
-    pub agent_paused: bool,
-    /// Budget for actions that run under an automatic grant.
-    pub agent_max_actions_per_hour: i64,
+    /// Pause all external agents independently of capture.
+    pub agent_sharing_paused: bool,
+    pub labs_enabled: bool,
+    pub crash_reporting_enabled: bool,
+    pub usage_reporting_enabled: bool,
+    pub usage_reporting_started_at: Option<i64>,
+    /// Set once API keys stored by earlier versions have been removed from
+    /// the macOS Keychain.
+    pub legacy_keys_purged: bool,
 }
 
 impl Default for Settings {
@@ -166,9 +220,12 @@ impl Default for Settings {
         Self {
             collection_enabled: false,
             sampling_interval_seconds: 5,
-            selected_provider: None,
             excluded_apps: vec![],
             excluded_domains: vec![],
+            excluded_time_windows: vec![],
+            capture_paused_until: None,
+            capture_paused_at: None,
+            capture_pause_history: vec![],
             selected_chrome_profiles: vec![],
             behavioral_guidance_enabled: true,
             launch_at_login: false,
@@ -178,8 +235,12 @@ impl Default for Settings {
             prediction_experiment_enabled: false,
             prediction_display_threshold: 0.65,
             prediction_cooldown_minutes: 15,
-            agent_paused: false,
-            agent_max_actions_per_hour: 30,
+            agent_sharing_paused: false,
+            labs_enabled: false,
+            crash_reporting_enabled: false,
+            usage_reporting_enabled: false,
+            usage_reporting_started_at: None,
+            legacy_keys_purged: false,
         }
     }
 }
@@ -255,4 +316,23 @@ pub struct RefreshResult {
     pub profile: ProfileDocument,
     pub recommendations: Vec<Recommendation>,
     pub completed_at: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_saved_by_cloud_provider_versions_still_load() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"collectionEnabled":true,"selectedProvider":"anthropic","excludedApps":["1Password"]}"#,
+        )
+        .unwrap();
+        assert!(settings.collection_enabled);
+        assert_eq!(settings.excluded_apps, ["1Password"]);
+        assert!(!settings.legacy_keys_purged);
+        assert!(!serde_json::to_string(&settings)
+            .unwrap()
+            .contains("selectedProvider"));
+    }
 }
