@@ -765,7 +765,10 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
                 "name":profile.name,
                 "path":profile.path,
                 "selected":profile.selected,
-                "support":"required",
+                // `unavailable` profiles (Safari without Full Disk Access)
+                // are listed with the reason, but cannot be imported yet.
+                "support":if profile.support_level == "unavailable" { "unavailable" } else { "required" },
+                "note":profile.note,
                 "avatarUrl":profile.avatar_url,
                 "color":profile.color
             })
@@ -900,9 +903,13 @@ pub fn set_browser_profiles(profile_ids: Vec<String>, state: State<'_, AppState>
     })
 }
 
+/// Profiles that may be part of a selection: every importable profile, plus
+/// an unavailable one (Safari without Full Disk Access) only if it was
+/// already selected, so it can be kept or cleared but never newly chosen.
 fn available_profile_ids(db: &Database) -> AppResult<Vec<String>> {
     Ok(discover_chrome_profiles(db)?
         .into_iter()
+        .filter(|profile| profile.support_level != "unavailable" || profile.selected)
         .map(|profile| profile.id)
         .collect())
 }
@@ -1953,35 +1960,44 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
                     .into(),
             )
         })?;
-    let manifest = json!({
-        "name":"com.knov.companion",
-        "description":"Knov local activity bridge",
-        "path":host.canonicalize()?.to_string_lossy(),
-        "type":"stdio",
-        "allowed_origins":[format!("chrome-extension://{extension_id}/")]
-    });
-    let manifest = serde_json::to_vec_pretty(&manifest)?;
-    // Chrome, plus Brave and Edge when installed: an unpacked extension
-    // loaded from the same folder has the same ID in each of them.
+    let host_path = host.canonicalize()?.to_string_lossy().into_owned();
+    // Chromium browsers name allowed extensions by origin, Firefox by ID.
+    let manifest_for = |browser: &crate::platform::Browser| -> AppResult<Vec<u8>> {
+        let mut manifest = json!({
+            "name":"com.knov.companion",
+            "description":"Knov local activity bridge",
+            "path":host_path,
+            "type":"stdio",
+        });
+        if browser.format == crate::platform::HistoryFormat::Firefox {
+            manifest["allowed_extensions"] = json!([crate::platform::FIREFOX_EXTENSION_ID]);
+        } else {
+            manifest["allowed_origins"] = json!([format!("chrome-extension://{extension_id}/")]);
+        }
+        Ok(serde_json::to_vec_pretty(&manifest)?)
+    };
     let directories = crate::platform::native_messaging_host_dirs();
     if directories.is_empty() {
         return Err(AppError::InvalidInput(
             "Home directory is unavailable.".into(),
         ));
     }
-    let write = |manifest_dir: &std::path::Path| -> AppResult<String> {
-        std::fs::create_dir_all(manifest_dir)?;
-        let manifest_path = manifest_dir.join("com.knov.companion.json");
-        std::fs::write(&manifest_path, &manifest)?;
-        Ok(manifest_path.to_string_lossy().into_owned())
-    };
-    // Chrome's registration must succeed; Brave's and Edge's are best-effort
-    // and reported line by line, so one unwritable folder does not undo it.
-    let mut lines = vec![write(&directories[0])?];
-    for manifest_dir in &directories[1..] {
-        lines.push(match write(manifest_dir) {
+    let write =
+        |browser: &crate::platform::Browser, manifest_dir: &std::path::Path| -> AppResult<String> {
+            std::fs::create_dir_all(manifest_dir)?;
+            let manifest_path = manifest_dir.join("com.knov.companion.json");
+            std::fs::write(&manifest_path, manifest_for(browser)?)?;
+            Ok(manifest_path.to_string_lossy().into_owned())
+        };
+    // Chrome's registration must succeed; the other browsers' are
+    // best-effort and reported line by line, so one unwritable folder does
+    // not undo it.
+    let (chrome, chrome_dir) = &directories[0];
+    let mut lines = vec![write(chrome, chrome_dir)?];
+    for (browser, manifest_dir) in &directories[1..] {
+        lines.push(match write(browser, manifest_dir) {
             Ok(path) => path,
-            Err(error) => format!("Not registered in {}: {error}", manifest_dir.display()),
+            Err(error) => format!("Not registered in {}: {error}", browser.app_name),
         });
     }
     Ok(lines.join("\n"))
@@ -2013,7 +2029,7 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
                 Ok(())
             })?;
         }
-        for manifest_dir in crate::platform::native_messaging_host_dirs() {
+        for (_, manifest_dir) in crate::platform::native_messaging_host_dirs() {
             let manifest = manifest_dir.join("com.knov.companion.json");
             if manifest.exists() {
                 std::fs::remove_file(manifest)?;

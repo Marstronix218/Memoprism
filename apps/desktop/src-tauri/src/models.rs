@@ -66,6 +66,10 @@ pub struct ChromeProfile {
     pub browser: String,
     /// The browser's app name, e.g. "Brave Browser".
     pub browser_name: String,
+    /// Why the profile cannot be imported right now, with what to do about
+    /// it (e.g. "Allow Full Disk Access…"). Set only when `support_level` is
+    /// `unavailable`.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

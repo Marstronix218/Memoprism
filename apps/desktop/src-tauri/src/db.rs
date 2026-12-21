@@ -1480,6 +1480,15 @@ impl Database {
         extension_id: &str,
         at: i64,
     ) -> AppResult<bool> {
+        // Firefox names the add-on by its fixed ID, which its native host
+        // manifest alone allows, so it never takes the Chromium ID slot.
+        if extension_id == crate::platform::FIREFOX_EXTENSION_ID {
+            let accepted = self.conn().execute(
+                "UPDATE extension_state SET last_seen_at=?2 WHERE singleton=1 AND pairing_token=?1",
+                params![token, at],
+            )?;
+            return Ok(accepted == 1);
+        }
         if extension_id.len() != 32
             || !extension_id
                 .chars()
@@ -3774,6 +3783,18 @@ mod tests {
             .unwrap());
         assert!(!db
             .authenticate_native_extension("wrong", first, 13)
+            .unwrap());
+        // Firefox's fixed add-on ID pairs alongside the bound Chromium ID,
+        // without taking its place, but still needs the token.
+        let firefox = crate::platform::FIREFOX_EXTENSION_ID;
+        assert!(db
+            .authenticate_native_extension("secret", firefox, 14)
+            .unwrap());
+        assert!(!db
+            .authenticate_native_extension("wrong", firefox, 15)
+            .unwrap());
+        assert!(db
+            .authenticate_native_extension("secret", first, 16)
             .unwrap());
     }
 

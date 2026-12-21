@@ -34,12 +34,16 @@ use crate::{
 
 const CHROME_APP_NAME: &str = "Google Chrome";
 
-const MAX_HISTORICAL_VISIT_SECONDS: i64 = 12 * 60 * 60;
+/// The Knov companion's add-on ID in Firefox, fixed by its manifest's
+/// `browser_specific_settings.gecko.id`.
+pub const FIREFOX_EXTENSION_ID: &str = "companion@knov-extension";
+
+pub(crate) const MAX_HISTORICAL_VISIT_SECONDS: i64 = 12 * 60 * 60;
 const CONTINUOUS_HISTORY_LOOKBACK_DAYS: i64 = 2;
 const EDITOR_HISTORY_LOOKBACK_DAYS: i64 = 7;
 const LOCAL_CONTEXT_POLL_SECONDS: u64 = 30;
 const MAX_EDITOR_EVENTS_PER_SCAN: usize = 500;
-const MAX_HISTORY_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_HISTORY_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct RuntimeStatus {
@@ -47,16 +51,27 @@ pub struct RuntimeStatus {
     pub accessibility_message: Option<String>,
 }
 
-/// A Chromium-based browser whose profiles keep Chrome's on-disk layout: a
-/// `Local State` file listing profiles under `profile.info_cache`, and one
-/// folder per profile holding a `History` SQLite database.
+/// How a browser stores its profiles and history on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFormat {
+    /// Chrome's layout: a `Local State` file listing profiles under
+    /// `profile.info_cache`, and one folder per profile holding `History`.
+    Chromium,
+    /// `profiles.ini` listing profile folders, each holding `places.sqlite`.
+    Firefox,
+    /// One `History.db` for the user, readable only with Full Disk Access.
+    Safari,
+}
+
+/// A browser whose local history Knov can import.
 #[derive(Debug, PartialEq, Eq)]
-pub struct ChromiumBrowser {
+pub struct Browser {
     /// Stable key, used as the profile-id prefix and sent to the UI.
     pub key: &'static str,
     /// The macOS app name, as foreground capture and exclusions see it.
     pub app_name: &'static str,
-    /// The user-data folder under `~/Library/Application Support`.
+    pub format: HistoryFormat,
+    /// The browser's data folder, relative to the home folder.
     data_dir: &'static str,
     /// Whether the Knov companion extension is supported here, and so whether
     /// its native messaging host is registered in this browser.
@@ -66,47 +81,96 @@ pub struct ChromiumBrowser {
 /// Chrome comes first and keeps bare profile ids ("Default", "Profile 1"), so
 /// selections saved before other browsers were supported stay valid. Every
 /// other browser's ids are `<key>:<folder>`, e.g. `brave:Default`.
-pub const CHROMIUM_BROWSERS: &[ChromiumBrowser] = &[
-    ChromiumBrowser {
+pub const BROWSERS: &[Browser] = &[
+    Browser {
         key: "chrome",
         app_name: CHROME_APP_NAME,
-        data_dir: "Google/Chrome",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/Google/Chrome",
         extension: true,
     },
-    ChromiumBrowser {
+    Browser {
         key: "brave",
         app_name: "Brave Browser",
-        data_dir: "BraveSoftware/Brave-Browser",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/BraveSoftware/Brave-Browser",
         extension: true,
     },
-    ChromiumBrowser {
+    Browser {
         key: "edge",
         app_name: "Microsoft Edge",
-        data_dir: "Microsoft Edge",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/Microsoft Edge",
         extension: true,
     },
-    ChromiumBrowser {
+    Browser {
         key: "arc",
         app_name: "Arc",
-        data_dir: "Arc/User Data",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/Arc/User Data",
         extension: false,
     },
-    ChromiumBrowser {
+    Browser {
         key: "vivaldi",
         app_name: "Vivaldi",
-        data_dir: "Vivaldi",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/Vivaldi",
         extension: false,
     },
-    ChromiumBrowser {
+    Browser {
         key: "chromium",
         app_name: "Chromium",
-        data_dir: "Chromium",
+        format: HistoryFormat::Chromium,
+        data_dir: "Library/Application Support/Chromium",
+        extension: false,
+    },
+    Browser {
+        key: "firefox",
+        app_name: "Firefox",
+        format: HistoryFormat::Firefox,
+        data_dir: "Library/Application Support/Firefox",
+        extension: true,
+    },
+    Browser {
+        key: "safari",
+        app_name: "Safari",
+        format: HistoryFormat::Safari,
+        data_dir: "Library/Safari",
         extension: false,
     },
 ];
 
-impl ChromiumBrowser {
-    fn profile_id(&self, directory: &str) -> String {
+impl Browser {
+    /// The browser's data folder, whether or not it exists.
+    pub fn root(&self) -> Option<PathBuf> {
+        dirs::home_dir().map(|home| home.join(self.data_dir))
+    }
+
+    /// Where this browser looks for native messaging host manifests.
+    pub fn native_hosts_dir(&self) -> Option<PathBuf> {
+        if !self.extension {
+            return None;
+        }
+        match self.format {
+            HistoryFormat::Chromium => self.root().map(|root| root.join("NativeMessagingHosts")),
+            HistoryFormat::Firefox => dirs::home_dir()
+                .map(|home| home.join("Library/Application Support/Mozilla/NativeMessagingHosts")),
+            HistoryFormat::Safari => None,
+        }
+    }
+
+    /// The files whose size and modification time change when a profile's
+    /// history does; the continuous backfill polls them.
+    pub fn history_files(&self, profile_path: &Path) -> Vec<PathBuf> {
+        let names: &[&str] = match self.format {
+            HistoryFormat::Chromium => &["History", "History-wal", "History-journal"],
+            HistoryFormat::Firefox => &["places.sqlite", "places.sqlite-wal"],
+            HistoryFormat::Safari => &["History.db", "History.db-wal"],
+        };
+        names.iter().map(|name| profile_path.join(name)).collect()
+    }
+
+    pub(crate) fn profile_id(&self, directory: &str) -> String {
         if self.key == "chrome" {
             directory.to_string()
         } else {
@@ -116,19 +180,14 @@ impl ChromiumBrowser {
 }
 
 /// Where each browser that runs the companion extension looks for native
-/// messaging host manifests. Chrome is always listed; Brave and Edge only
+/// messaging host manifests. Chrome is always listed first; the others only
 /// when installed, so Knov does not create folders for absent browsers.
-pub fn native_messaging_host_dirs() -> Vec<PathBuf> {
-    let Some(application_support) = application_support() else {
-        return Vec::new();
-    };
-    CHROMIUM_BROWSERS
+pub fn native_messaging_host_dirs() -> Vec<(&'static Browser, PathBuf)> {
+    BROWSERS
         .iter()
-        .filter(|browser| browser.extension)
-        .map(|browser| application_support.join(browser.data_dir))
         .enumerate()
-        .filter(|(index, root)| *index == 0 || root.is_dir())
-        .map(|(_, root)| root.join("NativeMessagingHosts"))
+        .filter(|(index, browser)| *index == 0 || browser.root().is_some_and(|root| root.is_dir()))
+        .filter_map(|(_, browser)| browser.native_hosts_dir().map(|dir| (browser, dir)))
         .collect()
 }
 
@@ -162,7 +221,7 @@ fn note_extension_profile(settings: &Settings, profile_id: &str, reported_browse
 
 /// Whether the extension in the browser named `app_name` reported recently.
 fn extension_covers(app_name: &str, now: i64) -> bool {
-    let Some(browser) = CHROMIUM_BROWSERS
+    let Some(browser) = BROWSERS
         .iter()
         .find(|browser| browser.app_name.eq_ignore_ascii_case(app_name))
     else {
@@ -178,33 +237,43 @@ fn extension_covers(app_name: &str, now: i64) -> bool {
 
 /// The browser a stored profile id belongs to. Ids without a known prefix
 /// are Chrome's, including every id saved before other browsers existed.
-pub fn browser_for_profile_id(profile_id: &str) -> &'static ChromiumBrowser {
+pub fn browser_for_profile_id(profile_id: &str) -> &'static Browser {
     profile_id
         .split_once(':')
         .and_then(|(key, _)| {
-            CHROMIUM_BROWSERS
+            BROWSERS
                 .iter()
                 .find(|browser| browser.key != "chrome" && browser.key == key)
         })
-        .unwrap_or(&CHROMIUM_BROWSERS[0])
+        .unwrap_or(&BROWSERS[0])
 }
 
 pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> {
-    let application_support = application_support()
-        .ok_or_else(|| AppError::InvalidInput("Home directory is unavailable".into()))?;
+    if dirs::home_dir().is_none() {
+        return Err(AppError::InvalidInput(
+            "Home directory is unavailable".into(),
+        ));
+    }
     let settings = db.settings()?;
     let mut persisted = Vec::new();
     let mut result = Vec::new();
     // Browsers whose profile list was read reliably: either it listed
     // profiles, or the browser is not installed at all.
     let mut listed = HashSet::new();
-    for browser in CHROMIUM_BROWSERS {
-        let root = application_support.join(browser.data_dir);
-        if !root.is_dir() {
+    for browser in BROWSERS {
+        let Some(root) = browser.root().filter(|root| root.is_dir()) else {
             listed.insert(browser.key);
             continue;
-        }
-        let (profiles, read_list) = discover_browser_profiles(browser, &root, &settings);
+        };
+        let (profiles, read_list) = match browser.format {
+            HistoryFormat::Chromium => discover_browser_profiles(browser, &root, &settings),
+            HistoryFormat::Firefox => {
+                crate::browser_history::firefox::discover_profiles(browser, &root, &settings)
+            }
+            HistoryFormat::Safari => {
+                crate::browser_history::safari::discover_profiles(browser, &root, &settings)
+            }
+        };
         if read_list {
             listed.insert(browser.key);
         }
@@ -229,7 +298,7 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
 /// One browser's profiles, and whether its `Local State` profile list was
 /// read (rather than falling back to `Default`).
 fn discover_browser_profiles(
-    browser: &ChromiumBrowser,
+    browser: &Browser,
     root: &Path,
     settings: &Settings,
 ) -> (Vec<ChromeProfile>, bool) {
@@ -254,6 +323,7 @@ fn discover_browser_profiles(
             support_level: "history_and_live_tab".into(),
             browser: browser.key.into(),
             browser_name: browser.app_name.into(),
+            note: None,
         }
     };
     let mut result = Vec::new();
@@ -323,30 +393,97 @@ fn chrome_profile_color(metadata: &serde_json::Value) -> Option<String> {
     Some(format!("#{:06x}", (value as u32) & 0x00ff_ffff))
 }
 
-/// Imports selected Chrome history (bootstrap, manual re-import and the
+/// Imports selected browser history (bootstrap, manual re-import and the
 /// continuous backfill). Nothing is imported while capture is paused or when
-/// Chrome itself is an excluded app; excluded sites, titles and times
+/// the browser itself is an excluded app; excluded sites, titles and times
 /// (including past pauses) are skipped visit by visit.
+///
+/// One unreadable profile (a busy database, Safari without Full Disk Access)
+/// does not stop the others. The call fails only when nothing could be
+/// imported and a failure came from a browser other than Safari: Safari's
+/// permission state is shown in the profile picker instead, so it must never
+/// block onboarding or a re-import.
 pub fn import_selected_chrome_history(db: &Database, lookback_days: i64) -> AppResult<usize> {
+    let outcome = import_selected_profiles(db, lookback_days, None)?;
+    match outcome.first_blocking_error {
+        Some(error) if !outcome.any_ok => Err(error),
+        _ => Ok(outcome.imported),
+    }
+}
+
+struct ImportOutcome {
+    imported: usize,
+    any_ok: bool,
+    /// Profiles whose import failed, so the backfill retries them.
+    failed: HashSet<String>,
+    first_blocking_error: Option<AppError>,
+}
+
+fn import_selected_profiles(
+    db: &Database,
+    lookback_days: i64,
+    only: Option<&HashSet<String>>,
+) -> AppResult<ImportOutcome> {
+    let mut outcome = ImportOutcome {
+        imported: 0,
+        any_ok: false,
+        failed: HashSet::new(),
+        first_blocking_error: None,
+    };
     let now = Utc::now().timestamp();
     let settings = db.settings()?;
     if capture::is_paused(&settings, now) {
-        return Ok(0);
+        outcome.any_ok = true;
+        return Ok(outcome);
     }
     let exclusions = Exclusions::from_settings(&settings);
     let cutoff = now - lookback_days.max(0) * 86_400;
-    let mut imported = 0;
     for (profile_id, profile_path) in db.selected_profile_paths()? {
-        imported += import_chrome_history(
-            db,
-            &exclusions,
-            browser_for_profile_id(&profile_id).app_name,
-            &profile_id,
-            &profile_path.join("History"),
-            cutoff,
-        )?;
+        if only.is_some_and(|only| !only.contains(&profile_id)) {
+            continue;
+        }
+        let browser = browser_for_profile_id(&profile_id);
+        let result = match browser.format {
+            HistoryFormat::Chromium => import_chrome_history(
+                db,
+                &exclusions,
+                browser.app_name,
+                &profile_id,
+                &profile_path.join("History"),
+                cutoff,
+            ),
+            HistoryFormat::Firefox => crate::browser_history::firefox::import_history(
+                db,
+                &exclusions,
+                browser.app_name,
+                &profile_id,
+                &profile_path,
+                cutoff,
+            ),
+            HistoryFormat::Safari => crate::browser_history::safari::import_history(
+                db,
+                &exclusions,
+                browser.app_name,
+                &profile_id,
+                &profile_path,
+                cutoff,
+            ),
+        };
+        match result {
+            Ok(count) => {
+                outcome.imported += count;
+                outcome.any_ok = true;
+            }
+            Err(error) => {
+                eprintln!("history import for {profile_id} failed: {error}");
+                outcome.failed.insert(profile_id);
+                if browser.format != HistoryFormat::Safari {
+                    outcome.first_blocking_error.get_or_insert(error);
+                }
+            }
+        }
     }
-    Ok(imported)
+    Ok(outcome)
 }
 
 fn import_chrome_history(
@@ -514,22 +651,36 @@ pub fn start_local_metadata_collectors(db: Arc<Database>) {
     start_editor_history_collector(db);
 }
 
+type HistorySignature = Vec<(PathBuf, u64, u128)>;
+
+/// Polls each selected profile's history files and re-imports only the
+/// profiles whose files changed. A profile whose import failed keeps its old
+/// signature, so it is retried on the next poll even if its files are idle.
 fn start_continuous_chrome_history(db: Arc<Database>) {
     thread::spawn(move || {
-        let mut previous_signature = Vec::new();
+        let mut imported: HashMap<String, HistorySignature> = HashMap::new();
         loop {
             let capture_allowed = db
                 .settings()
                 .map(|settings| capture::capture_allowed(&settings, Utc::now().timestamp()))
                 .unwrap_or(false);
             if capture_allowed {
-                if let Ok(signature) = selected_history_signature(&db) {
-                    if !signature.is_empty() && signature != previous_signature {
-                        match import_selected_chrome_history(&db, CONTINUOUS_HISTORY_LOOKBACK_DAYS)
-                        {
-                            Ok(_) => previous_signature = signature,
+                if let Ok(current) = selected_history_signatures(&db) {
+                    imported.retain(|id, _| current.contains_key(id));
+                    let changed = changed_profiles(&current, &imported);
+                    if !changed.is_empty() {
+                        match import_selected_profiles(
+                            &db,
+                            CONTINUOUS_HISTORY_LOOKBACK_DAYS,
+                            Some(&changed),
+                        ) {
+                            Ok(outcome) => {
+                                for id in changed.difference(&outcome.failed) {
+                                    imported.insert(id.clone(), current[id].clone());
+                                }
+                            }
                             Err(error) => {
-                                eprintln!("continuous Chrome history backfill failed: {error}")
+                                eprintln!("continuous browser history backfill failed: {error}")
                             }
                         }
                     }
@@ -540,18 +691,31 @@ fn start_continuous_chrome_history(db: Arc<Database>) {
     });
 }
 
-fn selected_history_signature(db: &Database) -> AppResult<Vec<(PathBuf, u64, u128)>> {
-    let mut signature = Vec::new();
-    for profile_path in db.selected_profile_paths()?.into_values() {
-        for name in ["History", "History-wal", "History-journal"] {
-            let path = profile_path.join(name);
+/// Selected profiles whose history files exist and differ from what was
+/// last imported successfully.
+fn changed_profiles(
+    current: &HashMap<String, HistorySignature>,
+    imported: &HashMap<String, HistorySignature>,
+) -> HashSet<String> {
+    current
+        .iter()
+        .filter(|(id, signature)| !signature.is_empty() && imported.get(*id) != Some(*signature))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn selected_history_signatures(db: &Database) -> AppResult<HashMap<String, HistorySignature>> {
+    let mut signatures = HashMap::new();
+    for (profile_id, profile_path) in db.selected_profile_paths()? {
+        let mut signature = HistorySignature::new();
+        for path in browser_for_profile_id(&profile_id).history_files(&profile_path) {
             if let Some((len, modified)) = file_signature(&path) {
                 signature.push((path, len, modified));
             }
         }
+        signatures.insert(profile_id, signature);
     }
-    signature.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(signature)
+    Ok(signatures)
 }
 
 fn start_editor_history_collector(db: Arc<Database>) {
@@ -602,7 +766,7 @@ struct EditorHistoryEntry {
     timestamp: i64,
 }
 
-type FileSignature = (u64, u128);
+pub(crate) type FileSignature = (u64, u128);
 
 fn editor_installations() -> Vec<EditorInstallation> {
     let Some(application_support) =
@@ -1007,7 +1171,7 @@ fn safe_editor_relative_path(path: &Path) -> Option<String> {
     Some(value.chars().take(180).collect())
 }
 
-fn file_signature(path: &Path) -> Option<FileSignature> {
+pub(crate) fn file_signature(path: &Path) -> Option<FileSignature> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata
         .modified()
@@ -1445,7 +1609,7 @@ fn ingest_extension_batch(
             && reported(event) != browser_for_profile_id(&event.browser_profile_id).key
     }) {
         let owner = browser_for_profile_id(&event.browser_profile_id);
-        let running = CHROMIUM_BROWSERS
+        let running = BROWSERS
             .iter()
             .find(|browser| browser.key == reported(event))
             .map_or(reported(event), |browser| browser.app_name);
@@ -1660,7 +1824,7 @@ pub fn fingerprint(event: &ActivityEvent) -> String {
 }
 
 /// A search query is kept only for URLs that no site exclusion matches.
-fn search_query_unless_excluded(url: &str, exclusions: &Exclusions) -> Option<String> {
+pub(crate) fn search_query_unless_excluded(url: &str, exclusions: &Exclusions) -> Option<String> {
     if exclusions.excludes_url(url) {
         return None;
     }
@@ -1686,21 +1850,51 @@ fn extract_search_query(value: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-fn application_support() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join("Library/Application Support"))
-}
-
-fn nonempty(value: String) -> Option<String> {
+pub(crate) fn nonempty(value: String) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.trim().to_string())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn every_browser_has_its_own_history_files_and_host_folder() {
+        use super::{browser_for_profile_id, HistoryFormat};
+        let profile = Path::new("/profile");
+        let firefox = browser_for_profile_id("firefox:abcd.default-release");
+        assert_eq!(firefox.format, HistoryFormat::Firefox);
+        assert_eq!(firefox.app_name, "Firefox");
+        assert_eq!(
+            firefox.history_files(profile)[0],
+            profile.join("places.sqlite")
+        );
+        assert!(firefox
+            .native_hosts_dir()
+            .unwrap()
+            .ends_with("Library/Application Support/Mozilla/NativeMessagingHosts"));
+
+        let safari = browser_for_profile_id("safari:Default");
+        assert_eq!(safari.format, HistoryFormat::Safari);
+        assert_eq!(safari.history_files(profile)[0], profile.join("History.db"));
+        assert_eq!(safari.native_hosts_dir(), None);
+
+        let brave = browser_for_profile_id("brave:Default");
+        assert!(brave
+            .native_hosts_dir()
+            .unwrap()
+            .ends_with("BraveSoftware/Brave-Browser/NativeMessagingHosts"));
+        assert_eq!(
+            browser_for_profile_id("arc:Default").native_hosts_dir(),
+            None
+        );
+        // Chrome is always first, so its host registration is never skipped.
+        assert_eq!(super::native_messaging_host_dirs()[0].0.key, "chrome");
+    }
+
+    #[test]
     fn chromium_profile_ids_keep_chrome_bare_and_prefix_other_browsers() {
-        use super::{browser_for_profile_id, CHROMIUM_BROWSERS};
-        let brave = CHROMIUM_BROWSERS.iter().find(|b| b.key == "brave").unwrap();
-        assert_eq!(CHROMIUM_BROWSERS[0].profile_id("Profile 1"), "Profile 1");
+        use super::{browser_for_profile_id, BROWSERS};
+        let brave = BROWSERS.iter().find(|b| b.key == "brave").unwrap();
+        assert_eq!(BROWSERS[0].profile_id("Profile 1"), "Profile 1");
         assert_eq!(brave.profile_id("Default"), "brave:Default");
         assert_eq!(
             browser_for_profile_id("brave:Default").app_name,
@@ -1735,10 +1929,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let brave = super::CHROMIUM_BROWSERS
-            .iter()
-            .find(|b| b.key == "brave")
-            .unwrap();
+        let brave = super::BROWSERS.iter().find(|b| b.key == "brave").unwrap();
         let settings = crate::models::Settings {
             selected_chrome_profiles: vec!["brave:Profile 3".into(), "Profile 3".into()],
             ..Default::default()
@@ -1772,10 +1963,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("Default")).unwrap();
         std::fs::write(root.path().join("Default/History"), b"").unwrap();
-        let edge = super::CHROMIUM_BROWSERS
-            .iter()
-            .find(|b| b.key == "edge")
-            .unwrap();
+        let edge = super::BROWSERS.iter().find(|b| b.key == "edge").unwrap();
 
         let (profiles, read_list) =
             super::discover_browser_profiles(edge, root.path(), &Default::default());
@@ -2444,6 +2632,78 @@ mod tests {
             ]
         );
         assert_nothing_excluded_stored(&db);
+    }
+
+    #[test]
+    fn backfill_reimports_only_changed_or_failed_profiles() {
+        let sig = |len: u64| vec![(PathBuf::from("/h"), len, 1u128)];
+        let current: HashMap<String, HistorySignature> = [
+            ("Default".to_string(), sig(1)),
+            ("brave:Default".to_string(), sig(2)),
+            ("firefox:x".to_string(), sig(3)),
+            ("edge:Empty".to_string(), Vec::new()),
+        ]
+        .into();
+        // Firefox's last import failed, so it was never recorded.
+        let imported: HashMap<String, HistorySignature> = [
+            ("Default".to_string(), sig(1)),
+            ("brave:Default".to_string(), sig(9)),
+        ]
+        .into();
+
+        let mut changed = changed_profiles(&current, &imported)
+            .into_iter()
+            .collect::<Vec<_>>();
+        changed.sort();
+        assert_eq!(changed, vec!["brave:Default", "firefox:x"]);
+    }
+
+    #[test]
+    fn safari_without_permission_never_blocks_but_other_failures_do() {
+        let good = chrome_history_fixture(&[(
+            "https://example.com/work",
+            "Work",
+            Utc::now().timestamp() - 3_600,
+            60,
+        )]);
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("History"), b"not a database at all").unwrap();
+        // Safari's History.db is a file Knov cannot read at all.
+        let safari = tempfile::tempdir().unwrap();
+        std::fs::create_dir(safari.path().join("History.db")).unwrap();
+        let path = |dir: &tempfile::TempDir| dir.path().to_string_lossy().into_owned();
+        let register = |db: &Database| {
+            db.save_chrome_profiles(
+                &[
+                    ("Default".into(), "Default".into(), path(&good)),
+                    ("Profile 2".into(), "Broken".into(), path(&broken)),
+                    ("safari:Default".into(), "Safari".into(), path(&safari)),
+                ],
+                |_| false,
+            )
+            .unwrap();
+        };
+
+        let only_safari = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["safari:Default".into()];
+        });
+        register(&only_safari);
+        assert_eq!(import_selected_chrome_history(&only_safari, 2).unwrap(), 0);
+
+        let only_broken = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Profile 2".into()];
+        });
+        register(&only_broken);
+        assert!(import_selected_chrome_history(&only_broken, 2).is_err());
+
+        let mixed = db_with(|settings| {
+            settings.selected_chrome_profiles = vec!["Default".into(), "Profile 2".into()];
+        });
+        register(&mixed);
+        assert_eq!(import_selected_chrome_history(&mixed, 2).unwrap(), 1);
+        let outcome = import_selected_profiles(&mixed, 2, None).unwrap();
+        assert!(outcome.failed.contains("Profile 2"));
+        assert!(!outcome.failed.contains("Default"));
     }
 
     #[test]

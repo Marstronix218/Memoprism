@@ -1,5 +1,6 @@
 mod agent;
 mod analytics;
+mod browser_history;
 mod capture;
 mod commands;
 mod context;

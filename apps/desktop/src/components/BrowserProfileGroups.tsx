@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { useAppIcon } from "../lib/appIcon";
 import type { BrowserProfile } from "../types";
 
 export interface BrowserGroup {
@@ -21,6 +22,19 @@ export function groupProfilesByBrowser(profiles: BrowserProfile[]): BrowserGroup
     group.profiles.push(profile);
   }
   return [...groups.values()];
+}
+
+/** The browser's own app icon, or its first letter when the app can't be found. */
+function BrowserLogo({ appName }: { appName: string }) {
+  const icon = useAppIcon(appName);
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="browser-logo" aria-hidden="true">
+      {icon && !failed
+        ? <img src={icon} alt="" onError={() => setFailed(true)} />
+        : appName.slice(0, 1).toUpperCase()}
+    </span>
+  );
 }
 
 /**
@@ -76,6 +90,7 @@ export function BrowserProfileGroups({
                 onClick={() => toggleOpen(group.browser)}
               >
                 <ChevronDown size={16} aria-hidden="true" className="browser-group-chevron" />
+                <BrowserLogo appName={group.name} />
                 <span className="browser-group-name">{group.name}</span>
                 <span className="browser-group-count">
                   {chosen.length} of {ids.length} selected
@@ -102,7 +117,9 @@ export function BrowserProfileGroups({
                   key={profile.id}
                   variant="card"
                   label={renderLabel(profile)}
-                  description={renderDescription?.(profile)}
+                  description={profile.note
+                    ? <>{renderDescription?.(profile)}<span className="profile-note">{profile.note}</span></>
+                    : renderDescription?.(profile)}
                   checked={selected.includes(profile.id)}
                   // An unavailable profile can still be cleared if it was selected.
                   disabled={disabled || (profile.support === "unavailable" && !selected.includes(profile.id))}

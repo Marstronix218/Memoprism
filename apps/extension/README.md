@@ -1,7 +1,7 @@
 # Knov Companion
 
-Manifest V3 extension for accurate active-tab timing in Google Chrome, Brave and
-Microsoft Edge. It observes only the browser's
+Manifest V3 extension for accurate active-tab timing in Google Chrome, Brave,
+Microsoft Edge and Firefox. It observes only the browser's
 tab metadata APIs and sends URL, title, focus timestamps, and duration to the
 paired Knov app on the same computer.
 
@@ -86,6 +86,54 @@ not counted while the extension is active. Install the extension in every
 selected profile of that browser.
 Do not share the pairing token in screenshots, logs, issues, or source control.
 
+## Firefox
+
+Firefox uses its own build of the same code. From `apps/extension` (or with
+`--workspace @knov/chrome-extension` from the repository root):
+
+```sh
+npm run build:firefox
+```
+
+This writes `apps/extension/dist-firefox/`. Its manifest is generated from
+`public/manifest.json` during the build: the service worker becomes a module
+background script (Firefox runs it as an event page), `minimum_chrome_version`
+is dropped, and `browser_specific_settings.gecko` fixes the add-on ID to
+`companion@knov-extension` with a minimum of Firefox 140 (ESR).
+
+1. In the desktop app, open **Settings → Chrome companion pairing** and choose
+   **Register native host** with Firefox installed. Knov then also writes
+   `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.knov.companion.json`,
+   which allows only `companion@knov-extension`. Because that ID is fixed,
+   there is no extension ID to copy in Firefox. If you install Firefox later,
+   register again.
+2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on…**, and select `apps/extension/dist-firefox/manifest.json`.
+3. Pair as in steps 6–8 above, using the ID of an approved Firefox profile.
+   Firefox profile IDs look like `firefox:abcd1234.default-release`. Firefox
+   refuses Chrome, Brave and Edge IDs, and those browsers refuse `firefox:` IDs.
+
+A temporary add-on is removed when Firefox quits; load it again after each
+restart. A permanent install needs a Mozilla-signed build, for example from
+an unlisted submission on addons.mozilla.org (`web-ext sign`). Firefox
+Developer Edition and Nightly can instead run unsigned add-ons after setting
+`xpinstall.signatures.required` to `false`.
+
+Private windows are not observed: the manifest sets `incognito` to
+`not_allowed`, so Firefox does not offer **Run in Private Windows**, and the
+extension ignores private tabs regardless.
+
+Firefox treats Manifest V3 host permissions as revocable by the user. Native
+Messaging needs none of them. The development HTTP fallback does: if it
+cannot reach the loopback address, open `about:addons` → Knov Companion →
+**Permissions** and allow access to `127.0.0.1`, `localhost` and `[::1]`.
+
+To check the build with Mozilla's linter:
+
+```sh
+npx web-ext lint --source-dir dist-firefox
+```
+
 ## Use the extension
 
 Select the Knov toolbar icon to open the popup. It shows:
@@ -96,7 +144,7 @@ Select the Knov toolbar icon to open the popup. It shows:
 - how many completed events are waiting for delivery.
 
 Choose **Pause collection** before browsing something you do not want recorded,
-then **Resume collection** when you are ready. Collection also stops when Chrome
+then **Resume collection** when you are ready. Collection also stops when the browser
 loses focus, the active page changes to an excluded or unsupported URL, or the
 desktop app pauses collection.
 
@@ -140,20 +188,22 @@ For manual host registration and the local HTTP development fallback, see
 
 ## Native Messaging contract
 
-Production communication uses Chrome Native Messaging host
-`com.knov.companion`. Its host manifest must list the unpacked extension's
-origin under `allowed_origins`. Chrome provides the four-byte length framing; the
-JSON request body is:
+Production communication uses Native Messaging host `com.knov.companion`.
+Chromium host manifests list the unpacked extension's origin under
+`allowed_origins`; the Firefox host manifest lists `companion@knov-extension`
+under `allowed_extensions`. The browser provides the four-byte length framing;
+the JSON request body is:
 
 ```json
 {
   "protocolVersion": 1,
   "requestId": "<UUID>",
-  "extensionId": "<Chrome runtime extension ID>",
+  "extensionId": "<runtime extension ID; companion@knov-extension in Firefox>",
   "pairingToken": "<local pairing token>",
   "sentAt": "2026-01-01T10:00:30.000Z",
   "type": "status | events",
   "browserProfileId": "<approved profile ID, optional>",
+  "browser": "chrome | brave | edge | firefox",
   "payload": {}
 }
 ```
@@ -176,7 +226,10 @@ complete set of submitted IDs. `authentication` failures put the extension into
 an explicit pairing-error state.
 
 The Mac app records each event under the browser of its profile ID (so a
-`brave:Default` event appears as Brave Browser activity). A batch whose
+`brave:Default` event appears as Brave Browser activity and a
+`firefox:<profile folder>` event as Firefox activity). In Firefox the Mac app
+accepts only requests whose `extensionId` is `companion@knov-extension` and
+whose `browser` is `firefox`. A batch whose
 `browser` field names a different browser than its selected profile's is
 refused with a `protocol` error saying so (a missing field counts as `chrome`,
 which builds before multi-browser support always sent). The extension also
@@ -194,14 +247,14 @@ The `events` payload is:
 {
   "protocolVersion": 1,
   "source": "chrome_extension",
-  "extensionId": "<Chrome runtime extension ID>",
+  "extensionId": "<runtime extension ID>",
   "sentAt": "2026-01-01T10:00:30.000Z",
   "events": [
     {
       "id": "<UUID>",
       "kind": "browser_focus",
       "source": "chrome_extension",
-      "browser": "chrome | brave | edge",
+      "browser": "chrome | brave | edge | firefox",
       "browserProfileId": "<approved profile ID from Knov Settings>",
       "url": "https://example.com/page",
       "title": "Example",
@@ -214,7 +267,8 @@ The `events` payload is:
 }
 ```
 
-Completed events are held only in service-worker memory long enough for one
+Completed events are held only in background memory (the service worker in
+Chromium, the event page in Firefox) long enough for one
 delivery attempt. Failed deliveries are discarded rather than persisted or
 retried, preventing stale activity from being resent after a pause or local data
 deletion. Active sessions use `chrome.storage.session` and are checkpointed
@@ -236,9 +290,9 @@ same status/events shapes at `GET /v1/extension/status` and
 - Incognito access is disabled by the manifest.
 - Non-HTTP(S), excluded, paused, unfocused, and invalid URLs are never collected.
 - Completed events are never persisted by the extension.
-- Collection ends as soon as Chrome loses focus, the active page changes, the
+- Collection ends as soon as the browser loses focus, the active page changes, the
   extension is paused, or a matching domain exclusion is saved.
-- The pairing token is stored only in Chrome local extension storage and sent
+- The pairing token is stored only in the browser's local extension storage and sent
   only through Native Messaging (or the explicitly selected loopback fallback).
 
 ## Verification
@@ -247,4 +301,5 @@ same status/events shapes at `GET /v1/extension/status` and
 npm run typecheck
 npm test
 npm run build
+npm run build:firefox
 ```

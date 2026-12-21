@@ -1,10 +1,11 @@
 /** Browsers the companion runs in. */
-export type BrowserKey = "chrome" | "brave" | "edge";
+export type BrowserKey = "chrome" | "brave" | "edge" | "firefox";
 
 export const BROWSER_NAMES: Record<BrowserKey, string> = {
   chrome: "Google Chrome",
   brave: "Brave Browser",
-  edge: "Microsoft Edge"
+  edge: "Microsoft Edge",
+  firefox: "Firefox"
 };
 
 /** Prefixes the Mac app gives profile IDs of browsers other than Chrome. */
@@ -12,7 +13,8 @@ const DESKTOP_PROFILE_NAMES: Record<string, string> = {
   ...BROWSER_NAMES,
   arc: "Arc",
   vivaldi: "Vivaldi",
-  chromium: "Chromium"
+  chromium: "Chromium",
+  safari: "Safari"
 };
 
 interface NavigatorLike {
@@ -21,15 +23,26 @@ interface NavigatorLike {
   brave?: unknown;
 }
 
+interface WebExtensionGlobal {
+  runtime?: { getBrowserInfo?: unknown };
+}
+
 /**
- * The browser this extension is running in. Brave reports Chrome's user agent
- * but exposes `navigator.brave`; Edge names itself in the client-hint brands
- * and with `Edg/` in the user agent.
+ * The browser this extension is running in. Firefox alone implements
+ * `browser.runtime.getBrowserInfo` (Chromium 148+ has a `browser` namespace
+ * too, without it) and puts `Firefox/` in its user agent. Brave reports
+ * Chrome's user agent but exposes `navigator.brave`; Edge names itself in the
+ * client-hint brands and with `Edg/` in the user agent.
  */
 export function detectBrowser(
-  nav: NavigatorLike = globalThis.navigator as NavigatorLike
+  nav: NavigatorLike = globalThis.navigator as NavigatorLike,
+  extensionApi: WebExtensionGlobal | undefined = (
+    globalThis as { browser?: WebExtensionGlobal }
+  ).browser
 ): BrowserKey {
+  if (typeof extensionApi?.runtime?.getBrowserInfo === "function") return "firefox";
   if (!nav) return "chrome";
+  if (/\bFirefox\//.test(nav.userAgent ?? "")) return "firefox";
   const brands = nav.userAgentData?.brands?.map((entry) => entry.brand) ?? [];
   if (nav.brave !== undefined || brands.includes("Brave")) return "brave";
   if (brands.includes("Microsoft Edge") || / Edg\//.test(nav.userAgent ?? "")) {

@@ -295,6 +295,25 @@ export const mockBrowsers: BrowserProfile[] = [
     support: "required",
     color: "#fb542b",
   },
+  {
+    id: "firefox:abcd1234.default-release",
+    browser: "firefox",
+    browserName: "Firefox",
+    name: "default-release",
+    path: "~/Library/Application Support/Firefox/Profiles/abcd1234.default-release",
+    selected: false,
+    support: "required",
+  },
+  {
+    id: "safari:Default",
+    browser: "safari",
+    browserName: "Safari",
+    name: "Safari",
+    path: "~/Library/Safari",
+    selected: false,
+    support: "unavailable",
+    note: "Allow Knov in System Settings → Privacy & Security → Full Disk Access, then reopen Knov.",
+  },
 ];
 
 export const mockSettings: SettingsData = {

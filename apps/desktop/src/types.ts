@@ -147,7 +147,7 @@ export interface ProfileData {
 
 export interface BrowserProfile {
   id: string;
-  /** chrome, brave, edge, arc, vivaldi or chromium */
+  /** chrome, brave, edge, arc, vivaldi, chromium, firefox or safari */
   browser: string;
   /** The browser's app name, e.g. "Brave Browser" */
   browserName?: string;
@@ -155,6 +155,8 @@ export interface BrowserProfile {
   path: string;
   selected: boolean;
   support: "required" | "best-effort" | "unavailable";
+  /** Why an unavailable profile cannot be imported, and what to do about it */
+  note?: string | null;
   /** Google account photo as a data: URL, when Chrome has one */
   avatarUrl?: string | null;
   /** Chrome's profile colour (#rrggbb), used behind the initial fallback */

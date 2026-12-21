@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
+    "build:firefox": "vite build --mode firefox",
     "dev": "vite build --watch",
+    "dev:firefox": "vite build --watch --mode firefox",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

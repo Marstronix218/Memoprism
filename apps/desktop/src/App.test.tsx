@@ -1078,7 +1078,7 @@ describe("settings privacy disclosures", () => {
     await renderRoute("#/settings");
 
     expect(
-      await screen.findByText("Select local Chrome, Brave, Edge, Arc, Vivaldi or Chromium profiles for history import and continuous backfill."),
+      await screen.findByText("Select local Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari profiles for history import and continuous backfill."),
     ).toBeInTheDocument();
     expect(screen.queryByText("Chrome companion pairing")).not.toBeInTheDocument();
     expect(screen.queryByText(/Chrome extension is disconnected/i)).not.toBeInTheDocument();
@@ -1121,6 +1121,17 @@ describe("settings privacy disclosures", () => {
     expect(chrome).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all Google Chrome profiles" }));
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(["brave:Default"]));
+  });
+
+  it("explains why a browser profile cannot be imported yet", async () => {
+    await renderRoute("#/settings");
+
+    const safari = await screen.findByRole("button", { name: /Safari\s*0 of 0 selected/ });
+    fireEvent.click(safari);
+    const profile = screen.getByRole("checkbox", { name: /^Safari/ });
+    expect(profile).toBeDisabled();
+    expect(screen.getByText(/Full Disk Access, then reopen Knov/)).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Select all Safari profiles" })).toBeDisabled();
   });
 
   it("discloses the full scope of permanent deletion", async () => {

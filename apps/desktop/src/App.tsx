@@ -64,6 +64,7 @@ import { clearResourceCache, useResource } from "./hooks/useResource";
 import { LocalModelCard, ModelNotReadyNotice, ModelSetupStep } from "./components/LocalModel";
 import { useModelStatus } from "./hooks/useModelStatus";
 import { api, isDesktopRuntime } from "./lib/api";
+import { useAppIcon } from "./lib/appIcon";
 import { percent } from "./lib/agentFormat";
 import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
 import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
@@ -347,7 +348,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               selected={selectedProfiles}
               onChange={(next) => setSelectedProfiles(next)}
               renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
-              renderDescription={(profile) => profile.support === "required" ? undefined : profile.support}
+              renderDescription={(profile) => profile.support === "required" || profile.note ? undefined : profile.support}
             />
           </div>}</ResourceState>
         </div>}
@@ -1483,27 +1484,9 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
   );
 }
 
-const activityIconCache = new Map<string, Promise<string | null>>();
-
 function ActivityLogo({ event }: { event: ActivityEvent }) {
-  const cacheKey = `app:${event.appName}`;
-  const [icon, setIcon] = useState<string | null>();
+  const icon = useAppIcon(event.appName, event.url);
   const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    let request = activityIconCache.get(cacheKey);
-    if (!request) {
-      request = api.activityIcon(event.appName, event.url).catch(() => null);
-      activityIconCache.set(cacheKey, request);
-    }
-    void request.then((resolved) => {
-      if (active) setIcon(resolved);
-    });
-    return () => {
-      active = false;
-    };
-  }, [cacheKey, event.appName, event.url]);
 
   const fallback = event.appName.slice(0, 1).toUpperCase();
   return (
@@ -1952,7 +1935,7 @@ function SettingsPage() {
             />}
 
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome, Brave, Edge, Arc, Vivaldi or Chromium profiles for history import and continuous backfill." />
+              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari profiles for history import and continuous backfill." />
               <ResourceState {...browsers}>
                 {(profiles) => (
                   <>
