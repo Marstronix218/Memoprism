@@ -137,7 +137,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 1. **Understand the boundary:** lead with what Knov intentionally does not capture, then explain what it does capture and what can leave the Mac.
 2. **Choose sources:** approve apps/browser profiles and offer sensible default exclusions for password managers, financial, health, and private browsing contexts.
-3. **Choose intelligence mode:** built-in provider via BYOK for alpha; later offer local-only summarization and “capture now, connect AI later.”
+3. **Choose intelligence and capture:** offer a local model and optional agent connection. Review history import and ongoing capture separately before finishing setup.
 4. **Build first context:** show progressive status and useful raw facts while the first profile is generated instead of blocking on a blank setup screen.
 5. **First reveal:** present 3–5 detected work threads with evidence and ask the user to confirm, rename, merge, or discard them.
 6. **Aha action:** let the user choose one thread and immediately generate a “resume brief” or context packet.
@@ -146,8 +146,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 1. Open Knov to **Now**.
 2. See one primary card: “Continue where you left off,” including project, last active time, resources, a concise state summary, and suggested next move.
-3. Choose **Resume**, **Ask with this context**, **Copy context**, or **Not this**.
-4. Resume opens the relevant resource(s) and keeps a small evidence drawer available.
+3. Show the destination before opening it. Offer **Resume thread**, **Review brief**, **Ask with context** and **Switch thread**. When nothing can reopen, lead with the brief.
+4. Resume opens one resource or application. Keep local evidence available under **Why this thread?** and allow private details to be edited out before copying a brief.
 5. Knov learns from explicit corrections and later behavior, without treating silence as confirmation.
 
 ### Weekly workflow

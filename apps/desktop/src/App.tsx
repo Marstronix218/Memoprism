@@ -32,7 +32,7 @@ import {
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -271,15 +271,33 @@ function useHashRoute(): string {
 function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [step, setStep] = useState(0);
   const [selectedProfiles, setSelectedProfiles] = useState<string[]>([]);
+  const [collectionEnabled, setCollectionEnabled] = useState(true);
+  const [permissionBusy, setPermissionBusy] = useState(false);
+  const [permissionMessage, setPermissionMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
   const [connect, setConnect] = useState(false);
   const [setup, setSetup] = useState<McpClientSetup>();
-  const { settings, mcp } = useAppStatus();
+  const { settings, mcp, setCollectionEnabled: saveCollectionChoice } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
 
   const steps = ["Collection", "Exclusions", "Local model", "Connect agent"];
+
+  const requestPermission = async () => {
+    setPermissionBusy(true);
+    setPermissionMessage("");
+    try {
+      const granted = await api.requestAccessibility();
+      setPermissionMessage(granted
+        ? "Window title access is enabled."
+        : "Enable Knov in macOS System Settings to include window titles. You can also continue with app names only.");
+    } catch (cause) {
+      setPermissionMessage(`Could not request permission. ${errorMessage(cause)} You can continue and try again in Settings.`);
+    } finally {
+      setPermissionBusy(false);
+    }
+  };
 
   const finish = async () => {
     setBusy(true);
@@ -287,8 +305,8 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
     try {
       await api.setBrowserProfiles(selectedProfiles);
       // Exclusions have been saved before collection or import can begin.
-      await api.setCollectionEnabled(true);
-      setProgress("Importing selected history. This can take a minute…");
+      await saveCollectionChoice(collectionEnabled);
+      setProgress(selectedProfiles.length ? "Importing selected history. This can take a minute…" : "Preparing your workspace…");
       await api.startBootstrap();
       void api.recordProductEvent("setup_completed").catch(() => undefined);
       onComplete();
@@ -304,9 +322,9 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
     <div className="setup-shell">
       <section className="setup-panel">
         <div className="setup-brand"><LogoMark /><strong>Knov</strong><span className="beta-badge">Beta</span></div>
-        <div className="setup-progress">
+        <div className="setup-progress" aria-label="Setup progress">
           {steps.map((label, index) => (
-            <div className={index <= step ? "active" : ""} key={label}>
+            <div className={index <= step ? "active" : ""} key={label} aria-current={index === step ? "step" : undefined}>
               <span>{index < step ? <Check size={12} /> : index + 1}</span>
               <small>{label}</small>
             </div>
@@ -315,18 +333,20 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         {step === 0 && <div className="setup-content">
           <div className="setup-icon"><ShieldCheck size={30} /></div>
           <h1>Your context, on your terms.</h1>
-          <p>Knov records foreground apps, window titles, browser URLs, timestamps and durations on this Mac. Choose what to share with AI agents. Screenshots, audio, keystrokes and page contents are never recorded.</p>
-          <h2>Window titles</h2>
+          <p>Knov never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
+          <h2>Window titles <span className="setup-optional">Optional</span></h2>
           <p>Accessibility permission lets Knov read the title of the focused window. App tracking works without this permission.</p>
-          <Button variant="secondary" className="setup-action" onClick={() => void api.requestAccessibility()}>Open macOS permission prompt</Button>
-          <h2>Browser profiles</h2>
+          <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
+          {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
+          <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
           <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
           <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-grid">
             {profiles.map((profile) => <Checkbox
               key={profile.id}
               variant="card"
               label={profile.name}
-              description={`${profile.browser} · ${profile.support}`}
+              description={profile.support === "required" ? profile.browser : `${profile.browser} · ${profile.support}`}
+              disabled={profile.support === "unavailable"}
               checked={selectedProfiles.includes(profile.id)}
               onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))}
             />)}
@@ -341,8 +361,14 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <div className="setup-icon"><Inbox size={30} /></div>
           <h1>Connect an AI agent.</h1>
           <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
-          <Button variant="primary" onClick={() => setConnect(true)}>Connect an agent</Button>
-          <p className="setup-skip">You can also connect one later from Agents.</p>
+          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an agent</Button>
+          <p className="setup-skip">Optional. You can connect one later from Agents.</p>
+          <div className="setup-review">
+            <h2>Ready for your first thread</h2>
+            <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
+            <Checkbox label="Start collecting app activity" description="Build context as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
+            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, you’ll see related work grouped into threads." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
+          </div>
           {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
           {message && <p className="error-message" role="alert">{message}</p>}
         </div>}
@@ -436,14 +462,10 @@ function DashboardPage() {
 
   return (
     <div className="page now-page">
-      <PageHeader
-        eyebrow="Your working context"
-        title="Pick up where you left off."
-        description="Knov reconstructs useful work threads from minimal local signals—without screenshots, audio, keystrokes, or page contents."
-        actions={
-          <IconButton variant="secondary" label="Refresh profile" icon={<RefreshCw size={17} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()} />
-        }
-      />
+      <header className="page-header">
+        <h1>Pick up where you left off.</h1>
+        <IconButton variant="secondary" label="Refresh profile" icon={<RefreshCw size={17} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()} />
+      </header>
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
 
       <ResourceState {...resource}>
@@ -580,8 +602,10 @@ function DashboardContent({ data }: { data: DashboardData }) {
   const { settings } = useAppStatus();
   const predictions = useResource(() => api.predictionsDashboard(), []);
   const [selectedId, setSelectedId] = useState(() => localStorage.getItem("knov.selected-thread") ?? undefined);
-  const [actionMessage, setActionMessage] = useState("");
-  const [feedbackMessage, setFeedbackMessage] = useState("");
+  const capture = useCaptureSummary();
+  const resumeHeading = useRef<HTMLHeadingElement>(null);
+  const switching = useRef(false);
+  const threadList = useRef<HTMLHeadingElement>(null);
   const selected = threads.find((thread) => thread.id === selectedId) ?? threads[0];
   const lastWorked = threads.find((thread) => thread.lastActiveAt);
   const now = useNow(60_000);
@@ -593,11 +617,29 @@ function DashboardContent({ data }: { data: DashboardData }) {
     }
   }, [selectedId, threads]);
 
+  useEffect(() => {
+    if (switching.current) {
+      resumeHeading.current?.focus();
+      switching.current = false;
+    }
+  }, [selected?.id]);
+
   if (!selected) {
     return (
       <>
+        <EmptyState
+          title="No work threads yet"
+          detail={!settings.data ? "Check your capture settings to see which activity Knov can use."
+            : capture.mode === "capturing"
+              ? "As you work, Knov groups related activity into threads. Check Activity to see what’s been recorded so far."
+              : capture.label + ". " + capture.detail}
+          action={settings.data && (capture.mode === "off" || capture.mode === "paused")
+            ? <CapturePauseControls compact />
+            : capture.mode === "capturing"
+              ? <a className="ghost-button" href="#/activity">View activity</a>
+              : <a className="ghost-button" href="#/settings">Review capture settings</a>}
+        />
         <ContextSummary />
-        <EmptyState title="No work threads yet" detail="Keep collection on while you work. Knov will group recent activity into reviewable threads." />
         <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
       </>
     );
@@ -606,52 +648,88 @@ function DashboardContent({ data }: { data: DashboardData }) {
   const selectThread = (id: string) => {
     setSelectedId(id);
     localStorage.setItem("knov.selected-thread", id);
-    setActionMessage("");
-    setFeedbackMessage("");
+    if (id === selected.id) resumeHeading.current?.focus();
+    else switching.current = true;
   };
+  return (
+    <>
+      <ResumeCard
+        key={selected.id}
+        selected={selected}
+        now={now}
+        headingRef={resumeHeading}
+        onSwitch={() => threadList.current?.focus()}
+      />
+
+      <section className="thread-section">
+        <div className="section-title-row">
+          <h2 ref={threadList} tabIndex={-1}>Recent threads</h2>
+          <a className="section-link" href="#/threads">Explore all <ChevronRight size={15} /></a>
+        </div>
+        <div className="thread-grid">
+          {threads.slice(0, 4).map((thread) => <ThreadCard key={thread.id} thread={thread} selected={thread.id === selected.id} onSelect={() => selectThread(thread.id)} />)}
+        </div>
+      </section>
+
+      <section className="now-status" aria-label="Current context status">
+        {lastWorked?.lastActiveAt && <span><i className="status-light" /> Last worked on: {lastWorked.title}, {formatRelativeTime(lastWorked.lastActiveAt, now)}</span>}
+        <span>{formatDuration(data.trackedSeconds)} observed today</span>
+        <a href="#/activity">See today’s activity <ChevronRight size={14} /></a>
+        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
+      </section>
+
+      <ContextSummary variant="inline" />
+      <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
+
+      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
+    </>
+  );
+}
+
+function ResumeCard({ selected, now, headingRef, onSwitch }: {
+  selected: WorkThread;
+  now: Date;
+  headingRef: React.RefObject<HTMLHeadingElement | null>;
+  onSwitch: () => void;
+}) {
+  const [actionMessage, setActionMessage] = useState("");
+  const [feedbackMessage, setFeedbackMessage] = useState("");
+  const [brief, setBrief] = useState<string>();
+  const [copyError, setCopyError] = useState("");
+  const [opening, setOpening] = useState(false);
+  const previewEvent = selected.events.find((event) => reopenableWebUrl(event.url));
+  const target = reopenableWebUrl(previewEvent?.url);
+  const appName = selected.events.map((event) => event.appName.trim())
+    .find((name) => name && !/^(unknown|knov)$/i.test(name));
+  const destination = target ? domainFromUrl(target) : appName;
   const recordThreadEvent = (eventType: string) => {
     void api.recordProductEvent(eventType, selected.id).catch(() => undefined);
   };
   const resume = async () => {
-    const target = selected.events
-      .map((event) => reopenableWebUrl(event.url))
-      .find((url): url is string => Boolean(url));
-    if (target) {
-      setActionMessage("Opening the latest available resource…");
-      try {
-        await api.openResource(target);
-        setActionMessage("Opened the latest available resource.");
-        recordThreadEvent("thread_resumed");
-      } catch {
-        setActionMessage("Could not open the latest available resource.");
-      }
-      return;
-    }
-
-    const appName = selected.events
-      .map((event) => event.appName.trim())
-      .find((name) => {
-        const normalized = name.toLocaleLowerCase();
-        return Boolean(name) && normalized !== "unknown" && normalized !== "knov";
-      });
-    if (!appName) {
-      setActionMessage("No reopenable resource or local application is available. The context brief is ready to use.");
-      return;
-    }
-
-    setActionMessage(`Opening ${appName}…`);
+    if (opening || !destination) return;
+    setOpening(true);
+    setActionMessage(`Opening ${destination}…`);
     try {
-      await api.openApplication(appName);
-      setActionMessage(`Opened ${appName}.`);
+      if (target) await api.openResource(target);
+      else await api.openApplication(destination);
+      setActionMessage(`Opened ${destination}.`);
       recordThreadEvent("thread_resumed");
     } catch {
-      setActionMessage(`Could not open ${appName}.`);
+      setActionMessage(`Could not open ${destination}. Try again or review the brief instead.`);
+    } finally {
+      setOpening(false);
     }
   };
   const copyBrief = async () => {
-    await navigator.clipboard.writeText(makeContextBrief(makeThreadContext(selected)));
-    setActionMessage("Detailed context packet copied.");
-    recordThreadEvent("thread_brief_copied");
+    if (!brief?.trim()) return;
+    try {
+      await navigator.clipboard.writeText(brief);
+      setBrief(undefined);
+      setActionMessage("Brief copied to the clipboard.");
+      recordThreadEvent("thread_brief_copied");
+    } catch {
+      setCopyError("Could not copy automatically. Select the text and press ⌘C.");
+    }
   };
   const prepareAsk = () => {
     sessionStorage.setItem(
@@ -677,22 +755,40 @@ function DashboardContent({ data }: { data: DashboardData }) {
   };
 
   return (
-    <>
-      <section className="resume-card">
-        <div className="resume-content">
-          <div className="resume-kicker"><span className={`thread-state ${selected.status}`} /> Continue where you left off</div>
-          <h2>{selected.title}</h2>
-          <p>{selected.summary}</p>
-          <ContextSummary variant="inline" />
-          <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
-          <div className="resume-actions">
-            <Button variant="primary" size="lg" iconRight={<ArrowUpRight size={17} />} onClick={() => void resume()}>Resume thread</Button>
-            <a className="ghost-button large" href="#/ask" onClick={prepareAsk}><MessageSquareText size={17} /> Ask with context</a>
-            <Button variant="secondary" size="lg" icon={<Copy size={17} />} onClick={() => void copyBrief()}>Copy brief</Button>
+    <section className="resume-card" aria-labelledby="resume-title">
+      <div className="resume-content">
+        <div className="resume-kicker">
+          <Clock3 size={15} />
+          {selected.lastActiveAt ? `Last active ${formatRelativeTime(selected.lastActiveAt, now)}` : "Recent thread"}
+          <button className="switch-thread" onClick={onSwitch}>Switch thread</button>
+        </div>
+        <h2 id="resume-title" tabIndex={-1} ref={headingRef}>{selected.title}</h2>
+        <p>{selected.summary}</p>
+        <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
+        <div className="resume-actions">
+          {destination && <Button variant="primary" aria-describedby="resume-destination" disabled={opening} iconRight={<ArrowUpRight size={16} />} onClick={() => void resume()}>Resume thread</Button>}
+          <Button variant={destination ? "secondary" : "primary"} icon={<Copy size={16} />} onClick={() => {
+            setCopyError("");
+            setBrief(makeContextBrief(makeThreadContext(selected)));
+          }}>Review brief</Button>
+          <a className="ghost-button" href="#/ask" onClick={prepareAsk}><MessageSquareText size={16} /> Ask with context</a>
+        </div>
+        <div id="resume-destination" className="resume-destination">
+          {destination ? <>Resume opens <strong>{destination}</strong>{!target && " without reopening a specific file"}.</> : "No app or link to reopen. Use the brief to continue."}
+        </div>
+        {brief !== undefined && <Modal wide title="Review context brief" onClose={() => setBrief(undefined)}>
+          <TextArea label="Text to copy" hint="Remove any private details before sharing. Edits only affect this copy." minRows={8} maxRows={15}
+            value={brief} onChange={(event) => setBrief(event.target.value)} />
+          {copyError && <p role="alert" className="error-message">{copyError}</p>}
+          <div className="modal-actions">
+            <Button variant="secondary" onClick={() => setBrief(undefined)}>Cancel</Button>
+            <Button disabled={!brief.trim()} onClick={() => void copyBrief()}>Copy brief</Button>
           </div>
-          {actionMessage && <p className="action-message" role="status">{actionMessage}</p>}
+        </Modal>}
+        {actionMessage && <p className="action-message" role="status">{actionMessage}</p>}
+        <details className="resume-feedback">
+          <summary>Give feedback</summary>
           <div className="thread-feedback" aria-label="Thread usefulness feedback">
-            <span>Did this save you from re-explaining your work?</span>
             <div>
               <button className="feedback-button" onClick={() => void sendThreadFeedback("helpful")}>Yes, useful</button>
               <button className="feedback-button" onClick={() => void sendThreadFeedback("wrong")}>Wrong thread</button>
@@ -700,31 +796,10 @@ function DashboardContent({ data }: { data: DashboardData }) {
             </div>
             {feedbackMessage && <small role="status">{feedbackMessage}</small>}
           </div>
-        </div>
-        <EvidenceRail events={selected.events} previewEvent={selected.events.find((event) => event.url)} />
-      </section>
-
-      <section className="thread-section">
-        <div className="section-title-row">
-          <div><div className="eyebrow">Switch thread</div><h2>Recent threads</h2></div>
-          <a className="section-link" href="#/threads">Explore all <ChevronRight size={15} /></a>
-        </div>
-        <div className="thread-grid">
-          {threads.slice(0, 4).map((thread) => <ThreadCard key={thread.id} thread={thread} selected={thread.id === selected.id} onSelect={() => selectThread(thread.id)} />)}
-        </div>
-      </section>
-
-      <section className="now-status" aria-label="Current context status">
-        {lastWorked?.lastActiveAt && <span><i className="status-light" /> Last worked on: {lastWorked.title}, {formatRelativeTime(lastWorked.lastActiveAt, now)}</span>}
-        <span>{formatDuration(data.trackedSeconds)} observed today</span>
-        <a href="#/activity">See today’s activity <ChevronRight size={14} /></a>
-        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
-      </section>
-
-      <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
-
-      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
-    </>
+        </details>
+      </div>
+      <EvidenceRail events={selected.events} previewEvent={previewEvent} />
+    </section>
   );
 }
 
@@ -1027,28 +1102,30 @@ function EvidenceRail({ events, previewEvent }: { events: ActivityEvent[]; previ
     <div className="evidence-rail">
       {previewEvent && <ActivityPreviewCard event={previewEvent} />}
       <EditorChangeSummary events={events} />
-      <div className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Observed locally</small></div>
-      {events.length ? events.slice(0, previewEvent ? 3 : 4).map((event, index) => {
-        const appContext = codeActivityContext(event, events);
-        return (
-          <article key={event.id}>
-            <span className="evidence-index">{String(index + 1).padStart(2, "0")}</span>
-            <ActivityLogo event={event} />
-            <div>
-              <strong>{event.pageTitle || event.windowTitle || event.appName}</strong>
-              <small title={appContext?.title}>{domainFromUrl(event.url) || event.appName}{appContext ? ` · ${appContext.label}` : ""} · {formatTime(event.startedAt)}</small>
-            </div>
-            <time>{activityMeasure(event)}</time>
-          </article>
-        );
-      }) : <p className="evidence-empty">This topic is inferred from aggregate signals; no detailed event is available in this range.</p>}
+      <details open={!previewEvent}>
+        <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Observed locally</small><ChevronRight size={15} /></summary>
+        {events.length ? events.slice(0, previewEvent ? 3 : 4).map((event, index) => {
+          const appContext = codeActivityContext(event, events);
+          return (
+            <article key={event.id}>
+              <span className="evidence-index">{String(index + 1).padStart(2, "0")}</span>
+              <ActivityLogo event={event} />
+              <div>
+                <strong>{event.pageTitle || event.windowTitle || event.appName}</strong>
+                <small title={appContext?.title}>{domainFromUrl(event.url) || event.appName}{appContext ? ` · ${appContext.label}` : ""} · {formatTime(event.startedAt)}</small>
+              </div>
+              <time>{activityMeasure(event)}</time>
+            </article>
+          );
+        }) : <p className="evidence-empty">This topic is inferred from aggregate signals; no detailed event is available in this range.</p>}
+      </details>
     </div>
   );
 }
 
 function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
   return (
-    <button className={`thread-card${selected ? " selected" : ""}`} onClick={onSelect}>
+    <button className={`thread-card${selected ? " selected" : ""}`} aria-pressed={selected} onClick={onSelect}>
       <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"}</small></span>
       <strong>{thread.title}</strong>
       <p>{thread.summary}</p>

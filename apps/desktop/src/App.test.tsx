@@ -182,11 +182,43 @@ describe("dashboard", () => {
   it("leads with a resumable thread and supporting context status", async () => {
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByText("Continue where you left off")).toBeInTheDocument();
+    expect(await screen.findByText("Last active 12 minutes ago")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Knov implementation" })).toBeInTheDocument();
     expect(screen.getByText("6h 06m observed today")).toBeInTheDocument();
     expect(screen.queryByText(/sustained focus/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Resume thread/ })).toBeInTheDocument();
+  });
+
+  it("shows the destination and returns focus to the new thread after switching", async () => {
+    await renderRoute("#/dashboard");
+    expect(await screen.findByText("v2.tauri.app", { selector: ".resume-destination strong" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Switch thread" }));
+    expect(screen.getByRole("heading", { name: "Recent threads" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: /Product planning/ }));
+    expect(screen.getByRole("heading", { name: "Product planning" })).toHaveFocus();
+    expect(api.openResource).not.toHaveBeenCalled();
+  });
+
+  it("copies only the reviewed text and preserves edits after a clipboard failure", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      await renderRoute("#/dashboard");
+      fireEvent.click(await screen.findByRole("button", { name: "Review brief" }));
+      const field = await screen.findByRole("textbox", { name: "Text to copy" });
+      expect(writeText).not.toHaveBeenCalled();
+      fireEvent.change(field, { target: { value: "Share this only" } });
+      fireEvent.click(screen.getByRole("button", { name: "Copy brief" }));
+      expect(await screen.findByText(/Could not copy automatically/)).toBeInTheDocument();
+      expect(field).toHaveValue("Share this only");
+      fireEvent.click(screen.getByRole("button", { name: "Copy brief" }));
+      expect(await screen.findByText("Brief copied to the clipboard.")).toBeInTheDocument();
+      expect(writeText).toHaveBeenLastCalledWith("Share this only");
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("opens the latest web resource through the desktop API before reporting success", async () => {
@@ -198,14 +230,15 @@ describe("dashboard", () => {
       expect(api.openResource).toHaveBeenCalledWith("https://v2.tauri.app/security/capabilities/");
       expect(api.recordProductEvent).toHaveBeenCalledWith("thread_resumed", "knov-implementation");
       expect(api.openApplication).not.toHaveBeenCalled();
-      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Opened the latest available resource.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Opened v2.tauri.app.");
     });
   });
 
   it("records whether the resume suggestion avoided re-explaining context", async () => {
     await renderRoute("#/dashboard");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Yes, useful" }));
+    fireEvent.click(await screen.findByText("Give feedback"));
+    fireEvent.click(screen.getByRole("button", { name: "Yes, useful" }));
 
     await waitFor(() => {
       expect(api.recordProductEvent).toHaveBeenCalledWith(
@@ -222,7 +255,8 @@ describe("dashboard", () => {
     vi.mocked(api.recordProductEvent).mockRejectedValueOnce(new Error("storage unavailable"));
     await renderRoute("#/dashboard");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Wrong thread" }));
+    fireEvent.click(await screen.findByText("Give feedback"));
+    fireEvent.click(screen.getByRole("button", { name: "Wrong thread" }));
 
     expect(await screen.findByText(/could not store that feedback/i)).toBeInTheDocument();
   });
@@ -230,7 +264,7 @@ describe("dashboard", () => {
   it("puts the resume card before thread switching, status and suggestions", async () => {
     await renderRoute("#/dashboard");
 
-    const resume = (await screen.findByText("Continue where you left off")).closest(".resume-card")!;
+    const resume = (await screen.findByText("Last active 12 minutes ago")).closest(".resume-card")!;
     const threads = screen.getByRole("heading", { name: "Recent threads" });
     const status = screen.getByRole("region", { name: "Current context status" });
     const suggestions = screen.getByRole("region", { name: "Suggestions" });
@@ -295,7 +329,7 @@ describe("dashboard", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Resume thread/ }));
 
-    expect(await screen.findByText("Could not open the latest available resource.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not open v2.tauri.app. Try again or review the brief instead.")).toBeInTheDocument();
   });
 
   it("opens the most recent local application when the thread has no web resource", async () => {
@@ -342,7 +376,7 @@ describe("dashboard", () => {
 
     await waitFor(() => {
       expect(api.openApplication).toHaveBeenCalledWith("Visual Studio Code");
-      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Could not open Visual Studio Code.");
+      expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Could not open Visual Studio Code. Try again or review the brief instead.");
     });
   });
 
@@ -360,11 +394,9 @@ describe("dashboard", () => {
     });
     await renderRoute("#/dashboard");
 
-    fireEvent.click(await screen.findByRole("button", { name: /Resume thread/ }));
-
-    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent(
-      "No reopenable resource or local application is available. The context brief is ready to use.",
-    );
+    expect(await screen.findByText(/No app or link to reopen/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Resume thread/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review brief" })).toBeEnabled();
     expect(api.openResource).not.toHaveBeenCalled();
     expect(api.openApplication).not.toHaveBeenCalled();
   });
@@ -446,6 +478,19 @@ describe("dashboard", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("offers a way to start capture on an empty dashboard without enabling it automatically", async () => {
+    vi.mocked(api.settings).mockResolvedValue({
+      ...clone(mockSettings), collectionStatus: { ...mockSettings.collectionStatus, enabled: false },
+    });
+    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [] });
+    await renderRoute("#/dashboard");
+    const start = await screen.findByRole("button", { name: "Turn capture on" });
+    expect(api.setCollectionEnabled).not.toHaveBeenCalled();
+    fireEvent.click(start);
+    expect(api.setCollectionEnabled).toHaveBeenCalledWith(true);
+    expect(await screen.findByRole("link", { name: "View activity" })).toBeInTheDocument();
   });
 
   it("omits the last-worked line when there are no threads", async () => {
@@ -578,7 +623,7 @@ describe("dashboard", () => {
   it("keeps Now fixed to today without a range picker", async () => {
     await renderRoute("#/dashboard");
 
-    await screen.findByText("Continue where you left off");
+    await screen.findByText("Last active 12 minutes ago");
     expect(api.dashboard).toHaveBeenCalledWith("today");
     expect(screen.queryByRole("radio", { name: "7 days" })).not.toBeInTheDocument();
   });
