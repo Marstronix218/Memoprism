@@ -762,14 +762,20 @@ fieldset:disabled { color: var(--text-disabled); }
 .summary-strip > span { display: inline-flex; align-items: baseline; gap: var(--space-1); padding: var(--space-1-5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-pill); color: var(--text-2); font-size: var(--text-sm); }
 .summary-strip strong { color: var(--text); font-size: var(--text-md); font-variant-numeric: tabular-nums; }
 .summary-strip .summary-boundary { margin-left: auto; border-color: var(--line); color: var(--text-2); }
-.workflow-list, .skill-list { display: grid; gap: var(--space-3); }
-.workflow-card { display: grid; grid-template-columns: minmax(0, 1fr) 230px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
+.skill-list { display: grid; gap: var(--space-3); }
+.workflow-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); align-items: start; gap: var(--space-3); margin-top: var(--space-4); }
+.workflow-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
 .workflow-card.confirmed { border-color: var(--line-strong); }
 .workflow-card.dismissed, .workflow-card.inactive { opacity: .72; }
-.workflow-card-main { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); min-width: 0; }
-.workflow-summary { margin: 0; color: var(--muted); }
+.workflow-card-main { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); min-width: 0; }
+.workflow-card-main p { margin: 0; }
+.workflow-status { color: var(--text-3); font-size: var(--text-xs); }
+.workflow-summary { color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
+.workflow-card details { font-size: var(--text-sm); }
+.workflow-card details summary { color: var(--text-2); cursor: pointer; }
+.workflow-card details ul { margin: var(--space-1-5) 0 0; padding-left: var(--space-4); color: var(--text-2); line-height: 1.55; }
 .workflow-name-source { color: var(--muted); }
-.workflow-card h3 { margin: var(--space-1-5) 0 var(--space-1); font-size: var(--text-lg); letter-spacing: -.025em; }
+.workflow-card h2 { margin: 0; font-size: var(--text-md); line-height: 1.35; letter-spacing: -.015em; }
 .chip-row { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .workflow-stats { margin: 0; color: var(--text-3); font-size: var(--text-sm); line-height: 1.55; }
 .workflow-chain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
@@ -794,20 +800,9 @@ fieldset:disabled { color: var(--text-disabled); }
 .workflow-actions { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .inline-rename { display: flex; flex-wrap: wrap; gap: var(--space-1-5); margin: var(--space-1-5) 0 2px; }
 .inline-rename .ui-tf { flex: 1; min-width: 200px; }
-.opportunity-meter { display: grid; align-content: start; gap: var(--space-3); padding: var(--space-4); border-left: 1px solid var(--line); background: var(--surface-inset); }
-.opportunity-meter.surfaced { background: var(--surface-inset); }
-.opportunity-score { display: grid; gap: 2px; }
-.opportunity-score strong { color: var(--text); font-size: var(--text-3xl); line-height: 1; letter-spacing: var(--tracking-tight); font-variant-numeric: tabular-nums; }
-.opportunity-meter.surfaced .opportunity-score strong { color: var(--accent); }
-.opportunity-score span { color: var(--text-3); font-size: var(--text-xs); }
-.opportunity-meter dl { display: grid; gap: var(--space-1-5); margin: 0; }
-.opportunity-meter dl > div { display: grid; grid-template-columns: 96px 1fr; gap: var(--space-2); align-items: center; font-size: var(--text-xs); }
-.opportunity-meter dt { color: var(--text-3); }
-.opportunity-meter dd { margin: 0; }
 .factor-bar { display: block; height: 6px; overflow: hidden; border-radius: var(--radius-pill); background: var(--track); }
 .factor-bar i { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
 .factor-bar.inverse i { background: var(--orange); }
-.opportunity-meter > small { color: var(--text-3); font-size: var(--text-xs); line-height: 1.45; }
 .skill-card { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel); }
 .skill-card.off { opacity: .7; }
 .skill-card > header { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: var(--space-4); align-items: start; }
@@ -923,8 +918,6 @@ fieldset:disabled { color: var(--text-disabled); }
 }
 
 @media (max-width: 1100px) {
-  .workflow-card { grid-template-columns: 1fr; }
-  .opportunity-meter { border-top: 1px solid var(--line); border-left: 0; }
   .permissions-grid, .insights-grid { grid-template-columns: 1fr; }
   .consent-grid { grid-template-columns: repeat(2, 1fr); }
   .skill-card > header { grid-template-columns: 1fr; }

@@ -43,14 +43,14 @@ function WorkflowCard({ workflow, busy, onReview }: { workflow: Workflow; busy: 
   const [title, setTitle] = useState(workflow.title);
   return <article className="panel workflow-card" aria-label={workflow.title}>
     <div className="workflow-card-main">
-      <p>{workflow.status === "confirmed" ? "Confirmed by you" : workflow.status === "dismissed" ? "Dismissed" : "Discovered"}{workflow.titleSource === "model" && <span className="workflow-name-source" title={`Named by the local model. Rule-based name: ${workflow.generatedTitle}`}> · Named on this Mac</span>}</p>
+      <p className="workflow-status">{workflow.status === "confirmed" ? "Confirmed by you" : workflow.status === "dismissed" ? "Dismissed" : "Discovered"}{workflow.titleSource === "model" && <span className="workflow-name-source" title={`Named by the local model. Rule-based name: ${workflow.generatedTitle}`}> · Named on this Mac</span>}</p>
       {renaming ? <form className="inline-rename" onSubmit={(event) => { event.preventDefault(); onReview(workflow.status, title); setRenaming(false); }}>
         <TextField aria-label="Workflow name" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} />
         <Button type="submit" variant="primary" size="sm" disabled={busy || !title.trim()}>Save</Button>
         <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
       </form> : <h2>{workflow.title}</h2>}
       {workflow.summary && <p className="workflow-summary">{workflow.summary}</p>}
-      <p>Seen {workflow.stats.occurrences} times on {workflow.stats.distinctDays} days · {minutesLabel(workflow.stats.averageDurationSeconds)} per occurrence</p>
+      <p className="workflow-stats">Seen {workflow.stats.occurrences} times on {workflow.stats.distinctDays} days · {minutesLabel(workflow.stats.averageDurationSeconds)} per occurrence</p>
       <WorkflowChain steps={workflow.steps} />
       <details><summary>Recent evidence</summary><ul>{workflow.evidence.map((item) => <li key={item.startedAt}>{new Date(item.startedAt * 1000).toLocaleDateString()} · {item.details.join(" → ")}</li>)}</ul></details>
       <div className="workflow-actions">
