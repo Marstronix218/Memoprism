@@ -272,6 +272,7 @@ export const mockBrowsers: BrowserProfile[] = [
     path: "~/Library/Application Support/Google/Chrome/Default",
     selected: true,
     support: "required",
+    color: "#1a73e8",
   },
   {
     id: "chrome-profile-1",
@@ -280,6 +281,7 @@ export const mockBrowsers: BrowserProfile[] = [
     path: "~/Library/Application Support/Google/Chrome/Profile 1",
     selected: true,
     support: "required",
+    color: "#188038",
   },
   {
     id: "safari-default",

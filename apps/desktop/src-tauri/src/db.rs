@@ -13,7 +13,8 @@ use crate::{
     exclusions::Exclusions,
     models::{
         ActivityEvent, ActivitySource, CorrectionKind, Dashboard, DashboardRequest, HistoryRequest,
-        ProfileDocument, QueryActivityFacts, Recommendation, Settings, UsageItem, UserCorrection,
+        ProfileDocument, QueryActivityFacts, RecentActivityItem, Recommendation, Settings,
+        UsageItem, UserCorrection,
     },
 };
 
@@ -1206,6 +1207,7 @@ impl Database {
         query: &str,
         start_at: i64,
         end_at: i64,
+        exclusions: &Exclusions,
     ) -> AppResult<Vec<QueryActivityFacts>> {
         let terms = meaningful_query_terms(query);
         let searches = if terms.is_empty() && activity_metric_intent(query) {
@@ -1224,7 +1226,8 @@ impl Database {
                 "SELECT occurred_at,ended_at,duration_seconds,source,
                         lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
                               COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
-                              COALESCE(search_query,''))
+                              COALESCE(search_query,'')),
+                        COALESCE(app_name,''),window_title,page_title,url,search_query
                  FROM activity_events
                  WHERE (
                    (source IN ('app_focus','chrome_extension')
@@ -1260,16 +1263,25 @@ impl Database {
             let mut historical_visits = 0_i64;
             let mut history_intervals = Vec::new();
             let mut editor_changes = 0_i64;
+            let mut recent_items = HashMap::<String, RecentActivityItem>::new();
 
             for row in rows {
-                let (occurred_at, ended_at, duration_seconds, source, searchable_text) = row?;
+                let event = row?;
+                let (occurred_at, ended_at, duration_seconds, source) = (
+                    event.occurred_at,
+                    event.ended_at,
+                    event.duration_seconds,
+                    event.source,
+                );
                 if term
                     .as_deref()
-                    .is_some_and(|term| !metadata_contains_query_term(&searchable_text, term))
+                    .is_some_and(|term| !metadata_contains_query_term(&event.searchable_text, term))
                 {
                     continue;
                 }
                 matched_events += 1;
+                // A general time question needs totals, not a page list.
+                let list_item = term.is_some();
                 let is_live = matches!(
                     source,
                     ActivitySource::AppFocus | ActivitySource::ChromeExtension
@@ -1289,6 +1301,11 @@ impl Database {
                     occurred_at
                 };
                 last_seen_at = last_seen_at.max(reliable_end);
+                // Listed titles obey today's exclusions event by event, by the
+                // same rule as every other read path.
+                if list_item && !exclusions.matches_event(&event.to_activity_event()) {
+                    collect_recent_item(&mut recent_items, &event, reliable_end);
+                }
 
                 match source {
                     ActivitySource::AppFocus => {
@@ -1340,6 +1357,7 @@ impl Database {
                 historical_reported_seconds: merged_interval_seconds(&mut history_intervals),
                 editor_changes,
                 modified_files: Vec::new(),
+                recent_items: newest_recent_items(recent_items),
                 coverage_start_at: start_at,
                 coverage_end_at: end_at,
             });
@@ -1710,17 +1728,117 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
     })
 }
 
-fn map_fact_event(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<(i64, Option<i64>, i64, ActivitySource, String)> {
+struct FactEvent {
+    occurred_at: i64,
+    ended_at: Option<i64>,
+    duration_seconds: i64,
+    source: ActivitySource,
+    searchable_text: String,
+    app_name: String,
+    window_title: Option<String>,
+    page_title: Option<String>,
+    url: Option<String>,
+    search_query: Option<String>,
+}
+
+impl FactEvent {
+    fn to_activity_event(&self) -> ActivityEvent {
+        ActivityEvent {
+            id: None,
+            occurred_at: self.occurred_at,
+            ended_at: self.ended_at,
+            duration_seconds: self.duration_seconds,
+            app_name: self.app_name.clone(),
+            window_title: self.window_title.clone(),
+            url: self.url.clone(),
+            page_title: self.page_title.clone(),
+            search_query: self.search_query.clone(),
+            browser_profile_id: None,
+            source: self.source,
+            is_bootstrap: false,
+        }
+    }
+
+    fn title(&self) -> Option<String> {
+        [&self.page_title, &self.window_title]
+            .into_iter()
+            .flatten()
+            .map(|title| title.trim())
+            .find(|title| !title.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+fn map_fact_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactEvent> {
     let source = row.get::<_, String>(3)?;
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
-        row.get(4)?,
-    ))
+    Ok(FactEvent {
+        occurred_at: row.get(0)?,
+        ended_at: row.get(1)?,
+        duration_seconds: row.get(2)?,
+        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        searchable_text: row.get(4)?,
+        app_name: row.get(5)?,
+        window_title: row.get(6)?,
+        page_title: row.get(7)?,
+        url: row.get(8)?,
+        search_query: row.get(9)?,
+    })
+}
+
+const MAX_RECENT_ITEMS_PER_SUBJECT: usize = 8;
+
+/// Folds one matched event into the distinct pages or windows seen for a
+/// subject. Events with the same title (or, untitled, the same URL) are one
+/// item, so a video reopened ten times is listed once.
+fn collect_recent_item(
+    items: &mut HashMap<String, RecentActivityItem>,
+    event: &FactEvent,
+    seen_at: i64,
+) {
+    if event.source == ActivitySource::EditorHistory {
+        // Editor saves are reported as modified files, not as pages.
+        return;
+    }
+    let url = event
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    let title = event.title();
+    let key = match (title.as_deref(), url) {
+        (Some(title), _) => format!("title:{}", title.to_lowercase()),
+        (None, Some(url)) => format!("url:{url}"),
+        (None, None) => return,
+    };
+    let item = items.entry(key).or_insert_with(|| RecentActivityItem {
+        title,
+        url: url.map(str::to_owned),
+        app_name: event.app_name.clone(),
+        source: event.source.as_str().into(),
+        last_seen_at: seen_at,
+        occurrences: 0,
+    });
+    item.occurrences += 1;
+    if seen_at >= item.last_seen_at {
+        item.last_seen_at = seen_at;
+        item.app_name.clone_from(&event.app_name);
+        item.source = event.source.as_str().into();
+        if url.is_some() {
+            item.url = url.map(str::to_owned);
+        }
+    }
+}
+
+fn newest_recent_items(items: HashMap<String, RecentActivityItem>) -> Vec<RecentActivityItem> {
+    let mut items = items.into_values().collect::<Vec<_>>();
+    items.sort_by(|left, right| {
+        right
+            .last_seen_at
+            .cmp(&left.last_seen_at)
+            .then_with(|| left.title.cmp(&right.title))
+    });
+    items.truncate(MAX_RECENT_ITEMS_PER_SUBJECT);
+    items
 }
 
 pub(crate) fn metadata_contains_query_term(text: &str, term: &str) -> bool {
@@ -3346,7 +3464,12 @@ mod tests {
         db.insert_event(&unrelated, "unrelated").unwrap();
 
         let facts = db
-            .query_activity_facts("How long have I been working on snowflake?", 0, 1_000)
+            .query_activity_facts(
+                "How long have I been working on snowflake?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
             .unwrap();
 
         assert_eq!(facts.len(), 1);
@@ -3382,12 +3505,110 @@ mod tests {
         db.insert_event(&event(100, false), "activity").unwrap();
 
         let facts = db
-            .query_activity_facts("How long have I been working today?", 0, 1_000)
+            .query_activity_facts(
+                "How long have I been working today?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
             .unwrap();
 
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].subject, "All tracked activity");
         assert_eq!(facts[0].matched_events, 1);
+    }
+
+    #[test]
+    fn query_activity_facts_list_recent_youtube_videos_newest_first() {
+        let db = Database::in_memory().unwrap();
+        let video = |at: i64, id: &str, title: &str| {
+            let mut visit = event(at, false);
+            visit.app_name = "Google Chrome".into();
+            visit.window_title = None;
+            visit.url = Some(format!("https://www.youtube.com/watch?v={id}"));
+            visit.page_title = Some(format!("{title} - YouTube"));
+            visit.source = ActivitySource::ChromeHistory;
+            visit
+        };
+        db.insert_event(&video(100, "a", "Rust ownership explained"), "v1")
+            .unwrap();
+        db.insert_event(&video(300, "b", "Snowflake in 10 minutes"), "v2")
+            .unwrap();
+        db.insert_event(&video(500, "a", "Rust ownership explained"), "v3")
+            .unwrap();
+
+        let facts = db
+            .query_activity_facts(
+                "Which youtube videos did I watch recently?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
+            .unwrap();
+        let youtube = facts
+            .iter()
+            .find(|facts| facts.subject == "Youtube")
+            .expect("youtube subject");
+
+        assert_eq!(youtube.historical_visits, 3);
+        let titles = youtube
+            .recent_items
+            .iter()
+            .map(|item| item.title.as_deref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            [
+                "Rust ownership explained - YouTube",
+                "Snowflake in 10 minutes - YouTube"
+            ]
+        );
+        assert_eq!(youtube.recent_items[0].occurrences, 2);
+        assert_eq!(youtube.recent_items[0].last_seen_at, 500);
+        assert_eq!(youtube.recent_items[0].source, "chrome_history");
+    }
+
+    #[test]
+    fn listed_items_obey_current_exclusions_including_title_leaks() {
+        let db = Database::in_memory().unwrap();
+        // Stored before youtube.com was excluded; the user kept old data.
+        let mut window = event(100, false);
+        window.app_name = "Google Chrome".into();
+        window.window_title = Some("Rust explained - YouTube - Google Chrome".into());
+        db.insert_event(&window, "old-window").unwrap();
+        let mut allowed = event(200, false);
+        allowed.app_name = "Google Chrome".into();
+        allowed.window_title = Some("Apple Watch review - Google Chrome".into());
+        db.insert_event(&allowed, "allowed").unwrap();
+
+        let rules = Exclusions::new(&[], &["youtube.com".into()], &[]);
+        let facts = db
+            .query_activity_facts("What did I watch recently?", 0, 1_000, &rules)
+            .unwrap();
+
+        let titles = facts
+            .iter()
+            .flat_map(|facts| &facts.recent_items)
+            .filter_map(|item| item.title.as_deref())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["Apple Watch review - Google Chrome"]);
+    }
+
+    #[test]
+    fn general_time_questions_do_not_list_pages() {
+        let db = Database::in_memory().unwrap();
+        db.insert_event(&event(100, false), "code").unwrap();
+
+        let facts = db
+            .query_activity_facts(
+                "How long have I been working today?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
+            .unwrap();
+
+        assert!(facts.iter().all(|facts| facts.recent_items.is_empty()));
     }
 
     #[test]
@@ -3398,7 +3619,12 @@ mod tests {
         db.insert_event(&code, "code-activity").unwrap();
 
         let facts = db
-            .query_activity_facts("Which files did I work on most recently?", 0, 1_000)
+            .query_activity_facts(
+                "Which files did I work on most recently?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
             .unwrap();
 
         assert_eq!(facts.len(), 1);
@@ -3432,7 +3658,12 @@ mod tests {
         db.insert_event(&storm, "storm").unwrap();
 
         let facts = db
-            .query_activity_facts("How long did I use Snowflake?", 0, 1_000)
+            .query_activity_facts(
+                "How long did I use Snowflake?",
+                0,
+                1_000,
+                &Exclusions::default(),
+            )
             .unwrap();
 
         assert_eq!(facts.len(), 1);
@@ -3450,7 +3681,7 @@ mod tests {
         db.insert_event(&session, "cross-boundary").unwrap();
 
         let facts = db
-            .query_activity_facts("Snowflake time today", 100, 200)
+            .query_activity_facts("Snowflake time today", 100, 200, &Exclusions::default())
             .unwrap();
 
         assert_eq!(facts.len(), 1);
@@ -3467,7 +3698,7 @@ mod tests {
         db.insert_event(&javascript, "javascript").unwrap();
 
         let facts = db
-            .query_activity_facts("How much Java time?", 0, 1_000)
+            .query_activity_facts("How much Java time?", 0, 1_000, &Exclusions::default())
             .unwrap();
 
         assert!(facts.is_empty());

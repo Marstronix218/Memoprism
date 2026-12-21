@@ -58,6 +58,10 @@ pub struct ChromeProfile {
     pub path: String,
     pub selected: bool,
     pub support_level: String,
+    /// Google account photo as a `data:` URL, when Chrome has one on disk.
+    pub avatar_url: Option<String>,
+    /// Chrome's profile colour as `#rrggbb`, for the initial fallback.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -306,8 +310,25 @@ pub struct QueryActivityFacts {
     pub editor_changes: i64,
     #[serde(default)]
     pub modified_files: Vec<String>,
+    /// The newest distinct pages or windows behind this subject, newest
+    /// first, so Ask can name what was seen and not only count it. They hold
+    /// raw titles and URLs, so they never serialize: only the context packer
+    /// reads them, and it strips URL queries and credential-like text.
+    #[serde(skip)]
+    pub recent_items: Vec<RecentActivityItem>,
     pub coverage_start_at: i64,
     pub coverage_end_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentActivityItem {
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub app_name: String,
+    pub source: String,
+    pub last_seen_at: i64,
+    pub occurrences: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

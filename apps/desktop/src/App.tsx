@@ -2133,6 +2133,19 @@ function PredictionSettings({
   );
 }
 
+function ProfileAvatar({ profile }: { profile: BrowserProfile }) {
+  const [broken, setBroken] = useState(false);
+  if (profile.avatarUrl && !broken) {
+    return <img className="profile-avatar" src={profile.avatarUrl} alt="" onError={() => setBroken(true)} />;
+  }
+  const initial = Array.from(profile.name.trim())[0]?.toUpperCase() ?? "?";
+  return (
+    <span className="profile-avatar" aria-hidden="true" style={profile.color ? { background: profile.color, color: "#fff" } : undefined}>
+      {initial}
+    </span>
+  );
+}
+
 function BrowserProfileList({
   profiles,
   savedIds,
@@ -2177,7 +2190,7 @@ function BrowserProfileList({
           <Checkbox
             key={profile.id}
             variant="card"
-            label={<>{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></>}
+            label={<span className="profile-label"><ProfileAvatar profile={profile} />{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></span>}
             description={<>{profile.browser} · {profile.path}<code className="profile-id">ID: {profile.id}</code></>}
             checked={selected.includes(profile.id)}
             disabled={saving}

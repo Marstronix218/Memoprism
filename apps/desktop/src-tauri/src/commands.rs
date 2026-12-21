@@ -764,7 +764,9 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
                 "name":profile.name,
                 "path":profile.path,
                 "selected":profile.selected,
-                "support":"required"
+                "support":"required",
+                "avatarUrl":profile.avatar_url,
+                "color":profile.color
             })
         })
         .collect())
@@ -1822,10 +1824,12 @@ pub async fn chat(
     let retrieved_memories = safe_local_search(&profile, &corrections, &memory_query, 8);
     let memory_provider = "local-profile";
     let (activity_start, activity_end) = query_activity_range(&last.content, today_start, now);
-    let mut activity_facts =
-        state
-            .db
-            .query_activity_facts(&activity_query, activity_start, activity_end)?;
+    let mut activity_facts = state.db.query_activity_facts(
+        &activity_query,
+        activity_start,
+        activity_end,
+        &Exclusions::from_settings(&state.db.settings()?),
+    )?;
     if crate::db::recent_file_activity_intent(&last.content) {
         let modified_files = chat_modified_files(
             &state.db,

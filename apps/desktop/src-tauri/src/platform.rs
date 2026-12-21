@@ -12,7 +12,10 @@ use std::{
 #[cfg(feature = "chrome-extension")]
 use std::io::Write;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use chrono::Utc;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -75,6 +78,8 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
         ));
         result.push(ChromeProfile {
             selected: settings.selected_chrome_profiles.contains(&directory),
+            avatar_url: chrome_profile_avatar(&path, &metadata),
+            color: chrome_profile_color(&metadata),
             id: directory,
             name,
             path: path.to_string_lossy().into_owned(),
@@ -99,6 +104,8 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
                     .iter()
                     .any(|v| v == "Default"),
                 support_level: "history_and_live_tab".into(),
+                avatar_url: chrome_profile_avatar(&path, &serde_json::Value::Null),
+                color: None,
             });
         }
     }
@@ -106,6 +113,45 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
     // must not forget other profiles because of a momentarily unreadable file.
     db.save_chrome_profiles(&persisted, !info_was_empty)?;
     Ok(result)
+}
+
+const MAX_PROFILE_PICTURE_BYTES: u64 = 512 * 1024;
+
+/// The Google account photo Chrome keeps in the profile folder, unless the
+/// person picked one of Chrome's built-in avatars instead. Those live inside
+/// Chrome's resources, so the UI falls back to a coloured initial.
+fn chrome_profile_avatar(profile_dir: &Path, metadata: &serde_json::Value) -> Option<String> {
+    let flag = |key: &str| metadata.get(key).and_then(|v| v.as_bool());
+    if flag("is_using_default_avatar") == Some(false) && flag("use_gaia_picture") != Some(true) {
+        return None;
+    }
+    let file_name = metadata
+        .get("gaia_picture_file_name")
+        .and_then(|v| v.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Google Profile Picture.png");
+    // Local State is Chrome's file, not ours: never follow it out of the folder.
+    if Path::new(file_name).components().count() != 1 {
+        return None;
+    }
+    let picture = profile_dir.join(file_name);
+    let meta = fs::metadata(&picture).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_PROFILE_PICTURE_BYTES {
+        return None;
+    }
+    let bytes = fs::read(&picture).ok()?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+/// Chrome stores the profile colour as a signed 32-bit ARGB integer.
+fn chrome_profile_color(metadata: &serde_json::Value) -> Option<String> {
+    let value = ["profile_highlight_color", "default_avatar_fill_color"]
+        .iter()
+        .find_map(|key| metadata.get(*key).and_then(|v| v.as_i64()))?;
+    Some(format!("#{:06x}", (value as u32) & 0x00ff_ffff))
 }
 
 /// Imports selected Chrome history (bootstrap, manual re-import and the
@@ -1422,6 +1468,29 @@ fn nonempty(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chrome_profile_color_converts_signed_argb() {
+        let meta = serde_json::json!({"profile_highlight_color": -13625058});
+        assert_eq!(super::chrome_profile_color(&meta).as_deref(), Some("#30191e"));
+        assert_eq!(super::chrome_profile_color(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn chrome_profile_avatar_reads_png_and_respects_chosen_avatar() {
+        let dir = std::env::temp_dir().join(format!("knov-avatar-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Google Profile Picture.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let default = serde_json::json!({"is_using_default_avatar": true});
+        let url = super::chrome_profile_avatar(&dir, &default).unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+        let chosen = serde_json::json!({"is_using_default_avatar": false, "use_gaia_picture": false});
+        assert_eq!(super::chrome_profile_avatar(&dir, &chosen), None);
+        let escape = serde_json::json!({"gaia_picture_file_name": "../x.png"});
+        assert_eq!(super::chrome_profile_avatar(&dir, &escape), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+
     use super::*;
     use crate::db::Database;
     use crate::models::HistoryRequest;

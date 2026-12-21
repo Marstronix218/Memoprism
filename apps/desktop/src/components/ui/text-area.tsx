@@ -70,6 +70,8 @@ export function TextArea({
   const messageId = `${autoId}-message`;
   const counterId = `${autoId}-count`;
   const area = useRef<HTMLTextAreaElement | null>(null);
+  // The width the last fit measured at – a field measured while hidden (a dialog not yet open) measures again once shown
+  const fitWidth = useRef(-1);
 
   // The current text, for the count and the height – follows value when controlled, the field itself otherwise
   const [own, setOwn] = useState(String(defaultValue ?? ""));
@@ -92,6 +94,7 @@ export function TextArea({
   const fit = () => {
     const el = area.current;
     if (!el) return;
+    fitWidth.current = el.clientWidth;
     const cs = getComputedStyle(el);
     const line = parseFloat(cs.lineHeight) || 20;
     const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
@@ -114,10 +117,8 @@ export function TextArea({
   useEffect(() => {
     const el = area.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    let width = el.clientWidth;
     const ro = new ResizeObserver(() => {
-      if (el.clientWidth === width) return;
-      width = el.clientWidth;
+      if (el.clientWidth === fitWidth.current) return;
       fit();
     });
     // A new text size (a touch screen, a zoom) changes the line height too

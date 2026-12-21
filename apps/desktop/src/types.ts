@@ -152,6 +152,10 @@ export interface BrowserProfile {
   path: string;
   selected: boolean;
   support: "required" | "best-effort" | "unavailable";
+  /** Google account photo as a data: URL, when Chrome has one */
+  avatarUrl?: string | null;
+  /** Chrome's profile colour (#rrggbb), used behind the initial fallback */
+  color?: string | null;
 }
 
 export interface CollectionStatus {
