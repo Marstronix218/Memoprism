@@ -740,13 +740,40 @@ describe("editor file changes", () => {
 
     await renderRoute("#/activity");
 
-    expect(await screen.findByText("Showing 100 of 150 events")).toBeInTheDocument();
+    expect(await screen.findByText("Showing 100 of 150 rows")).toBeInTheDocument();
     expect(document.querySelectorAll(".activity-row")).toHaveLength(100);
 
     fireEvent.click(screen.getByRole("button", { name: "Show more" }));
 
     expect(document.querySelectorAll(".activity-row")).toHaveLength(150);
     expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+  });
+
+  it("folds back-to-back repeats of the same page into one row", async () => {
+    const visit = (id: string, minute: number, durationSeconds: number, title: string, url: string): ActivityEvent => ({
+      id,
+      appName: "Google Chrome",
+      pageTitle: title,
+      url,
+      startedAt: new Date(Date.UTC(2026, 11, 21, 16, minute)).toISOString(),
+      durationSeconds,
+      source: "history",
+    });
+    vi.mocked(api.activity).mockResolvedValue([
+      visit("a", 28, 0, "Signing form", "https://sign.example/a?step=1"),
+      visit("b", 28, 0, "Signing form", "https://sign.example/a?step=2"),
+      visit("c", 28, 0, "Signing form", "https://sign.example/a"),
+      visit("d", 27, 660, "Prepare", "https://school.example/prep"),
+      visit("e", 27, 0, "Prepare", "https://school.example/prep#top"),
+    ]);
+
+    await renderRoute("#/activity");
+
+    await screen.findByText("Signing form");
+    expect(document.querySelectorAll(".activity-row")).toHaveLength(2);
+    expect(screen.getByLabelText("3 recorded events")).toBeInTheDocument();
+    expect(screen.getByLabelText("2 recorded events")).toBeInTheDocument();
+    expect(screen.getByText("11m")).toBeInTheDocument();
   });
 
   it("shows recent workspace changes when Code activity has no window metadata", async () => {

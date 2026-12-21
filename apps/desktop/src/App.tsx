@@ -67,6 +67,7 @@ import { api, isDesktopRuntime } from "./lib/api";
 import { useAppIcon } from "./lib/appIcon";
 import { percent } from "./lib/agentFormat";
 import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
+import { collapseRepeatedEvents, type TimelineEntry } from "./lib/timeline";
 import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
@@ -1267,9 +1268,10 @@ function ActivityPage() {
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
   );
+  const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
   useEffect(() => setVisibleCount(ACTIVITY_PAGE_SIZE), [range, query]);
-  const visibleEvents = filtered?.slice(0, visibleCount) ?? [];
-  const hasMore = visibleEvents.length < (filtered?.length ?? 0);
+  const visibleEntries = entries.slice(0, visibleCount);
+  const hasMore = visibleEntries.length < entries.length;
   return (
     <div className="page">
       <PageHeader
@@ -1309,10 +1311,10 @@ function ActivityPage() {
             <ResourceState {...resource}>
               {() => (
                 <>
-                  <ActivityList events={visibleEvents} />
+                  <ActivityList entries={visibleEntries} events={filtered ?? []} />
                   {hasMore && (
                     <div className="activity-load-more">
-                      <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
+                      <span>Showing {visibleEntries.length} of {entries.length} rows</span>
                       <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
                         Show more
                       </Button>
@@ -1328,15 +1330,17 @@ function ActivityPage() {
   );
 }
 
-function ActivityList({ events, compact = false }: { events: ActivityEvent[]; compact?: boolean }) {
-  if (!events.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
+function ActivityList({ entries, events, compact = false }: { entries: TimelineEntry[]; events: ActivityEvent[]; compact?: boolean }) {
+  if (!entries.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
   return (
     <div className={`activity-list ${compact ? "compact" : ""}`}>
-      {events.map((event) => {
+      {entries.map(({ event, count, durationSeconds, firstStartedAt }) => {
         const appContext = codeActivityContext(event, events);
+        const firstTime = formatTime(firstStartedAt);
+        const lastTime = formatTime(event.startedAt);
         return (
           <article className="activity-row" key={event.id}>
-            <time>{formatTime(event.startedAt)}</time>
+            <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
             <div className="timeline-marker" />
             <ActivityLogo event={event} />
             <div className="activity-copy">
@@ -1346,8 +1350,11 @@ function ActivityList({ events, compact = false }: { events: ActivityEvent[]; co
               </div>
               <p>{event.source === "editor" ? `${event.topic || "Editor history"} · File save metadata` : domainFromUrl(event.url) || event.topic || "Application focus"}</p>
             </div>
-            <span className={`source-tag ${event.source}`}>{event.source === "editor" ? "file save" : event.source}</span>
-            <strong className="duration">{activityMeasure(event)}</strong>
+            <span className={`source-tag ${event.source}`}>
+              {event.source === "editor" ? "file save" : event.source}
+              {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
+            </span>
+            <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
           </article>
         );
       })}

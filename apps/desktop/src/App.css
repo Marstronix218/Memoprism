@@ -1068,3 +1068,4 @@ fieldset:disabled { color: var(--text-disabled); }
 .setup-review h2 { margin-top: 0; }
 .setup-review p { color: var(--text-2); margin: var(--space-3) 0; }
 .setup-review p:last-child { margin-bottom: 0; }
+.repeat-count { color: var(--text-3); font-variant-numeric: tabular-nums; }
