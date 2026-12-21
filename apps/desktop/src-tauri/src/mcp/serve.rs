@@ -113,19 +113,27 @@ fn ranked<T>(
         .map(|(k, v)| value(k, v))
         .collect()
 }
-fn aggregate(events: &[ActivityEvent], search_queries: bool, rules: &Exclusions) -> Value {
-    let mut apps = HashMap::<String, i64>::new();
-    let mut sites = HashMap::<String, (i64, i64)>::new();
+fn aggregate(
+    events: &[ActivityEvent],
+    search_queries: bool,
+    rules: &Exclusions,
+    window: (i64, i64),
+) -> Value {
+    let mut apps = HashMap::<String, f64>::new();
+    let mut sites = HashMap::<String, (f64, i64)>::new();
     let mut editors = HashMap::<String, i64>::new();
     let mut queries = HashMap::<String, i64>::new();
-    let mut tracked = 0i64;
-    for event in events {
+    let mut tracked = 0f64;
+    // Concurrent tabs, history visits and focus rows overlap; attribute each
+    // second once so minutes never exceed the window's wall-clock length, and
+    // credit sites only when no non-browser app has focus.
+    let shares = crate::db::attribute_time(events, window.0, window.1);
+    for ((event, seconds), site_seconds) in events.iter().zip(shares.app).zip(shares.site) {
         let Some(app) = text(rules, &event.app_name, 100) else {
             continue;
         };
-        let seconds = event.duration_seconds.max(0);
         if event.source == ActivitySource::AppFocus {
-            tracked = tracked.saturating_add(seconds);
+            tracked += seconds;
         }
         *apps.entry(app.clone()).or_default() += seconds;
         if event.source == ActivitySource::EditorHistory {
@@ -138,7 +146,7 @@ fn aggregate(events: &[ActivityEvent], search_queries: bool, rules: &Exclusions)
             .and_then(|s| text(rules, &s, 253))
         {
             let site = sites.entry(host).or_default();
-            site.0 += seconds;
+            site.0 += site_seconds;
             site.1 += 1;
         }
         if search_queries {
@@ -151,7 +159,16 @@ fn aggregate(events: &[ActivityEvent], search_queries: bool, rules: &Exclusions)
             }
         }
     }
-    let mut data = json!({"trackedMinutes":tracked/60,"apps":ranked(apps,15,|v|*v,|name,seconds|json!({"name":name,"minutes":seconds/60})),"sites":ranked(sites,15,|v|v.0,|domain,(seconds,visits)|json!({"domain":domain,"minutes":seconds/60,"visits":visits})),"editors":ranked(editors,5,|v|*v,|app,changes|json!({"app":app,"changes":changes}))});
+    let minutes = |seconds: f64| (seconds / 60.0 + 1e-6).floor() as i64;
+    let apps = apps
+        .into_iter()
+        .map(|(name, seconds)| (name, minutes(seconds)))
+        .collect::<HashMap<_, _>>();
+    let sites = sites
+        .into_iter()
+        .map(|(domain, (seconds, visits))| (domain, (minutes(seconds), visits)))
+        .collect::<HashMap<_, _>>();
+    let mut data = json!({"trackedMinutes":minutes(tracked),"apps":ranked(apps,15,|v|*v,|name,seconds|json!({"name":name,"minutes":seconds})),"sites":ranked(sites,15,|v|v.0,|domain,(minutes,visits)|json!({"domain":domain,"minutes":minutes,"visits":visits})),"editors":ranked(editors,5,|v|*v,|app,changes|json!({"app":app,"changes":changes}))});
     if search_queries {
         data["searchQueries"] = json!(ranked(
             queries,
@@ -359,7 +376,8 @@ pub fn serve(
                                 .any(|term| crate::db::metadata_contains_query_term(&fields, term))
                     });
                 }
-                let mut data = aggregate(&rows, search_queries, &rules);
+                let mut data =
+                    aggregate(&rows, search_queries, &rules, (start.unwrap_or(now), now));
                 if let Some(query) = &ask.query {
                     let mut intervals = rows
                         .iter()
@@ -512,6 +530,86 @@ mod tests {
             is_bootstrap: false,
         }
     }
+    #[test]
+    fn aggregate_counts_concurrent_chrome_visits_once() {
+        let day = 86_400;
+        let window = (0, 30 * day);
+        let mut events = Vec::new();
+        // Three Chrome profiles each keep a 12-hour visit open every hour, and
+        // Chrome focus is captured for the same time.
+        for hour in 0..(30 * 24) {
+            for (profile, site) in ["a.example", "b.example", "c.example"].iter().enumerate() {
+                let mut visit = event(
+                    "Google Chrome",
+                    "",
+                    Some(&format!("https://{site}/{hour}")),
+                    hour * 3_600 + profile as i64,
+                );
+                visit.duration_seconds = 12 * 3_600;
+                visit.source = ActivitySource::ChromeHistory;
+                events.push(visit);
+            }
+            let mut focus = event("Google Chrome", "Tab", None, hour * 3_600);
+            focus.duration_seconds = 3_600;
+            events.push(focus);
+        }
+        let rules = Exclusions::from_settings(&Settings::default());
+        let data = aggregate(&events, false, &rules, window);
+        let chrome = data["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|app| app["name"] == "Google Chrome")
+            .unwrap();
+        assert_eq!(chrome["minutes"], 30 * 24 * 60);
+        let site_minutes = data["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|site| site["minutes"].as_i64().unwrap())
+            .sum::<i64>();
+        assert!(site_minutes <= 43_200, "{site_minutes}");
+        assert_eq!(data["trackedMinutes"], 43_200);
+    }
+
+    #[test]
+    fn aggregate_gives_no_site_or_app_time_to_background_history() {
+        let mut code = event("Visual Studio Code", "main.rs", None, 9 * 3_600);
+        code.duration_seconds = 8 * 3_600;
+        let mut docs = event(
+            "Google Chrome",
+            "",
+            Some("https://docs.rs/serde"),
+            9 * 3_600,
+        );
+        docs.duration_seconds = 8 * 3_600;
+        docs.source = ActivitySource::ChromeHistory;
+        // Overnight, capture paused: only a history visit is left.
+        let mut night = event(
+            "Google Chrome",
+            "",
+            Some("https://news.example/"),
+            20 * 3_600,
+        );
+        night.duration_seconds = 4 * 3_600;
+        night.source = ActivitySource::ChromeHistory;
+        let rules = Exclusions::from_settings(&Settings::default());
+        let data = aggregate(&[code, docs, night], false, &rules, (0, 86_400));
+        let minutes = |list: &str, key: &str, name: &str| {
+            data[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item[key] == name)
+                .map(|item| item["minutes"].as_i64().unwrap())
+        };
+        assert_eq!(minutes("apps", "name", "Visual Studio Code"), Some(480));
+        assert_eq!(minutes("apps", "name", "Google Chrome"), Some(0));
+        assert_eq!(minutes("sites", "domain", "docs.rs"), Some(0));
+        // History still says which site an unobserved browser hour went to.
+        assert_eq!(minutes("sites", "domain", "news.example"), Some(240));
+    }
+
     #[test]
     fn raw_and_aggregate_remove_historic_exclusions_and_secrets() {
         let db = Database::in_memory().unwrap();

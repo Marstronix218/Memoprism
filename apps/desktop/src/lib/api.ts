@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { clearResourceCache } from "../hooks/useResource";
 import type {
   GraphRevision,
   InterviewGraph,
@@ -69,11 +70,21 @@ function browserPreview(url: string): ActivityPreview {
   return { kind: "link", url };
 }
 
+/** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$)/;
+
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
+  const invalidates = INVALIDATING_COMMAND.test(command);
+  if (invalidates) clearResourceCache();
   if (!isTauri()) {
     return fallback === undefined ? (undefined as T) : structuredClone(fallback);
   }
-  return invoke<T>(command, args);
+  try {
+    return await invoke<T>(command, args);
+  } finally {
+    // Again after the change lands, so a read that raced it is not kept.
+    if (invalidates) clearResourceCache();
+  }
 }
 
 async function discoveryCall<T>(command: string, args?: Record<string, unknown>): Promise<T> {

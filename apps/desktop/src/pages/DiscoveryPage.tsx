@@ -20,7 +20,7 @@ export function DiscoveryTabs({ active }: { active: "interviews" | "saved" }) {
 
 export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: DashboardData) => ThreadContext[] }) {
   const sessions = useResource(() => api.discoverySessions(), []);
-  const dashboard = useResource(() => api.dashboard("7d"), []);
+  const dashboard = useResource(() => api.dashboard("7d"), [], "dashboard:7d");
   const model = useModelStatus();
   const [selected, setSelected] = useState<string>();
   const [description, setDescription] = useState("");

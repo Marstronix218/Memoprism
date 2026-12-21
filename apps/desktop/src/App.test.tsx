@@ -491,6 +491,7 @@ describe("dashboard", () => {
     });
 
     await renderRoute("#/activity");
+    fireEvent.click(await screen.findByRole("button", { name: "Attention" }));
 
     expect(await screen.findByText("58.3%")).toBeInTheDocument();
     expect(screen.getByText("41.7%")).toBeInTheDocument();
@@ -504,10 +505,36 @@ describe("dashboard", () => {
     expect(await screen.findByText(/Cautious inferences, not conclusions/)).toBeInTheDocument();
   });
 
-  it("shows the attention summary on the Activity page", async () => {
+  it("shows the attention summary as its own Activity tab without a disclosure toggle", async () => {
     await renderRoute("#/activity");
-    expect(await screen.findByText("Attention summary")).toBeInTheDocument();
+    const tab = await screen.findByRole("button", { name: "Attention" });
+    expect(screen.queryByText("Attention summary")).not.toBeInTheDocument();
+    expect(document.querySelector("details.attention-disclosure")).not.toBeInTheDocument();
+
+    fireEvent.click(tab);
+
+    expect(tab).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("heading", { name: "Attention summary" })).toBeInTheDocument();
     expect(screen.getByText(/not a productivity score/)).toBeInTheDocument();
+    expect(screen.getByText("Application attention")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "Filter activity" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    expect(screen.getByRole("textbox", { name: "Filter activity" })).toBeInTheDocument();
+  });
+
+  it("keeps the sidebar capture card to one line until expanded, and remembers the choice", async () => {
+    await renderRoute("#/dashboard");
+    const toggle = await screen.findByRole("button", { name: "Show capture options" });
+    expect(screen.getByRole("status", { name: "Capture status" })).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Pause capture" })).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+
+    expect(screen.getByRole("button", { name: "Hide capture options" })).toHaveAttribute("aria-expanded", "true");
+    expect(localStorage.getItem("knov.sidebar.capture-expanded")).toBe("true");
+    expect(document.querySelector(".capture-options")).toBeInTheDocument();
   });
 
   it("uses local app placeholders without requesting remote favicons", async () => {

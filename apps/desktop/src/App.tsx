@@ -36,7 +36,7 @@ import {
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
 import "./App.css";
 import { ContextSummary } from "./components/ContextSummary";
-import { CapturePauseControls, useCaptureSummary } from "./components/CaptureControls";
+import { CapturePauseControls, SidebarCaptureCard, useCaptureSummary } from "./components/CaptureControls";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
 import { DiagnosticsSettings, FeedbackButton } from "./components/DiagnosticsSettings";
 import { ExclusionsSettings } from "./components/ExclusionsSettings";
@@ -49,6 +49,7 @@ import {
   PanelHeader,
   RangePicker,
   ResourceState,
+  Segmented,
   SettingsHeading,
   Toggle,
 } from "./components/ui";
@@ -354,7 +355,6 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
 function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () => void }) {
   const { settings, mcp } = useAppStatus();
-  const capture = useCaptureSummary();
   const items = visibleNavigation(settings.data?.labsEnabled ?? false);
   const activeRoute = route === "/knowledge" ? "/discovery" : route;
   const badges: Record<string, number | undefined> = { "/agents": mcp.data?.pending.length || undefined };
@@ -391,15 +391,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
         <Command size={14} aria-hidden="true" /> <span>Command menu</span> <kbd>⌘K</kbd>
       </button>
 
-      <div className={`capture-card ${capture.mode === "capturing" ? "live" : "paused"}`}>
-        <div className="capture-status" role="status" aria-label="Capture status">
-          <span className="pulse-dot" />
-          <span>{capture.label}</span>
-        </div>
-        <p>{capture.detail}</p>
-        <CapturePauseControls compact />
-
-      </div>
+      <SidebarCaptureCard />
 
       <FeedbackButton />
       <div className="privacy-note">
@@ -416,7 +408,7 @@ function LogoMark() {
 
 function DashboardPage() {
   // "Now" is fixed to today; browsing other ranges belongs to Threads and Activity.
-  const resource = useResource(() => api.dashboard("today"), []);
+  const resource = useResource(() => api.dashboard("today"), [], "dashboard:today");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
 
@@ -1061,7 +1053,7 @@ function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread
 
 function ThreadsPage() {
   const [range, setRange] = useState<RangeKey>("7d");
-  const resource = useResource(() => api.dashboard(range), [range]);
+  const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
   return (
     <div className="page threads-page">
@@ -1097,10 +1089,11 @@ function ThreadsPage() {
 
 function ActivityPage() {
   const [range, setRange] = useState<RangeKey>("today");
+  const [tab, setTab] = useState<"timeline" | "attention">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const resource = useResource(() => api.activity(range, query), [range]);
-  const summary = useResource(() => api.dashboard(range), [range]);
+  const summary = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const filtered = useMemo(
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
@@ -1116,37 +1109,52 @@ function ActivityPage() {
         description="Exactly what Knov recorded—no hidden content, no reconstructed stories."
         actions={<RangePicker value={range} onChange={setRange} />}
       />
-      <div className="toolbar">
-        <label className="search-field"><Search size={16} aria-hidden="true" /><input aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
-        <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
+      <div className="activity-tabs">
+        <Segmented
+          label="Activity view"
+          value={tab}
+          onChange={setTab}
+          options={[{ value: "timeline", label: "Timeline" }, { value: "attention", label: "Attention" }]}
+        />
       </div>
-      {summary.data && (
-        <details className="attention-disclosure">
-          <summary><span><BarChart3 size={17} /> Attention summary</span><small>Where observed time went · not a productivity score</small></summary>
-          <div className="attention-grid">
-            <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={summary.data.appUsage} /></section>
-            <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={summary.data.siteUsage} /></section>
+      {tab === "attention" ? (
+        <section className="attention-view" aria-label="Attention summary">
+          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
+          <ResourceState {...summary}>
+            {(data) => (
+              <div className="attention-grid">
+                <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
+                <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
+              </div>
+            )}
+          </ResourceState>
+        </section>
+      ) : (
+        <>
+          <div className="toolbar">
+            <label className="search-field"><Search size={16} aria-hidden="true" /><input aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
+            <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
           </div>
-        </details>
-      )}
-      <section className="panel activity-panel">
-        <EditorChangeSummary events={filtered ?? []} />
-        <ResourceState {...resource}>
-          {() => (
-            <>
-              <ActivityList events={visibleEvents} />
-              {hasMore && (
-                <div className="activity-load-more">
-                  <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
-                  <button className="ghost-button" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
-                    Show more
-                  </button>
-                </div>
+          <section className="panel activity-panel">
+            <EditorChangeSummary events={filtered ?? []} />
+            <ResourceState {...resource}>
+              {() => (
+                <>
+                  <ActivityList events={visibleEvents} />
+                  {hasMore && (
+                    <div className="activity-load-more">
+                      <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
+                      <button className="ghost-button" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                        Show more
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
-            </>
-          )}
-        </ResourceState>
-      </section>
+            </ResourceState>
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -1350,7 +1358,7 @@ function threadMeasure(thread: WorkThread): string {
 }
 
 function ProfilePage() {
-  const resource = useResource(() => api.profile(), []);
+  const resource = useResource(() => api.profile(), [], "profile");
   const [showForm, setShowForm] = useState(false);
   const [label, setLabel] = useState("");
   const [description, setDescription] = useState("");

@@ -797,67 +797,33 @@ impl Database {
     }
 
     pub fn dashboard(&self, request: &DashboardRequest) -> AppResult<Dashboard> {
-        let conn = self.conn();
-        let total: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')",
-            params![request.start_at, request.end_at],
-            |r| r.get(0),
-        )?;
-        let focused: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-               AND duration_seconds>=300",
-            params![request.start_at, request.end_at],
-            |r| r.get(0),
-        )?;
-        let aggregate = |expression: &str, source_filter: &str| -> AppResult<Vec<UsageItem>> {
-            let denominator_sql = format!(
-                "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-                 WHERE occurred_at BETWEEN ?1 AND ?2
-                   AND {source_filter}
-                   AND {expression} IS NOT NULL"
-            );
-            let denominator: i64 = conn.query_row(
-                &denominator_sql,
-                params![request.start_at, request.end_at],
-                |row| row.get(0),
-            )?;
-            let sql = format!(
-                "SELECT {expression},SUM(duration_seconds) AS seconds FROM activity_events
-                 WHERE occurred_at BETWEEN ?1 AND ?2
-                   AND {source_filter}
-                   AND {expression} IS NOT NULL
-                 GROUP BY {expression} ORDER BY seconds DESC LIMIT 25"
-            );
-            let mut statement = conn.prepare(&sql)?;
-            let rows = statement.query_map(params![request.start_at, request.end_at], |r| {
-                let seconds: i64 = r.get(1)?;
-                Ok(UsageItem {
-                    key: r.get(0)?,
-                    seconds,
-                    percentage: if denominator == 0 {
-                        0.0
-                    } else {
-                        seconds as f64 * 100.0 / denominator as f64
-                    },
-                })
-            })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        };
-        let applications = aggregate("app_name", "source IN ('app_focus','chrome_extension')")?;
-        let websites = aggregate(
-            "CASE WHEN url LIKE 'http%' THEN
-               replace(substr(url,instr(url,'//')+2,
-                 CASE WHEN instr(substr(url,instr(url,'//')+2),'/')=0
-                   THEN length(url)
-                   ELSE instr(substr(url,instr(url,'//')+2),'/')-1 END),'www.','')
-             END",
-            "source IN ('chrome_history','chrome_extension')",
-        )?;
-        drop(conn);
+        let (start_at, end_at) = (request.start_at, request.end_at);
+        let events = events_between(&self.conn(), start_at, end_at)?;
+        // Concurrent intervals are attributed once, so totals stay within the
+        // wall-clock length of the window.
+        let shares = attribute_time(&events, start_at, end_at);
+        let total = whole_seconds(shares.app.iter().sum());
+        let focused = whole_seconds(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| event.duration_seconds >= 300)
+                .map(|(_, seconds)| *seconds)
+                .sum(),
+        );
+        let applications = usage_items(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| is_live(event))
+                .map(|(event, seconds)| (Some(event.app_name.clone()), *seconds)),
+        );
+        let websites = usage_items(
+            events
+                .iter()
+                .zip(&shares.site)
+                .map(|(event, seconds)| (event.url.as_deref().and_then(url_domain), *seconds)),
+        );
         Ok(Dashboard {
             total_seconds: total,
             focused_seconds: focused,
@@ -1081,23 +1047,36 @@ impl Database {
     }
 
     pub fn profile_digest(&self, since: i64) -> AppResult<serde_json::Value> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT app_name,COALESCE(window_title,''),COALESCE(url,''),SUM(duration_seconds),COUNT(*)
-             FROM activity_events WHERE occurred_at>=?1
-             GROUP BY app_name,window_title,url ORDER BY SUM(duration_seconds) DESC LIMIT 200",
-        )?;
-        let entries = stmt
-            .query_map([since], |r| {
-                Ok(serde_json::json!({
-                    "app": r.get::<_,String>(0)?,
-                    "title": redact(&r.get::<_,String>(1)?),
-                    "site": domain_only(&r.get::<_,String>(2)?),
-                    "seconds": r.get::<_,i64>(3)?,
-                    "occurrences": r.get::<_,i64>(4)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let now = Utc::now().timestamp();
+        let events = events_between(&self.conn(), since, now)?;
+        // Overlapping focus rows share time instead of each claiming it, so
+        // per-app totals never exceed wall-clock time. History visits keep
+        // their occurrence counts but claim no app time, as on the dashboard.
+        let shares = attribute_time(&events, since, now);
+        let entries = ranked_usage(
+            events.iter().zip(&shares.app).map(|(event, seconds)| {
+                (
+                    (
+                        event.app_name.clone(),
+                        event.window_title.clone().unwrap_or_default(),
+                        event.url.clone().unwrap_or_default(),
+                    ),
+                    *seconds,
+                )
+            }),
+            200,
+        )
+        .into_iter()
+        .map(|((app, title, url), seconds, occurrences)| {
+            serde_json::json!({
+                "app": app,
+                "title": redact(&title),
+                "site": domain_only(&url),
+                "seconds": seconds,
+                "occurrences": occurrences
+            })
+        })
+        .collect::<Vec<_>>();
         Ok(serde_json::json!({ "activitySummary": entries }))
     }
 
@@ -1107,61 +1086,49 @@ impl Database {
         end_at: i64,
     ) -> AppResult<serde_json::Value> {
         let conn = self.conn();
-        let tracked_seconds: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')",
-            params![start_at, end_at],
-            |row| row.get(0),
-        )?;
-        let sustained_seconds: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(duration_seconds),0) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-               AND duration_seconds>=300",
-            params![start_at, end_at],
-            |row| row.get(0),
-        )?;
+        let events = events_between(&conn, start_at, end_at)?;
+        let shares = attribute_time(&events, start_at, end_at);
+        let tracked_seconds = whole_seconds(shares.app.iter().sum());
+        let sustained_seconds = whole_seconds(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| event.duration_seconds >= 300)
+                .map(|(_, seconds)| *seconds)
+                .sum(),
+        );
+        let applications = ranked_usage(
+            events
+                .iter()
+                .zip(&shares.app)
+                .filter(|(event, _)| is_live(event))
+                .map(|(event, seconds)| (event.app_name.clone(), *seconds)),
+            15,
+        )
+        .into_iter()
+        .map(|(name, seconds, sessions)| {
+            serde_json::json!({"name":name,"seconds":seconds,"sessions":sessions})
+        })
+        .collect::<Vec<_>>();
 
-        let mut app_statement = conn.prepare(
-            "SELECT app_name,SUM(duration_seconds),COUNT(*) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source IN ('app_focus','chrome_extension')
-             GROUP BY app_name ORDER BY SUM(duration_seconds) DESC LIMIT 15",
-        )?;
-        let applications = app_statement
-            .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "name":row.get::<_,String>(0)?,
-                    "seconds":row.get::<_,i64>(1)?,
-                    "sessions":row.get::<_,i64>(2)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let tabs = events
+            .iter()
+            .zip(&shares.site)
+            .filter(|(e, _)| e.source == ActivitySource::ChromeExtension)
+            .filter_map(|(e, seconds)| Some((e.url.as_deref().and_then(url_domain)?, *seconds)))
+            .collect::<Vec<_>>();
+        let live_browser_seconds = whole_seconds(tabs.iter().map(|(_, seconds)| seconds).sum());
+        let live_sites = ranked_usage(tabs, 15)
+        .into_iter()
+        .map(|(domain, seconds, sessions)| {
+            serde_json::json!({"domain":domain,"seconds":seconds,"sessions":sessions})
+        })
+        .collect::<Vec<_>>();
 
         let domain_expression = "replace(substr(url,instr(url,'//')+2,
                CASE WHEN instr(substr(url,instr(url,'//')+2),'/')=0
                  THEN length(url)
                  ELSE instr(substr(url,instr(url,'//')+2),'/')-1 END),'www.','')";
-        let mut live_site_statement = conn.prepare(&format!(
-            "SELECT {domain_expression},SUM(duration_seconds),COUNT(*) FROM activity_events
-             WHERE occurred_at BETWEEN ?1 AND ?2
-               AND source='chrome_extension' AND url LIKE 'http%'
-             GROUP BY {domain_expression} ORDER BY SUM(duration_seconds) DESC LIMIT 15"
-        ))?;
-        let live_sites = live_site_statement
-            .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "domain":row.get::<_,String>(0)?,
-                    "seconds":row.get::<_,i64>(1)?,
-                    "sessions":row.get::<_,i64>(2)?
-                }))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let live_browser_seconds = live_sites
-            .iter()
-            .filter_map(|site| site.get("seconds").and_then(serde_json::Value::as_i64))
-            .sum::<i64>();
 
         let mut history_site_statement = conn.prepare(&format!(
             "SELECT {domain_expression},COUNT(*) FROM activity_events
@@ -1266,7 +1233,7 @@ impl Database {
             let mut app_focus_seconds = 0_i64;
             let mut live_browser_seconds = 0_i64;
             let mut historical_visits = 0_i64;
-            let mut historical_reported_seconds = 0_i64;
+            let mut history_intervals = Vec::new();
             let mut editor_changes = 0_i64;
 
             for row in rows {
@@ -1311,8 +1278,13 @@ impl Database {
                     }
                     ActivitySource::ChromeHistory => {
                         historical_visits += 1;
-                        historical_reported_seconds =
-                            historical_reported_seconds.saturating_add(duration_seconds.max(0));
+                        // Concurrent tabs overlap; count their union, not their sum.
+                        history_intervals.push((
+                            occurred_at.max(start_at),
+                            occurred_at
+                                .saturating_add(duration_seconds.max(0))
+                                .min(end_at),
+                        ));
                     }
                     ActivitySource::EditorHistory => editor_changes += 1,
                 }
@@ -1340,7 +1312,7 @@ impl Database {
                 app_focus_seconds,
                 live_browser_seconds,
                 historical_visits,
-                historical_reported_seconds,
+                historical_reported_seconds: merged_interval_seconds(&mut history_intervals),
                 editor_changes,
                 modified_files: Vec::new(),
                 coverage_start_at: start_at,
@@ -1919,6 +1891,208 @@ pub(crate) fn merged_interval_seconds(intervals: &mut [(i64, i64)]) -> i64 {
         total = total.saturating_add(end.saturating_sub(start));
     }
     total
+}
+
+/// Overlap-free time shares per event, in input order (fractional seconds).
+pub(crate) struct Attribution {
+    /// Foreground app time: app focus outranks the live Chrome extension.
+    /// Imported history never counts as app time, since Chrome's
+    /// `visit_duration` keeps running for background tabs.
+    pub app: Vec<f64>,
+    /// Site time for rows with a URL. Focus on a non-browser app blocks it;
+    /// focus on the browser itself does not, so history and live tabs can
+    /// say which site that browser time went to.
+    pub site: Vec<f64>,
+}
+
+/// Attributes `[window_start, window_end)` so concurrent activity (several
+/// open tabs, Chrome focus plus its extension, a background tab while another
+/// app is focused) is never counted twice. Each pass sums to at most the
+/// union of its clipped intervals, and site time is never credited while a
+/// non-browser app has focus.
+pub(crate) fn attribute_time(
+    events: &[ActivityEvent],
+    window_start: i64,
+    window_end: i64,
+) -> Attribution {
+    // A browser is any app that has produced URL-bearing activity.
+    let browsers = events
+        .iter()
+        .filter(|event| {
+            event.url.is_some()
+                || matches!(
+                    event.source,
+                    ActivitySource::ChromeHistory | ActivitySource::ChromeExtension
+                )
+        })
+        .map(|event| event.app_name.as_str())
+        .collect::<HashSet<_>>();
+    let span = |event: &ActivityEvent| {
+        (
+            event.occurred_at.max(window_start),
+            event
+                .occurred_at
+                .saturating_add(event.duration_seconds.max(0))
+                .min(window_end),
+        )
+    };
+    let app = shared_seconds(events.iter().map(|event| {
+        let tier = match event.source {
+            ActivitySource::AppFocus => Some(2),
+            ActivitySource::ChromeExtension => Some(1),
+            ActivitySource::ChromeHistory | ActivitySource::EditorHistory => None,
+        };
+        (span(event), tier)
+    }));
+    let blocks = |event: &ActivityEvent| {
+        event.source == ActivitySource::AppFocus
+            && event.url.is_none()
+            && !browsers.contains(event.app_name.as_str())
+    };
+    let mut site = shared_seconds(events.iter().map(|event| {
+        let tier = match event.source {
+            ActivitySource::AppFocus if event.url.is_some() || blocks(event) => Some(2),
+            ActivitySource::ChromeExtension => Some(1),
+            ActivitySource::ChromeHistory => Some(0),
+            ActivitySource::AppFocus | ActivitySource::EditorHistory => None,
+        };
+        (span(event), tier)
+    }));
+    for (share, event) in site.iter_mut().zip(events) {
+        if blocks(event) {
+            *share = 0.0;
+        }
+    }
+    Attribution { app, site }
+}
+
+/// Even sharing among the highest tier active at each instant (tiers 0..=2;
+/// `None` takes no part). Per tier, an accumulator tracks the time one member
+/// has received so far, so each event's share is the accumulator's growth
+/// between its start and end: O(n log n) overall.
+fn shared_seconds(intervals: impl IntoIterator<Item = ((i64, i64), Option<usize>)>) -> Vec<f64> {
+    let intervals = intervals.into_iter().collect::<Vec<_>>();
+    let mut points = Vec::with_capacity(intervals.len() * 2);
+    for (index, &((start, end), tier)) in intervals.iter().enumerate() {
+        if tier.is_some() && end > start {
+            // Ends sort before starts at the same instant.
+            points.push((start, 1_u8, index));
+            points.push((end, 0_u8, index));
+        }
+    }
+    points.sort_unstable();
+    let mut shares = vec![0_f64; intervals.len()];
+    let mut members = [0_usize; 3];
+    let mut received = [0_f64; 3];
+    let mut previous = None;
+    for (time, is_start, index) in points {
+        if let Some(previous) = previous.filter(|&previous| time > previous) {
+            if let Some(top) = (0..3).rev().find(|&tier| members[tier] > 0) {
+                received[top] += (time - previous) as f64 / members[top] as f64;
+            }
+        }
+        previous = Some(time);
+        let Some(tier) = intervals[index].1 else {
+            continue;
+        };
+        if is_start == 1 {
+            members[tier] += 1;
+            shares[index] = -received[tier];
+        } else {
+            members[tier] -= 1;
+            shares[index] += received[tier];
+        }
+    }
+    shares
+}
+
+fn is_live(event: &ActivityEvent) -> bool {
+    matches!(
+        event.source,
+        ActivitySource::AppFocus | ActivitySource::ChromeExtension
+    )
+}
+
+/// Whole seconds from summed fractional shares; flooring keeps totals within
+/// wall-clock time.
+fn whole_seconds(seconds: f64) -> i64 {
+    (seconds + 1e-6).floor() as i64
+}
+
+/// Host of an http(s) URL without `www.`, matching the SQL domain expression.
+fn url_domain(url: &str) -> Option<String> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let rest = url.find("//").map_or(url, |index| &url[index + 2..]);
+    let host = rest.split('/').next().unwrap_or_default();
+    Some(host.replace("www.", ""))
+}
+
+/// Groups fractional seconds by key into usage rows, largest first.
+fn usage_items(entries: impl IntoIterator<Item = (Option<String>, f64)>) -> Vec<UsageItem> {
+    let mut totals = HashMap::<String, f64>::new();
+    for (key, seconds) in entries {
+        if let Some(key) = key {
+            *totals.entry(key).or_default() += seconds;
+        }
+    }
+    let totals = totals
+        .into_iter()
+        .map(|(key, seconds)| (key, whole_seconds(seconds)))
+        .collect::<Vec<_>>();
+    let denominator = totals.iter().map(|(_, seconds)| seconds).sum::<i64>();
+    let mut items = totals
+        .into_iter()
+        .map(|(key, seconds)| UsageItem {
+            key,
+            seconds,
+            percentage: if denominator == 0 {
+                0.0
+            } else {
+                seconds as f64 * 100.0 / denominator as f64
+            },
+        })
+        .collect::<Vec<_>>();
+    items.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.key.cmp(&b.key)));
+    items.truncate(25);
+    items
+}
+
+/// Groups fractional seconds by key as `(key, seconds, occurrences)`, largest
+/// first.
+fn ranked_usage<K: Ord + std::hash::Hash>(
+    entries: impl IntoIterator<Item = (K, f64)>,
+    limit: usize,
+) -> Vec<(K, i64, i64)> {
+    let mut totals = HashMap::<K, (f64, i64)>::new();
+    for (key, seconds) in entries {
+        let total = totals.entry(key).or_default();
+        total.0 += seconds;
+        total.1 += 1;
+    }
+    let mut rows = totals
+        .into_iter()
+        .map(|(key, (seconds, count))| (key, whole_seconds(seconds), count))
+        .collect::<Vec<_>>();
+    rows.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    rows.truncate(limit);
+    rows
+}
+
+/// Only the columns time attribution and grouping read are loaded.
+fn events_between(conn: &Connection, start_at: i64, end_at: i64) -> AppResult<Vec<ActivityEvent>> {
+    let mut statement = conn.prepare(
+        "SELECT NULL,occurred_at,NULL,duration_seconds,app_name,window_title,url,NULL,
+                NULL,NULL,source,0
+         FROM activity_events WHERE occurred_at BETWEEN ?1 AND ?2",
+    )?;
+    let rows = statement.query_map(params![start_at, end_at], map_activity)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
 }
 
 fn domain_only(value: &str) -> String {
@@ -2870,16 +3044,186 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(dashboard.total_seconds, 960);
-        assert_eq!(dashboard.focused_seconds, 900);
+        // The live rows overlap between 100 and 700, so they count once.
+        assert_eq!(dashboard.total_seconds, 600);
+        assert_eq!(dashboard.focused_seconds, 570);
         assert_eq!(
             dashboard
                 .applications
                 .iter()
                 .map(|item| item.seconds)
                 .sum::<i64>(),
-            960
+            600
         );
+    }
+
+    fn chrome_visit(at: i64, seconds: i64, url: &str) -> ActivityEvent {
+        let mut visit = event(at, false);
+        visit.app_name = "Google Chrome".into();
+        visit.window_title = None;
+        visit.url = Some(url.into());
+        visit.duration_seconds = seconds;
+        visit.ended_at = Some(at + seconds);
+        visit.source = ActivitySource::ChromeHistory;
+        visit
+    }
+
+    #[test]
+    fn three_tabs_open_for_the_same_hour_count_sixty_minutes() {
+        let visits = [
+            chrome_visit(0, 3_600, "https://a.example/"),
+            chrome_visit(0, 3_600, "https://b.example/"),
+            chrome_visit(0, 3_600, "https://c.example/"),
+        ];
+        let shares = attribute_time(&visits, 0, 3_600);
+        assert_eq!(shares.site, vec![1_200.0, 1_200.0, 1_200.0]);
+        // History alone is never foreground app time.
+        assert_eq!(shares.app, vec![0.0, 0.0, 0.0]);
+
+        let db = Database::in_memory().unwrap();
+        for (index, visit) in visits.iter().enumerate() {
+            db.insert_event(visit, &format!("tab-{index}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 86_400,
+            })
+            .unwrap();
+        assert_eq!(
+            dashboard
+                .websites
+                .iter()
+                .map(|item| item.seconds)
+                .sum::<i64>(),
+            3_600
+        );
+    }
+
+    #[test]
+    fn overlapping_visits_share_time_and_focus_outranks_history() {
+        let visits = [
+            chrome_visit(0, 3_600, "https://long.example/"),
+            chrome_visit(600, 600, "https://short.example/"),
+        ];
+        // Both tabs share 600..1200; the long tab keeps its lead.
+        assert_eq!(
+            attribute_time(&visits, 0, 86_400).site,
+            vec![3_300.0, 300.0]
+        );
+
+        let mut focus = event(1_800, false);
+        focus.duration_seconds = 600;
+        let mixed = [visits[0].clone(), focus];
+        // Background tab time while another app is focused is not site time.
+        let shares = attribute_time(&mixed, 0, 86_400);
+        assert_eq!(shares.site, vec![3_000.0, 0.0]);
+        assert_eq!(shares.app, vec![0.0, 600.0]);
+
+        // Focus on the browser itself does not hide which site it was on.
+        let mut chrome_focus = event(0, false);
+        chrome_focus.app_name = "Google Chrome".into();
+        chrome_focus.duration_seconds = 3_600;
+        let browsing = [visits[0].clone(), chrome_focus];
+        let shares = attribute_time(&browsing, 0, 86_400);
+        assert_eq!(shares.site, vec![3_600.0, 0.0]);
+        assert_eq!(shares.app, vec![0.0, 3_600.0]);
+    }
+
+    #[test]
+    fn background_history_under_a_non_browser_app_earns_no_site_time() {
+        let db = Database::in_memory().unwrap();
+        let mut code = event(9 * 3_600, false);
+        code.app_name = "Visual Studio Code".into();
+        code.duration_seconds = 8 * 3_600;
+        db.insert_event(&code, "code").unwrap();
+        db.insert_event(
+            &chrome_visit(9 * 3_600, 8 * 3_600, "https://docs.rs/"),
+            "docs",
+        )
+        .unwrap();
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 86_400,
+            })
+            .unwrap();
+        assert_eq!(dashboard.applications.len(), 1);
+        assert_eq!(dashboard.applications[0].key, "Visual Studio Code");
+        assert_eq!(dashboard.applications[0].seconds, 8 * 3_600);
+        assert_eq!(
+            dashboard
+                .websites
+                .iter()
+                .map(|item| item.seconds)
+                .sum::<i64>(),
+            0
+        );
+    }
+
+    #[test]
+    fn fractional_shares_are_floored_per_site_not_per_visit() {
+        let db = Database::in_memory().unwrap();
+        for tab in 0..3 {
+            let visit = chrome_visit(0, 1_000, &format!("https://same.example/{tab}"));
+            db.insert_event(&visit, &format!("tab-{tab}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: 1_000,
+            })
+            .unwrap();
+        assert_eq!(dashboard.websites[0].key, "same.example");
+        assert_eq!(dashboard.websites[0].seconds, 1_000);
+    }
+
+    #[test]
+    fn thirty_days_of_concurrent_chrome_history_cannot_exceed_wall_clock() {
+        let db = Database::in_memory().unwrap();
+        let window = 30 * 86_400;
+        let mut count = 0;
+        // Five tabs, each reopened every 30 minutes for the 12-hour maximum.
+        for slot in 0..(window / 1_800) {
+            for tab in 0..5 {
+                let visit = chrome_visit(
+                    slot * 1_800 + tab,
+                    12 * 3_600,
+                    &format!("https://site{tab}.example/{slot}"),
+                );
+                db.insert_event(&visit, &format!("visit-{count}")).unwrap();
+                count += 1;
+            }
+            let mut live = event(slot * 1_800, false);
+            live.app_name = "Google Chrome".into();
+            live.duration_seconds = 1_800;
+            db.insert_event(&live, &format!("focus-{slot}")).unwrap();
+            live.source = ActivitySource::ChromeExtension;
+            live.url = Some(format!("https://site0.example/{slot}"));
+            db.insert_event(&live, &format!("tab-{slot}")).unwrap();
+        }
+        let dashboard = db
+            .dashboard(&DashboardRequest {
+                start_at: 0,
+                end_at: window,
+            })
+            .unwrap();
+        let limit = 43_200 * 60;
+        assert_eq!(dashboard.total_seconds, limit);
+        assert!(
+            dashboard
+                .applications
+                .iter()
+                .map(|i| i.seconds)
+                .sum::<i64>()
+                <= limit
+        );
+        assert!(dashboard.websites.iter().map(|i| i.seconds).sum::<i64>() <= limit);
+
+        let summary = db.chat_activity_summary(0, window).unwrap();
+        assert_eq!(summary["trackedSeconds"], limit);
+        assert_eq!(summary["applicationTime"][0]["seconds"], limit);
+        assert_eq!(summary["liveBrowserSeconds"], limit);
     }
 
     #[test]
@@ -2990,7 +3334,8 @@ mod tests {
         assert_eq!(facts.app_focus_seconds, 300);
         assert_eq!(facts.live_browser_seconds, 600);
         assert_eq!(facts.historical_visits, 1);
-        assert_eq!(facts.historical_reported_seconds, 50_000);
+        // Clipped to the 0..1000 query window.
+        assert_eq!(facts.historical_reported_seconds, 900);
         assert_eq!(facts.editor_changes, 1);
 
         let serialized = serde_json::to_string(facts).unwrap();

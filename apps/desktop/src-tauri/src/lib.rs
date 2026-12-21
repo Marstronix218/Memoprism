@@ -19,6 +19,7 @@ mod projects;
 mod redaction;
 mod threading;
 mod tray;
+mod view_cache;
 mod work_threads;
 
 use std::sync::{atomic::AtomicBool, Arc, RwLock};

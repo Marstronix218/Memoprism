@@ -26,7 +26,7 @@ const AppStatusContext = createContext<AppStatus | undefined>(undefined);
 export function AppStatusProvider({ children }: { children: ReactNode }) {
   const settings = useResource(() => api.settings(), []);
   const mcp = useResource(() => api.mcpOverview(), []);
-  const context = useResource(() => api.contextOverview(), []);
+  const context = useResource(() => api.contextOverview(), [], "context");
   const { setData: setSettings } = settings;
   const { setData: setContext } = context;
 

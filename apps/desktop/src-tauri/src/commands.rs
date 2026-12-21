@@ -124,7 +124,15 @@ const MAX_CHAT_HISTORY_TOKENS: i64 = 2_000;
 #[tauri::command]
 pub async fn get_dashboard(range: String, state: State<'_, AppState>) -> AppResult<Value> {
     let db = state.db.clone();
-    blocking(move || dashboard_to_ui(&db, range)).await
+    blocking(move || {
+        crate::view_cache::views().get_or_compute(
+            &db,
+            &format!("dashboard:{range}"),
+            crate::view_cache::VIEW_TTL,
+            || dashboard_to_ui(&db, range.clone()),
+        )
+    })
+    .await
 }
 
 fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
@@ -1434,8 +1442,12 @@ fn unix_now() -> i64 {
 pub async fn get_context_overview(state: State<'_, AppState>) -> AppResult<ContextOverview> {
     let db = state.db.clone();
     blocking(move || {
-        let settings = db.settings()?;
-        agent::overview(&db, &settings, unix_now())
+        crate::view_cache::views().get_or_compute(
+            &db,
+            "context",
+            crate::view_cache::VIEW_TTL,
+            || agent::overview(&db, &db.settings()?, unix_now()),
+        )
     })
     .await
 }
@@ -2978,11 +2990,16 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let now = Utc::now().timestamp();
         let today_start = range_bounds("today").unwrap().0;
+        // Inside today however close to midnight the test runs, and ending by
+        // now so the window does not clip it.
+        let finder_start = today_start.max(now - 600);
+        let mut finder = focus_event("c", finder_start, "Finder", "Downloads");
+        finder.0.duration_seconds = now - finder_start;
+        finder.0.ended_at = Some(now);
         db.insert_events(&[
             focus_event("a", now - 3 * 86_400, "Terminal", "Knov — cargo test"),
             focus_event("b", now - 10 * 86_400, "Notion", "Atlas roadmap"),
-            // Inside today however close to midnight the test runs.
-            focus_event("c", today_start.max(now - 60), "Finder", "Downloads"),
+            finder,
             focus_event("d", now - 2 * 86_400, "Knov", "Knov — Now"),
         ])
         .unwrap();
@@ -3003,7 +3020,7 @@ mod tests {
         );
         assert_eq!(ui["threads"][0]["events"][0]["appName"], "Terminal");
         // Today's attention stats are unaffected by the thread lookback.
-        assert_eq!(ui["trackedSeconds"], 600);
+        assert_eq!(ui["trackedSeconds"], now - finder_start);
 
         // A 30-day range shows Atlas's older evidence, still as needs review.
         let ui = dashboard_to_ui(&db, "30d".into()).unwrap();

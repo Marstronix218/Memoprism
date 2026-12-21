@@ -134,3 +134,41 @@ it("approves a first connection before considering its requested raw scope", asy
   fireEvent.click(screen.getByRole("button", { name: "Allow connection" }));
   await waitFor(() => expect(api.decideMcpRequest).toHaveBeenCalledWith("r1", "allow"));
 });
+
+it("labels each connection by the agent that actually connects, not a stale raw client id", async () => {
+  // A token created while Codex was the anonymous caller, later given to Claude Code.
+  overview.clients.push(
+    { ...structuredClone(client), id: "c4", label: "codex-mcp-client", kind: "claude_desktop", reportedName: "claude-code" },
+    { ...structuredClone(client), id: "c5", label: "OpenAI Codex", kind: "codex", reportedName: "codex-mcp-client" },
+  );
+  await agents();
+  const claude = screen.getByRole("article", { name: "Claude Code" });
+  expect(within(claude).getByText(/Connected as Claude Code/)).toBeInTheDocument();
+  expect(within(claude).getByText("Reported name · claude-code")).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "OpenAI Codex" })).getByText(/Connected as Codex/)).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "codex-mcp-client" })).not.toBeInTheDocument();
+});
+
+it("presets setup of an anonymous caller from its reported client", async () => {
+  overview.clients.unshift({ ...client, id: "anonymous", label: "claude-code", kind: "other", status: "pending", tokenHint: undefined, reportedName: "claude-code" });
+  await agents();
+  fireEvent.click(within(screen.getByRole("article", { name: "Claude Code" })).getByRole("button", { name: "Set up this agent" }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+  expect(within(dialog).getByRole("combobox", { name: "Agent" })).toHaveValue("claude_code");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  expect(within(dialog).getByRole("textbox", { name: "Agent label" })).toHaveValue("Claude Code");
+});
+
+it("renders wizard checkboxes as inline rows whose label toggles the box", async () => {
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  const search = within(dialog).getByRole("checkbox", { name: "Search" });
+  const row = search.closest("label")!;
+  expect(row).toHaveClass("check-row");
+  expect(row.firstElementChild).toBe(search);
+  fireEvent.click(within(row).getByText("Search"));
+  expect(search).toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: "Include search queries" }).closest("label")).toHaveClass("check-row");
+});

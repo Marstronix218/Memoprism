@@ -395,8 +395,9 @@ fn qualifies(events: &[ActivityEvent], members: &[usize]) -> bool {
 }
 
 /// Foreground durations are observed; browser-history and editor-save durations are not.
+/// Overlapping focus and live-tab rows are counted once (their union).
 fn foreground_seconds(events: &[ActivityEvent], members: &[usize]) -> i64 {
-    members
+    let mut intervals = members
         .iter()
         .map(|&index| &events[index])
         .filter(|event| {
@@ -405,8 +406,16 @@ fn foreground_seconds(events: &[ActivityEvent], members: &[usize]) -> i64 {
                 ActivitySource::AppFocus | ActivitySource::ChromeExtension
             )
         })
-        .map(|event| event.duration_seconds.max(0))
-        .sum()
+        .map(|event| {
+            (
+                event.occurred_at,
+                event
+                    .occurred_at
+                    .saturating_add(event.duration_seconds.max(0)),
+            )
+        })
+        .collect::<Vec<_>>();
+    crate::db::merged_interval_seconds(&mut intervals)
 }
 
 fn editor_saves(events: &[ActivityEvent], members: &[usize]) -> usize {

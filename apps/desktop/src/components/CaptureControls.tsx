@@ -1,4 +1,4 @@
-import { Pause, Play } from "lucide-react";
+import { ChevronDown, Pause, Play } from "lucide-react";
 import { useState } from "react";
 import { useAppStatus } from "../state/AppStatus";
 import type { PauseRequest } from "../types";
@@ -77,6 +77,46 @@ export function CapturePauseControls({ compact = false }: { compact?: boolean })
         </div>
       )}
       {error && <small className="sidebar-error" role="alert">{error}</small>}
+    </div>
+  );
+}
+
+const CAPTURE_EXPANDED_KEY = "knov.sidebar.capture-expanded";
+
+/** Sidebar capture status: one line by default, pause choices on demand. */
+export function SidebarCaptureCard() {
+  const capture = useCaptureSummary();
+  const [expanded, setExpanded] = useState(() => localStorage.getItem(CAPTURE_EXPANDED_KEY) === "true");
+  const toggle = () => {
+    const next = !expanded;
+    setExpanded(next);
+    localStorage.setItem(CAPTURE_EXPANDED_KEY, String(next));
+  };
+  return (
+    <div className={`capture-card ${capture.mode === "capturing" ? "live" : "paused"}${expanded ? " expanded" : ""}`}>
+      {/* The whole row toggles; the chevron button carries keyboard and screen reader access. */}
+      <div className="capture-summary" title={capture.detail} onClick={toggle}>
+        <span className="capture-status" role="status" aria-label="Capture status">
+          <span className="pulse-dot" />
+          <span>{capture.label}</span>
+        </span>
+        <button
+          type="button"
+          className="capture-toggle"
+          aria-expanded={expanded}
+          aria-controls="sidebar-capture-options"
+          aria-label={expanded ? "Hide capture options" : "Show capture options"}
+          onClick={(event) => { event.stopPropagation(); toggle(); }}
+        >
+          <ChevronDown size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {expanded && (
+        <div id="sidebar-capture-options" className="capture-options">
+          <p>{capture.detail}</p>
+          <CapturePauseControls compact />
+        </div>
+      )}
     </div>
   );
 }
