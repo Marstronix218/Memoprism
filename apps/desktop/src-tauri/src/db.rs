@@ -1534,12 +1534,13 @@ impl Database {
         Ok(result)
     }
 
-    /// Upserts discovered profiles. With `prune_missing`, rows for profiles
-    /// Chrome no longer lists are removed so they cannot be imported from.
+    /// Upserts discovered profiles. Stored rows that were not discovered and
+    /// for which `prune_missing` says yes (their browser's profile list was
+    /// read) are removed so they cannot be imported from.
     pub fn save_chrome_profiles(
         &self,
         profiles: &[(String, String, String)],
-        prune_missing: bool,
+        prune_missing: impl Fn(&str) -> bool,
     ) -> AppResult<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -1550,19 +1551,20 @@ impl Database {
                 params![id, name, path],
             )?;
         }
-        if prune_missing {
-            let current = profiles
-                .iter()
-                .map(|(id, _, _)| id.as_str())
-                .collect::<HashSet<_>>();
-            let existing = {
-                let mut statement = tx.prepare("SELECT id FROM chrome_profiles")?;
-                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            for id in existing.iter().filter(|id| !current.contains(id.as_str())) {
-                tx.execute("DELETE FROM chrome_profiles WHERE id=?1", [id])?;
-            }
+        let current = profiles
+            .iter()
+            .map(|(id, _, _)| id.as_str())
+            .collect::<HashSet<_>>();
+        let existing = {
+            let mut statement = tx.prepare("SELECT id FROM chrome_profiles")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for id in existing
+            .iter()
+            .filter(|id| !current.contains(id.as_str()) && prune_missing(id))
+        {
+            tx.execute("DELETE FROM chrome_profiles WHERE id=?1", [id])?;
         }
         tx.commit()?;
         Ok(())
@@ -2313,11 +2315,20 @@ mod tests {
                 .query_row("SELECT COUNT(*) FROM chrome_profiles", [], |row| row.get(0))
                 .unwrap()
         };
-        db.save_chrome_profiles(&[row("Default"), row("Profile 7")], true)
+        db.save_chrome_profiles(
+            &[row("Default"), row("Profile 7"), row("brave:Default")],
+            |_| true,
+        )
+        .unwrap();
+        db.save_chrome_profiles(&[row("Default")], |_| false)
             .unwrap();
-        db.save_chrome_profiles(&[row("Default")], false).unwrap();
+        assert_eq!(count(&db), 3);
+        // Only Brave's list was read: Chrome's unlisted Profile 7 stays.
+        db.save_chrome_profiles(&[row("Default")], |id| id.starts_with("brave:"))
+            .unwrap();
         assert_eq!(count(&db), 2);
-        db.save_chrome_profiles(&[row("Default")], true).unwrap();
+        db.save_chrome_profiles(&[row("Default")], |_| true)
+            .unwrap();
         assert_eq!(count(&db), 1);
     }
 

@@ -47,9 +47,192 @@ pub struct RuntimeStatus {
     pub accessibility_message: Option<String>,
 }
 
+/// A Chromium-based browser whose profiles keep Chrome's on-disk layout: a
+/// `Local State` file listing profiles under `profile.info_cache`, and one
+/// folder per profile holding a `History` SQLite database.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChromiumBrowser {
+    /// Stable key, used as the profile-id prefix and sent to the UI.
+    pub key: &'static str,
+    /// The macOS app name, as foreground capture and exclusions see it.
+    pub app_name: &'static str,
+    /// The user-data folder under `~/Library/Application Support`.
+    data_dir: &'static str,
+    /// Whether the Knov companion extension is supported here, and so whether
+    /// its native messaging host is registered in this browser.
+    pub extension: bool,
+}
+
+/// Chrome comes first and keeps bare profile ids ("Default", "Profile 1"), so
+/// selections saved before other browsers were supported stay valid. Every
+/// other browser's ids are `<key>:<folder>`, e.g. `brave:Default`.
+pub const CHROMIUM_BROWSERS: &[ChromiumBrowser] = &[
+    ChromiumBrowser {
+        key: "chrome",
+        app_name: CHROME_APP_NAME,
+        data_dir: "Google/Chrome",
+        extension: true,
+    },
+    ChromiumBrowser {
+        key: "brave",
+        app_name: "Brave Browser",
+        data_dir: "BraveSoftware/Brave-Browser",
+        extension: true,
+    },
+    ChromiumBrowser {
+        key: "edge",
+        app_name: "Microsoft Edge",
+        data_dir: "Microsoft Edge",
+        extension: true,
+    },
+    ChromiumBrowser {
+        key: "arc",
+        app_name: "Arc",
+        data_dir: "Arc/User Data",
+        extension: false,
+    },
+    ChromiumBrowser {
+        key: "vivaldi",
+        app_name: "Vivaldi",
+        data_dir: "Vivaldi",
+        extension: false,
+    },
+    ChromiumBrowser {
+        key: "chromium",
+        app_name: "Chromium",
+        data_dir: "Chromium",
+        extension: false,
+    },
+];
+
+impl ChromiumBrowser {
+    fn profile_id(&self, directory: &str) -> String {
+        if self.key == "chrome" {
+            directory.to_string()
+        } else {
+            format!("{}:{directory}", self.key)
+        }
+    }
+}
+
+/// Where each browser that runs the companion extension looks for native
+/// messaging host manifests. Chrome is always listed; Brave and Edge only
+/// when installed, so Knov does not create folders for absent browsers.
+pub fn native_messaging_host_dirs() -> Vec<PathBuf> {
+    let Some(application_support) = application_support() else {
+        return Vec::new();
+    };
+    CHROMIUM_BROWSERS
+        .iter()
+        .filter(|browser| browser.extension)
+        .map(|browser| application_support.join(browser.data_dir))
+        .enumerate()
+        .filter(|(index, root)| *index == 0 || root.is_dir())
+        .map(|(_, root)| root.join("NativeMessagingHosts"))
+        .collect()
+}
+
+/// When the companion extension was last heard from, per browser key. Used
+/// to avoid counting a browser's foreground time twice while its extension
+/// is already timing the active tab.
+static EXTENSION_SEEN: std::sync::Mutex<Option<HashMap<&'static str, i64>>> =
+    std::sync::Mutex::new(None);
+
+/// Records that the extension running in `reported_browser`, bound to
+/// `profile_id`, is active. Coverage is recorded only when Knov keeps that
+/// extension's events: the profile is selected, and the browser it runs in is
+/// the profile's own. Otherwise the browser's foreground time stays counted.
+#[cfg_attr(not(any(feature = "chrome-extension", test)), allow(dead_code))]
+fn note_extension_profile(settings: &Settings, profile_id: &str, reported_browser: &str, at: i64) {
+    if !settings
+        .selected_chrome_profiles
+        .iter()
+        .any(|id| id == profile_id)
+    {
+        return;
+    }
+    let browser = browser_for_profile_id(profile_id);
+    if !browser.extension || browser.key != reported_browser {
+        return;
+    }
+    let mut seen = EXTENSION_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen.get_or_insert_with(HashMap::new)
+        .insert(browser.key, at);
+}
+
+/// Whether the extension in the browser named `app_name` reported recently.
+fn extension_covers(app_name: &str, now: i64) -> bool {
+    let Some(browser) = CHROMIUM_BROWSERS
+        .iter()
+        .find(|browser| browser.app_name.eq_ignore_ascii_case(app_name))
+    else {
+        return false;
+    };
+    EXTENSION_SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|seen| seen.get(browser.key))
+        .is_some_and(|seen| now - seen < 120)
+}
+
+/// The browser a stored profile id belongs to. Ids without a known prefix
+/// are Chrome's, including every id saved before other browsers existed.
+pub fn browser_for_profile_id(profile_id: &str) -> &'static ChromiumBrowser {
+    profile_id
+        .split_once(':')
+        .and_then(|(key, _)| {
+            CHROMIUM_BROWSERS
+                .iter()
+                .find(|browser| browser.key != "chrome" && browser.key == key)
+        })
+        .unwrap_or(&CHROMIUM_BROWSERS[0])
+}
+
 pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> {
-    let root = chrome_root()
-        .ok_or_else(|| AppError::InvalidInput("Chrome data directory not found".into()))?;
+    let application_support = application_support()
+        .ok_or_else(|| AppError::InvalidInput("Home directory is unavailable".into()))?;
+    let settings = db.settings()?;
+    let mut persisted = Vec::new();
+    let mut result = Vec::new();
+    // Browsers whose profile list was read reliably: either it listed
+    // profiles, or the browser is not installed at all.
+    let mut listed = HashSet::new();
+    for browser in CHROMIUM_BROWSERS {
+        let root = application_support.join(browser.data_dir);
+        if !root.is_dir() {
+            listed.insert(browser.key);
+            continue;
+        }
+        let (profiles, read_list) = discover_browser_profiles(browser, &root, &settings);
+        if read_list {
+            listed.insert(browser.key);
+        }
+        for profile in profiles {
+            persisted.push((
+                profile.id.clone(),
+                profile.name.clone(),
+                profile.path.clone(),
+            ));
+            result.push(profile);
+        }
+    }
+    // A browser's stale rows are pruned only when its profile list was read;
+    // the Default-only fallback must not forget other profiles because of a
+    // momentarily unreadable file.
+    db.save_chrome_profiles(&persisted, |id| {
+        listed.contains(browser_for_profile_id(id).key)
+    })?;
+    Ok(result)
+}
+
+/// One browser's profiles, and whether its `Local State` profile list was
+/// read (rather than falling back to `Default`).
+fn discover_browser_profiles(
+    browser: &ChromiumBrowser,
+    root: &Path,
+    settings: &Settings,
+) -> (Vec<ChromeProfile>, bool) {
     let local_state = fs::read_to_string(root.join("Local State")).unwrap_or_default();
     let parsed: serde_json::Value = serde_json::from_str(&local_state).unwrap_or_default();
     let info = parsed
@@ -57,62 +240,48 @@ pub fn discover_chrome_profiles(db: &Database) -> AppResult<Vec<ChromeProfile>> 
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-    let settings = db.settings()?;
-    let mut persisted = Vec::new();
+    let read_list = !info.is_empty();
+    let profile = |directory: &str, name: String, metadata: &serde_json::Value| {
+        let path = root.join(directory);
+        let id = browser.profile_id(directory);
+        ChromeProfile {
+            selected: settings.selected_chrome_profiles.contains(&id),
+            avatar_url: chrome_profile_avatar(&path, metadata),
+            color: chrome_profile_color(metadata),
+            id,
+            name,
+            path: path.to_string_lossy().into_owned(),
+            support_level: "history_and_live_tab".into(),
+            browser: browser.key.into(),
+            browser_name: browser.app_name.into(),
+        }
+    };
     let mut result = Vec::new();
-    let info_was_empty = info.is_empty();
-    for (directory, metadata) in info {
-        let path = root.join(&directory);
-        if !path.join("History").exists() {
+    for (directory, metadata) in &info {
+        // Local State is the browser's file, not ours: a profile folder is
+        // one path component inside the user-data folder.
+        if Path::new(directory).components().count() != 1
+            || !root.join(directory).join("History").exists()
+        {
             continue;
         }
         let name = metadata
             .get("name")
             .and_then(|v| v.as_str())
-            .unwrap_or(&directory)
+            .unwrap_or(directory)
             .to_string();
-        persisted.push((
-            directory.clone(),
-            name.clone(),
-            path.to_string_lossy().into_owned(),
+        result.push(profile(directory, name, metadata));
+    }
+    // Local State occasionally omits info_cache; Default still exists.
+    if result.is_empty() && root.join("Default").join("History").exists() {
+        result.push(profile(
+            "Default",
+            "Default".into(),
+            &serde_json::Value::Null,
         ));
-        result.push(ChromeProfile {
-            selected: settings.selected_chrome_profiles.contains(&directory),
-            avatar_url: chrome_profile_avatar(&path, &metadata),
-            color: chrome_profile_color(&metadata),
-            id: directory,
-            name,
-            path: path.to_string_lossy().into_owned(),
-            support_level: "history_and_live_tab".into(),
-        });
     }
-    // Chrome occasionally omits info_cache; Default still exists.
-    if result.is_empty() {
-        let path = root.join("Default");
-        if path.join("History").exists() {
-            persisted.push((
-                "Default".into(),
-                "Default".into(),
-                path.to_string_lossy().into_owned(),
-            ));
-            result.push(ChromeProfile {
-                id: "Default".into(),
-                name: "Default".into(),
-                path: path.to_string_lossy().into_owned(),
-                selected: settings
-                    .selected_chrome_profiles
-                    .iter()
-                    .any(|v| v == "Default"),
-                support_level: "history_and_live_tab".into(),
-                avatar_url: chrome_profile_avatar(&path, &serde_json::Value::Null),
-                color: None,
-            });
-        }
-    }
-    // Prune only when Chrome's profile list was read; the Default-only fallback
-    // must not forget other profiles because of a momentarily unreadable file.
-    db.save_chrome_profiles(&persisted, !info_was_empty)?;
-    Ok(result)
+    result.sort_by(|left, right| left.id.cmp(&right.id));
+    (result, read_list)
 }
 
 const MAX_PROFILE_PICTURE_BYTES: u64 = 512 * 1024;
@@ -171,6 +340,7 @@ pub fn import_selected_chrome_history(db: &Database, lookback_days: i64) -> AppR
         imported += import_chrome_history(
             db,
             &exclusions,
+            browser_for_profile_id(&profile_id).app_name,
             &profile_id,
             &profile_path.join("History"),
             cutoff,
@@ -182,11 +352,12 @@ pub fn import_selected_chrome_history(db: &Database, lookback_days: i64) -> AppR
 fn import_chrome_history(
     db: &Database,
     exclusions: &Exclusions,
+    app_name: &str,
     profile_id: &str,
     source: &Path,
     cutoff: i64,
 ) -> AppResult<usize> {
-    if !source.exists() || exclusions.excludes_app(CHROME_APP_NAME) {
+    if !source.exists() || exclusions.excludes_app(app_name) {
         return Ok(0);
     }
     let connection = open_chrome_history(source)?;
@@ -235,7 +406,7 @@ fn import_chrome_history(
             occurred_at,
             ended_at: (duration_seconds > 0).then(|| occurred_at.saturating_add(duration_seconds)),
             duration_seconds,
-            app_name: CHROME_APP_NAME.into(),
+            app_name: app_name.into(),
             window_title: None,
             url: Some(url.clone()),
             page_title: nonempty(title),
@@ -275,7 +446,7 @@ fn open_chrome_history(source: &Path) -> AppResult<Connection> {
 
 fn snapshot_chrome_history(source: &Path) -> AppResult<Connection> {
     let unavailable =
-        || AppError::InvalidInput("Chrome history is currently busy; import will retry.".into());
+        || AppError::InvalidInput("Browser history is currently busy; import will retry.".into());
     let journal = source.with_file_name("History-journal");
     let wal = source.with_file_name("History-wal");
     let journal_idle = || -> AppResult<bool> {
@@ -876,16 +1047,15 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                             None
                         };
                     }
-                    let extension_recent = db
-                        .extension_state()
-                        .ok()
-                        .flatten()
-                        .and_then(|(_, seen)| seen)
-                        .map(|seen| now - seen < 120)
-                        .unwrap_or(false);
-                    let chrome_is_covered =
-                        sample.app_name.eq_ignore_ascii_case(CHROME_APP_NAME) && extension_recent;
-                    foreground_tick(&db, &settings, &mut current, now, sample, chrome_is_covered);
+                    let browser_is_covered = extension_covers(&sample.app_name, now);
+                    foreground_tick(
+                        &db,
+                        &settings,
+                        &mut current,
+                        now,
+                        sample,
+                        browser_is_covered,
+                    );
                 }
                 Err(message) => {
                     if let Ok(mut state) = runtime.write() {
@@ -1201,6 +1371,20 @@ fn handle_ingestion_request(
     {
         return Err((401, "invalid pairing token".into()));
     }
+    let header = |name: &'static str| {
+        request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str().to_string())
+    };
+    if let (Some(profile_id), Some(browser)) =
+        (header("X-Knov-Browser-Profile"), header("X-Knov-Browser"))
+    {
+        if let Ok(settings) = db.settings() {
+            note_extension_profile(&settings, &profile_id, &browser, Utc::now().timestamp());
+        }
+    }
     if is_status {
         let settings = db.settings().map_err(|_| (500, "storage error".into()))?;
         let mut response = extension_policy(&settings);
@@ -1230,6 +1414,13 @@ fn handle_ingestion_request(
     .to_string())
 }
 
+/// The browser an extension event says it came from. Builds before
+/// multi-browser support always ran in Chrome.
+#[cfg(any(feature = "chrome-extension", test))]
+fn reported(event: &ExtensionBrowserEvent) -> &str {
+    event.browser.as_deref().unwrap_or("chrome")
+}
+
 #[cfg(any(feature = "chrome-extension", test))]
 fn ingest_extension_batch(
     db: &Database,
@@ -1239,22 +1430,44 @@ fn ingest_extension_batch(
     if batch.protocol_version != 1 || batch.source != "chrome_extension" {
         return Err((400, "unsupported protocol".into()));
     }
-    let exclusions = Exclusions::from_settings(settings);
-    let mut accepted = Vec::new();
-    for incoming in batch.events {
-        let incoming_id = incoming.id.clone();
-        if incoming.incognito {
-            accepted.push(incoming_id);
-            continue;
-        }
-        if !settings
+    let selected = |profile_id: &str| {
+        settings
             .selected_chrome_profiles
             .iter()
-            .any(|profile| profile == &incoming.browser_profile_id)
-        {
+            .any(|profile| profile == profile_id)
+    };
+    // An extension bound to another browser's profile (an older build in
+    // Brave bound to `brave:Default` still says `chrome`) is refused out
+    // loud, so the extension shows why, rather than having its time vanish.
+    if let Some(event) = batch.events.iter().find(|event| {
+        !event.incognito
+            && selected(&event.browser_profile_id)
+            && reported(event) != browser_for_profile_id(&event.browser_profile_id).key
+    }) {
+        let owner = browser_for_profile_id(&event.browser_profile_id);
+        let running = CHROMIUM_BROWSERS
+            .iter()
+            .find(|browser| browser.key == reported(event))
+            .map_or(reported(event), |browser| browser.app_name);
+        return Err((
+            409,
+            format!(
+                "This extension runs in {running} but is bound to the {} profile \"{}\". Update the Knov extension and enter a {running} profile ID from Knov Settings.",
+                owner.app_name, event.browser_profile_id
+            ),
+        ));
+    }
+    let exclusions = Exclusions::from_settings(settings);
+    let mut accepted = Vec::new();
+    let now = Utc::now().timestamp();
+    for incoming in batch.events {
+        let incoming_id = incoming.id.clone();
+        if incoming.incognito || !selected(&incoming.browser_profile_id) {
             accepted.push(incoming_id);
             continue;
         }
+        let browser = browser_for_profile_id(&incoming.browser_profile_id);
+        note_extension_profile(settings, &incoming.browser_profile_id, browser.key, now);
         let started_at = chrono::DateTime::parse_from_rfc3339(&incoming.started_at)
             .map_err(|_| (400, "invalid event timestamp".into()))?
             .timestamp();
@@ -1266,7 +1479,7 @@ fn ingest_extension_batch(
             occurred_at: started_at,
             ended_at: Some(ended_at),
             duration_seconds: (incoming.duration_ms / 1000).max(0),
-            app_name: CHROME_APP_NAME.into(),
+            app_name: browser.app_name.into(),
             window_title: Some(incoming.title.clone()),
             url: Some(incoming.url.clone()),
             page_title: Some(incoming.title),
@@ -1326,6 +1539,11 @@ fn handle_native_envelope(db: &Database, envelope: NativeEnvelope) -> serde_json
         Ok(value) => value,
         Err(_) => return error("internal", "Local settings are unavailable."),
     };
+    // Status heartbeats from current extensions name their browser; event
+    // batches record coverage as their events are accepted.
+    if let (Some(profile_id), Some(browser)) = (&envelope.browser_profile_id, &envelope.browser) {
+        note_extension_profile(&settings, profile_id, browser, Utc::now().timestamp());
+    }
     match envelope.kind.as_str() {
         "status" => {
             let mut response = extension_policy(&settings);
@@ -1365,6 +1583,12 @@ struct NativeEnvelope {
     sent_at: String,
     #[serde(rename = "type")]
     kind: String,
+    /// The profile the extension is bound to; absent from older extensions.
+    #[serde(default)]
+    browser_profile_id: Option<String>,
+    /// The browser the extension runs in; absent from older extensions.
+    #[serde(default)]
+    browser: Option<String>,
     payload: Option<ExtensionEventBatch>,
 }
 
@@ -1389,6 +1613,10 @@ struct ExtensionEventBatch {
 struct ExtensionBrowserEvent {
     id: String,
     browser_profile_id: String,
+    /// `chrome`, `brave` or `edge`. Builds before multi-browser support
+    /// always sent `chrome`; a missing value is read the same way.
+    #[serde(default)]
+    browser: Option<String>,
     url: String,
     title: String,
     started_at: String,
@@ -1458,8 +1686,8 @@ fn extract_search_query(value: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-fn chrome_root() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join("Library/Application Support/Google/Chrome"))
+fn application_support() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join("Library/Application Support"))
 }
 
 fn nonempty(value: String) -> Option<String> {
@@ -1469,9 +1697,135 @@ fn nonempty(value: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn chromium_profile_ids_keep_chrome_bare_and_prefix_other_browsers() {
+        use super::{browser_for_profile_id, CHROMIUM_BROWSERS};
+        let brave = CHROMIUM_BROWSERS.iter().find(|b| b.key == "brave").unwrap();
+        assert_eq!(CHROMIUM_BROWSERS[0].profile_id("Profile 1"), "Profile 1");
+        assert_eq!(brave.profile_id("Default"), "brave:Default");
+        assert_eq!(
+            browser_for_profile_id("brave:Default").app_name,
+            "Brave Browser"
+        );
+        assert_eq!(
+            browser_for_profile_id("edge:Profile 2").app_name,
+            "Microsoft Edge"
+        );
+        assert_eq!(browser_for_profile_id("Default").key, "chrome");
+        // Unknown or spoofed prefixes fall back to Chrome rather than failing.
+        assert_eq!(browser_for_profile_id("chrome:Default").key, "chrome");
+        assert_eq!(browser_for_profile_id("other:Default").key, "chrome");
+    }
+
+    #[test]
+    fn discovers_profiles_from_a_chromium_browsers_local_state() {
+        let root = tempfile::tempdir().unwrap();
+        for directory in ["Default", "Profile 3", "No History"] {
+            std::fs::create_dir_all(root.path().join(directory)).unwrap();
+        }
+        std::fs::write(root.path().join("Default/History"), b"").unwrap();
+        std::fs::write(root.path().join("Profile 3/History"), b"").unwrap();
+        std::fs::write(
+            root.path().join("Local State"),
+            serde_json::json!({"profile":{"info_cache":{
+                "Default":{"name":"Personal"},
+                "Profile 3":{"name":"Work"},
+                "No History":{"name":"Empty"},
+                "../escape":{"name":"Outside"}
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let brave = super::CHROMIUM_BROWSERS
+            .iter()
+            .find(|b| b.key == "brave")
+            .unwrap();
+        let settings = crate::models::Settings {
+            selected_chrome_profiles: vec!["brave:Profile 3".into(), "Profile 3".into()],
+            ..Default::default()
+        };
+
+        let (profiles, read_list) = super::discover_browser_profiles(brave, root.path(), &settings);
+
+        assert!(read_list);
+        let summary = profiles
+            .iter()
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    p.name.as_str(),
+                    p.selected,
+                    p.browser_name.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            vec![
+                ("brave:Default", "Personal", false, "Brave Browser"),
+                ("brave:Profile 3", "Work", true, "Brave Browser"),
+            ]
+        );
+    }
+
+    #[test]
+    fn falls_back_to_default_without_a_profile_list() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("Default")).unwrap();
+        std::fs::write(root.path().join("Default/History"), b"").unwrap();
+        let edge = super::CHROMIUM_BROWSERS
+            .iter()
+            .find(|b| b.key == "edge")
+            .unwrap();
+
+        let (profiles, read_list) =
+            super::discover_browser_profiles(edge, root.path(), &Default::default());
+
+        assert!(!read_list);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "edge:Default");
+    }
+
+    #[test]
+    fn history_from_another_browser_is_labelled_and_excluded_by_its_app() {
+        let history = create_chrome_history(true, 5_000_000);
+        let db = Database::in_memory().unwrap();
+        let source = history.path().join("History");
+
+        let excluded = Exclusions::from_settings(&crate::models::Settings {
+            excluded_apps: vec!["Brave Browser".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            import_chrome_history(&db, &excluded, "Brave Browser", "brave:Default", &source, 0)
+                .unwrap(),
+            0
+        );
+
+        import_chrome_history(
+            &db,
+            &Exclusions::default(),
+            "Brave Browser",
+            "brave:Default",
+            &source,
+            0,
+        )
+        .unwrap();
+        let events = imported_history(&db);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].app_name, "Brave Browser");
+        assert_eq!(
+            events[0].browser_profile_id.as_deref(),
+            Some("brave:Default")
+        );
+    }
+
+    #[test]
     fn chrome_profile_color_converts_signed_argb() {
         let meta = serde_json::json!({"profile_highlight_color": -13625058});
-        assert_eq!(super::chrome_profile_color(&meta).as_deref(), Some("#30191e"));
+        assert_eq!(
+            super::chrome_profile_color(&meta).as_deref(),
+            Some("#30191e")
+        );
         assert_eq!(super::chrome_profile_color(&serde_json::json!({})), None);
     }
 
@@ -1479,17 +1833,21 @@ mod tests {
     fn chrome_profile_avatar_reads_png_and_respects_chosen_avatar() {
         let dir = std::env::temp_dir().join(format!("knov-avatar-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Google Profile Picture.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(
+            dir.join("Google Profile Picture.png"),
+            b"\x89PNG\r\n\x1a\nrest",
+        )
+        .unwrap();
         let default = serde_json::json!({"is_using_default_avatar": true});
         let url = super::chrome_profile_avatar(&dir, &default).unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
-        let chosen = serde_json::json!({"is_using_default_avatar": false, "use_gaia_picture": false});
+        let chosen =
+            serde_json::json!({"is_using_default_avatar": false, "use_gaia_picture": false});
         assert_eq!(super::chrome_profile_avatar(&dir, &chosen), None);
         let escape = serde_json::json!({"gaia_picture_file_name": "../x.png"});
         assert_eq!(super::chrome_profile_avatar(&dir, &escape), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
 
     use super::*;
     use crate::db::Database;
@@ -1720,6 +2078,7 @@ mod tests {
         let imported = import_chrome_history(
             &db,
             &Exclusions::default(),
+            CHROME_APP_NAME,
             "Default",
             &history.path().join("History"),
             0,
@@ -1741,6 +2100,7 @@ mod tests {
         import_chrome_history(
             &db,
             &Exclusions::default(),
+            CHROME_APP_NAME,
             "Default",
             &history.path().join("History"),
             0,
@@ -1761,6 +2121,7 @@ mod tests {
         let imported = import_chrome_history(
             &db,
             &Exclusions::default(),
+            CHROME_APP_NAME,
             "Default",
             &history.path().join("History"),
             0,
@@ -1792,6 +2153,8 @@ mod tests {
                 pairing_token: "token".into(),
                 sent_at: "2026-01-01T00:00:30Z".into(),
                 kind: "events".into(),
+                browser_profile_id: None,
+                browser: None,
                 payload: Some(ExtensionEventBatch {
                     protocol_version: 1,
                     source: "chrome_extension".into(),
@@ -1800,6 +2163,7 @@ mod tests {
                     events: vec![ExtensionBrowserEvent {
                         id: id.clone(),
                         browser_profile_id: "Default".into(),
+                        browser: None,
                         url: "https://example.com/page".into(),
                         title: "Example".into(),
                         started_at: "2026-01-01T00:00:00Z".into(),
@@ -1843,6 +2207,8 @@ mod tests {
                 pairing_token: "token".into(),
                 sent_at: "2026-01-01T00:00:30Z".into(),
                 kind: "status".into(),
+                browser_profile_id: None,
+                browser: None,
                 payload: None,
             },
         );
@@ -1958,7 +2324,7 @@ mod tests {
         let db = db_with(|settings| settings.excluded_domains = vec!["bank.example".into()]);
         let rules = Exclusions::from_settings(&db.settings().unwrap());
         assert_eq!(
-            import_chrome_history(&db, &rules, "Default", &source, 0).unwrap(),
+            import_chrome_history(&db, &rules, CHROME_APP_NAME, "Default", &source, 0).unwrap(),
             2
         );
         assert_eq!(all_events(&db).len(), 2);
@@ -1992,7 +2358,7 @@ mod tests {
         let db = db_with(|settings| settings.excluded_domains = vec!["bank.example".into()]);
         let rules = Exclusions::from_settings(&db.settings().unwrap());
         assert_eq!(
-            import_chrome_history(&db, &rules, "Default", &source, 0).unwrap(),
+            import_chrome_history(&db, &rules, CHROME_APP_NAME, "Default", &source, 0).unwrap(),
             1
         );
         assert_nothing_excluded_stored(&db);
@@ -2049,7 +2415,15 @@ mod tests {
         ]);
         let rules = Exclusions::from_settings(&db.settings().unwrap());
 
-        import_chrome_history(&db, &rules, "Default", &history.path().join("History"), 0).unwrap();
+        import_chrome_history(
+            &db,
+            &rules,
+            CHROME_APP_NAME,
+            "Default",
+            &history.path().join("History"),
+            0,
+        )
+        .unwrap();
 
         let mut stored = all_events(&db)
             .into_iter()
@@ -2087,7 +2461,7 @@ mod tests {
                     "Default".into(),
                     history.path().to_string_lossy().into_owned(),
                 )],
-                false,
+                |_| false,
             )
             .unwrap();
         };
@@ -2449,6 +2823,8 @@ mod tests {
             pairing_token: "token".into(),
             sent_at: "2026-01-10T00:00:00Z".into(),
             kind: "events".into(),
+            browser_profile_id: None,
+            browser: None,
             payload: Some(ExtensionEventBatch {
                 protocol_version: 1,
                 source: "chrome_extension".into(),
@@ -2468,6 +2844,7 @@ mod tests {
         ExtensionBrowserEvent {
             id: Uuid::new_v4().to_string(),
             browser_profile_id: "Default".into(),
+            browser: None,
             url: url.into(),
             title: title.into(),
             started_at: iso(start),
@@ -2475,6 +2852,85 @@ mod tests {
             duration_ms: seconds * 1_000,
             incognito: false,
         }
+    }
+
+    // EXTENSION_SEEN is process-wide: only these tests may record Brave or
+    // Edge coverage, and each owns one browser so they can run in parallel.
+    #[test]
+    fn extension_events_are_labelled_with_the_bound_profiles_browser() {
+        let db = db_with(|settings| {
+            settings.collection_enabled = true;
+            settings.selected_chrome_profiles = vec!["brave:Default".into()];
+        });
+        let start = Utc::now().timestamp() - 60;
+        let mut brave = browser_event("https://example.com/brave", "Brave page", start, 30);
+        brave.browser_profile_id = "brave:Default".into();
+        brave.browser = Some("brave".into());
+
+        let accepted = ingest_extension_batch(
+            &db,
+            &db.settings().unwrap(),
+            native_events(vec![brave]).payload.unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(accepted.len(), 1);
+        let stored = all_events(&db);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].app_name, "Brave Browser");
+        assert_eq!(
+            stored[0].browser_profile_id.as_deref(),
+            Some("brave:Default")
+        );
+        // An accepted event means the extension is timing Brave.
+        assert!(extension_covers("Brave Browser", Utc::now().timestamp()));
+    }
+
+    #[test]
+    fn extension_bound_to_another_browsers_profile_is_refused_out_loud() {
+        let db = db_with(|settings| {
+            settings.collection_enabled = true;
+            settings.selected_chrome_profiles = vec!["edge:Default".into()];
+        });
+        let start = Utc::now().timestamp() - 60;
+        // An older build always says "chrome", even when it runs in Edge.
+        for reported in [Some("chrome"), None] {
+            let mut event = browser_event("https://example.com/edge", "Edge page", start, 30);
+            event.browser_profile_id = "edge:Default".into();
+            event.browser = reported.map(Into::into);
+            let error = ingest_extension_batch(
+                &db,
+                &db.settings().unwrap(),
+                native_events(vec![event]).payload.unwrap(),
+            )
+            .unwrap_err();
+            assert_eq!(error.0, 409);
+            assert!(error.1.contains("runs in Google Chrome"), "{}", error.1);
+            assert!(error.1.contains("Microsoft Edge profile"), "{}", error.1);
+        }
+        assert!(all_events(&db).is_empty());
+    }
+
+    #[test]
+    fn foreground_time_is_covered_only_for_the_browser_whose_extension_reports() {
+        let now = Utc::now().timestamp();
+        let settings = crate::models::Settings {
+            selected_chrome_profiles: vec!["edge:Work".into(), "arc:Default".into()],
+            ..Default::default()
+        };
+        // Unselected profiles send nothing Knov keeps: no coverage.
+        note_extension_profile(&settings, "edge:Home", "edge", now);
+        assert!(!extension_covers("Microsoft Edge", now));
+        // An extension in Chrome bound to an Edge profile is not timing Edge.
+        note_extension_profile(&settings, "edge:Work", "chrome", now);
+        assert!(!extension_covers("Microsoft Edge", now));
+        // Arc has no companion support.
+        note_extension_profile(&settings, "arc:Default", "arc", now);
+        assert!(!extension_covers("Arc", now));
+
+        note_extension_profile(&settings, "edge:Work", "edge", now);
+        assert!(extension_covers("microsoft edge", now));
+        assert!(!extension_covers("Microsoft Edge", now + 120));
     }
 
     #[test]
@@ -2601,7 +3057,7 @@ mod tests {
                 "Default".into(),
                 history.path().to_string_lossy().into_owned(),
             )],
-            false,
+            |_| false,
         )
         .unwrap();
         assert_eq!(import_selected_chrome_history(&db, 60).unwrap(), 1);

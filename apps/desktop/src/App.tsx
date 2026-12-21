@@ -37,6 +37,7 @@ import "./App.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Checkbox } from "@/components/ui/checkbox";
+import { BrowserProfileGroups, type BrowserGroup } from "@/components/BrowserProfileGroups";
 import { IconButton } from "@/components/ui/icon-button";
 import { Kbd } from "@/components/ui/kbd";
 import { TextArea } from "@/components/ui/text-area";
@@ -340,16 +341,14 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
           <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
-          <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-grid">
-            {profiles.map((profile) => <Checkbox
-              key={profile.id}
-              variant="card"
-              label={profile.name}
-              description={profile.support === "required" ? profile.browser : `${profile.browser} · ${profile.support}`}
-              disabled={profile.support === "unavailable"}
-              checked={selectedProfiles.includes(profile.id)}
-              onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))}
-            />)}
+          <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-groups">
+            <BrowserProfileGroups
+              profiles={profiles}
+              selected={selectedProfiles}
+              onChange={(next) => setSelectedProfiles(next)}
+              renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
+              renderDescription={(profile) => profile.support === "required" ? undefined : profile.support}
+            />
           </div>}</ResourceState>
         </div>}
         {step === 1 && <div className="setup-content">
@@ -1900,10 +1899,10 @@ function SettingsPage() {
   const reimportHistory = async () => {
     setHistoryImporting(true);
     setHistoryImportError(false);
-    setHistoryImportMessage("Re-importing the last 30 days of Chrome history…");
+    setHistoryImportMessage("Re-importing the last 30 days of browser history…");
     try {
       await api.reimportChromeHistory();
-      setHistoryImportMessage("Chrome durations imported.");
+      setHistoryImportMessage("Browser history imported.");
     } catch (cause) {
       setHistoryImportError(true);
       setHistoryImportMessage(cause instanceof Error ? cause.message : String(cause));
@@ -1922,7 +1921,7 @@ function SettingsPage() {
             <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 
             <section className="panel settings-card">
-              <SettingsHeading icon={<Eye />} title="Collection" detail="Foreground app, window title, selected Chrome history, and editor workspace-change metadata." />
+              <SettingsHeading icon={<Eye />} title="Collection" detail="Foreground app, window title, selected browser history, and editor workspace-change metadata." />
               <Toggle label="Collection active" detail="Collect local foreground activity and backfill selected browser and editor metadata." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
               <div className="permission-row capture-pause-row">
                 <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
@@ -1936,7 +1935,7 @@ function SettingsPage() {
                 {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
               {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
-              <p className="status-detail">While collection is active, Knov backfills new Chrome visits and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
+              <p className="status-detail">While collection is active, Knov backfills new visits from selected browser profiles and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
               {settings.collectionStatus.dataPath && <p className="status-detail">Local database: {settings.collectionStatus.dataPath}</p>}
             </section>
 
@@ -1953,7 +1952,7 @@ function SettingsPage() {
             />}
 
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome profiles for history import and continuous backfill." />
+              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome, Brave, Edge, Arc, Vivaldi or Chromium profiles for history import and continuous backfill." />
               <ResourceState {...browsers}>
                 {(profiles) => (
                   <>
@@ -1970,10 +1969,10 @@ function SettingsPage() {
                         icon={<Clock3 size={15} />}
                         onClick={() => void reimportHistory()}
                       >
-                        {historyImporting ? "Re-importing…" : "Re-import Chrome history"}
+                        {historyImporting ? "Re-importing…" : "Re-import browser history"}
                       </Button>
                     </div>
-                    <p className="status-detail">Manual re-import reads the last 30 days and rebuilds your profile. While collection is active, new visits are also backfilled approximately every 30 seconds. Foreground app time still comes from live local collection because Chrome history durations are not reliable screen-time data.</p>
+                    <p className="status-detail">Manual re-import reads the last 30 days and rebuilds your profile. While collection is active, new visits are also backfilled approximately every 30 seconds. Foreground app time still comes from live local collection because browser history durations are not reliable screen-time data.</p>
                     {historyImportMessage && (
                       <p className={historyImportError ? "error-message" : "success-message"}>
                         {!historyImportError && <Check size={14} />}
@@ -1986,7 +1985,7 @@ function SettingsPage() {
             </section>
 
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Checked before anything is written: in live collection, Chrome history import, editor activity, and the browser extension." />
+              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Checked before anything is written: in live collection, browser history import, editor activity, and the browser extension." />
               <ExclusionsSettings settings={settings} onSaved={resource.setData} />
             </section>
 
@@ -2158,7 +2157,7 @@ function BrowserProfileList({
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ tone: "ok" | "error"; text: string }>();
   const available = new Set(profiles.map((profile) => profile.id));
-  // Only profiles Chrome still has: one deleted in Chrome must not block changes.
+  // Only profiles the browser still has: one deleted there must not block changes.
   const selected = savedIds.filter((id) => available.has(id));
   const missing = savedIds.filter((id) => !available.has(id));
 
@@ -2176,33 +2175,37 @@ function BrowserProfileList({
     }
   };
 
-  const toggle = (profile: BrowserProfile, checked: boolean) => void save(
-    checked ? [...selected, profile.id] : selected.filter((id) => id !== profile.id),
-    checked
-      ? `Added ${profile.name}. New visits are imported within a minute while collection is on; choose Re-import to load its last 30 days.`
-      : `Removed ${profile.name}. Knov stops importing its history; visits already imported expire with the rest of your activity.`,
-  );
+  const change = (next: string[], changed: { profiles: BrowserProfile[]; checked: boolean; group?: BrowserGroup }) => {
+    const subject = changed.group
+      ? `${changed.profiles.length} ${changed.group.name} profile${changed.profiles.length === 1 ? "" : "s"}`
+      : changed.profiles[0]?.name ?? "profile";
+    const plural = changed.profiles.length > 1;
+    void save(
+      // Keep ids for profiles missing from disk out of the saved selection.
+      next.filter((id) => available.has(id)),
+      changed.checked
+        ? `Added ${subject}. New visits are imported within a minute while collection is on; choose Re-import to load ${plural ? "their" : "its"} last 30 days.`
+        : `Removed ${subject}. Knov stops importing ${plural ? "their" : "its"} history; visits already imported expire with the rest of your activity.`,
+    );
+  };
 
   return (
     <>
-      <div className="browser-list" aria-busy={saving}>
-        {profiles.map((profile) => (
-          <Checkbox
-            key={profile.id}
-            variant="card"
-            label={<span className="profile-label"><ProfileAvatar profile={profile} />{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></span>}
-            description={<>{profile.browser} · {profile.path}<code className="profile-id">ID: {profile.id}</code></>}
-            checked={selected.includes(profile.id)}
-            disabled={saving}
-            onChange={(event) => toggle(profile, event.target.checked)}
-          />
-        ))}
+      <div aria-busy={saving}>
+        <BrowserProfileGroups
+          profiles={profiles}
+          selected={selected}
+          disabled={saving}
+          onChange={change}
+          renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></span>}
+          renderDescription={(profile) => <>{profile.path}<code className="profile-id">ID: {profile.id}</code></>}
+        />
       </div>
       {missing.length > 0 && (
         <div className="missing-profiles" role="note">
-          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in Chrome ({missing.join(", ")}). Knov skips {missing.length === 1 ? "it" : "them"}.</span>
+          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser ({missing.join(", ")}). Knov skips {missing.length === 1 ? "it" : "them"}.</span>
           {selected.length > 0 && (
-            <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in Chrome.")}>Clear missing</Button>
+            <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in their browser.")}>Clear missing</Button>
           )}
         </div>
       )}

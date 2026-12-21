@@ -147,7 +147,10 @@ export interface ProfileData {
 
 export interface BrowserProfile {
   id: string;
-  browser: "chrome" | "firefox" | "safari";
+  /** chrome, brave, edge, arc, vivaldi or chromium */
+  browser: string;
+  /** The browser's app name, e.g. "Brave Browser" */
+  browserName?: string;
   name: string;
   path: string;
   selected: boolean;

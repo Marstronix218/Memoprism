@@ -62,6 +62,10 @@ pub struct ChromeProfile {
     pub avatar_url: Option<String>,
     /// Chrome's profile colour as `#rrggbb`, for the initial fallback.
     pub color: Option<String>,
+    /// Which Chromium browser the profile belongs to (`chrome`, `brave`…).
+    pub browser: String,
+    /// The browser's app name, e.g. "Brave Browser".
+    pub browser_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

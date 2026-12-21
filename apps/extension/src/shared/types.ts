@@ -1,3 +1,5 @@
+import type { BrowserKey } from "./browser";
+
 export const PROTOCOL_VERSION = 1 as const;
 export const NATIVE_HOST_NAME = "com.knov.companion";
 
@@ -44,7 +46,7 @@ export interface BrowserActivityEvent {
   id: string;
   kind: "browser_focus";
   source: "chrome_extension";
-  browser: "chrome";
+  browser: BrowserKey;
   browserProfileId: string;
   url: string;
   title: string;
@@ -87,6 +89,10 @@ export interface NativeRequest {
   pairingToken: string;
   sentAt: string;
   type: "status" | "events";
+  /** The Knov profile this extension is bound to. */
+  browserProfileId?: string;
+  /** The browser this extension runs in. */
+  browser?: BrowserKey;
   payload?: EventBatch;
 }
 

@@ -1,3 +1,4 @@
+import { BROWSER_NAMES, detectBrowser } from "./shared/browser";
 import "./ui.css";
 import type { RuntimeStatus } from "./shared/types";
 
@@ -58,7 +59,7 @@ function render(status: RuntimeStatus): void {
     }
   } else {
     currentTitle.textContent = status.collectionEnabled
-      ? "Chrome is not currently focused"
+      ? `${BROWSER_NAMES[detectBrowser()]} is not currently focused`
       : pausedLabel;
     currentHost.textContent = "";
   }

@@ -760,7 +760,8 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
         .map(|profile| {
             json!({
                 "id":profile.id,
-                "browser":"chrome",
+                "browser":profile.browser,
+                "browserName":profile.browser_name,
                 "name":profile.name,
                 "path":profile.path,
                 "selected":profile.selected,
@@ -918,7 +919,7 @@ fn validated_profile_selection(
         .any(|id| !available.contains(id) && !previous.contains(id))
     {
         return Err(AppError::InvalidInput(
-            "A selected Chrome profile is unavailable.".into(),
+            "A selected browser profile is unavailable.".into(),
         ));
     }
     let mut seen = HashSet::new();
@@ -929,7 +930,7 @@ fn validated_profile_selection(
         .collect::<Vec<_>>();
     if !requested.is_empty() && selection.is_empty() {
         return Err(AppError::InvalidInput(
-            "Select at least one Chrome profile.".into(),
+            "Select at least one browser profile.".into(),
         ));
     }
     Ok(selection)
@@ -1932,7 +1933,7 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
             .all(|character| ('a'..='p').contains(&character))
     {
         return Err(AppError::InvalidInput(
-            "The Chrome extension ID is invalid.".into(),
+            "The extension ID is invalid.".into(),
         ));
     }
     let app_executable = std::env::current_exe()?;
@@ -1952,11 +1953,6 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
                     .into(),
             )
         })?;
-    let manifest_dir = dirs::home_dir()
-        .ok_or_else(|| AppError::InvalidInput("Home directory is unavailable.".into()))?
-        .join("Library/Application Support/Google/Chrome/NativeMessagingHosts");
-    std::fs::create_dir_all(&manifest_dir)?;
-    let manifest_path = manifest_dir.join("com.knov.companion.json");
     let manifest = json!({
         "name":"com.knov.companion",
         "description":"Knov local activity bridge",
@@ -1964,8 +1960,31 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
         "type":"stdio",
         "allowed_origins":[format!("chrome-extension://{extension_id}/")]
     });
-    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
-    Ok(manifest_path.to_string_lossy().into_owned())
+    let manifest = serde_json::to_vec_pretty(&manifest)?;
+    // Chrome, plus Brave and Edge when installed: an unpacked extension
+    // loaded from the same folder has the same ID in each of them.
+    let directories = crate::platform::native_messaging_host_dirs();
+    if directories.is_empty() {
+        return Err(AppError::InvalidInput(
+            "Home directory is unavailable.".into(),
+        ));
+    }
+    let write = |manifest_dir: &std::path::Path| -> AppResult<String> {
+        std::fs::create_dir_all(manifest_dir)?;
+        let manifest_path = manifest_dir.join("com.knov.companion.json");
+        std::fs::write(&manifest_path, &manifest)?;
+        Ok(manifest_path.to_string_lossy().into_owned())
+    };
+    // Chrome's registration must succeed; Brave's and Edge's are best-effort
+    // and reported line by line, so one unwritable folder does not undo it.
+    let mut lines = vec![write(&directories[0])?];
+    for manifest_dir in &directories[1..] {
+        lines.push(match write(manifest_dir) {
+            Ok(path) => path,
+            Err(error) => format!("Not registered in {}: {error}", manifest_dir.display()),
+        });
+    }
+    Ok(lines.join("\n"))
 }
 
 #[tauri::command]
@@ -1994,10 +2013,8 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
                 Ok(())
             })?;
         }
-        if let Some(home) = dirs::home_dir() {
-            let manifest = home.join(
-                "Library/Application Support/Google/Chrome/NativeMessagingHosts/com.knov.companion.json",
-            );
+        for manifest_dir in crate::platform::native_messaging_host_dirs() {
+            let manifest = manifest_dir.join("com.knov.companion.json");
             if manifest.exists() {
                 std::fs::remove_file(manifest)?;
             }

@@ -1,6 +1,7 @@
-# Knov Chrome Companion
+# Knov Companion
 
-Manifest V3 extension for accurate active-tab timing. It observes only Chrome's
+Manifest V3 extension for accurate active-tab timing in Google Chrome, Brave and
+Microsoft Edge. It observes only the browser's
 tab metadata APIs and sends URL, title, focus timestamps, and duration to the
 paired Knov app on the same computer.
 
@@ -46,28 +47,43 @@ cargo build \
   --bin knov-native-host
 ```
 
-Then:
+Then, in each browser you want Knov to observe (Chrome, Brave or Edge):
 
-1. Open `chrome://extensions`.
+1. Open `chrome://extensions` (`brave://extensions` in Brave,
+   `edge://extensions` in Edge).
 2. Enable **Developer mode**, choose **Load unpacked**, and select
    `apps/extension/dist`.
 3. Copy the 32-character ID shown on the Knov extension card.
 4. In the desktop app, open **Settings → Chrome companion pairing**, paste the
    extension ID, and choose **Register native host**.
-5. Restart Chrome.
+   Knov registers the host in Chrome, and in Brave and Edge when they are
+   installed. An unpacked extension loaded from the same `dist` folder has the
+   same ID in all three, so one registration covers them. If you install
+   Brave or Edge later, register again.
+5. Restart the browser.
 6. In desktop **Settings**, copy the **Pairing token** and the ID shown under
    the approved entry in **Browser profiles**.
 7. Open the extension's **Details → Extension options** page. Select **Native
    Messaging (recommended)**, paste the token into **Pairing token**, paste the
-   desktop profile ID into **Approved Chrome profile ID**, and choose **Save and
-   verify**.
+   desktop profile ID into **Approved browser profile ID**, and choose **Save
+   and verify**. The ID must belong to the browser the extension runs in:
+   Chrome IDs look like `Default`, Brave's like `brave:Default` and Edge's like
+   `edge:Default`. The extension refuses an ID from another browser.
 8. Confirm the result says **Connected. Settings saved.**
 
 The desktop app must remain running for connection tests and live event
-delivery. Repeat the load and pairing steps inside each Chrome profile you want
-Knov to observe; registration can be reused when Chrome shows the same
+delivery. Repeat the load and pairing steps inside each browser profile you
+want Knov to observe; registration can be reused when the browser shows the same
 extension ID. The alpha Native Messaging manifest authorizes one extension ID
-at a time, so registering a different ID replaces the previous allowed origin.
+at a time, and the Mac app accepts only the first ID that pairs. Load the same
+unpacked `dist` folder in Chrome, Brave and Edge so all three share that ID; a
+store-installed copy has a different ID per store and is not supported yet.
+
+While an extension reports, the Mac app stops timing that browser as a
+foreground app. This is per browser, not per profile: with two Chrome profiles
+selected and the extension in only one, time in the other profile's windows is
+not counted while the extension is active. Install the extension in every
+selected profile of that browser.
 Do not share the pairing token in screenshots, logs, issues, or source control.
 
 ## Use the extension
@@ -137,6 +153,7 @@ JSON request body is:
   "pairingToken": "<local pairing token>",
   "sentAt": "2026-01-01T10:00:30.000Z",
   "type": "status | events",
+  "browserProfileId": "<approved profile ID, optional>",
   "payload": {}
 }
 ```
@@ -158,6 +175,19 @@ may omit `acceptedEventIds` to acknowledge the complete batch, or include the
 complete set of submitted IDs. `authentication` failures put the extension into
 an explicit pairing-error state.
 
+The Mac app records each event under the browser of its profile ID (so a
+`brave:Default` event appears as Brave Browser activity). A batch whose
+`browser` field names a different browser than its selected profile's is
+refused with a `protocol` error saying so (a missing field counts as `chrome`,
+which builds before multi-browser support always sent). The extension also
+stops tracking while its saved profile belongs to another browser.
+
+For two minutes after the extension last reported, the Mac app stops timing
+that browser as a foreground app, so its time is not counted twice. A report
+counts only when it comes from a selected profile in the profile's own browser:
+a status request carrying both `browser` and `browserProfileId`, or an accepted
+event. Other browsers are still timed.
+
 The `events` payload is:
 
 ```json
@@ -171,8 +201,8 @@ The `events` payload is:
       "id": "<UUID>",
       "kind": "browser_focus",
       "source": "chrome_extension",
-      "browser": "chrome",
-      "browserProfileId": "<approved Chrome profile ID from Knov Settings>",
+      "browser": "chrome | brave | edge",
+      "browserProfileId": "<approved profile ID from Knov Settings>",
       "url": "https://example.com/page",
       "title": "Example",
       "startedAt": "2026-01-01T10:00:00.000Z",
@@ -194,7 +224,8 @@ approximately every 30 seconds.
 
 Settings can explicitly select local HTTP for development. Only
 `http://127.0.0.1`, `http://localhost`, or `http://[::1]` are accepted. Requests
-use `Authorization: Bearer <pairing-token>`, `X-Knov-Protocol: 1`, and the
+use `Authorization: Bearer <pairing-token>`, `X-Knov-Protocol: 1`,
+`X-Knov-Browser-Profile: <approved profile ID>` when one is set, and the
 same status/events shapes at `GET /v1/extension/status` and
 `POST /v1/extension/events`. HTTP is not the production default.
 

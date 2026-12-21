@@ -1,3 +1,4 @@
+import { detectBrowser, profileMismatch } from "./shared/browser";
 import {
   DEFAULT_CONFIG,
   effectiveCollectionEnabled,
@@ -286,6 +287,11 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
     case "set_collection_enabled":
       return setCollectionEnabled(message.enabled);
     case "save_config": {
+      const mismatch =
+        message.config.browserProfileId === undefined
+          ? null
+          : profileMismatch(message.config.browserProfileId, detectBrowser());
+      if (mismatch) throw new Error(mismatch);
       let config = await updateConfig(message.config);
       try {
         config = await applyDesktopPolicy(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONFIG,
+  effectiveCollectionEnabled,
   isExcludedUrl,
   normalizeDomain,
   normalizeDomains,
@@ -11,6 +12,13 @@ describe("domain exclusions", () => {
   it("starts disabled and unbound until the user approves a profile", () => {
     expect(DEFAULT_CONFIG.collectionEnabled).toBe(false);
     expect(DEFAULT_CONFIG.browserProfileId).toBe("");
+  });
+
+  it("stops tracking while bound to another browser's profile", () => {
+    // Test runs outside Brave and Edge, so this is Chrome.
+    const on = { ...DEFAULT_CONFIG, collectionEnabled: true };
+    expect(effectiveCollectionEnabled({ ...on, browserProfileId: "Default" })).toBe(true);
+    expect(effectiveCollectionEnabled({ ...on, browserProfileId: "brave:Default" })).toBe(false);
   });
 
   it("normalizes, deduplicates, and sorts domains", () => {

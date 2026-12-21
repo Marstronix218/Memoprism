@@ -1,3 +1,4 @@
+import { detectBrowser, profileMismatch } from "../shared/browser";
 import { normalizeDomains, normalizeLoopbackEndpoint } from "../shared/config";
 import {
   NATIVE_HOST_NAME,
@@ -51,6 +52,10 @@ async function authenticatedFetch(
         Authorization: `Bearer ${config.pairingToken}`,
         "Content-Type": "application/json",
         "X-Knov-Protocol": String(PROTOCOL_VERSION),
+        "X-Knov-Browser": detectBrowser(),
+        ...(config.browserProfileId
+          ? { "X-Knov-Browser-Profile": config.browserProfileId }
+          : {}),
         ...(init?.headers ?? {})
       }
     });
@@ -148,6 +153,8 @@ async function sendRequest(
   if (!config.pairingToken) {
     throw new TransportError("Pairing token is missing.", "configuration");
   }
+  const mismatch = profileMismatch(config.browserProfileId, detectBrowser());
+  if (mismatch) throw new TransportError(mismatch, "configuration");
   if (config.transport === "native") {
     return sendNativeRequest({
       protocolVersion: PROTOCOL_VERSION,
@@ -156,6 +163,8 @@ async function sendRequest(
       pairingToken: config.pairingToken,
       sentAt: new Date().toISOString(),
       type,
+      browserProfileId: config.browserProfileId || undefined,
+      browser: detectBrowser(),
       payload
     });
   }

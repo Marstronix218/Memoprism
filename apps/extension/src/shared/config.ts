@@ -1,3 +1,4 @@
+import { detectBrowser, profileMismatch } from "./browser";
 import type { ExtensionConfig } from "./types";
 
 export const DEFAULT_ENDPOINT = "http://127.0.0.1:48321";
@@ -49,12 +50,17 @@ export function effectiveExcludedDomains(config: ExtensionConfig): string[] {
   ]);
 }
 
-/** Tracking needs the user's switch, a bound profile, and the Mac app's consent. */
+/**
+ * Tracking needs the user's switch, a profile bound in this browser, and the
+ * Mac app's consent. A binding saved before browser checks existed (a Chrome
+ * ID inside Brave, say) stops tracking until it is corrected.
+ */
 export function effectiveCollectionEnabled(config: ExtensionConfig): boolean {
   return (
     config.collectionEnabled &&
     config.desktopCollectionAllowed &&
-    Boolean(config.browserProfileId)
+    Boolean(config.browserProfileId) &&
+    profileMismatch(config.browserProfileId, detectBrowser()) === null
   );
 }
 

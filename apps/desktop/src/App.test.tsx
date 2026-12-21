@@ -1065,7 +1065,7 @@ describe("settings privacy disclosures", () => {
 
     expect(
       await screen.findByText(
-        "Foreground app, window title, selected Chrome history, and editor workspace-change metadata.",
+        "Foreground app, window title, selected browser history, and editor workspace-change metadata.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/Git working-tree paths/i)).toBeInTheDocument();
@@ -1078,7 +1078,7 @@ describe("settings privacy disclosures", () => {
     await renderRoute("#/settings");
 
     expect(
-      await screen.findByText("Select local Chrome profiles for history import and continuous backfill."),
+      await screen.findByText("Select local Chrome, Brave, Edge, Arc, Vivaldi or Chromium profiles for history import and continuous backfill."),
     ).toBeInTheDocument();
     expect(screen.queryByText("Chrome companion pairing")).not.toBeInTheDocument();
     expect(screen.queryByText(/Chrome extension is disconnected/i)).not.toBeInTheDocument();
@@ -1089,13 +1089,38 @@ describe("settings privacy disclosures", () => {
     const refresh = vi.mocked(api.refreshProfile);
     await renderRoute("#/settings");
 
-    fireEvent.click(await screen.findByRole("button", { name: "Re-import Chrome history" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Re-import browser history" }));
 
     await waitFor(() => expect(reimport).toHaveBeenCalledOnce());
     expect(refresh).not.toHaveBeenCalled();
     expect(
-      await screen.findByText("Chrome durations imported."),
+      await screen.findByText("Browser history imported."),
     ).toBeInTheDocument();
+  });
+
+  it("groups browser profiles by browser, collapses them and selects a whole browser", async () => {
+    const save = vi.mocked(api.setBrowserProfiles);
+    await renderRoute("#/settings");
+
+    const chrome = await screen.findByRole("button", { name: /Google Chrome\s*2 of 2 selected/ });
+    const brave = screen.getByRole("button", { name: /Brave Browser\s*0 of 1 selected/ });
+    // Browsers with a selection start open; the rest start collapsed.
+    expect(chrome).toHaveAttribute("aria-expanded", "true");
+    expect(brave).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("checkbox", { name: /Personal/ })).not.toBeInTheDocument();
+
+    fireEvent.click(brave);
+    expect(brave).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("checkbox", { name: /Personal/ })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all Brave Browser profiles" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(["chrome-default", "chrome-profile-1", "brave:Default"]));
+    expect(await screen.findByText(/Added 1 Brave Browser profile\./)).toBeInTheDocument();
+
+    fireEvent.click(chrome);
+    expect(chrome).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all Google Chrome profiles" }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(["brave:Default"]));
   });
 
   it("discloses the full scope of permanent deletion", async () => {

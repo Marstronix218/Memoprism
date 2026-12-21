@@ -268,6 +268,7 @@ export const mockBrowsers: BrowserProfile[] = [
   {
     id: "chrome-default",
     browser: "chrome",
+    browserName: "Google Chrome",
     name: "Default",
     path: "~/Library/Application Support/Google/Chrome/Default",
     selected: true,
@@ -277,6 +278,7 @@ export const mockBrowsers: BrowserProfile[] = [
   {
     id: "chrome-profile-1",
     browser: "chrome",
+    browserName: "Google Chrome",
     name: "Work",
     path: "~/Library/Application Support/Google/Chrome/Profile 1",
     selected: true,
@@ -284,12 +286,14 @@ export const mockBrowsers: BrowserProfile[] = [
     color: "#188038",
   },
   {
-    id: "safari-default",
-    browser: "safari",
-    name: "Safari",
-    path: "~/Library/Safari",
+    id: "brave:Default",
+    browser: "brave",
+    browserName: "Brave Browser",
+    name: "Personal",
+    path: "~/Library/Application Support/BraveSoftware/Brave-Browser/Default",
     selected: false,
-    support: "best-effort",
+    support: "required",
+    color: "#fb542b",
   },
 ];
 
