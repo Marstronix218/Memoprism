@@ -16,6 +16,9 @@ pub(crate) struct StoredWorkflow {
     pub id: String,
     pub generated_title: String,
     pub user_title: Option<String>,
+    pub model_title: Option<String>,
+    pub model_summary: Option<String>,
+    pub model_input: Option<String>,
     pub status: String,
     pub active: bool,
     pub steps: Vec<WorkflowStep>,
@@ -100,7 +103,8 @@ impl Database {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id,generated_title,user_title,status,active,steps_json,stats_json,evidence_json,
-                    first_seen_at,last_seen_at,updated_at FROM workflows",
+                    first_seen_at,last_seen_at,updated_at,model_title,model_summary,model_input
+             FROM workflows",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(StoredWorkflow {
@@ -115,9 +119,34 @@ impl Database {
                 first_seen_at: row.get(8)?,
                 last_seen_at: row.get(9)?,
                 updated_at: row.get(10)?,
+                model_title: row.get(11)?,
+                model_summary: row.get(12)?,
+                model_input: row.get(13)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+    }
+
+    /// Records the local model's name for a workflow. When the model's output
+    /// was rejected, any earlier name (made from a different payload) is
+    /// cleared so the rule-based title shows, and the hash is still stored so
+    /// the same payload is not sent again. A user-named workflow is left alone.
+    pub(crate) fn set_workflow_model_name(
+        &self,
+        id: &str,
+        name: Option<(&str, Option<&str>)>,
+        input: &str,
+    ) -> AppResult<bool> {
+        let (title, summary) = match name {
+            Some((title, summary)) => (Some(title), summary),
+            None => (None, None),
+        };
+        let changed = self.conn().execute(
+            "UPDATE workflows SET model_title=?2,model_summary=?3,model_input=?4
+             WHERE id=?1 AND user_title IS NULL",
+            params![id, title, summary, input],
+        )?;
+        Ok(changed == 1)
     }
 
     pub(crate) fn set_workflow_review(

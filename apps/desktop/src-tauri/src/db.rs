@@ -77,6 +77,27 @@ CREATE UNIQUE INDEX user_corrections_rename_idx ON user_corrections(target COLLA
   WHERE kind = 'project_rename';
 "#;
 
+/// Names the local model writes for mined workflows, between the user's own
+/// title and the rule-based one. `model_input` is a hash of the payload the
+/// name was made from, so a workflow is only renamed when that changes. The
+/// table is created first for databases that only got it from schema repair.
+const MIGRATION_WORKFLOW_MODEL_NAMES: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  generated_title TEXT NOT NULL,
+  user_title TEXT,
+  status TEXT NOT NULL DEFAULT 'discovered' CHECK(status IN ('discovered','confirmed','dismissed')),
+  active INTEGER NOT NULL DEFAULT 1,
+  steps_json TEXT NOT NULL,
+  stats_json TEXT NOT NULL,
+  evidence_json TEXT NOT NULL,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+ALTER TABLE workflows ADD COLUMN model_title TEXT;
+ALTER TABLE workflows ADD COLUMN model_summary TEXT;
+ALTER TABLE workflows ADD COLUMN model_input TEXT;
+"#;
 const MIGRATION_MCP_CONSENT: &str = r#"CREATE TABLE IF NOT EXISTS mcp_clients (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),
@@ -140,7 +161,10 @@ const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   evidence_json TEXT NOT NULL,
   first_seen_at INTEGER NOT NULL,
   last_seen_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  model_title TEXT,
+  model_summary TEXT,
+  model_input TEXT
 );
 CREATE TABLE IF NOT EXISTS goal_reviews (
   id TEXT PRIMARY KEY,
@@ -404,6 +428,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_DROP_AGENT_EXECUTION,
     MIGRATION_MCP_CONSENT,
     MIGRATION_TYPED_CORRECTIONS,
+    MIGRATION_WORKFLOW_MODEL_NAMES,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -1661,7 +1686,8 @@ fn excluded_rows(conn: &Connection, exclusions: &Exclusions) -> AppResult<Exclud
     )?;
     rows.workflows = derived(
         "workflows",
-        "generated_title||' '||COALESCE(user_title,'')||' '||steps_json||' '||evidence_json",
+        "generated_title||' '||COALESCE(user_title,'')||' '||COALESCE(model_title,'')||' '||\
+         COALESCE(model_summary,'')||' '||steps_json||' '||evidence_json",
     )?;
     Ok(rows)
 }

@@ -408,8 +408,10 @@ const terminalStep: WorkflowStep = {
 export const mockWorkflows: Workflow[] = [
   {
     id: "wf-build-test",
-    title: "Build and test · Knov desktop",
+    title: "Fix and test desktop issues",
     generatedTitle: "Build and test · Knov desktop",
+    titleSource: "model",
+    summary: "Picks up a GitHub issue, edits the desktop code, then runs the tests.",
     status: "confirmed",
     active: true,
     steps: [githubStep, editorStep, terminalStep, { ...githubStep, averageSeconds: 140 }],
@@ -435,6 +437,8 @@ export const mockWorkflows: Workflow[] = [
     id: "wf-research",
     title: "Research loop · Tauri security",
     generatedTitle: "Research loop · Tauri security",
+    titleSource: "rule",
+    summary: null,
     status: "discovered",
     active: true,
     steps: [
@@ -455,6 +459,8 @@ export const mockWorkflows: Workflow[] = [
     id: "wf-friday-report",
     title: "Reporting routine",
     generatedTitle: "Reporting routine",
+    titleSource: "rule",
+    summary: null,
     status: "discovered",
     active: true,
     steps: [
@@ -474,6 +480,8 @@ export const mockWorkflows: Workflow[] = [
     id: "wf-inbox",
     title: "Mail → github.com → Slack",
     generatedTitle: "Mail → github.com → Slack",
+    titleSource: "rule",
+    summary: null,
     status: "discovered",
     active: true,
     steps: [

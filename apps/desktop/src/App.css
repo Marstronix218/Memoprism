@@ -777,6 +777,8 @@ fieldset:disabled { color: var(--text-disabled); }
 .workflow-card.confirmed { border-color: var(--line-strong); }
 .workflow-card.dismissed, .workflow-card.inactive { opacity: .72; }
 .workflow-card-main { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); min-width: 0; }
+.workflow-summary { margin: 0; color: var(--muted); }
+.workflow-name-source { color: var(--muted); }
 .workflow-card h3 { margin: var(--space-1-5) 0 var(--space-1); font-size: var(--text-lg); letter-spacing: -.025em; }
 .chip-row { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .workflow-stats { margin: 0; color: var(--text-3); font-size: var(--text-sm); line-height: 1.55; }

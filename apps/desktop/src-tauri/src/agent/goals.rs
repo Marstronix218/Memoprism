@@ -239,6 +239,8 @@ mod tests {
             id: "wf-test".into(),
             title: "Build and test · Knov desktop".into(),
             generated_title: "Build and test · Knov desktop".into(),
+            title_source: "rule".into(),
+            summary: None,
             status: "confirmed".into(),
             active: true,
             steps: keys

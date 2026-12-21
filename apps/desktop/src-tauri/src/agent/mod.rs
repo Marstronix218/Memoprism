@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 mod goals;
 mod models;
+mod naming;
 mod normalize;
 mod store;
 mod workflows;
@@ -16,6 +17,7 @@ use goals::{infer_goals, match_progress, GOAL_LOOKBACK_DAYS};
 pub use models::WorkflowStep;
 pub use models::{ContextOverview, Workflow, WorkflowProgress};
 use models::{StateResource, StateStep, UnresolvedItem, WorkState};
+pub use naming::{name_workflows_tick, WORKFLOW_NAMES_PER_TICK};
 use normalize::{normalize_events, split_sessions, step_title, SemanticStep};
 use workflows::mine_workflows;
 const MINING_LOOKBACK_DAYS: i64 = 30;
@@ -43,21 +45,27 @@ pub fn workflows(db: &Database) -> AppResult<Vec<Workflow>> {
     let mut workflows = db
         .stored_workflows()?
         .into_iter()
-        .map(|stored| Workflow {
-            title: stored
-                .user_title
-                .clone()
-                .unwrap_or_else(|| stored.generated_title.clone()),
-            id: stored.id,
-            generated_title: stored.generated_title,
-            status: stored.status,
-            active: stored.active,
-            steps: stored.steps,
-            stats: stored.stats,
-            evidence: stored.evidence,
-            first_seen_at: stored.first_seen_at,
-            last_seen_at: stored.last_seen_at,
-            updated_at: stored.updated_at,
+        .map(|stored| {
+            let (title, title_source) = match (&stored.user_title, &stored.model_title) {
+                (Some(user), _) => (user.clone(), "user"),
+                (None, Some(model)) => (model.clone(), "model"),
+                (None, None) => (stored.generated_title.clone(), "rule"),
+            };
+            Workflow {
+                title,
+                title_source: title_source.into(),
+                summary: stored.model_summary.clone(),
+                id: stored.id,
+                generated_title: stored.generated_title,
+                status: stored.status,
+                active: stored.active,
+                steps: stored.steps,
+                stats: stored.stats,
+                evidence: stored.evidence,
+                first_seen_at: stored.first_seen_at,
+                last_seen_at: stored.last_seen_at,
+                updated_at: stored.updated_at,
+            }
         })
         .collect::<Vec<_>>();
     workflows.sort_by(|left, right| {

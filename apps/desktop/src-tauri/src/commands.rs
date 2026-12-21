@@ -2130,6 +2130,15 @@ pub fn start_scheduler(state: Arc<AppState>) {
         if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
             eprintln!("workflow mining tick did not complete: {error}");
         }
+        // Readable names for mined workflows; skipped while the model is not
+        // ready, and the rule-based titles stay meanwhile.
+        if let Err(error) = agent::name_workflows_tick(
+            &state.db,
+            state.model.as_ref(),
+            agent::WORKFLOW_NAMES_PER_TICK,
+        ) {
+            eprintln!("workflow naming did not complete: {error}");
+        }
         // Without a ready model the work is skipped silently and retried on
         // a later tick, so an uninstalled model never produces an error loop.
         let today = Local::now().format("%Y-%m-%d").to_string();

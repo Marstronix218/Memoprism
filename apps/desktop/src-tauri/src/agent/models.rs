@@ -43,8 +43,13 @@ pub struct WorkflowStats {
 #[serde(rename_all = "camelCase")]
 pub struct Workflow {
     pub id: String,
+    /// The user's title, else the local model's, else the rule-based one.
     pub title: String,
     pub generated_title: String,
+    /// Where `title` came from: "user", "model" or "rule".
+    pub title_source: String,
+    /// One line from the local model about what the workflow does.
+    pub summary: Option<String>,
     pub status: String,
     pub active: bool,
     pub steps: Vec<WorkflowStep>,

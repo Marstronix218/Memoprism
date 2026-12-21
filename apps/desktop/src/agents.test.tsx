@@ -115,7 +115,11 @@ it("retains workflow review and renaming while showing mined context", async () 
   const review = vi.spyOn(api, "reviewWorkflow").mockImplementation(async (id, status, title) => ({ ...mockWorkflows.find((row) => row.id === id)!, status, title: title ?? mockWorkflows.find((row) => row.id === id)!.title }));
   window.location.hash = "#/workflows";
   render(<App />);
+  const named = await screen.findByRole("article", { name: "Fix and test desktop issues" });
+  expect(named).toHaveTextContent("Named on this Mac");
+  expect(named).toHaveTextContent("Picks up a GitHub issue, edits the desktop code, then runs the tests.");
   const card = await screen.findByRole("article", { name: "Research loop · Tauri security" });
+  expect(card).not.toHaveTextContent("Named on this Mac");
   expect(within(card).getByRole("list", { name: "Workflow steps" })).toBeInTheDocument();
   fireEvent.click(within(card).getByRole("button", { name: "Confirm workflow" }));
   await waitFor(() => expect(review).toHaveBeenCalledWith("wf-research", "confirmed", undefined));

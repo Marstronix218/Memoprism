@@ -374,8 +374,12 @@ export type WorkflowStatus = "discovered" | "confirmed" | "dismissed";
 
 export interface Workflow {
   id: string;
+  /** The user's title, else the local model's, else the rule-based one. */
   title: string;
   generatedTitle: string;
+  titleSource: "user" | "model" | "rule";
+  /** One line from the local model about what the workflow does. */
+  summary: string | null;
   status: WorkflowStatus;
   active: boolean;
   steps: WorkflowStep[];
