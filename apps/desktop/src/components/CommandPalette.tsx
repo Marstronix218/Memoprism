@@ -1,5 +1,6 @@
 import { Command, CornerDownLeft, Search } from "lucide-react";
 import { KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Kbd } from "@/components/ui/kbd";
 
 export interface PaletteCommand {
   id: string;
@@ -75,7 +76,7 @@ export function CommandPalette({ commands, onClose }: { commands: PaletteCommand
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onKeyDown}
           />
-          <kbd>esc</kbd>
+          <Kbd keys="esc" />
         </label>
         <ul id="palette-results" role="listbox" aria-label="Commands" className="palette-results">
           {results.length === 0 && <li className="palette-empty">No matching commands</li>}
@@ -91,7 +92,7 @@ export function CommandPalette({ commands, onClose }: { commands: PaletteCommand
             >
               <span>{command.label}</span>
               <small>{command.group}</small>
-              {command.hint && <kbd>{command.hint}</kbd>}
+              {command.hint && <Kbd>{command.hint}</Kbd>}
             </li>
           ))}
         </ul>

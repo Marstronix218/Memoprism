@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { WorkflowChain } from "../components/agent/WorkflowChain";
 import { EmptyState, PageHeader, ResourceState, errorMessage } from "../components/ui";
+import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/text-field";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { minutesLabel } from "../lib/agentFormat";
@@ -30,7 +32,7 @@ export function WorkflowsPage() {
   };
   return <div className="page">
     <PageHeader eyebrow="Context" title="Workflows" description="Repeated patterns in your local activity." />
-    <button className="ghost-button" disabled={busy} onClick={() => void rescan()}>Rescan now</button>
+    <Button variant="secondary" disabled={busy} onClick={() => void rescan()}>Rescan now</Button>
     {error && <p role="alert" className="error-message">{error}</p>}
     <ResourceState {...workflows}>{(rows) => rows.length ? <div className="workflow-list">{rows.map((workflow) => <WorkflowCard key={workflow.id} workflow={workflow} busy={busy} onReview={(status, title) => void review(workflow, status, title)} />)}</div> : <EmptyState title="No workflows yet" detail="Patterns appear as you work with capture enabled." />}</ResourceState>
   </div>;
@@ -43,18 +45,18 @@ function WorkflowCard({ workflow, busy, onReview }: { workflow: Workflow; busy: 
     <div className="workflow-card-main">
       <p>{workflow.status === "confirmed" ? "Confirmed by you" : workflow.status === "dismissed" ? "Dismissed" : "Discovered"}{workflow.titleSource === "model" && <span className="workflow-name-source" title={`Named by the local model. Rule-based name: ${workflow.generatedTitle}`}> · Named on this Mac</span>}</p>
       {renaming ? <form className="inline-rename" onSubmit={(event) => { event.preventDefault(); onReview(workflow.status, title); setRenaming(false); }}>
-        <input aria-label="Workflow name" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} />
-        <button className="primary-button" disabled={busy || !title.trim()}>Save</button>
-        <button type="button" className="ghost-button" onClick={() => setRenaming(false)}>Cancel</button>
+        <TextField aria-label="Workflow name" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} />
+        <Button type="submit" variant="primary" size="sm" disabled={busy || !title.trim()}>Save</Button>
+        <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
       </form> : <h2>{workflow.title}</h2>}
       {workflow.summary && <p className="workflow-summary">{workflow.summary}</p>}
       <p>Seen {workflow.stats.occurrences} times on {workflow.stats.distinctDays} days · {minutesLabel(workflow.stats.averageDurationSeconds)} per occurrence</p>
       <WorkflowChain steps={workflow.steps} />
       <details><summary>Recent evidence</summary><ul>{workflow.evidence.map((item) => <li key={item.startedAt}>{new Date(item.startedAt * 1000).toLocaleDateString()} · {item.details.join(" → ")}</li>)}</ul></details>
       <div className="workflow-actions">
-        {workflow.status === "discovered" && <button className="ghost-button" disabled={busy} onClick={() => onReview("confirmed")}>Confirm workflow</button>}
-        <button className="ghost-button" disabled={busy} onClick={() => onReview(workflow.status === "dismissed" ? "discovered" : "dismissed")}>{workflow.status === "dismissed" ? "Restore" : "Dismiss"}</button>
-        <button className="ghost-button" disabled={busy} onClick={() => { setTitle(workflow.title); setRenaming(true); }}>Rename</button>
+        {workflow.status === "discovered" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => onReview("confirmed")}>Confirm workflow</Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => onReview(workflow.status === "dismissed" ? "discovered" : "dismissed")}>{workflow.status === "dismissed" ? "Restore" : "Dismiss"}</Button>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setTitle(workflow.title); setRenaming(true); }}>Rename</Button>
       </div>
     </div>
   </article>;

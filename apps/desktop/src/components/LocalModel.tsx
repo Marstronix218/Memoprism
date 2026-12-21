@@ -1,4 +1,6 @@
-import { Brain, Download, LoaderCircle, Trash2 } from "lucide-react";
+import { Brain, Download, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { useEffect, useState } from "react";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
@@ -112,18 +114,18 @@ export function LocalModelCard() {
       {model && !model.runtimeAvailable && <p className="status-detail">This build of Knov doesn’t include the model runtime.</p>}
       <div className="inline-actions">
         {downloading && (
-          <button className="ghost-button" disabled={busy || state === "verifying"} onClick={() => void act(() => api.cancelModelDownload())}>Cancel download</button>
+          <Button variant="secondary" disabled={busy || state === "verifying"} onClick={() => void act(() => api.cancelModelDownload())}>Cancel download</Button>
         )}
         {state === "notInstalled" && (
-          <button className="primary-button" disabled={busy} onClick={() => void act(() => api.downloadModel())}>
-            <Download size={14} /> {partial > 0 ? `Resume download (${formatBytes(partial)} of ${formatBytes(model?.sizeBytes ?? 0)})` : `Download model${approximateSize(model)}`}
-          </button>
+          <Button variant="primary" disabled={busy} icon={<Download size={14} />} onClick={() => void act(() => api.downloadModel())}>
+            {partial > 0 ? `Resume download (${formatBytes(partial)} of ${formatBytes(model?.sizeBytes ?? 0)})` : `Download model${approximateSize(model)}`}
+          </Button>
         )}
         {state === "error" && (
-          <button className="primary-button" disabled={busy} onClick={() => void act(() => api.downloadModel())}>Retry</button>
+          <Button variant="primary" disabled={busy} onClick={() => void act(() => api.downloadModel())}>Retry</Button>
         )}
         {!downloading && (model?.installed || partial > 0) && (
-          <button className="danger-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={14} /> Delete model</button>
+          <Button variant="destructive" disabled={busy} icon={<Trash2 size={14} />} onClick={() => setConfirmDelete(true)}>Delete model</Button>
         )}
       </div>
       <p className="status-detail">The model is downloaded once from Hugging Face and checked against a pinned SHA-256 fingerprint. The download carries no personal data, and an interrupted download resumes where it stopped.</p>
@@ -132,8 +134,8 @@ export function LocalModelCard() {
         <Modal title="Delete the local model?" onClose={() => setConfirmDelete(false)}>
           <p className="modal-copy">This frees {formatBytes(model?.sizeBytes ?? 0)}. Your profile and activity stay. Profiles, chat, and interviews pause until you download the model again.</p>
           <div className="modal-actions">
-            <button className="ghost-button" disabled={busy} onClick={() => setConfirmDelete(false)}>Keep model</button>
-            <button className="danger-button" disabled={busy} onClick={() => void act(() => api.deleteModel())}>{busy && <LoaderCircle size={14} className="spin" />} Delete model</button>
+            <Button variant="secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>Keep model</Button>
+            <Button variant="destructive" disabled={busy} loading={busy} onClick={() => void act(() => api.deleteModel())}>Delete model</Button>
           </div>
         </Modal>
       )}
@@ -168,14 +170,14 @@ export function ModelSetupStep() {
       <h1>Download the local model{approximateSize(info.data)}.</h1>
       <p>Knov builds your profile and answers questions with a model that runs on this Mac. The download is only the model file: none of your data is sent, and the file is checked against a pinned fingerprint before Knov uses it.</p>
       {status?.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
-      {state === "verifying" && <p className="setup-progress-note" role="status"><LoaderCircle size={14} className="spin" /> Verifying the download…</p>}
-      {state === "starting" && <p className="setup-progress-note" role="status"><LoaderCircle size={14} className="spin" /> Starting the local model…</p>}
+      {state === "verifying" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Verifying the download…</p>}
+      {state === "starting" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Starting the local model…</p>}
       {state === "ready" && <p className="success-message" role="status">The local model is ready.</p>}
       {status?.state === "error" && <p className="error-message" role="alert">{status.detail}</p>}
       {(state === "notInstalled" || state === "error") && (
-        <button className="primary-button setup-action" disabled={busy} onClick={() => void start()}>
-          {busy ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} {state === "error" ? "Try again" : "Download the model"}
-        </button>
+        <Button variant="primary" className="setup-action" disabled={busy} loading={busy} icon={<Download size={15} />} onClick={() => void start()}>
+          {state === "error" ? "Try again" : "Download the model"}
+        </Button>
       )}
       {actionError && <p className="error-message" role="alert">{actionError}</p>}
       <span className="setup-skip">You can continue setup while it downloads, or download it later in Settings.</span>

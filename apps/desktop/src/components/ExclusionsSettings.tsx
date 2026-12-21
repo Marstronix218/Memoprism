@@ -1,5 +1,10 @@
-import { Check, LoaderCircle, Plus, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { FormEvent, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { TextField } from "@/components/ui/text-field";
+import { TimePicker } from "@/components/ui/time-picker";
+import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import {
@@ -177,8 +182,8 @@ export function ExclusionsSettings({
           onRemove={(app) => void save({ excludedApps: apps.filter((value) => value !== app) })}
         />
         <form className="exclusion-add" onSubmit={(event) => { event.preventDefault(); void addApp(appInput); }}>
-          <input aria-label="App name" value={appInput} placeholder="App name, e.g. Messages" onChange={(event) => { setAppInput(event.target.value); setStatus(undefined); }} />
-          <button type="submit" className="ghost-button" disabled={busy}><Plus size={14} /> Add app</button>
+          <TextField className="exclusion-field" aria-label="App name" value={appInput} placeholder="App name, e.g. Messages" onChange={(event) => { setAppInput(event.target.value); setStatus(undefined); }} />
+          <Button type="submit" variant="secondary" disabled={busy} icon={<Plus size={14} />}>Add app</Button>
         </form>
         {suggestions.length > 0 && (
           <div className="exclusion-suggestions" role="group" aria-label="Recently used apps">
@@ -202,8 +207,8 @@ export function ExclusionsSettings({
           onRemove={(site) => void save({ excludedDomains: sites.filter((value) => value !== site) })}
         />
         <form className="exclusion-add" onSubmit={(event) => void addSite(event)}>
-          <input aria-label="Site" value={siteInput} placeholder="example.com or a full address" onChange={(event) => { setSiteInput(event.target.value); setStatus(undefined); }} />
-          <button type="submit" className="ghost-button" disabled={busy}><Plus size={14} /> Add site</button>
+          <TextField className="exclusion-field" aria-label="Site" value={siteInput} placeholder="example.com or a full address" onChange={(event) => { setSiteInput(event.target.value); setStatus(undefined); }} />
+          <Button type="submit" variant="secondary" disabled={busy} icon={<Plus size={14} />}>Add site</Button>
         </form>
         {normalizedSite !== undefined && (
           <p className={`field-hint${normalizedSite ? "" : " invalid"}`} aria-live="polite">
@@ -234,27 +239,18 @@ export function ExclusionsSettings({
           </ul>
         )}
         <form className="window-form" onSubmit={(event) => void addWindow(event)}>
-          <div className="weekday-chips" role="group" aria-label="Days">
-            {WEEKDAYS.map((day) => {
-              const selected = days.includes(day.value);
-              return (
-                <button
-                  key={day.value}
-                  type="button"
-                  aria-pressed={selected}
-                  aria-label={day.long}
-                  className={selected ? "selected" : ""}
-                  onClick={() => setDays(selected ? days.filter((value) => value !== day.value) : [...days, day.value])}
-                >
-                  {day.short}
-                </button>
-              );
-            })}
-          </div>
+          <ToggleGroup
+            aria-label="Days"
+            variant="buttons"
+            size="sm"
+            items={WEEKDAYS.map((day) => ({ value: String(day.value), label: day.short, ariaLabel: day.long }))}
+            value={days.map(String)}
+            onChange={(values) => setDays(values.map(Number))}
+          />
           <div className="window-times">
-            <label>From<input type="time" value={start} onChange={(event) => setStart(event.target.value)} /></label>
-            <label>To<input type="time" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
-            <button type="submit" className="ghost-button" disabled={busy}><Plus size={14} /> Add time</button>
+            <TimePicker label="From" value={start} onChange={(value) => setStart(value ?? "")} />
+            <TimePicker label="To" value={end} onChange={(value) => setEnd(value ?? "")} />
+            <Button type="submit" variant="secondary" disabled={busy} icon={<Plus size={14} />}>Add time</Button>
           </div>
           {startMinute !== null && endMinute !== null && startMinute !== endMinute && isOvernight({ startMinute, endMinute }) && (
             <p className="field-hint">Runs overnight and ends the next morning.</p>
@@ -262,7 +258,7 @@ export function ExclusionsSettings({
         </form>
       </section>
 
-      {busy && <p className="status-detail"><LoaderCircle size={13} className="spin" /> Saving…</p>}
+      {busy && <p className="status-detail"><Spinner size={13} /> Saving…</p>}
       {status && (status.tone === "ok"
         ? <p className="success-message" role="status"><Check size={14} />{status.text}</p>
         : <p className="error-message" role="alert">{status.text}</p>)}
@@ -273,10 +269,10 @@ export function ExclusionsSettings({
             {pendingPurge.description} is now excluded and will never be recorded. {itemCount(pendingPurge.counts.total)} that match it {pendingPurge.counts.total === 1 ? "is" : "are"} already stored on this Mac.
           </p>
           <div className="modal-actions">
-            <button className="ghost-button" disabled={purging} onClick={keepStored}>Keep stored items</button>
-            <button className="danger-button" disabled={purging} onClick={() => void purge()}>
-              {purging && <LoaderCircle size={14} className="spin" />} Also delete {itemCount(pendingPurge.counts.total)} already stored
-            </button>
+            <Button variant="secondary" disabled={purging} onClick={keepStored}>Keep stored items</Button>
+            <Button variant="destructive" disabled={purging} loading={purging} onClick={() => void purge()}>
+              {`Also delete ${itemCount(pendingPurge.counts.total)} already stored`}
+            </Button>
           </div>
         </Modal>
       )}

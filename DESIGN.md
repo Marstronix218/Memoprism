@@ -3,7 +3,7 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-08-06
+- Last refreshed: 2026-12-20
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
 - Evidence reviewed: `README.md`, `knov_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/dashboard.jpg`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/knov-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
 - Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and provider-backed chat, and now presents continuity through Now, Threads, evidence rails, resumable resources, and inspectable context briefs. Attention analytics remain available as secondary evidence.
@@ -202,7 +202,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ## Visual language
 
-- Color: retain near-black and electric chartreuse as recognizable brand assets, but use the accent for state and action rather than coating every insight. Add warm off-white for reading surfaces and restrained ice blue for observed evidence. Reserve amber/red for uncertainty and risk.
+- Iris uses midnight (#10111c) with lavender (#bdaaff) for actions, focus and selection. Use mint (#79dbd4) for evidence, amber for uncertainty and coral for risk.
+- The Knov icon pairs a dark K with a mint joint on a lavender tile. Use the monochrome K in the macOS menu bar. The master artwork lives in `apps/desktop/public/knov-icon.svg`.
 - Typography: use a strong editorial display face only for large moments if licensing and bundle size permit; otherwise use the native system family with more generous body sizes. Minimum routine body text should be 13–14 px in the desktop UI; current 8–11 px metadata is too small for a product built on trust and close reading.
 - Spacing/layout rhythm: 8 px base, 16–24 px card spacing, 32–48 px section spacing. Reduce the number of simultaneously bordered boxes.
 - Shape/radius/elevation: 12–16 px surfaces, hairline borders, shallow layered elevation, one luminous focal surface per view.

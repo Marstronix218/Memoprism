@@ -491,7 +491,7 @@ describe("dashboard", () => {
     });
 
     await renderRoute("#/activity");
-    fireEvent.click(await screen.findByRole("button", { name: "Attention" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Attention" }));
 
     expect(await screen.findByText("58.3%")).toBeInTheDocument();
     expect(screen.getByText("41.7%")).toBeInTheDocument();
@@ -507,19 +507,19 @@ describe("dashboard", () => {
 
   it("shows the attention summary as its own Activity tab without a disclosure toggle", async () => {
     await renderRoute("#/activity");
-    const tab = await screen.findByRole("button", { name: "Attention" });
+    const tab = await screen.findByRole("radio", { name: "Attention" });
     expect(screen.queryByText("Attention summary")).not.toBeInTheDocument();
     expect(document.querySelector("details.attention-disclosure")).not.toBeInTheDocument();
 
     fireEvent.click(tab);
 
-    expect(tab).toHaveAttribute("aria-pressed", "true");
+    expect(tab).toBeChecked();
     expect(await screen.findByRole("heading", { name: "Attention summary" })).toBeInTheDocument();
     expect(screen.getByText(/not a productivity score/)).toBeInTheDocument();
     expect(screen.getByText("Application attention")).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "Filter activity" })).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
     expect(screen.getByRole("textbox", { name: "Filter activity" })).toBeInTheDocument();
   });
 
@@ -551,14 +551,14 @@ describe("dashboard", () => {
 
     await screen.findByText("Continue where you left off");
     expect(api.dashboard).toHaveBeenCalledWith("today");
-    expect(screen.queryByRole("button", { name: "7 days" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "7 days" })).not.toBeInTheDocument();
   });
 
   it("requests a new attention summary when the Activity range changes", async () => {
     const dashboardSpy = vi.mocked(api.dashboard);
     await renderRoute("#/activity");
 
-    fireEvent.click(await screen.findByRole("button", { name: "7 days" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
 
     await waitFor(() => expect(dashboardSpy).toHaveBeenCalledWith("7d"));
   });
@@ -646,7 +646,7 @@ describe("prediction experiment", () => {
 
     expect(await screen.findByText("Experiment disabled")).toBeInTheDocument();
     expect(screen.getByText("No new prediction sets are generated or shown on Now.")).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: /Prediction experiment/ })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: /Prediction experiment/ })).not.toBeChecked();
   });
 });
 

@@ -1,5 +1,6 @@
 import { ChevronDown, Pause, Play } from "lucide-react";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { useAppStatus } from "../state/AppStatus";
 import type { PauseRequest } from "../types";
 import { errorMessage } from "./ui";
@@ -53,13 +54,13 @@ export function CapturePauseControls({ compact = false }: { compact?: boolean })
   return (
     <div className={`capture-controls${compact ? " compact" : ""}`}>
       {mode === "off" ? (
-        <button type="button" className="ghost-button full" disabled={busy} onClick={() => void run(() => setCollectionEnabled(true))}>
-          <Play size={15} /> Turn capture on
-        </button>
+        <Button variant="secondary" className="full" disabled={busy} icon={<Play size={15} />} onClick={() => void run(() => setCollectionEnabled(true))}>
+          Turn capture on
+        </Button>
       ) : mode === "paused" ? (
-        <button type="button" className="ghost-button full" disabled={busy} onClick={() => void run(() => setCapturePause("resume"))}>
-          <Play size={15} /> Resume capture
-        </button>
+        <Button variant="secondary" className="full" disabled={busy} icon={<Play size={15} />} onClick={() => void run(() => setCapturePause("resume"))}>
+          Resume capture
+        </Button>
       ) : (
         <div className="pause-options" role="group" aria-label="Pause capture">
           <span><Pause size={13} aria-hidden="true" /> Pause</span>

@@ -1,5 +1,6 @@
 import { MessageSquareText, ShieldCheck } from "lucide-react";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { api } from "../lib/api";
 import type { DiagnosticReport, SettingsData } from "../types";
 import { errorMessage, Modal, SettingsHeading, Toggle } from "./ui";
@@ -7,10 +8,10 @@ import { errorMessage, Modal, SettingsHeading, Toggle } from "./ui";
 export function FeedbackButton() {
   const [error, setError] = useState("");
   return <>
-    <button type="button" className="ghost-button feedback-button" onClick={() => {
+    <Button variant="secondary" size="sm" className="sidebar-feedback" icon={<MessageSquareText size={15} />} onClick={() => {
       setError("");
       void api.openFeedback().catch((cause) => setError(errorMessage(cause)));
-    }}><MessageSquareText size={15} /> Feedback</button>
+    }}>Feedback</Button>
     {error && <p className="error-message" role="alert">{error}</p>}
   </>;
 }
@@ -31,8 +32,8 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
     <Toggle label="Keep crash reports" detail="Save a local timestamp when Knov panics. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
     <Toggle label="Keep usage counts" detail="Count a few in-app interactions locally. No content or identifiers are included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
     <div className="inline-actions">
-      <button className="ghost-button" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review diagnostic report</button>
-      <button className="ghost-button" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</button>
+      <Button variant="secondary" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review diagnostic report</Button>
+      <Button variant="secondary" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</Button>
     </div>
     <p className="status-detail">Knov never uploads diagnostics automatically. Your mail app opens a draft when you choose to share a report.</p>
     {notice && <p role="status">{notice}</p>}
@@ -42,8 +43,8 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
       <pre className="mcp-snippet" aria-label="Diagnostic report contents">{JSON.stringify(report, null, 2)}</pre>
       {error && <p role="alert" className="error-message">{error}</p>}
       <div className="modal-actions">
-        <button className="ghost-button" onClick={() => setReport(undefined)}>Cancel</button>
-        <button className="primary-button" disabled={busy} onClick={() => void run(async () => { await api.openFeedback(report); setReport(undefined); })}>Open email draft</button>
+        <Button variant="secondary" onClick={() => setReport(undefined)}>Cancel</Button>
+        <Button variant="primary" disabled={busy} onClick={() => void run(async () => { await api.openFeedback(report); setReport(undefined); })}>Open email draft</Button>
       </div>
     </Modal>}
   </section>;

@@ -5,6 +5,7 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { WorkflowEditor } from "./pages/WorkflowEditor";
 import { api } from "./lib/api";
 import { mockDashboard } from "./lib/mockData";
+import { chooseOption } from "./test/select";
 import type { InterviewGraph, InterviewSession, ThreadContext, WorkflowDocument } from "./types";
 
 const workflow: WorkflowDocument = {
@@ -36,8 +37,7 @@ describe("Workflow Discovery", () => {
     const advance = vi.spyOn(api, "advanceDiscovery").mockResolvedValue({ ...session, messages: [...session.messages, { role: "user", content: "Our ledger", createdAt: 101 }, { role: "assistant", content: "What happens when amounts differ?", createdAt: 101 }] });
     const status = vi.spyOn(api, "setDiscoveryStatus").mockImplementation(async (_, value) => ({ ...session, status: value }));
     renderDiscovery();
-    await screen.findByRole("option", { name: "Finance · 2 signals" });
-    fireEvent.change(screen.getByLabelText("Optional work thread"), { target: { value: "0" } });
+    await chooseOption(screen.getByRole("combobox", { name: /Work thread/ }), "Finance");
     fireEvent.click(screen.getByRole("button", { name: "Start interview" }));
     await screen.findByText("Which records do you compare?");
     expect(start).toHaveBeenCalledWith("", context);
@@ -106,7 +106,7 @@ describe("Workflow knowledge and corrections", () => {
     await screen.findByRole("button", { name: /Workflow.*Invoice reconciliation/ });
     fireEvent.click(screen.getByRole("button", { name: /Workflow.*Invoice reconciliation/ }));
     expect(screen.getByText("User described invoices")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Graph revision"), { target: { value: "1" } });
+    await chooseOption(screen.getByRole("combobox", { name: /Graph revision/ }), "Revision 1");
     await waitFor(() => expect(api.interviewGraph).toHaveBeenLastCalledWith("session-1", 1));
     expect(screen.getByText(/Inspecting historical evidence/)).toBeInTheDocument();
   });

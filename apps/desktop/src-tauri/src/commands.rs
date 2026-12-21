@@ -159,7 +159,7 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     // One workspace scan serves both today's activity and the longer thread window.
     let editor_workspace_changes =
         editor_workspace_changes_by_app(db, &thread_history, thread_start);
-    let palette = ["#4968a6", "#7c5c9e", "#399279", "#c07a3e", "#7e8798"];
+    let palette = ["#bdaaff", "#79dbd4", "#f5aad9", "#ffc77a", "#9393a0"];
     let behavioral_guidance_enabled = settings.behavioral_guidance_enabled;
     let usage = |values: Vec<crate::models::UsageItem>| {
         values

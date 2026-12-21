@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { api } from "../lib/api";
 import { percent } from "../lib/agentFormat";
 import { useAppStatus } from "../state/AppStatus";
@@ -25,8 +26,8 @@ export function ContextSummary({ variant = "panel" }: { variant?: "panel" | "inl
       <strong>{goal.title}</strong>
       <small>{statusLabel}</small>
       <details><summary>Evidence</summary><ul>{goal.evidence.map((line) => <li key={line}>{line}</li>)}</ul></details>
-      {goal.status !== "confirmed" && <button className="feedback-button" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</button>}
-      <button className="feedback-button" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</button>
+      {goal.status !== "confirmed" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</Button>}
+      <Button variant="secondary" size="sm" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</Button>
       {error && <p role="alert">{error}</p>}
     </div>;
   }
@@ -35,8 +36,8 @@ export function ContextSummary({ variant = "panel" }: { variant?: "panel" | "inl
     <p>{statusLabel}</p>
     <details><summary>Evidence</summary><ul>{goal.evidence.map((line) => <li key={line}>{line}</li>)}</ul></details>
     <div className="modal-actions">
-      {goal.status !== "confirmed" && <button className="ghost-button" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</button>}
-      <button className="ghost-button" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</button>
+      {goal.status !== "confirmed" && <Button variant="secondary" disabled={busy} onClick={() => void review("confirmed")}>Confirm goal</Button>}
+      <Button variant="secondary" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</Button>
     </div>
     {error && <p role="alert">{error}</p>}
   </section>;

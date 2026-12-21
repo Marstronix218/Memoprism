@@ -1,5 +1,9 @@
 import { FormEvent, useState } from "react";
 import { Modal, PageHeader, ResourceState, Toggle, errorMessage } from "../components/ui";
+import { Select, type SelectOption } from "@/components/ui/select-clean";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { TextField } from "@/components/ui/text-field";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { relativeTime } from "../lib/agentFormat";
@@ -7,6 +11,12 @@ import { useAppStatus } from "../state/AppStatus";
 import type { McpAuditEntry, McpAuditFilter, McpClient, McpClientKind, McpClientSetup, McpDecision, McpGrantInput, McpRange, McpRequest, McpScope } from "../types";
 
 export const CLIENT_NAMES: Record<McpClientKind, string> = { claude_desktop: "Claude Desktop", claude_code: "Claude Code", cursor: "Cursor", codex: "OpenAI Codex", other: "Other agent" };
+const plain = (values: string[]): SelectOption[] => values.map((value) => ({ value, label: value }));
+const AGENT_OPTIONS: SelectOption[] = Object.entries(CLIENT_NAMES).filter(([value]) => value !== "other").map(([value, label]) => ({ value, label }));
+const RANGE_OPTIONS = plain(["24h", "7d", "30d"]);
+const AUDIT_RANGES = plain(["24h", "7d", "30d", "90d"]);
+const DECISION_FILTERS: SelectOption[] = [{ value: "", label: "All decisions" }, ...plain(["allowed", "denied", "pending", "error", "unavailable"])];
+const TOOL_FILTERS: SelectOption[] = [{ value: "", label: "All tools" }, ...plain(["hello", "get_capabilities", "get_profile", "get_projects", "get_recent_activity", "search_context", "get_raw_activity"])];
 /** MCP `clientInfo.name` values each agent reports during initialize. */
 const REPORTED_CLIENTS: Record<string, { name: string; kind: McpClientKind }> = {
   "claude-code": { name: "Claude Code", kind: "claude_code" },
@@ -31,6 +41,7 @@ export function clientDisplayLabel(client: Pick<McpClient, "label" | "reportedNa
   return client.label;
 }
 export const SCOPE_NAMES: Record<McpScope, string> = { profile: "Profile", projects: "Projects", recent_activity: "Recent activity", search: "Search", raw_activity: "Raw activity" };
+const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, label]) => ({ value, label }));
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
 const SHARING_COPY = "What you share goes to this agent and leaves your Mac through it. Claude, Cursor and Codex send it to their cloud models under their own terms. Revoking stops future reads; it can't recall what was already sent.";
 
@@ -53,8 +64,8 @@ export function AgentsPage() {
     <p className="sharing-copy">{SHARING_COPY}</p>
     {error && <p className="error-message" role="alert">{error}</p>}
     <div className="agents-toolbar">
-      <button className="primary-button" onClick={() => setWizard({})}>Connect an agent</button>
-      <button className="ghost-button" onClick={() => setGeneralGrant(true)}>Rules for all agents</button>
+      <Button variant="primary" onClick={() => setWizard({})}>Connect an agent</Button>
+      <Button variant="secondary" onClick={() => setGeneralGrant(true)}>Rules for all agents</Button>
       <Toggle label="Pause all agents" detail="Stops context sharing immediately." checked={mcp.data?.sharingPaused ?? false} disabled={busy} onChange={(paused) => void run(() => api.setAgentSharingPaused(paused))} />
     </div>
     <ResourceState {...mcp}>{(overview) => <>
@@ -66,11 +77,11 @@ export function AgentsPage() {
         {client.reportedName && reportedClientName(client.reportedName) !== client.reportedName && <p className="status-detail">Reported name · {client.reportedName}</p>}
         <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode}{grant.maxRange ? ` · ${grant.maxRange}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}</div>
         <div className="modal-actions">
-          {!client.tokenHint && client.status === "pending" && <button className="primary-button" onClick={() => setWizard({ client })}>Set up this agent</button>}
-          {client.status !== "revoked" && <button className="danger-button" disabled={busy} onClick={() => void run(() => api.revokeMcpClient(client.id))}>Revoke</button>}
-          {client.tokenHint && client.status !== "revoked" && <button className="ghost-button" disabled={busy} onClick={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}>Rotate token</button>}
-          {client.status !== "revoked" && <button className="ghost-button" onClick={() => setGrantClient(client)}>Edit sharing</button>}
-          <button className="ghost-button" disabled={busy} onClick={() => void run(() => api.removeMcpClient(client.id))}>Remove</button>
+          {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={() => setWizard({ client })}>Set up this agent</Button>}
+          {client.status !== "revoked" && <Button variant="destructive" size="sm" disabled={busy} onClick={() => void run(() => api.revokeMcpClient(client.id))}>Revoke</Button>}
+          {client.tokenHint && client.status !== "revoked" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}>Rotate token</Button>}
+          {client.status !== "revoked" && <Button variant="secondary" size="sm" onClick={() => setGrantClient(client)}>Edit sharing</Button>}
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(() => api.removeMcpClient(client.id))}>Remove</Button>
         </div>
       </article>)}</div>
     </>}</ResourceState>
@@ -88,7 +99,7 @@ export function McpApprovals() {
   const client = mcp.data?.clients.find((entry) => entry.id === request?.clientId);
   // Anonymous callers must first be bound to a fresh token in the wizard.
   if (!request || !client?.tokenHint) return null;
-  if (deferred === request.id) return <button className="primary-button mcp-review-request" onClick={() => setDeferred(undefined)}>Review agent request</button>;
+  if (deferred === request.id) return <Button variant="primary" className="mcp-review-request" onClick={() => setDeferred(undefined)}>Review agent request</Button>;
   return <ApprovalModal key={request.id} request={request} client={client} onClose={() => setDeferred(request.id)} onDecided={() => void mcp.reload()} />;
 }
 
@@ -110,7 +121,7 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
     <p>{SHARING_COPY}</p>
     {raw && <p>Raw activity includes individual titles and URLs. Access expires after 1 hour.</p>}
     {error && <p className="error-message" role="alert">{error}</p>}
-    <div className="modal-actions">{choices.map(([decision, label]) => <button key={decision} className={decision === "deny" ? "ghost-button" : "primary-button"} disabled={busy} onClick={() => void decide(decision)}>{label}</button>)}</div>
+    <div className="modal-actions">{choices.map(([decision, label]) => <Button key={decision} variant={decision === "deny" ? "secondary" : "primary"} disabled={busy} onClick={() => void decide(decision)}>{label}</Button>)}</div>
   </Modal>;
 }
 
@@ -135,16 +146,16 @@ export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClie
   };
   return <Modal title="Connect an agent" onClose={onClose}>
     {step === 1 ? <div className="stack-form">
-      <label>Agent<select value={kind} onChange={(event) => { const value = event.target.value as McpClientKind; setKind(value); setLabel(CLIENT_NAMES[value]); }}>{Object.entries(CLIENT_NAMES).filter(([value]) => value !== "other").map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-      <button className="primary-button" onClick={() => setStep(2)}>Continue</button>
+      <Select label="Agent" options={AGENT_OPTIONS} value={kind} onChange={(value) => { setKind(value as McpClientKind); setLabel(CLIENT_NAMES[value as McpClientKind]); }} />
+      <Button variant="primary" onClick={() => setStep(2)}>Continue</Button>
     </div> : <form className="stack-form" onSubmit={(event) => void create(event)}>
-      <label>Agent label<input value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} /></label>
-      <fieldset className="check-group"><legend>Share context</legend>{WIZARD_SCOPES.map((scope) => <label className="check-row" key={scope}><input type="checkbox" checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />{SCOPE_NAMES[scope]}</label>)}</fieldset>
-      <label>Maximum time range<select value={range} onChange={(event) => setRange(event.target.value as McpRange)}>{["24h", "7d", "30d"].map((value) => <option key={value}>{value}</option>)}</select></label>
-      <label className="check-row"><input type="checkbox" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />Include search queries</label>
+      <TextField label="Agent label" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />
+      <fieldset className="check-group"><legend>Share context</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
+      <Select label="Maximum time range" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />
+      <Checkbox label="Include search queries" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />
       <p>{SHARING_COPY}</p>
       {error && <p className="error-message" role="alert">{error}</p>}
-      <button className="primary-button" disabled={busy || !label.trim()}>Create connection</button>
+      <Button type="submit" variant="primary" disabled={busy || !label.trim()}>Create connection</Button>
     </form>}
   </Modal>;
 }
@@ -170,10 +181,10 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
     <p>{destination}</p>
     <p>The token is shown here once. Keep it private.</p>
     <pre className="mcp-snippet">{snippet}</pre>
-    <button className="ghost-button" onClick={() => void copy()}>{copied ? "Copied" : "Copy configuration"}</button>
+    <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy configuration"}</Button>
     {error && <p role="alert">{error}</p>}
     <p role="status" aria-label="Agent connection">{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
-    <button className="primary-button" onClick={onClose}>Done</button>
+    <Button variant="primary" onClick={onClose}>Done</Button>
   </Modal>;
 }
 
@@ -202,15 +213,15 @@ function GrantEditor({ client, onClose, onSaved }: { client?: McpClient; onClose
     finally { setBusy(false); }
   };
   return <Modal title={client ? `Sharing with ${clientDisplayLabel(client)}` : "Rules for all agents"} onClose={onClose}>
-    {grants.filter((grant) => !grant.revokedAt).map((grant) => <p key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode} {grant.maxRange}<button className="ghost-button" disabled={busy} onClick={() => void revoke(grant.id)}>Remove rule</button></p>)}
+    {grants.filter((grant) => !grant.revokedAt).map((grant) => <p key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode} {grant.maxRange}<Button variant="secondary" size="sm" disabled={busy} onClick={() => void revoke(grant.id)}>Remove rule</Button></p>)}
     <form className="stack-form" onSubmit={(event) => void save(event)}>
-      <label>Scope<select value={scope} onChange={(event) => setScope(event.target.value as McpScope)}>{Object.entries(SCOPE_NAMES).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-      <label>Permission<select value={mode} onChange={(event) => setMode(event.target.value as McpGrantInput["mode"])}>{["allow", "ask", "deny"].filter((value) => !(raw && !client && value === "allow")).map((value) => <option key={value} value={value}>{value === "ask" ? "Ask each time" : value === "allow" ? raw ? "Allow for 1 hour" : "Allow" : "Always deny"}</option>)}</select></label>
-      {!raw && ["recent_activity", "search"].includes(scope) && <label>Maximum time range<select value={range} onChange={(event) => setRange(event.target.value as McpRange)}>{["24h", "7d", "30d"].map((value) => <option key={value}>{value}</option>)}</select></label>}
-      <label className="check-row"><input type="checkbox" checked={queries} onChange={(event) => setQueries(event.target.checked)} />Include search queries</label>
+      <Select label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={(value) => setScope(value as McpScope)} />
+      <Select label="Permission" options={["allow", "ask", "deny"].filter((value) => !(raw && !client && value === "allow")).map((value) => ({ value, label: value === "ask" ? "Ask each time" : value === "allow" ? raw ? "Allow for 1 hour" : "Allow" : "Always deny" }))} value={mode} onChange={(value) => setMode(value as McpGrantInput["mode"])} />
+      {!raw && ["recent_activity", "search"].includes(scope) && <Select label="Maximum time range" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />}
+      <Checkbox label="Include search queries" checked={queries} onChange={(event) => setQueries(event.target.checked)} />
       {raw && <p>Raw access is explicit and expires after 1 hour.</p>}
       {error && <p role="alert">{error}</p>}
-      <button className="primary-button" disabled={busy || (raw && !client && mode === "allow")}>Save rule</button>
+      <Button type="submit" variant="primary" disabled={busy || (raw && !client && mode === "allow")}>Save rule</Button>
     </form>
   </Modal>;
 }
@@ -244,14 +255,14 @@ function AuditLog() {
   return <section className="panel mcp-audit" aria-label="Agent audit log">
     <h2>Audit log</h2>
     <div className="audit-filters">
-      <label>Agent<select value={filter.clientId ?? ""} onChange={(event) => change({ clientId: event.target.value || undefined })}><option value="">All agents</option>{mcp.data?.clients.map((client) => <option key={client.id} value={client.id}>{clientDisplayLabel(client)}</option>)}</select></label>
-      <label>Decision<select value={filter.decision ?? ""} onChange={(event) => change({ decision: event.target.value || undefined })}><option value="">All decisions</option>{["allowed", "denied", "pending", "error", "unavailable"].map((decision) => <option key={decision}>{decision}</option>)}</select></label>
-      <label>Tool<select value={filter.tool ?? ""} onChange={(event) => change({ tool: event.target.value || undefined })}><option value="">All tools</option>{["hello", "get_capabilities", "get_profile", "get_projects", "get_recent_activity", "search_context", "get_raw_activity"].map((tool) => <option key={tool}>{tool}</option>)}</select></label>
-      <label>Date<select value={filter.range} onChange={(event) => change({ range: event.target.value as McpAuditFilter["range"] })}>{["24h", "7d", "30d", "90d"].map((range) => <option key={range}>{range}</option>)}</select></label>
-      <button className="ghost-button" onClick={() => void exportLog("csv")}>Export CSV</button><button className="ghost-button" onClick={() => void exportLog("json")}>Export JSON</button>
+      <Select label="Agent" options={[{ value: "", label: "All agents" }, ...(mcp.data?.clients.map((client) => ({ value: client.id, label: clientDisplayLabel(client) })) ?? [])]} value={filter.clientId ?? ""} onChange={(value) => change({ clientId: value || undefined })} />
+      <Select label="Decision" options={DECISION_FILTERS} value={filter.decision ?? ""} onChange={(value) => change({ decision: value || undefined })} />
+      <Select label="Tool" options={TOOL_FILTERS} value={filter.tool ?? ""} onChange={(value) => change({ tool: value || undefined })} />
+      <Select label="Date" options={AUDIT_RANGES} value={filter.range} onChange={(value) => change({ range: value as McpAuditFilter["range"] })} />
+      <Button variant="secondary" onClick={() => void exportLog("csv")}>Export CSV</Button><Button variant="secondary" onClick={() => void exportLog("json")}>Export JSON</Button>
     </div>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <ResourceState {...audit}>{() => rows.length ? <div className="audit-table"><table><thead><tr><th>Time</th><th>Agent</th><th>Tool</th><th>Scope</th><th>Decision</th><th>Items</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{new Date(row.at * 1000).toLocaleString()}</td><td>{clientDisplayLabel({ label: row.clientLabel, reportedName: row.reportedName })}</td><td>{row.tool}</td><td>{row.scope ? SCOPE_NAMES[row.scope] : "Connection"} {row.range}</td><td>{row.decision} · {row.reason}</td><td>{row.itemCount}</td></tr>)}</tbody></table></div> : <p>No agent access in this period.</p>}</ResourceState>
-    {rows.length >= 200 && !exhausted && <button className="ghost-button" disabled={busy} onClick={() => void more()}>Load more</button>}
+    {rows.length >= 200 && !exhausted && <Button variant="secondary" disabled={busy} onClick={() => void more()}>Load more</Button>}
   </section>;
 }

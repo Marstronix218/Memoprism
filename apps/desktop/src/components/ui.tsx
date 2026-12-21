@@ -1,5 +1,10 @@
-import { Brain, ChevronRight, LoaderCircle, X } from "lucide-react";
-import { ReactNode, useEffect, useRef } from "react";
+import { Brain, ChevronRight } from "lucide-react";
+import type { ReactNode } from "react";
+import { Dialog } from "@/components/ui/dialog";
+import { EmptyState as AffectEmptyState } from "@/components/ui/empty-state";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import type { RangeKey } from "../types";
 
 export function PageHeader({
@@ -45,22 +50,7 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
   label: string;
 }) {
-  return (
-    <div className="segmented" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={value === option.value}
-          className={value === option.value ? "selected" : ""}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-          {option.count !== undefined && <span className="segmented-count">{option.count}</span>}
-        </button>
-      ))}
-    </div>
-  );
+  return <SegmentedControl aria-label={label} size="sm" value={value} onChange={onChange} options={options} />;
 }
 
 export function RangePicker({ value, onChange }: { value: RangeKey; onChange: (range: RangeKey) => void }) {
@@ -78,8 +68,6 @@ export function RangePicker({ value, onChange }: { value: RangeKey; onChange: (r
   );
 }
 
-const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
-
 export function Modal({
   title,
   onClose,
@@ -91,51 +79,10 @@ export function Modal({
   children: ReactNode;
   wide?: boolean;
 }) {
-  const dialog = useRef<HTMLElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== "Tab" || !dialog.current) return;
-      const focusable = [...dialog.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => {
-      window.removeEventListener("keydown", handleKey);
-      previous?.focus();
-    };
-  }, []);
-
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section
-        ref={dialog}
-        className={`modal${wide ? " wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="modal-header"><h2>{title}</h2><button autoFocus aria-label="Close dialog" onClick={onClose}><X size={18} /></button></div>
-        {children}
-      </section>
-    </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} title={title} size={wide ? "lg" : "md"} closeLabel="Close dialog">
+      {children}
+    </Dialog>
   );
 }
 
@@ -150,20 +97,13 @@ export function ResourceState<T>({
   loading: boolean;
   children: (data: T) => ReactNode;
 }) {
-  if (loading && !data) return <div className="loading-state"><LoaderCircle className="spin" /><span>Loading local context…</span></div>;
+  if (loading && !data) return <div className="loading-state"><Spinner size={16} /><span>Loading local context…</span></div>;
   if (error && !data) return <EmptyState title="Couldn’t load this view" detail={error} />;
   return data ? children(data) : <EmptyState title="Nothing here yet" detail="Complete setup to begin collecting local context." />;
 }
 
 export function EmptyState({ title, detail, action, icon }: { title: string; detail: string; action?: ReactNode; icon?: ReactNode }) {
-  return (
-    <div className="empty-state">
-      <div>{icon ?? <Brain size={22} />}</div>
-      <h3>{title}</h3>
-      <p>{detail}</p>
-      {action && <div className="empty-action">{action}</div>}
-    </div>
-  );
+  return <AffectEmptyState title={title} text={detail} action={action} icon={icon ?? <Brain size={16} />} />;
 }
 
 export function Toggle({
@@ -179,13 +119,7 @@ export function Toggle({
   onChange: (checked: boolean) => void;
   disabled?: boolean;
 }) {
-  return (
-    <label className={`toggle-row${disabled ? " disabled" : ""}`}>
-      <span><strong>{label}</strong><p>{detail}</p></span>
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
-      <i aria-hidden="true" />
-    </label>
-  );
+  return <Switch className="toggle-row" label={label} description={detail} placement="end" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />;
 }
 
 export function SettingsHeading({ icon, title, detail }: { icon: ReactNode; title: string; detail: string }) {

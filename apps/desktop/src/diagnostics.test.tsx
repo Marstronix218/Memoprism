@@ -17,10 +17,10 @@ it("keeps diagnostics off by default and requires review before opening mail", a
   vi.spyOn(api, "diagnosticReport").mockResolvedValue(report);
   const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
   render(<Settings />);
-  expect(screen.getByRole("checkbox", { name: /Keep crash reports/ })).not.toBeChecked();
-  expect(screen.getByRole("checkbox", { name: /Keep usage counts/ })).not.toBeChecked();
+  expect(screen.getByRole("switch", { name: /Keep crash reports/ })).not.toBeChecked();
+  expect(screen.getByRole("switch", { name: /Keep usage counts/ })).not.toBeChecked();
   expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("checkbox", { name: /Keep crash reports/ }));
+  fireEvent.click(screen.getByRole("switch", { name: /Keep crash reports/ }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Review diagnostic report" }));
   expect(await screen.findByRole("dialog", { name: "Review diagnostic report" })).toBeInTheDocument();

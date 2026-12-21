@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { ApprovalModal } from "./pages/AgentsPage";
+import { ApprovalModal, CLIENT_NAMES } from "./pages/AgentsPage";
 import { api } from "./lib/api";
 import { mockContextOverview, mockSettings } from "./lib/mockData";
+import { chooseOption } from "./test/select";
 import type { McpClient, McpClientKind, McpClientSetup, McpOverview, McpRequest } from "./types";
 
 const client: McpClient = { id: "c1", label: "My editor", kind: "cursor", status: "approved", tokenHint: "1234", reportedName: "Cursor", lastSeenAt: 1_800_000_000, grants: [{ id: "g1", clientId: "c1", scope: "recent_activity", mode: "allow", maxRange: "7d", includeSearchQueries: false, createdAt: 1 }] };
@@ -70,9 +71,9 @@ it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])
   await agents();
   fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
   const dialog = screen.getByRole("dialog", { name: "Connect an agent" });
-  fireEvent.change(within(dialog).getByRole("combobox", { name: "Agent" }), { target: { value: kind } });
+  await chooseOption(within(dialog).getByRole("combobox", { name: "Agent" }), CLIENT_NAMES[kind]);
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
-  expect(within(dialog).getByRole("combobox", { name: "Maximum time range" })).toHaveValue("7d");
+  expect(within(dialog).getByRole("combobox", { name: "Maximum time range" })).toHaveTextContent("7d");
   expect(within(dialog).queryByLabelText("Raw activity")).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Create connection" }));
   await waitFor(() => expect(create).toHaveBeenCalledWith(kind, expect.any(String), expect.arrayContaining([expect.objectContaining({ scope: "profile", mode: "allow" })]), undefined));
@@ -82,10 +83,10 @@ it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])
 it("filters the audit log and exports only on request", async () => {
   await agents();
   const audit = screen.getByRole("region", { name: "Agent audit log" });
-  fireEvent.change(within(audit).getByRole("combobox", { name: "Agent" }), { target: { value: "c1" } });
-  fireEvent.change(within(audit).getByRole("combobox", { name: "Decision" }), { target: { value: "denied" } });
-  fireEvent.change(within(audit).getByRole("combobox", { name: "Tool" }), { target: { value: "get_raw_activity" } });
-  fireEvent.change(within(audit).getByRole("combobox", { name: "Date" }), { target: { value: "90d" } });
+  await chooseOption(within(audit).getByRole("combobox", { name: "Agent" }), "My editor");
+  await chooseOption(within(audit).getByRole("combobox", { name: "Decision" }), "denied");
+  await chooseOption(within(audit).getByRole("combobox", { name: "Tool" }), "get_raw_activity");
+  await chooseOption(within(audit).getByRole("combobox", { name: "Date" }), "90d");
   await waitFor(() => expect(api.mcpAudit).toHaveBeenLastCalledWith({ clientId: "c1", decision: "denied", tool: "get_raw_activity", range: "90d", limit: 200 }));
   expect(api.exportMcpAudit).not.toHaveBeenCalled();
   fireEvent.click(within(audit).getByRole("button", { name: "Export JSON" }));
@@ -97,7 +98,7 @@ it("hides experimental pages until Labs is enabled", async () => {
   expect(screen.queryByRole("link", { name: "Workflow Discovery" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "Settings" }));
   const save = vi.spyOn(api, "saveSettings").mockResolvedValue({ ...mockSettings, labsEnabled: true });
-  fireEvent.click(await screen.findByRole("checkbox", { name: /Labs/ }));
+  fireEvent.click(await screen.findByRole("switch", { name: /Labs/ }));
   await waitFor(() => expect(save).toHaveBeenCalledWith({ labsEnabled: true }));
   expect(await screen.findByRole("link", { name: "Workflow Discovery" })).toBeInTheDocument();
 });
@@ -158,7 +159,7 @@ it("presets setup of an anonymous caller from its reported client", async () => 
   await agents();
   fireEvent.click(within(screen.getByRole("article", { name: "Claude Code" })).getByRole("button", { name: "Set up this agent" }));
   const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
-  expect(within(dialog).getByRole("combobox", { name: "Agent" })).toHaveValue("claude_code");
+  expect(within(dialog).getByRole("combobox", { name: "Agent" })).toHaveTextContent("Claude Code");
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
   expect(within(dialog).getByRole("textbox", { name: "Agent label" })).toHaveValue("Claude Code");
 });
@@ -170,9 +171,11 @@ it("renders wizard checkboxes as inline rows whose label toggles the box", async
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
   const search = within(dialog).getByRole("checkbox", { name: "Search" });
   const row = search.closest("label")!;
-  expect(row).toHaveClass("check-row");
-  expect(row.firstElementChild).toBe(search);
+  expect(row).toContainElement(search);
+  expect(row).toHaveTextContent("Search");
   fireEvent.click(within(row).getByText("Search"));
   expect(search).toBeChecked();
-  expect(within(dialog).getByRole("checkbox", { name: "Include search queries" }).closest("label")).toHaveClass("check-row");
+  const queries = within(dialog).getByRole("checkbox", { name: "Include search queries" });
+  fireEvent.click(within(queries.closest("label")!).getByText("Include search queries"));
+  expect(queries).toBeChecked();
 });

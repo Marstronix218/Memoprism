@@ -17,7 +17,6 @@ import {
   Inbox,
   Layers3,
   LayoutDashboard,
-  LoaderCircle,
   LockKeyhole,
   MessageSquareText,
   Pause,
@@ -35,6 +34,13 @@ import {
 } from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
 import "./App.css";
+import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
+import { Checkbox } from "@/components/ui/checkbox";
+import { IconButton } from "@/components/ui/icon-button";
+import { Kbd } from "@/components/ui/kbd";
+import { TextArea } from "@/components/ui/text-area";
+import { TextField } from "@/components/ui/text-field";
 import { ContextSummary } from "./components/ContextSummary";
 import { CapturePauseControls, SidebarCaptureCard, useCaptureSummary } from "./components/CaptureControls";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
@@ -312,16 +318,18 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <p>Knov records foreground apps, window titles, browser URLs, timestamps and durations on this Mac. Choose what to share with AI agents. Screenshots, audio, keystrokes and page contents are never recorded.</p>
           <h2>Window titles</h2>
           <p>Accessibility permission lets Knov read the title of the focused window. App tracking works without this permission.</p>
-          <button className="ghost-button setup-action" onClick={() => void api.requestAccessibility()}>Open macOS permission prompt</button>
+          <Button variant="secondary" className="setup-action" onClick={() => void api.requestAccessibility()}>Open macOS permission prompt</Button>
           <h2>Browser profiles</h2>
           <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
           <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-grid">
-            {profiles.map((profile) => <label className={selectedProfiles.includes(profile.id) ? "selected" : ""} key={profile.id}>
-              <input type="checkbox" checked={selectedProfiles.includes(profile.id)} onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))} />
-              <div className="browser-icon">{profile.browser.slice(0, 1).toUpperCase()}</div>
-              <span><strong>{profile.name}</strong><small>{profile.browser} · {profile.support}</small></span>
-              {selectedProfiles.includes(profile.id) && <Check size={16} />}
-            </label>)}
+            {profiles.map((profile) => <Checkbox
+              key={profile.id}
+              variant="card"
+              label={profile.name}
+              description={`${profile.browser} · ${profile.support}`}
+              checked={selectedProfiles.includes(profile.id)}
+              onChange={(event) => setSelectedProfiles(event.target.checked ? [...selectedProfiles, profile.id] : selectedProfiles.filter((id) => id !== profile.id))}
+            />)}
           </div>}</ResourceState>
         </div>}
         {step === 1 && <div className="setup-content">
@@ -333,17 +341,17 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <div className="setup-icon"><Inbox size={30} /></div>
           <h1>Connect an AI agent.</h1>
           <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
-          <button className="primary-button" onClick={() => setConnect(true)}>Connect an agent</button>
+          <Button variant="primary" onClick={() => setConnect(true)}>Connect an agent</Button>
           <p className="setup-skip">You can also connect one later from Agents.</p>
-          {progress && <p className="setup-progress-note" role="status"><LoaderCircle size={14} className="spin" /> {progress}</p>}
+          {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
           {message && <p className="error-message" role="alert">{message}</p>}
         </div>}
         <footer className="setup-footer">
-          <button className="ghost-button" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</button>
+          <Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</Button>
           <span>{step + 1} of {steps.length}</span>
           {step < steps.length - 1
-            ? <button className="primary-button" disabled={step === 1 && !settings.data} onClick={() => setStep((value) => value + 1)}>Continue <ChevronRight size={15} /></button>
-            : <button className="primary-button" disabled={busy} onClick={() => void finish()}>{busy ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />} Finish setup</button>}
+            ? <Button variant="primary" disabled={step === 1 && !settings.data} iconRight={<ChevronRight size={15} />} onClick={() => setStep((value) => value + 1)}>Continue</Button>
+            : <Button variant="primary" disabled={busy} loading={busy} icon={<Check size={15} />} onClick={() => void finish()}>Finish setup</Button>}
         </footer>
       </section>
       {connect && <ConnectWizard onClose={() => setConnect(false)} onCreated={(value) => { setSetup(value); setConnect(false); void mcp.reload(); }} />}
@@ -388,7 +396,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       <div className="sidebar-spacer" />
 
       <button type="button" className="palette-hint" onClick={onOpenPalette}>
-        <Command size={14} aria-hidden="true" /> <span>Command menu</span> <kbd>⌘K</kbd>
+        <Command size={14} aria-hidden="true" /> <span>Command menu</span> <Kbd keys={["mod", "K"]} />
       </button>
 
       <SidebarCaptureCard />
@@ -433,9 +441,7 @@ function DashboardPage() {
         title="Pick up where you left off."
         description="Knov reconstructs useful work threads from minimal local signals—without screenshots, audio, keystrokes, or page contents."
         actions={
-          <button className="icon-button" aria-label="Refresh profile" title="Refresh profile" disabled={refreshing} onClick={() => void refresh()}>
-            <RefreshCw size={17} className={refreshing ? "spin" : ""} />
-          </button>
+          <IconButton variant="secondary" label="Refresh profile" icon={<RefreshCw size={17} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()} />
         }
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
@@ -680,9 +686,9 @@ function DashboardContent({ data }: { data: DashboardData }) {
           <ContextSummary variant="inline" />
           <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
           <div className="resume-actions">
-            <button className="primary-button large" onClick={() => void resume()}>Resume thread <ArrowUpRight size={17} /></button>
+            <Button variant="primary" size="lg" iconRight={<ArrowUpRight size={17} />} onClick={() => void resume()}>Resume thread</Button>
             <a className="ghost-button large" href="#/ask" onClick={prepareAsk}><MessageSquareText size={17} /> Ask with context</a>
-            <button className="ghost-button large" onClick={() => void copyBrief()}><Copy size={17} /> Copy brief</button>
+            <Button variant="secondary" size="lg" icon={<Copy size={17} />} onClick={() => void copyBrief()}>Copy brief</Button>
           </div>
           {actionMessage && <p className="action-message" role="status">{actionMessage}</p>}
           <div className="thread-feedback" aria-label="Thread usefulness feedback">
@@ -757,7 +763,7 @@ function PredictionSection({
   if (resource.loading && !resource.data) {
     return (
       <section className="prediction-state" aria-label="Likely next">
-        <LoaderCircle className="spin" size={17} />
+        <Spinner size={17} />
         <span>Checking for a likely next step…</span>
       </section>
     );
@@ -837,7 +843,7 @@ function PredictionSection({
           <div className="prediction-action"><small>Likely next</small><strong>{prediction.nextAction}</strong></div>
           <div className="prediction-controls">
             {(prediction.nextResource || prediction.threadId) && (
-              <button className="primary-button" onClick={() => void resume()}>Resume predicted work <ArrowUpRight size={15} /></button>
+              <Button variant="primary" size="sm" iconRight={<ArrowUpRight size={15} />} onClick={() => void resume()}>Resume predicted work</Button>
             )}
             <button disabled={pendingId === prediction.id} className="feedback-button" onClick={() => void sendFeedback("correct")}>Correct</button>
             <button disabled={pendingId === prediction.id} className="feedback-button" onClick={() => void sendFeedback("incorrect")}>Not what I’m doing</button>
@@ -983,7 +989,7 @@ function ActivityPreviewCard({ event }: { event: ActivityEvent }) {
   if (resource.loading) {
     return (
       <section className="activity-preview loading" aria-label="Activity preview">
-        <div className="preview-placeholder"><LoaderCircle size={20} className="spin" /></div>
+        <div className="preview-placeholder"><Spinner size={20} /></div>
         <div className="preview-copy"><span>Recent resource</span><h3>{title}</h3><small>Loading preview…</small></div>
       </section>
     );
@@ -1132,7 +1138,7 @@ function ActivityPage() {
       ) : (
         <>
           <div className="toolbar">
-            <label className="search-field"><Search size={16} aria-hidden="true" /><input aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" /></label>
+            <TextField className="search-field" prefix={<Search size={16} aria-hidden="true" />} aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" />
             <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
           </div>
           <section className="panel activity-panel">
@@ -1144,9 +1150,9 @@ function ActivityPage() {
                   {hasMore && (
                     <div className="activity-load-more">
                       <span>Showing {visibleEvents.length} of {filtered?.length ?? 0} events</span>
-                      <button className="ghost-button" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
                         Show more
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </>
@@ -1400,7 +1406,7 @@ function ProfilePage() {
         eyebrow="Reviewable memory"
         title="What Knov remembers"
         description="Profile facts and authoritative corrections are stored and retrieved locally. Raw activity stays on this Mac."
-        actions={<button className="primary-button" onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}><Plus size={16} /> Add correction</button>}
+        actions={<Button variant="primary" icon={<Plus size={16} />} onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}>Add correction</Button>}
       />
       {error && <p className="notice error" role="alert">{error}</p>}
       <ResourceState {...resource}>
@@ -1410,8 +1416,8 @@ function ProfilePage() {
               <div className="profile-avatar"><CircleUserRound size={34} /></div>
               <div><span>Current understanding</span><p>{profile.summary || "No generated summary is currently saved."}</p></div>
               <div className="inline-actions">
-                <button className="ghost-button" onClick={() => { setSummaryDraft(profile.summary); setShowSummaryForm(true); }}>Edit summary</button>
-                {profile.summary && <button className="ghost-button" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</button>}
+                <Button variant="secondary" size="sm" onClick={() => { setSummaryDraft(profile.summary); setShowSummaryForm(true); }}>Edit summary</Button>
+                {profile.summary && <Button variant="secondary" size="sm" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</Button>}
               </div>
             </section>
             <div className="profile-sections">
@@ -1433,14 +1439,12 @@ function ProfilePage() {
                         </span>
                         {item.provenance === "user" && (
                           <div className="row-actions">
-                            <button className="row-action" aria-label="Edit correction" onClick={() => { setEditingId(item.id); setLabel(item.label); setDescription(item.description ?? ""); setShowForm(true); }}><Settings size={15} /></button>
-                            <button className="row-action" aria-label="Remove correction" onClick={() => mutate(api.removeCorrection(item.id))}><Trash2 size={15} /></button>
+                            <IconButton variant="secondary" size="sm" label="Edit correction" icon={<Settings size={15} />} onClick={() => { setEditingId(item.id); setLabel(item.label); setDescription(item.description ?? ""); setShowForm(true); }} />
+                            <IconButton variant="secondary" size="sm" label="Remove correction" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.id))} />
                           </div>
                         )}
                         {item.provenance === "inferred" && (
-                          <button className="row-action" aria-label="Hide inference" onClick={() => mutate(api.dismissInference(item.id))}>
-                            <X size={15} />
-                          </button>
+                          <IconButton variant="secondary" size="sm" label="Hide inference" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
                         )}
                       </article>
                     ))}
@@ -1454,10 +1458,10 @@ function ProfilePage() {
       {showForm && (
         <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <label>What should Knov know?<input required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" /></label>
-            <label>Optional context<textarea value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." /></label>
+            <TextField label="What should Knov know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
+            <TextArea label="Optional context" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
             {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setShowForm(false)}>Cancel</button><button className="primary-button" disabled={saving}>Save as truth</button></div>
+            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save as truth</Button></div>
           </form>
         </Modal>
       )}
@@ -1471,9 +1475,9 @@ function ProfilePage() {
               setShowSummaryForm(false);
             }).catch((cause) => setFormError(errorMessage(cause)));
           }}>
-            <label>Summary<textarea maxLength={600} value={summaryDraft} onChange={(event) => setSummaryDraft(event.target.value)} /></label>
+            <TextArea label="Summary" maxLength={600} value={summaryDraft} onChange={(event) => setSummaryDraft(event.target.value)} />
             {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setShowSummaryForm(false)}>Cancel</button><button className="primary-button">Save summary</button></div>
+            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowSummaryForm(false)}>Cancel</Button><Button type="submit" variant="primary">Save summary</Button></div>
           </form>
         </Modal>
       )}
@@ -1549,15 +1553,15 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
               {item.provenance}
             </span>
             <div className="row-actions">
-              <button className="row-action" aria-label={`Rename ${item.label}`} title="Rename" onClick={() => open({ mode: "rename", target: item.label }, item.label)}><Pencil size={15} /></button>
-              <button className="row-action" aria-label={`Retire ${item.label}`} title="Retire" onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)}><Archive size={15} /></button>
+              <IconButton variant="secondary" size="sm" label={`Rename ${item.label}`} title="Rename" icon={<Pencil size={15} />} onClick={() => open({ mode: "rename", target: item.label }, item.label)} />
+              <IconButton variant="secondary" size="sm" label={`Retire ${item.label}`} title="Retire" icon={<Archive size={15} />} onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)} />
               {item.correctionId ? (
                 <>
-                  <button className="row-action" aria-label={`Edit ${item.label}`} title="Edit" onClick={() => open({ mode: "edit", item }, item.label)}><Settings size={15} /></button>
-                  <button className="row-action" aria-label={`Remove correction for ${item.label}`} title="Remove" onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)}><Trash2 size={15} /></button>
+                  <IconButton variant="secondary" size="sm" label={`Edit ${item.label}`} title="Edit" icon={<Settings size={15} />} onClick={() => open({ mode: "edit", item }, item.label)} />
+                  <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)} />
                 </>
               ) : (
-                <button className="row-action" aria-label={`Hide ${item.label}`} title="Hide inference" onClick={() => void run(api.dismissInference(item.id))}><X size={15} /></button>
+                <IconButton variant="secondary" size="sm" label={`Hide ${item.label}`} title="Hide inference" icon={<X size={15} />} onClick={() => void run(api.dismissInference(item.id))} />
               )}
             </div>
           </article>
@@ -1566,11 +1570,11 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
       {message && (
         <p className="refresh-status" role="status">
           {message.text}
-          {message.undoId && <> <button className="ghost-button" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</button></>}
+          {message.undoId && <> <Button variant="secondary" size="sm" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</Button></>}
         </p>
       )}
       <div className="inline-actions">
-        <button className="ghost-button" onClick={() => open({ mode: "add" })}><Plus size={16} /> Add project</button>
+        <Button variant="secondary" icon={<Plus size={16} />} onClick={() => open({ mode: "add" })}>Add project</Button>
       </div>
       {retired.length > 0 && (
         <details>
@@ -1580,7 +1584,7 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
               <article key={item.id}>
                 <div><strong>{item.label}</strong></div>
                 <span className="provenance user"><LockKeyhole size={13} />user</span>
-                <button className="ghost-button" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</button>
+                <Button variant="secondary" size="sm" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</Button>
               </article>
             ))}
           </div>
@@ -1589,9 +1593,9 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
       {form && (
         <Modal title={form.mode === "add" ? "Add project" : form.mode === "rename" ? `Rename ${form.target}` : `Edit ${form.item.label}`} onClose={() => setForm(undefined)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <label>Project name<input required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} /></label>
+            <TextField label="Project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
             {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setForm(undefined)}>Cancel</button><button className="primary-button" disabled={saving}>Save project</button></div>
+            <div className="modal-actions"><Button variant="secondary" onClick={() => setForm(undefined)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save project</Button></div>
           </form>
         </Modal>
       )}
@@ -1668,7 +1672,8 @@ function AskPage() {
           {retrievedMemories.length > 0 && <details className="active-context-preview"><summary>Retrieved memories</summary><ul>{retrievedMemories.map((memory) => <li key={memory.id}>{memory.text}</li>)}</ul></details>}
           {error && <p className="ask-error error-message" role="alert">{error}</p>}
           <form className="chat-composer" onSubmit={(event) => void submit(event)}>
-            <textarea
+            <TextArea
+              className="chat-composer-field"
               maxLength={4000}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
@@ -1680,9 +1685,10 @@ function AskPage() {
               }}
               aria-label="Question about your context"
               placeholder="What have I been working on recently?"
-              rows={2}
+              minRows={2}
+              maxRows={8}
             />
-            <button className="primary-button" disabled={!draft.trim() || sending || modelBlocked}>{sending ? <LoaderCircle size={16} className="spin" /> : "Send"} {!sending && <ChevronRight size={16} />}</button>
+            <Button type="submit" variant="primary" disabled={!draft.trim() || sending || modelBlocked} loading={sending} iconRight={<ChevronRight size={16} />}>Send</Button>
           </form>
         </section>
       </div>
@@ -1764,7 +1770,7 @@ function SettingsPage() {
               <div className="permission-row">
                 <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
-                {!settings.collectionStatus.accessibilityGranted && <button className="ghost-button" onClick={() => void api.requestAccessibility()}>Open prompt</button>}
+                {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
               {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
               <p className="status-detail">While collection is active, Knov backfills new Chrome visits and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
@@ -1794,14 +1800,15 @@ function SettingsPage() {
                       onSaved={(selectedBrowserProfileIds) => resource.setData({ ...settings, selectedBrowserProfileIds })}
                     />
                     <div className="inline-actions">
-                      <button
-                        className="ghost-button"
+                      <Button
+                        variant="secondary"
                         disabled={historyImporting || settings.selectedBrowserProfileIds.length === 0}
+                        loading={historyImporting}
+                        icon={<Clock3 size={15} />}
                         onClick={() => void reimportHistory()}
                       >
-                        {historyImporting ? <LoaderCircle size={15} className="spin" /> : <Clock3 size={15} />}
                         {historyImporting ? "Re-importing…" : "Re-import Chrome history"}
-                      </button>
+                      </Button>
                     </div>
                     <p className="status-detail">Manual re-import reads the last 30 days and rebuilds your profile. While collection is active, new visits are also backfilled approximately every 30 seconds. Foreground app time still comes from live local collection because Chrome history durations are not reliable screen-time data.</p>
                     {historyImportMessage && (
@@ -1822,7 +1829,7 @@ function SettingsPage() {
 
             <section className="panel settings-card full-width danger-card">
               <SettingsHeading icon={<Trash2 />} title="Delete local Knov data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
-              <button className="danger-button" onClick={() => setConfirmDelete(true)}>Delete everything</button>
+              <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
             </section>
             {settingsError && <p className="notice error full-width" role="alert">{settingsError}</p>}
           </div>
@@ -1832,7 +1839,7 @@ function SettingsPage() {
         <Modal title="Delete everything?" onClose={() => setConfirmDelete(false)}>
           <p className="modal-copy">This cannot be undone from within Knov. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
           {deleteError && <p className="error-message" role="alert">{deleteError}</p>}
-          <div className="modal-actions"><button className="ghost-button" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</button><button className="danger-button" disabled={deleting} onClick={() => void deleteEverything()}>{deleting && <LoaderCircle size={14} className="spin" />} Delete permanently</button></div>
+          <div className="modal-actions"><Button variant="secondary" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={deleting} loading={deleting} icon={deleting ? <Trash2 size={14} /> : undefined} onClick={() => void deleteEverything()}>Delete permanently</Button></div>
         </Modal>
       )}
     </div>
@@ -1892,10 +1899,9 @@ function PredictionSettings({
         </div>
       ) : (
         <div className="inline-actions">
-          <button className="ghost-button" disabled={generating} onClick={() => void generate()}>
-            {generating ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+          <Button variant="secondary" disabled={generating} loading={generating} icon={<Sparkles size={15} />} onClick={() => void generate()}>
             {generating ? "Generating…" : "Generate now"}
-          </button>
+          </Button>
         </div>
       )}
       {message && <p className="status-detail" role="status">{message}</p>}
@@ -1905,7 +1911,7 @@ function PredictionSettings({
         <small>Technical-alpha evaluation</small>
       </div>
       {dashboard.loading || history.loading ? (
-        <div className="prediction-inline-state"><LoaderCircle className="spin" size={16} /> Loading local prediction history…</div>
+        <div className="prediction-inline-state"><Spinner size={16} /> Loading local prediction history…</div>
       ) : dashboard.error || history.error ? (
         <div className="prediction-inline-state prediction-error">Couldn’t load prediction history: {dashboard.error || history.error}</div>
       ) : dashboard.data && history.data ? (
@@ -2005,24 +2011,22 @@ function BrowserProfileList({
     <>
       <div className="browser-list" aria-busy={saving}>
         {profiles.map((profile) => (
-          <label key={profile.id} className={saving ? "saving" : ""}>
-            <input
-              type="checkbox"
-              checked={selected.includes(profile.id)}
-              disabled={saving}
-              onChange={(event) => toggle(profile, event.target.checked)}
-            />
-            <div className="browser-icon">{profile.browser.slice(0, 1).toUpperCase()}</div>
-            <div><strong>{profile.name}</strong><p>{profile.browser} · {profile.path}</p><code className="profile-id">ID: {profile.id}</code></div>
-            <span className={`support-badge ${profile.support}`}>{profile.support}</span>
-          </label>
+          <Checkbox
+            key={profile.id}
+            variant="card"
+            label={<>{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></>}
+            description={<>{profile.browser} · {profile.path}<code className="profile-id">ID: {profile.id}</code></>}
+            checked={selected.includes(profile.id)}
+            disabled={saving}
+            onChange={(event) => toggle(profile, event.target.checked)}
+          />
         ))}
       </div>
       {missing.length > 0 && (
         <div className="missing-profiles" role="note">
           <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in Chrome ({missing.join(", ")}). Knov skips {missing.length === 1 ? "it" : "them"}.</span>
           {selected.length > 0 && (
-            <button type="button" className="ghost-button" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in Chrome.")}>Clear missing</button>
+            <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in Chrome.")}>Clear missing</Button>
           )}
         </div>
       )}
