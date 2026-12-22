@@ -29,5 +29,6 @@ describe("screenContextStatus", () => {
     );
     expect(screenContextStatus({ ...base, accessibilityTrusted: false })).toBe("Accessibility permission needed");
     expect(screenContextStatus({ ...base, pendingSnapshots: 0 })).toBe("Reading the focused window · nothing waiting yet");
+    expect(screenContextStatus({ ...base, pendingSnapshots: 0, allDisplays: true })).toBe("Reading the focused window and other displays · nothing waiting yet");
   });
 });

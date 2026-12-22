@@ -1076,3 +1076,17 @@ fieldset:disabled { color: var(--text-disabled); }
 .setup-review p { color: var(--text-2); margin: var(--space-3) 0; }
 .setup-review p:last-child { margin-bottom: 0; }
 .repeat-count { color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+/* Screen summaries head the timeline rows that started inside their window. */
+.screen-span-header { display: grid; grid-template-columns: 58px 12px minmax(0, 1fr); gap: var(--space-3); align-items: start; padding-block: var(--space-3); border-bottom: 1px solid var(--line); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.screen-span-header > time { color: var(--text-3); margin-top: var(--space-2); }
+.screen-span-header > .timeline-marker { margin-top: var(--space-3); background: var(--blue); }
+.screen-span-header > .timeline-marker::after { display: none; }
+.screen-span-body { display: grid; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-left: 2px solid var(--blue-border); border-radius: var(--radius-sm); background: var(--surface-hover); }
+.screen-span-body header { display: flex; align-items: center; gap: var(--space-1-5); min-width: 0; color: var(--blue); }
+.screen-span-body header strong { color: var(--text); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.screen-span-body header small { margin-left: auto; flex-shrink: 0; color: var(--text-3); }
+.screen-span-body p { margin: 0; color: var(--text-2); font-size: var(--text-sm); }
+.screen-span-body ul { margin: 0; padding-left: var(--space-5); color: var(--text-2); font-size: var(--text-xs); }
+/* Rows inside a summary's window carry its accent, so the group reads as one block. */
+.activity-row.in-screen-span .activity-copy { border-left: 2px solid var(--blue-border); padding-left: var(--space-3); }

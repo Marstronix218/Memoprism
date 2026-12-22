@@ -149,8 +149,9 @@ export const api = {
   setCollectionEnabled: (enabled: boolean) =>
     call<SettingsData>("set_collection_enabled", { enabled }, { ...mockSettings, collectionStatus: { ...mockSettings.collectionStatus, enabled } }),
   requestAccessibility: () => call<boolean>("request_accessibility_permission", undefined, false),
-  screenContext: () =>
-    call<ScreenContextData>("get_screen_context", undefined, { enabled: false, accessibilityTrusted: false, modelReady: false, pendingSnapshots: 0, nextSummaryAt: null, segments: [] }),
+  /** With a range, every summary overlapping it; without, the 100 most recent. */
+  screenContext: (range?: RangeKey) =>
+    call<ScreenContextData>("get_screen_context", range ? { range } : undefined, { enabled: false, accessibilityTrusted: false, modelReady: false, pendingSnapshots: 0, nextSummaryAt: null, segments: [] }),
   summarizeScreenContextNow: () => call<number>("summarize_screen_context_now", undefined, 0),
   setBrowserProfiles: (profileIds: string[]) =>
     call<void>("set_browser_profiles", { profileIds }, undefined),

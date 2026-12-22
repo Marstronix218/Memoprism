@@ -504,20 +504,33 @@ fn inferred_topic(event: &crate::models::ActivityEvent) -> Option<&'static str> 
     .map(|(topic, _)| topic)
 }
 
-/// Prototype screen context: recent summarized segments plus status.
+/// Prototype screen context: summarized segments plus status. With a range
+/// (today, 7d, 30d), every summary overlapping it; without one, the 100 most
+/// recent.
 #[tauri::command]
-pub async fn get_screen_context(state: State<'_, AppState>) -> AppResult<Value> {
+pub async fn get_screen_context(
+    range: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
     let db = state.db.clone();
     let model_ready = crate::model::is_ready(state.model.as_ref());
     blocking(move || {
         let settings = db.settings()?;
+        let segments = match range.as_deref() {
+            Some(range) => {
+                let (start_at, end_at) = range_bounds(range)?;
+                crate::screen_context::segments_between(&db, start_at, end_at)?
+            }
+            None => crate::screen_context::recent_segments(&db, 100)?,
+        };
         Ok(json!({
             "enabled": settings.screen_context_enabled,
+            "allDisplays": settings.screen_context_all_displays,
             "accessibilityTrusted": crate::screen_context::accessibility_trusted(),
             "modelReady": model_ready,
             "pendingSnapshots": crate::screen_context::pending_count(&db)?,
             "nextSummaryAt": crate::screen_context::next_summary_at(&db)?,
-            "segments": crate::screen_context::recent_segments(&db, 100)?,
+            "segments": segments,
         }))
     })
     .await
@@ -1317,6 +1330,12 @@ pub fn save_settings(
             {
                 current.screen_context_enabled = enabled;
             }
+            if let Some(enabled) = settings
+                .get("screenContextAllDisplays")
+                .and_then(Value::as_bool)
+            {
+                current.screen_context_all_displays = enabled;
+            }
             if let Some(enabled) = settings.get("launchAtLogin").and_then(Value::as_bool) {
                 current.launch_at_login = enabled;
                 if enabled {
@@ -1369,6 +1388,8 @@ pub fn save_settings(
         // next scheduler tick.
         if !saved.screen_context_enabled {
             crate::screen_context::clear_buffer(&state.db)?;
+        } else if !saved.screen_context_all_displays {
+            crate::screen_context::clear_visible(&state.db)?;
         }
         Ok(())
     })?;
@@ -2273,6 +2294,7 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
         "agentSharingPaused":settings.agent_sharing_paused,
         "labsEnabled":settings.labs_enabled,
         "screenContextEnabled":settings.screen_context_enabled,
+        "screenContextAllDisplays":settings.screen_context_all_displays,
         "crashReportingEnabled":settings.crash_reporting_enabled,
         "usageReportingEnabled":settings.usage_reporting_enabled,
         "launchAtLogin":settings.launch_at_login,

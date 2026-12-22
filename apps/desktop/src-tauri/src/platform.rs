@@ -1228,6 +1228,9 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                     // `current` empty.
                     if let Some(active) = current.as_ref() {
                         screen.observe(&db, &settings, active, pid, now);
+                        screen.observe_visible(&db, &settings, active, pid, now, |app| {
+                            is_knov_app(app, None) || extension_covers(app, now)
+                        });
                     }
                 }
                 Err(message) => {

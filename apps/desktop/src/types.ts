@@ -209,6 +209,7 @@ export interface SettingsData {
   labsEnabled?: boolean;
   /** Prototype: summarize focused-window text read through Accessibility. */
   screenContextEnabled?: boolean;
+  screenContextAllDisplays?: boolean;
   crashReportingEnabled?: boolean;
   usageReportingEnabled?: boolean;
   launchAtLogin: boolean;
@@ -625,6 +626,7 @@ export interface ScreenSegment {
 
 export interface ScreenContextData {
   enabled: boolean;
+  allDisplays?: boolean;
   accessibilityTrusted: boolean;
   modelReady: boolean;
   pendingSnapshots: number;

@@ -23,6 +23,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  ScanText,
   Search,
   Settings,
   Share2,
@@ -68,7 +69,14 @@ import { api, isDesktopRuntime } from "./lib/api";
 import { useAppIcon } from "./lib/appIcon";
 import { percent } from "./lib/agentFormat";
 import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
-import { collapseRepeatedEvents, type TimelineEntry } from "./lib/timeline";
+import {
+  collapseRepeatedEvents,
+  mergeScreenSegments,
+  rangeStartSeconds,
+  segmentMatches,
+  takeActivityRows,
+  type TimelineItem,
+} from "./lib/timeline";
 import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
@@ -87,6 +95,7 @@ import type {
   ProfileItem,
   ProfileSection,
   RangeKey,
+  ScreenSegment,
   Recommendation,
   SettingsData,
   ThreadContext,
@@ -1269,10 +1278,17 @@ function ActivityPage() {
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
   );
+  const screen = useResource(() => api.screenContext(range), [range]);
   const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
+  const items = useMemo(() => {
+    const since = rangeStartSeconds(range);
+    const segments = (screen.data?.segments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
+    return mergeScreenSegments(entries, segments);
+  }, [entries, screen.data, range, query]);
   useEffect(() => setVisibleCount(ACTIVITY_PAGE_SIZE), [range, query]);
-  const visibleEntries = entries.slice(0, visibleCount);
-  const hasMore = visibleEntries.length < entries.length;
+  const visibleItems = takeActivityRows(items, visibleCount);
+  const shownRows = Math.min(visibleCount, entries.length);
+  const hasMore = shownRows < entries.length;
   return (
     <div className="page">
       <PageHeader
@@ -1314,10 +1330,10 @@ function ActivityPage() {
             <ResourceState {...resource}>
               {() => (
                 <>
-                  <ActivityList entries={visibleEntries} events={filtered ?? []} />
+                  <ActivityList items={visibleItems} events={filtered ?? []} />
                   {hasMore && (
                     <div className="activity-load-more">
-                      <span>Showing {visibleEntries.length} of {entries.length} rows</span>
+                      <span>Showing {shownRows} of {entries.length} rows</span>
                       <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
                         Show more
                       </Button>
@@ -1333,16 +1349,39 @@ function ActivityPage() {
   );
 }
 
-function ActivityList({ entries, events, compact = false }: { entries: TimelineEntry[]; events: ActivityEvent[]; compact?: boolean }) {
-  if (!entries.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
+/** A screen summary heading the timeline rows that started inside its window. */
+function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
+  const from = formatTime(new Date(segment.startedAt * 1000).toISOString());
+  const to = formatTime(new Date(segment.endedAt * 1000).toISOString());
+  return (
+    <article className="screen-span-header" aria-label={`Screen context ${from}–${to}`}>
+      <time>{to}</time>
+      <div className="timeline-marker" />
+      <div className="screen-span-body">
+        <header>
+          <ScanText size={14} aria-hidden="true" />
+          <strong>{segment.title}</strong>
+          <small>Screen context · {from}–{to}{segment.apps.length ? ` · ${segment.apps.join(", ")}` : ""}</small>
+        </header>
+        <p>{segment.summary}</p>
+        {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+      </div>
+    </article>
+  );
+}
+
+function ActivityList({ items, events, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; compact?: boolean }) {
+  if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
   return (
     <div className={`activity-list ${compact ? "compact" : ""}`}>
-      {entries.map(({ event, count, durationSeconds, firstStartedAt }) => {
+      {items.map((item) => {
+        if (item.kind === "screen") return <ScreenSummaryRow key={`screen-${item.segment.id}`} segment={item.segment} />;
+        const { event, count, durationSeconds, firstStartedAt } = item.entry;
         const appContext = codeActivityContext(event, events);
         const firstTime = formatTime(firstStartedAt);
         const lastTime = formatTime(event.startedAt);
         return (
-          <article className="activity-row" key={event.id}>
+          <article className={`activity-row${item.spanId !== undefined ? " in-screen-span" : ""}`} key={event.id}>
             <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
             <div className="timeline-marker" />
             <ActivityLogo event={event} />
@@ -1923,6 +1962,7 @@ function SettingsPage() {
               <Toggle label="Behavioral guidance" detail="Break and focus suggestions; work-continuity guidance stays on." checked={settings.behavioralGuidanceEnabled} onChange={(behavioralGuidanceEnabled) => void patch({ behavioralGuidanceEnabled })} />
               <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
               <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
+              <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
               <div className="permission-row">
                 <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>

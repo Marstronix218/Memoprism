@@ -10,6 +10,11 @@
 //! (title, summary, artifacts, actions), and the raw snapshots for that window
 //! are deleted. Raw text that is never summarized is deleted after
 //! [`RAW_RETENTION_SECONDS`] regardless.
+//!
+//! With the separate "all displays" opt-in, the topmost window on each other
+//! display is read too (at most every [`VISIBLE_READ_INTERVAL_SECONDS`]) and
+//! stored marked as visible but not focused, so a document open beside the
+//! user's work counts as reference material rather than work.
 
 #[cfg(target_os = "macos")]
 mod ax_macos;
@@ -51,6 +56,118 @@ const FIELD_MAX_CHARS: usize = 1_500;
 const DIGEST_MAX_CHARS: usize = 14_000;
 const DIGEST_MIN_CHARS: usize = 1_000;
 const WINDOWS_PER_TICK: usize = 3;
+/// Windows visible on other displays change less often than the focused one
+/// and cost an AX walk each, so they are read at most this often.
+const VISIBLE_READ_INTERVAL_SECONDS: i64 = 30;
+/// Smaller windows (palettes, popovers, notification banners) are not the
+/// window a display is showing.
+const VISIBLE_MIN_WIDTH: f64 = 240.0;
+const VISIBLE_MIN_HEIGHT: f64 = 160.0;
+/// The digest marks readings of unfocused windows with this.
+const VISIBLE_MARK: &str = " (visible, not focused)";
+/// All reads of other displays in one pass share this budget, so slow apps
+/// cannot hold up the next foreground sample for long.
+const VISIBLE_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
+/// Bundle id prefixes of browsers. A browser window on another display is
+/// read only when its page URL was found, so site exclusions can be checked.
+const BROWSER_BUNDLE_PREFIXES: &[&str] = &[
+    "com.apple.safari",
+    "com.google.chrome",
+    "org.chromium.",
+    "org.mozilla.",
+    "com.microsoft.edge",
+    "com.brave.browser",
+    "company.thebrowser.",
+    "com.vivaldi.",
+    "com.operasoftware.",
+    "app.zen-browser.",
+];
+
+/// A rectangle in global display coordinates (origin at the top left of the
+/// main display), laid out like `CGRect`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+
+    fn center(&self) -> (f64, f64) {
+        (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn near(&self, other: &Rect, tolerance: f64) -> bool {
+        (self.x - other.x).abs() <= tolerance
+            && (self.y - other.y).abs() <= tolerance
+            && (self.width - other.width).abs() <= tolerance
+            && (self.height - other.height).abs() <= tolerance
+    }
+}
+
+/// One on-screen window as the window server lists it (no title, no pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenWindow {
+    /// The window server's id for the window.
+    pub window_id: u32,
+    pub pid: i32,
+    pub app_name: String,
+    pub layer: i64,
+    pub alpha: f64,
+    pub bounds: Rect,
+}
+
+/// The window each display shows: the frontmost ordinary window (layer 0,
+/// not transparent, not tiny) whose center lies on that display. `windows`
+/// is in front-to-back order. A window is assigned to one display at most.
+pub fn topmost_per_display<'a>(
+    windows: &'a [ScreenWindow],
+    displays: &[Rect],
+) -> Vec<&'a ScreenWindow> {
+    let mut shown: Vec<&ScreenWindow> = Vec::new();
+    for display in displays {
+        let front = windows.iter().find(|window| {
+            let (x, y) = window.bounds.center();
+            window.layer == 0
+                && window.alpha > 0.05
+                && window.bounds.width >= VISIBLE_MIN_WIDTH
+                && window.bounds.height >= VISIBLE_MIN_HEIGHT
+                && display.contains(x, y)
+        });
+        if let Some(front) = front {
+            if !shown.iter().any(|seen| seen.window_id == front.window_id) {
+                shown.push(front);
+            }
+        }
+    }
+    shown
+}
+
+/// What reading a visible window found.
+pub enum VisibleRead {
+    Read(Box<AxReading>),
+    /// The window is the app's focused window, already read as such.
+    Focused,
+    /// No AX window could be tied to the window server's entry.
+    Missing,
+}
+
+/// Whether an app identity (names and bundle ids) belongs to a browser.
+fn is_browser(identity: &[String]) -> bool {
+    identity.iter().any(|id| {
+        let id = id.to_ascii_lowercase();
+        BROWSER_BUNDLE_PREFIXES
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    })
+}
 
 /// One text-bearing AX element.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +184,10 @@ pub struct AxReading {
     pub window_title: Option<String>,
     /// The page URL when the window shows web content.
     pub url: Option<String>,
+    /// The URL of every web area read (split views, frames), first included.
+    pub page_urls: Vec<String>,
+    /// Some web area had no URL, so its site could not be checked.
+    pub unaddressed_pages: bool,
     pub nodes: Vec<AxNode>,
     pub focused: Option<AxNode>,
     pub selected_text: Option<String>,
@@ -80,7 +201,9 @@ pub fn initialize_schema(conn: &Connection) -> AppResult<()> {
            app_name TEXT NOT NULL,
            window_title TEXT,
            content_hash TEXT NOT NULL,
-           text TEXT NOT NULL);
+           text TEXT NOT NULL,
+           focused INTEGER NOT NULL DEFAULT 1,
+           app_ids TEXT NOT NULL DEFAULT '[]');
          CREATE INDEX IF NOT EXISTS screen_snapshots_time_idx ON screen_snapshots(captured_at);
          CREATE TABLE IF NOT EXISTS screen_segments(
            id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,9 +215,44 @@ pub fn initialize_schema(conn: &Connection) -> AppResult<()> {
            artifacts TEXT NOT NULL,
            actions TEXT NOT NULL,
            model TEXT NOT NULL,
-           created_at INTEGER NOT NULL);
+           created_at INTEGER NOT NULL,
+           visible_apps TEXT NOT NULL DEFAULT '[]');
          CREATE INDEX IF NOT EXISTS screen_segments_time_idx ON screen_segments(started_at DESC);",
     )?;
+    // Tables created before the all-displays option lack these columns.
+    add_column(
+        conn,
+        "screen_snapshots",
+        "focused",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    add_column(
+        conn,
+        "screen_snapshots",
+        "app_ids",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    add_column(
+        conn,
+        "screen_segments",
+        "visible_apps",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )?;
+    Ok(())
+}
+
+fn add_column(conn: &Connection, table: &str, column: &str, declaration: &str) -> AppResult<()> {
+    let exists = conn
+        .prepare(&format!(
+            "SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}'"
+        ))?
+        .exists([])?;
+    if !exists {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -119,6 +277,41 @@ fn read_window(pid: i32, first_read_of_process: bool) -> Option<AxReading> {
 
 #[cfg(not(target_os = "macos"))]
 fn read_window(_pid: i32, _first_read_of_process: bool) -> Option<AxReading> {
+    None
+}
+
+/// The window each display shows, front to back per display.
+#[cfg(target_os = "macos")]
+fn visible_windows() -> Vec<ScreenWindow> {
+    let windows = ax_macos::on_screen_windows();
+    topmost_per_display(&windows, &ax_macos::displays())
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn visible_windows() -> Vec<ScreenWindow> {
+    vec![]
+}
+
+#[cfg(target_os = "macos")]
+fn read_visible_window(window: &ScreenWindow, skip_focused: bool) -> VisibleRead {
+    ax_macos::read_window_at(window, skip_focused)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_visible_window(_: &ScreenWindow, _: bool) -> VisibleRead {
+    VisibleRead::Missing
+}
+
+#[cfg(target_os = "macos")]
+fn app_identity(pid: i32) -> Option<Vec<String>> {
+    ax_macos::app_identity(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn app_identity(_: i32) -> Option<Vec<String>> {
     None
 }
 
@@ -198,8 +391,9 @@ fn reading_allowed(reading: &AxReading, event: &ActivityEvent, exclusions: &Excl
     !exclusions.matches_content(&seen)
         && !reading
             .url
-            .as_deref()
-            .is_some_and(|url| exclusions.excludes_url(url))
+            .iter()
+            .chain(&reading.page_urls)
+            .any(|url| exclusions.excludes_url(url))
 }
 
 fn content_hash(text: &str) -> String {
@@ -215,6 +409,10 @@ pub struct Sampler {
     last_read_at: i64,
     last_hash: Option<String>,
     prepared_pids: HashSet<i32>,
+    last_visible_read_at: i64,
+    /// Last stored text per visible window, keyed by window server id.
+    visible_hashes: HashMap<u32, String>,
+    visible_rotation: usize,
 }
 
 impl Sampler {
@@ -278,6 +476,152 @@ impl Sampler {
             eprintln!("screen context snapshot was not stored: {error}");
         }
     }
+
+    fn visible_due(&self, settings: &Settings, now: i64) -> bool {
+        settings.screen_context_enabled
+            && settings.screen_context_all_displays
+            && (self.last_visible_read_at == 0
+                || now.saturating_sub(self.last_visible_read_at) >= VISIBLE_READ_INTERVAL_SECONDS)
+    }
+
+    /// With the all-displays option, reads the window each display shows
+    /// besides the focused one. Called only after the focused app was
+    /// recorded, so pauses and excluded times already stop it. `skip_app`
+    /// names apps that must not be read (Knov itself, browsers the extension
+    /// covers); excluded apps and sites are checked here.
+    pub fn observe_visible(
+        &mut self,
+        db: &Database,
+        settings: &Settings,
+        focused_event: &ActivityEvent,
+        focused_pid: Option<i32>,
+        now: i64,
+        skip_app: impl Fn(&str) -> bool,
+    ) {
+        if !self.visible_due(settings, now) {
+            return;
+        }
+        self.last_visible_read_at = now;
+        // Without the focused app's pid the focused window cannot be told
+        // apart, and would be stored as merely visible.
+        let Some(focused_pid) = focused_pid else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        let windows = visible_windows();
+        let exclusions = Exclusions::from_settings(settings);
+        let own_pid = std::process::id() as i32;
+        let mut current = HashMap::new();
+        // Start each pass at a different display, so one slow app cannot
+        // keep the displays after it from ever being read.
+        let offset = self.visible_rotation % windows.len().max(1);
+        self.visible_rotation = self.visible_rotation.wrapping_add(1);
+        let mut unreached = Vec::new();
+        for window in windows[offset..].iter().chain(&windows[..offset]) {
+            if started.elapsed() > VISIBLE_PASS_BUDGET {
+                unreached.push(window.window_id);
+                continue;
+            }
+            if window.pid == own_pid {
+                continue;
+            }
+            // Fail closed: an app whose bundle cannot be identified cannot be
+            // checked against exclusions by bundle id.
+            let Some(identity) = app_identity(window.pid) else {
+                continue;
+            };
+            if std::iter::once(&window.app_name)
+                .chain(identity.iter())
+                .filter(|name| !name.is_empty())
+                .any(|name| skip_app(name) || exclusions.excludes_app(name))
+            {
+                continue;
+            }
+            let reading = match read_visible_window(window, window.pid == focused_pid) {
+                VisibleRead::Read(reading) => reading,
+                VisibleRead::Focused => {
+                    // Still shown; keep its hash so it is not stored again
+                    // when focus moves away unchanged.
+                    if let Some(hash) = self.visible_hashes.get(&window.window_id) {
+                        current.insert(window.window_id, hash.clone());
+                    }
+                    continue;
+                }
+                VisibleRead::Missing => continue,
+            };
+            // A page whose site is unknown cannot be checked against site
+            // exclusions; neither can a browser window with no page found.
+            if reading.unaddressed_pages || (reading.url.is_none() && is_browser(&identity)) {
+                continue;
+            }
+            let Some((hash, text)) = visible_snapshot(window, &reading, focused_event, &exclusions)
+            else {
+                continue;
+            };
+            // The option may have been turned off while this pass ran.
+            let still_on = db.settings().is_ok_and(|latest| {
+                latest.screen_context_enabled && latest.screen_context_all_displays
+            });
+            if !still_on {
+                return;
+            }
+            if self.visible_hashes.get(&window.window_id) != Some(&hash) {
+                let stored = store_snapshot(
+                    db,
+                    &NewSnapshot {
+                        at: now,
+                        app: &window.app_name,
+                        title: reading.window_title.as_deref(),
+                        hash: &hash,
+                        text: &text,
+                        focused: false,
+                        app_ids: &identity,
+                    },
+                );
+                if let Err(error) = stored {
+                    eprintln!("screen context snapshot was not stored: {error}");
+                }
+            }
+            current.insert(window.window_id, hash);
+        }
+        // Windows this pass did not reach keep their last text, so they are
+        // not stored again unchanged.
+        for id in unreached {
+            if let Some(hash) = self.visible_hashes.get(&id) {
+                current.insert(id, hash.clone());
+            }
+        }
+        // Windows no longer shown are forgotten, so the map stays small.
+        self.visible_hashes = current;
+    }
+}
+
+/// The text to store for one visible window and its hash, or `None` when the
+/// window is excluded or has no informative text.
+fn visible_snapshot(
+    window: &ScreenWindow,
+    reading: &AxReading,
+    focused_event: &ActivityEvent,
+    exclusions: &Exclusions,
+) -> Option<(String, String)> {
+    let event = ActivityEvent {
+        app_name: window.app_name.clone(),
+        window_title: None,
+        url: None,
+        page_title: None,
+        search_query: None,
+        browser_profile_id: None,
+        ..focused_event.clone()
+    };
+    if !reading_allowed(reading, &event, exclusions) {
+        return None;
+    }
+    let text = assemble(reading, exclusions);
+    if text.is_empty() {
+        return None;
+    }
+    let hash = content_hash(&text);
+    Some((hash, text))
 }
 
 // ---------------------------------------------------------------- storage
@@ -289,6 +633,10 @@ pub struct Snapshot {
     pub app_name: String,
     pub window_title: Option<String>,
     pub text: String,
+    /// False for a window visible on another display without focus.
+    pub focused: bool,
+    /// Bundle ids and names of an unfocused window's app.
+    pub app_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -312,10 +660,43 @@ fn insert_snapshot(
     hash: &str,
     text: &str,
 ) -> AppResult<()> {
+    store_snapshot(
+        db,
+        &NewSnapshot {
+            at,
+            app,
+            title,
+            hash,
+            text,
+            focused: true,
+            app_ids: &[],
+        },
+    )
+}
+
+struct NewSnapshot<'a> {
+    at: i64,
+    app: &'a str,
+    title: Option<&'a str>,
+    hash: &'a str,
+    text: &'a str,
+    focused: bool,
+    app_ids: &'a [String],
+}
+
+fn store_snapshot(db: &Database, snapshot: &NewSnapshot) -> AppResult<()> {
     db.conn().execute(
-        "INSERT INTO screen_snapshots(captured_at,app_name,window_title,content_hash,text)
-         VALUES(?1,?2,?3,?4,?5)",
-        params![at, app, title, hash, text],
+        "INSERT INTO screen_snapshots(captured_at,app_name,window_title,content_hash,text,focused,app_ids)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            snapshot.at,
+            snapshot.app,
+            snapshot.title,
+            snapshot.hash,
+            snapshot.text,
+            snapshot.focused,
+            serde_json::to_string(snapshot.app_ids)?
+        ],
     )?;
     Ok(())
 }
@@ -331,7 +712,7 @@ fn oldest_snapshot_at(db: &Database) -> AppResult<Option<i64>> {
 fn snapshots_between(db: &Database, start: i64, end: i64) -> AppResult<Vec<Snapshot>> {
     let conn = db.conn();
     let mut statement = conn.prepare(
-        "SELECT id,captured_at,app_name,window_title,text FROM screen_snapshots
+        "SELECT id,captured_at,app_name,window_title,text,focused,app_ids FROM screen_snapshots
          WHERE captured_at >= ?1 AND captured_at < ?2 ORDER BY captured_at,id",
     )?;
     let rows = statement.query_map([start, end], |row| {
@@ -341,47 +722,75 @@ fn snapshots_between(db: &Database, start: i64, end: i64) -> AppResult<Vec<Snaps
             app_name: row.get(2)?,
             window_title: row.get(3)?,
             text: row.get(4)?,
+            focused: row.get(5)?,
+            app_ids: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn delete_snapshot_ids(conn: &Connection, ids: &[i64]) -> AppResult<()> {
+/// Returns how many of the rows still existed.
+fn delete_snapshot_ids(conn: &Connection, ids: &[i64]) -> AppResult<usize> {
     let mut statement = conn.prepare("DELETE FROM screen_snapshots WHERE id=?1")?;
+    let mut deleted = 0;
     for id in ids {
-        statement.execute([id])?;
+        deleted += statement.execute([id])?;
     }
-    Ok(())
+    Ok(deleted)
 }
 
 fn delete_snapshots(db: &Database, ids: &[i64]) -> AppResult<()> {
-    delete_snapshot_ids(&db.conn(), ids)
+    delete_snapshot_ids(&db.conn(), ids)?;
+    Ok(())
 }
 
-/// Stores the segment and deletes its raw snapshots in one transaction, so a
-/// failure cannot leave the window to be summarized twice.
+/// The apps one summary window covers.
+struct WindowApps {
+    /// Apps the user worked in (focused windows), shown with the summary.
+    worked: Vec<String>,
+    /// Names and bundle ids of apps only visible on another display, kept so
+    /// a later exclusion of one of them also removes the summary.
+    visible: Vec<String>,
+}
+
+/// Deletes the window's raw snapshots and stores its segment in one
+/// transaction. When some snapshots are already gone (the feature or the
+/// all-displays option was turned off, or an exclusion purged them while the
+/// model ran), nothing is stored: the summary may draw on deleted text.
 #[allow(clippy::too_many_arguments)]
 fn finish_window(
     db: &Database,
     ids: &[i64],
     start: i64,
     end: i64,
-    apps: &[String],
+    apps: &WindowApps,
     summary: &tasks::ScreenSummary,
     model_id: &str,
     now: i64,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
+    let deleted = delete_snapshot_ids(&tx, ids)?;
+    if deleted < ids.len() {
+        tx.commit()?;
+        return Ok(false);
+    }
     insert_segment_into(&tx, start, end, apps, summary, model_id, now)?;
-    delete_snapshot_ids(&tx, ids)?;
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 /// Deletes every buffered raw snapshot (the feature was turned off).
 pub fn clear_buffer(db: &Database) -> AppResult<()> {
     db.conn().execute("DELETE FROM screen_snapshots", [])?;
+    Ok(())
+}
+
+/// Deletes buffered text of unfocused windows (the all-displays option was
+/// turned off).
+pub fn clear_visible(db: &Database) -> AppResult<()> {
+    db.conn()
+        .execute("DELETE FROM screen_snapshots WHERE focused=0", [])?;
     Ok(())
 }
 
@@ -395,44 +804,73 @@ fn insert_segment(
     model_id: &str,
     now: i64,
 ) -> AppResult<()> {
-    insert_segment_into(&db.conn(), start, end, apps, summary, model_id, now)
+    let apps = WindowApps {
+        worked: apps.to_vec(),
+        visible: vec![],
+    };
+    insert_segment_into(&db.conn(), start, end, &apps, summary, model_id, now)
 }
 
 fn insert_segment_into(
     conn: &Connection,
     start: i64,
     end: i64,
-    apps: &[String],
+    apps: &WindowApps,
     summary: &tasks::ScreenSummary,
     model_id: &str,
     now: i64,
 ) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO screen_segments(started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT INTO screen_segments(started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at,visible_apps)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
             start,
             end,
-            serde_json::to_string(apps)?,
+            serde_json::to_string(&apps.worked)?,
             summary.title,
             summary.summary,
             serde_json::to_string(&summary.artifacts)?,
             serde_json::to_string(&summary.actions)?,
             model_id,
-            now
+            now,
+            serde_json::to_string(&apps.visible)?
         ],
     )?;
     Ok(())
 }
 
+/// Most segments one range query returns: 30 days of 10-minute windows fit.
+pub const RANGE_SEGMENT_LIMIT: usize = 5_000;
+
 pub fn recent_segments(db: &Database, limit: usize) -> AppResult<Vec<Segment>> {
-    let conn = db.conn();
-    let mut statement = conn.prepare(
+    query_segments(
+        db,
         "SELECT id,started_at,ended_at,apps,title,summary,artifacts,actions
          FROM screen_segments ORDER BY started_at DESC,id DESC LIMIT ?1",
-    )?;
+        params![limit.min(500) as i64],
+    )
+}
+
+/// Segments whose window overlaps `[start_at, end_at]`, newest first.
+pub fn segments_between(db: &Database, start_at: i64, end_at: i64) -> AppResult<Vec<Segment>> {
+    query_segments(
+        db,
+        "SELECT id,started_at,ended_at,apps,title,summary,artifacts,actions
+         FROM screen_segments WHERE ended_at>=?1 AND started_at<=?2
+         ORDER BY started_at DESC,id DESC LIMIT ?3",
+        params![start_at, end_at, RANGE_SEGMENT_LIMIT as i64],
+    )
+}
+
+fn query_segments(
+    db: &Database,
+    sql: &str,
+    values: impl rusqlite::Params,
+) -> AppResult<Vec<Segment>> {
+    let conn = db.conn();
+    let mut statement = conn.prepare(sql)?;
     let list = |raw: String| serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
-    let rows = statement.query_map([limit.min(500) as i64], |row| {
+    let rows = statement.query_map(values, |row| {
         Ok(Segment {
             id: row.get(0)?,
             started_at: row.get(1)?,
@@ -452,19 +890,23 @@ pub fn recent_segments(db: &Database, limit: usize) -> AppResult<Vec<Segment>> {
 pub fn purge_excluded(conn: &Connection, exclusions: &Exclusions) -> AppResult<usize> {
     let mut doomed_snapshots = Vec::new();
     {
-        let mut statement = conn
-            .prepare("SELECT id,app_name,COALESCE(window_title,''),text FROM screen_snapshots")?;
+        let mut statement = conn.prepare(
+            "SELECT id,app_name,COALESCE(window_title,''),text,app_ids FROM screen_snapshots",
+        )?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })?;
         for row in rows {
-            let (id, app, title, text) = row?;
+            let (id, app, title, text, app_ids) = row?;
+            let app_ids: Vec<String> = serde_json::from_str(&app_ids).unwrap_or_default();
             if exclusions.excludes_app(&app)
+                || app_ids.iter().any(|id| exclusions.excludes_app(id))
                 || exclusions.mentions_excluded(&title)
                 || exclusions.mentions_excluded(&text)
             {
@@ -475,18 +917,22 @@ pub fn purge_excluded(conn: &Connection, exclusions: &Exclusions) -> AppResult<u
     let mut doomed_segments = Vec::new();
     {
         let mut statement =
-            conn.prepare("SELECT id,apps,title || ' ' || summary || ' ' || artifacts || ' ' || actions FROM screen_segments")?;
+            conn.prepare("SELECT id,apps,title || ' ' || summary || ' ' || artifacts || ' ' || actions,visible_apps FROM screen_segments")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
         for row in rows {
-            let (id, apps, text) = row?;
-            let apps: Vec<String> = serde_json::from_str(&apps).unwrap_or_default();
-            if apps.iter().any(|app| exclusions.excludes_app(app))
+            let (id, apps, text, visible_apps) = row?;
+            let list = |raw: &str| serde_json::from_str::<Vec<String>>(raw).unwrap_or_default();
+            if list(&apps)
+                .iter()
+                .chain(list(&visible_apps).iter())
+                .any(|app| exclusions.excludes_app(app))
                 || exclusions.mentions_excluded(&text)
             {
                 doomed_segments.push(id);
@@ -506,16 +952,27 @@ pub fn purge_excluded(conn: &Connection, exclusions: &Exclusions) -> AppResult<u
 
 /// The model input for one window: a header per snapshot, then only the
 /// lines not already shown earlier in the window, within `budget` chars.
-/// Returns the digest and the apps it covers, in first-seen order.
+/// Returns the digest and the apps the user worked in (focused windows), in
+/// first-seen order. Focused and merely visible text are deduplicated
+/// separately, so text first seen on another display still appears under a
+/// focused header once the user works in it.
 pub fn digest(snapshots: &[Snapshot], budget: usize) -> (String, Vec<String>) {
-    let mut seen = HashSet::new();
+    let mut seen_focused = HashSet::new();
+    let mut seen_visible = HashSet::new();
     let mut apps: Vec<String> = Vec::new();
     let mut out = String::new();
     'snapshots: for snapshot in snapshots {
         let fresh: Vec<&str> = snapshot
             .text
             .lines()
-            .filter(|line| seen.insert(line.trim_start_matches("[focused] ").to_string()))
+            .filter(|line| {
+                let line = line.trim_start_matches("[focused] ").to_string();
+                if snapshot.focused {
+                    seen_focused.insert(line)
+                } else {
+                    !seen_focused.contains(&line) && seen_visible.insert(line)
+                }
+            })
             .collect();
         if fresh.is_empty() {
             continue;
@@ -530,12 +987,13 @@ pub fn digest(snapshots: &[Snapshot], budget: usize) -> (String, Vec<String>) {
             .as_deref()
             .map(|title| redaction::external_text(title, 160))
             .unwrap_or_default();
-        let header = format!("## {time} {} — {title}\n", snapshot.app_name);
+        let mark = if snapshot.focused { "" } else { VISIBLE_MARK };
+        let header = format!("## {time} {} — {title}{mark}\n", snapshot.app_name);
         if out.len() + header.len() > budget {
             break;
         }
         out.push_str(&header);
-        if !apps.contains(&snapshot.app_name) {
+        if snapshot.focused && !apps.contains(&snapshot.app_name) {
             apps.push(snapshot.app_name.clone());
         }
         for line in fresh {
@@ -553,6 +1011,9 @@ pub fn digest(snapshots: &[Snapshot], budget: usize) -> (String, Vec<String>) {
 /// available. Turning the feature off deletes the raw buffer at once.
 fn upkeep(db: &Database, settings: &Settings, now: i64) -> AppResult<()> {
     let conn = db.conn();
+    if settings.screen_context_enabled && !settings.screen_context_all_displays {
+        conn.execute("DELETE FROM screen_snapshots WHERE focused=0", [])?;
+    }
     if settings.screen_context_enabled {
         // Rows dated in the future (the clock moved back) would never age out.
         conn.execute(
@@ -634,11 +1095,24 @@ pub fn summarize_tick(
             continue;
         }
         let ended_at = snapshots.last().map_or(start, |s| s.captured_at);
+        let mut visible: Vec<String> = Vec::new();
+        for snapshot in snapshots.iter().filter(|s| !s.focused) {
+            for name in std::iter::once(&snapshot.app_name).chain(&snapshot.app_ids) {
+                if !apps.contains(name) && !visible.contains(name) {
+                    visible.push(name.clone());
+                }
+            }
+        }
+        let apps = WindowApps {
+            worked: apps,
+            visible,
+        };
         match tasks::summarize_screen_context(model, &text) {
             Ok(Some(summary)) => {
-                finish_window(db, &ids, start, ended_at, &apps, &summary, model.id(), now)?;
+                if finish_window(db, &ids, start, ended_at, &apps, &summary, model.id(), now)? {
+                    stored += 1;
+                }
                 attempts().remove(&start);
-                stored += 1;
             }
             // Output that failed the checks is not retried: the raw text goes.
             Ok(None) => {
@@ -723,6 +1197,7 @@ mod tests {
             ],
             focused: Some(node("AXTextArea", "On it, looking now")),
             selected_text: Some("pricing table".into()),
+            ..AxReading::default()
         };
         let text = assemble(&reading, &no_exclusions());
         assert_eq!(
@@ -773,6 +1248,321 @@ mod tests {
             app_name: app.into(),
             window_title: Some(format!("{app} window")),
             text: text.into(),
+            focused: true,
+            app_ids: vec![],
+        }
+    }
+
+    fn summary() -> tasks::ScreenSummary {
+        tasks::ScreenSummary {
+            title: "Work".into(),
+            summary: "Worked.".into(),
+            artifacts: vec![],
+            actions: vec![],
+        }
+    }
+
+    fn visible_row(db: &Database, at: i64, app: &str, app_ids: &[String], text: &str) {
+        store_snapshot(
+            db,
+            &NewSnapshot {
+                at,
+                app,
+                title: None,
+                hash: "h",
+                text,
+                focused: false,
+                app_ids,
+            },
+        )
+        .unwrap();
+    }
+
+    fn screen_window(
+        pid: i32,
+        app: &str,
+        layer: i64,
+        bounds: (f64, f64, f64, f64),
+    ) -> ScreenWindow {
+        ScreenWindow {
+            window_id: pid as u32 * 10,
+            pid,
+            app_name: app.into(),
+            layer,
+            alpha: 1.0,
+            bounds: Rect {
+                x: bounds.0,
+                y: bounds.1,
+                width: bounds.2,
+                height: bounds.3,
+            },
+        }
+    }
+
+    #[test]
+    fn each_display_gets_its_frontmost_ordinary_window() {
+        let main = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        // A second display to the left, with negative coordinates.
+        let side = Rect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let windows = vec![
+            // Menu bar extras and panels sit on higher layers.
+            screen_window(1, "Control Center", 25, (1200.0, 0.0, 300.0, 400.0)),
+            // A small popover in front is not what the display shows.
+            screen_window(2, "Raycast", 0, (500.0, 300.0, 200.0, 100.0)),
+            screen_window(3, "Code", 0, (0.0, 25.0, 1440.0, 875.0)),
+            screen_window(4, "Safari", 0, (-1900.0, 30.0, 1200.0, 1000.0)),
+            screen_window(5, "Slack", 0, (-1000.0, 30.0, 900.0, 800.0)),
+        ];
+        let shown = topmost_per_display(&windows, &[main, side]);
+        let apps: Vec<&str> = shown.iter().map(|w| w.app_name.as_str()).collect();
+        assert_eq!(apps, ["Code", "Safari"]);
+        // A display with nothing on it shows nothing.
+        let empty = Rect {
+            x: 5000.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 800.0,
+        };
+        assert!(topmost_per_display(&windows, &[empty]).is_empty());
+    }
+
+    #[test]
+    fn visible_windows_skip_excluded_apps_and_sites() {
+        let exclusions = Exclusions::new(&["Messages".into()], &["bank.example.org".into()], &[]);
+        let focused = browser_event("Editor");
+        let reading = |title: &str, url: Option<&str>| AxReading {
+            window_title: Some(title.into()),
+            url: url.map(Into::into),
+            nodes: vec![node("AXStaticText", "Quarterly plan draft")],
+            ..AxReading::default()
+        };
+        let docs = screen_window(7, "Safari", 0, (0.0, 0.0, 800.0, 600.0));
+        let (_, text) = visible_snapshot(
+            &docs,
+            &reading("Plan", Some("https://docs.example.com")),
+            &focused,
+            &exclusions,
+        )
+        .expect("an allowed window is kept");
+        assert_eq!(text, "Quarterly plan draft");
+        assert!(visible_snapshot(
+            &docs,
+            &reading("Statement", Some("https://bank.example.org/s")),
+            &focused,
+            &exclusions
+        )
+        .is_none());
+        let chat = screen_window(8, "Messages", 0, (0.0, 0.0, 800.0, 600.0));
+        assert!(visible_snapshot(&chat, &reading("Mika", None), &focused, &exclusions).is_none());
+    }
+
+    #[test]
+    fn every_page_in_a_split_view_is_checked_against_site_exclusions() {
+        let exclusions = Exclusions::new(&[], &["bank.example.org".into()], &[]);
+        let event = browser_event("Docs");
+        let split = AxReading {
+            window_title: Some("Docs".into()),
+            url: Some("https://docs.example.com/a".into()),
+            page_urls: vec![
+                "https://docs.example.com/a".into(),
+                "https://bank.example.org/statement".into(),
+            ],
+            ..AxReading::default()
+        };
+        assert!(!reading_allowed(&split, &event, &exclusions));
+    }
+
+    #[test]
+    fn digest_marks_unfocused_windows() {
+        let mut side = snapshot(2, 60, "Safari", "API reference");
+        side.focused = false;
+        let (text, apps) = digest(&[snapshot(1, 0, "Code", "fn main"), side], 10_000);
+        assert!(text.contains("Code — Code window\n"));
+        assert!(text.contains("Safari — Safari window (visible, not focused)\nAPI reference"));
+        // Only apps the user worked in are listed with the summary.
+        assert_eq!(apps, ["Code"]);
+    }
+
+    #[test]
+    fn text_seen_on_another_display_appears_again_once_focused() {
+        let mut side = snapshot(1, 0, "Pages", "Launch plan\nBudget");
+        side.focused = false;
+        let mut again = snapshot(3, 60, "Pages", "Launch plan");
+        again.focused = false;
+        let worked = snapshot(2, 30, "Pages", "Launch plan\nBudget\nNew section");
+        let (text, _) = digest(&[side, worked, again], 10_000);
+        let focused_part = text.split("## ").nth(2).unwrap();
+        assert!(focused_part.contains("Launch plan\nBudget\nNew section"));
+        // Already shown as focused work, so not repeated as merely visible.
+        assert_eq!(text.matches("## ").count(), 2);
+    }
+
+    #[test]
+    fn mirrored_displays_read_a_window_once_and_browsers_are_recognized() {
+        let screen = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 900.0,
+        };
+        let windows = vec![screen_window(3, "Code", 0, (0.0, 25.0, 1440.0, 875.0))];
+        assert_eq!(topmost_per_display(&windows, &[screen, screen]).len(), 1);
+        assert!(is_browser(&["Safari".into(), "com.apple.Safari".into()]));
+        assert!(is_browser(&["com.google.Chrome.canary".into()]));
+        assert!(!is_browser(&[
+            "Slack".into(),
+            "com.tinyspeck.slackmacgap".into()
+        ]));
+    }
+
+    #[test]
+    fn segments_between_returns_windows_overlapping_the_range_newest_first() {
+        let db = Database::in_memory().unwrap();
+        let apps = vec!["Code".to_string()];
+        for (start, end) in [(0, 600), (600, 1200), (1200, 1800), (1800, 2400)] {
+            insert_segment(&db, start, end, &apps, &summary(), "m", end).unwrap();
+        }
+        let starts = |list: Vec<Segment>| list.iter().map(|s| s.started_at).collect::<Vec<_>>();
+        // Windows that only partly overlap the range are included.
+        assert_eq!(starts(segments_between(&db, 900, 1500).unwrap()), vec![1200, 600]);
+        assert_eq!(starts(segments_between(&db, 2400, 9999).unwrap()), vec![1800]);
+        assert!(segments_between(&db, 3000, 9999).unwrap().is_empty());
+    }
+
+    #[test]
+    fn apps_excluded_by_bundle_id_are_purged_from_visible_text_and_summaries() {
+        let db = Database::in_memory().unwrap();
+        let ids = vec!["Slack".to_string(), "com.tinyspeck.slackmacgap".to_string()];
+        visible_row(&db, 10, "Slack", &ids, "channel text");
+        insert_snapshot(&db, 11, "Code", None, "h2", "code").unwrap();
+        let apps = WindowApps {
+            worked: vec!["Code".into()],
+            visible: ids.clone(),
+        };
+        insert_segment_into(&db.conn(), 0, 10, &apps, &summary(), "m", 10).unwrap();
+        let exclusions = Exclusions::new(&["com.tinyspeck.slackmacgap".into()], &[], &[]);
+        purge_excluded(&db.conn(), &exclusions).unwrap();
+        assert_eq!(pending_by_app(&db).unwrap().get("Slack"), None);
+        assert_eq!(pending_by_app(&db).unwrap().get("Code"), Some(&1));
+        assert!(recent_segments(&db, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_summary_is_not_stored_when_its_raw_text_was_deleted_meanwhile() {
+        let db = Database::in_memory().unwrap();
+        visible_row(&db, 10, "Safari", &[], "side");
+        insert_snapshot(&db, 11, "Code", None, "h2", "main").unwrap();
+        let ids: Vec<i64> = snapshots_between(&db, 0, 100)
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        // The option is turned off while the model runs.
+        clear_visible(&db).unwrap();
+        let apps = WindowApps {
+            worked: vec!["Code".into()],
+            visible: vec![],
+        };
+        let stored = finish_window(&db, &ids, 0, 11, &apps, &summary(), "m", 20).unwrap();
+        assert!(!stored);
+        assert!(recent_segments(&db, 10).unwrap().is_empty());
+        assert_eq!(pending_count(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn visible_snapshots_round_trip_and_old_buffers_gain_the_column() {
+        let db = Database::in_memory().unwrap();
+        visible_row(&db, 10, "Safari", &["com.apple.Safari".into()], "text");
+        insert_snapshot(&db, 11, "Code", None, "h2", "code").unwrap();
+        let rows = snapshots_between(&db, 0, 100).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.focused).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(rows[0].app_ids, ["com.apple.Safari"]);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE screen_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT,
+               captured_at INTEGER NOT NULL, app_name TEXT NOT NULL, window_title TEXT,
+               content_hash TEXT NOT NULL, text TEXT NOT NULL);
+             INSERT INTO screen_snapshots(captured_at,app_name,content_hash,text)
+               VALUES(1,'Notes','h','old');",
+        )
+        .unwrap();
+        initialize_schema(&conn).unwrap();
+        initialize_schema(&conn).unwrap();
+        let focused: bool = conn
+            .query_row("SELECT focused FROM screen_snapshots", [], |row| row.get(0))
+            .unwrap();
+        assert!(focused);
+    }
+
+    #[test]
+    fn visible_reads_need_both_settings_and_are_rate_limited() {
+        let mut sampler = Sampler::default();
+        assert!(!sampler.visible_due(&enabled(), 1_000));
+        let both = Settings {
+            screen_context_all_displays: true,
+            ..enabled()
+        };
+        let only_displays = Settings {
+            screen_context_all_displays: true,
+            ..Settings::default()
+        };
+        assert!(!sampler.visible_due(&only_displays, 1_000));
+        assert!(sampler.visible_due(&both, 1_000));
+        sampler.last_visible_read_at = 1_000;
+        assert!(!sampler.visible_due(&both, 1_010));
+        assert!(sampler.visible_due(&both, 1_030));
+    }
+
+    #[test]
+    fn turning_all_displays_off_drops_unfocused_text() {
+        let db = Database::in_memory().unwrap();
+        let now = 100_000;
+        visible_row(&db, now - 10, "Safari", &[], "side");
+        insert_snapshot(&db, now - 10, "Code", None, "h2", "main").unwrap();
+        upkeep(&db, &enabled(), now).unwrap();
+        assert_eq!(pending_by_app(&db).unwrap().get("Safari"), None);
+        assert_eq!(pending_by_app(&db).unwrap().get("Code"), Some(&1));
+    }
+
+    /// Lists what each display shows and reads it, printing counts only.
+    /// `cargo test --lib visible_smoke -- --ignored --nocapture`
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn visible_smoke() {
+        let displays = ax_macos::displays();
+        let windows = ax_macos::on_screen_windows();
+        println!(
+            "displays: {}, on-screen windows: {}",
+            displays.len(),
+            windows.len()
+        );
+        for (index, window) in topmost_per_display(&windows, &displays).iter().enumerate() {
+            let started = std::time::Instant::now();
+            let identified = ax_macos::app_identity(window.pid).is_some();
+            let (state, nodes, url) = match ax_macos::read_window_at(window, false) {
+                VisibleRead::Read(r) => ("read", r.nodes.len(), r.url.is_some()),
+                VisibleRead::Focused => ("focused", 0, false),
+                VisibleRead::Missing => ("missing", 0, false),
+            };
+            println!(
+                "shown window {index}: identified={identified} {state} nodes={nodes} url={url} in {:?}",
+                started.elapsed()
+            );
         }
     }
 

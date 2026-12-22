@@ -228,6 +228,9 @@ pub struct Settings {
     /// Prototype: read the focused window's text through Accessibility and
     /// summarize it with the local model. Off by default.
     pub screen_context_enabled: bool,
+    /// Prototype, needs `screen_context_enabled`: also read the window each
+    /// other display shows, marked as visible but not focused. Off by default.
+    pub screen_context_all_displays: bool,
 }
 
 impl Default for Settings {
@@ -257,6 +260,7 @@ impl Default for Settings {
             usage_reporting_started_at: None,
             legacy_keys_purged: false,
             screen_context_enabled: false,
+            screen_context_all_displays: false,
         }
     }
 }

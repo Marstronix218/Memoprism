@@ -38,6 +38,7 @@ function stubApi() {
   vi.spyOn(api, "activityIcon").mockResolvedValue(null);
   vi.spyOn(api, "dashboard").mockResolvedValue(clone(mockDashboard));
   vi.spyOn(api, "activity").mockResolvedValue(clone(mockDashboard.recentActivity));
+  vi.spyOn(api, "screenContext").mockResolvedValue({ enabled: false, accessibilityTrusted: false, modelReady: false, pendingSnapshots: 0, nextSummaryAt: null, segments: [] });
   vi.spyOn(api, "profile").mockResolvedValue(clone(mockProfile));
   vi.spyOn(api, "browserProfiles").mockResolvedValue(clone(mockBrowsers));
   vi.spyOn(api, "setCollectionEnabled").mockImplementation(async (enabled) => ({

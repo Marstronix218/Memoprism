@@ -13,7 +13,7 @@ export function screenContextStatus(data: ScreenContextData, nowSeconds = Date.n
   if (!data.accessibilityTrusted) return "Accessibility permission needed";
   const readings = `${data.pendingSnapshots} ${data.pendingSnapshots === 1 ? "reading" : "readings"} waiting`;
   if (!data.modelReady) return `${readings} · summaries start once the local model is ready`;
-  if (data.nextSummaryAt === null) return "Reading the focused window · nothing waiting yet";
+  if (data.nextSummaryAt === null) return `${data.allDisplays ? "Reading the focused window and other displays" : "Reading the focused window"} · nothing waiting yet`;
   const next = data.nextSummaryAt <= nowSeconds ? "next summary within a minute" : `next summary around ${at(data.nextSummaryAt)}`;
   return `${readings} · ${next}`;
 }
