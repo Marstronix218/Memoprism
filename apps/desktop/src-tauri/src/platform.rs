@@ -30,6 +30,7 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::{self, Exclusions},
     models::{ActivityEvent, ActivitySource, ChromeProfile, CollectionStatus, Settings},
+    screen_context,
 };
 
 const CHROME_APP_NAME: &str = "Google Chrome";
@@ -1185,6 +1186,7 @@ pub(crate) fn file_signature(path: &Path) -> Option<FileSignature> {
 pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
     thread::spawn(move || {
         let mut current: Option<ActivityEvent> = None;
+        let mut screen = screen_context::Sampler::default();
         loop {
             let settings = db.settings().unwrap_or_default();
             let now = Utc::now().timestamp();
@@ -1212,6 +1214,7 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         };
                     }
                     let browser_is_covered = extension_covers(&sample.app_name, now);
+                    let pid = sample.pid;
                     foreground_tick(
                         &db,
                         &settings,
@@ -1220,6 +1223,12 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         sample,
                         browser_is_covered,
                     );
+                    // Only an app this tick recorded is read: excluded apps,
+                    // excluded sites and extension-covered browsers leave
+                    // `current` empty.
+                    if let Some(active) = current.as_ref() {
+                        screen.observe(&db, &settings, active, pid, now);
+                    }
                 }
                 Err(message) => {
                     if let Ok(mut state) = runtime.write() {
@@ -1240,6 +1249,8 @@ pub(crate) struct ForegroundSample {
     pub app_name: String,
     pub bundle_id: Option<String>,
     pub title: Option<String>,
+    /// The process id, used to read the window's text for screen context.
+    pub pid: Option<i32>,
 }
 
 /// Ends the open event at `at` and stores it.
@@ -1354,7 +1365,11 @@ set windowName to name of front window of p
 on error
 set windowName to ""
 end try
-return appName & linefeed & bundleId & linefeed & windowName
+set pidText to ""
+try
+set pidText to (unix id of p) as text
+end try
+return appName & linefeed & bundleId & linefeed & windowName & linefeed & pidText
 end tell"#;
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script])
@@ -1379,10 +1394,12 @@ end tell"#;
     }
     let bundle_id = lines.next().and_then(|v| nonempty(v.to_string()));
     let title = lines.next().and_then(|v| nonempty(v.to_string()));
+    let pid = lines.next().and_then(|v| v.trim().parse::<i32>().ok());
     Ok(ForegroundSample {
         app_name,
         bundle_id,
         title,
+        pid,
     })
 }
 
@@ -2766,6 +2783,7 @@ mod tests {
             app_name: app.into(),
             bundle_id: None,
             title: title.map(Into::into),
+            pid: None,
         }
     }
 

@@ -43,6 +43,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { ContextSummary } from "./components/ContextSummary";
+import { ScreenContextView } from "./components/ScreenContext";
 import { CapturePauseControls, SidebarCaptureCard, useCaptureSummary } from "./components/CaptureControls";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
 import { DiagnosticsSettings, FeedbackButton } from "./components/DiagnosticsSettings";
@@ -1259,7 +1260,7 @@ function ThreadsPage() {
 
 function ActivityPage() {
   const [range, setRange] = useState<RangeKey>("today");
-  const [tab, setTab] = useState<"timeline" | "attention">("timeline");
+  const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const resource = useResource(() => api.activity(range, query), [range]);
@@ -1285,10 +1286,12 @@ function ActivityPage() {
           label="Activity view"
           value={tab}
           onChange={setTab}
-          options={[{ value: "timeline", label: "Timeline" }, { value: "attention", label: "Attention" }]}
+          options={[{ value: "timeline", label: "Timeline" }, { value: "attention", label: "Attention" }, { value: "screen", label: "Screen context" }]}
         />
       </div>
-      {tab === "attention" ? (
+      {tab === "screen" ? (
+        <ScreenContextView />
+      ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
           <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
           <ResourceState {...summary}>
@@ -1919,6 +1922,7 @@ function SettingsPage() {
               </div>
               <Toggle label="Behavioral guidance" detail="Break and focus suggestions; work-continuity guidance stays on." checked={settings.behavioralGuidanceEnabled} onChange={(behavioralGuidanceEnabled) => void patch({ behavioralGuidanceEnabled })} />
               <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
+              <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
               <div className="permission-row">
                 <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>

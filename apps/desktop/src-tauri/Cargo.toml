@@ -46,6 +46,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Accessibility (AX) reads for screen context; already in the tree via Tauri.
+core-foundation = "0.10"
+
 [dev-dependencies]
 tempfile = "3"
 

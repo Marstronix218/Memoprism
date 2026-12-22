@@ -588,6 +588,7 @@ impl Database {
         conn.execute_batch(MIGRATION_MCP_CONSENT)?;
         conn.execute_batch(SCHEMA_REPAIR)?;
         crate::discovery::initialize_schema(conn)?;
+        crate::screen_context::initialize_schema(conn)?;
         Ok(())
     }
 
@@ -786,6 +787,7 @@ impl Database {
                 statement.execute([id])?;
             }
         }
+        crate::screen_context::purge_excluded(&tx, exclusions)?;
         tx.commit()?;
         Ok(matches.counts())
     }
@@ -1455,6 +1457,8 @@ impl Database {
             "mcp_grants",
             "mcp_clients",
             "extension_state",
+            "screen_snapshots",
+            "screen_segments",
             "settings",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [])?;

@@ -207,6 +207,8 @@ export interface SettingsData {
   predictionDisplayThreshold: number;
   agentSharingPaused?: boolean;
   labsEnabled?: boolean;
+  /** Prototype: summarize focused-window text read through Accessibility. */
+  screenContextEnabled?: boolean;
   crashReportingEnabled?: boolean;
   usageReportingEnabled?: boolean;
   launchAtLogin: boolean;
@@ -607,4 +609,26 @@ export interface McpAuditEntry {
   itemCount: number;
   bytes: number;
   durationMs: number;
+}
+
+/** A model summary of a few minutes of focused-window text. */
+export interface ScreenSegment {
+  id: number;
+  startedAt: number;
+  endedAt: number;
+  apps: string[];
+  title: string;
+  summary: string;
+  artifacts: string[];
+  actions: string[];
+}
+
+export interface ScreenContextData {
+  enabled: boolean;
+  accessibilityTrusted: boolean;
+  modelReady: boolean;
+  pendingSnapshots: number;
+  /** Unix seconds when the oldest buffered window becomes due, if any. */
+  nextSummaryAt: number | null;
+  segments: ScreenSegment[];
 }

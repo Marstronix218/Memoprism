@@ -225,6 +225,9 @@ pub struct Settings {
     /// Set once API keys stored by earlier versions have been removed from
     /// the macOS Keychain.
     pub legacy_keys_purged: bool,
+    /// Prototype: read the focused window's text through Accessibility and
+    /// summarize it with the local model. Off by default.
+    pub screen_context_enabled: bool,
 }
 
 impl Default for Settings {
@@ -253,6 +256,7 @@ impl Default for Settings {
             usage_reporting_enabled: false,
             usage_reporting_started_at: None,
             legacy_keys_purged: false,
+            screen_context_enabled: false,
         }
     }
 }

@@ -1,0 +1,89 @@
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useResource } from "../hooks/useResource";
+import { api } from "../lib/api";
+import { formatTime } from "../lib/format";
+import type { ScreenContextData, ScreenSegment } from "../types";
+import { EmptyState, ResourceState, errorMessage } from "./ui";
+
+const at = (seconds: number) => formatTime(new Date(seconds * 1000).toISOString());
+
+/** One line saying whether capture is working and when the next card comes. */
+export function screenContextStatus(data: ScreenContextData, nowSeconds = Date.now() / 1000): string {
+  if (!data.accessibilityTrusted) return "Accessibility permission needed";
+  const readings = `${data.pendingSnapshots} ${data.pendingSnapshots === 1 ? "reading" : "readings"} waiting`;
+  if (!data.modelReady) return `${readings} · summaries start once the local model is ready`;
+  if (data.nextSummaryAt === null) return "Reading the focused window · nothing waiting yet";
+  const next = data.nextSummaryAt <= nowSeconds ? "next summary within a minute" : `next summary around ${at(data.nextSummaryAt)}`;
+  return `${readings} · ${next}`;
+}
+
+function SegmentCard({ segment }: { segment: ScreenSegment }) {
+  return (
+    <article className="screen-segment">
+      <header>
+        <strong>{segment.title}</strong>
+        <small>{at(segment.startedAt)}–{at(segment.endedAt)} · {segment.apps.join(", ")}</small>
+      </header>
+      <p>{segment.summary}</p>
+      {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+      {segment.artifacts.length > 0 && (
+        <div className="screen-segment-artifacts">
+          {segment.artifacts.map((artifact) => <span className="fact-badge" key={artifact}>{artifact}</span>)}
+        </div>
+      )}
+    </article>
+  );
+}
+
+/** Prototype: what the local model made of the focused windows' text. */
+export function ScreenContextView() {
+  const resource = useResource(() => api.screenContext(), []);
+  const { reload } = resource;
+  // New readings and summaries arrive in the background; keep the view current.
+  useEffect(() => {
+    const timer = window.setInterval(() => void reload(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [reload]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const summarizeNow = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.summarizeScreenContextNow();
+      await resource.reload();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="panel activity-panel" aria-label="Screen context">
+      <ResourceState {...resource}>
+        {(data) => {
+          if (!data.enabled) {
+            return <EmptyState title="Screen context is off" detail="Turn on Screen context in Settings to summarize what you work on from the text of the focused window. Nothing is recorded as video or images." />;
+          }
+          return (
+            <>
+              <div className="toolbar">
+                <span className="fact-badge" title="Raw text is kept at most 2 hours and deleted once summarized.">
+                  {screenContextStatus(data)}
+                </span>
+                <Button variant="secondary" size="sm" disabled={busy || !data.modelReady || data.pendingSnapshots === 0} onClick={() => void summarizeNow()}>
+                  {busy ? "Summarizing…" : "Summarize now"}
+                </Button>
+              </div>
+              {error && <p className="error-message" role="alert">{error}</p>}
+              {data.segments.length
+                ? <div className="screen-segments">{data.segments.map((segment) => <SegmentCard key={segment.id} segment={segment} />)}</div>
+                : <EmptyState title="No summaries yet" detail="The local model summarizes each 10-minute window once it closes." />}
+            </>
+          );
+        }}
+      </ResourceState>
+    </section>
+  );
+}

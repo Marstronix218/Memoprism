@@ -504,6 +504,37 @@ fn inferred_topic(event: &crate::models::ActivityEvent) -> Option<&'static str> 
     .map(|(topic, _)| topic)
 }
 
+/// Prototype screen context: recent summarized segments plus status.
+#[tauri::command]
+pub async fn get_screen_context(state: State<'_, AppState>) -> AppResult<Value> {
+    let db = state.db.clone();
+    let model_ready = crate::model::is_ready(state.model.as_ref());
+    blocking(move || {
+        let settings = db.settings()?;
+        Ok(json!({
+            "enabled": settings.screen_context_enabled,
+            "accessibilityTrusted": crate::screen_context::accessibility_trusted(),
+            "modelReady": model_ready,
+            "pendingSnapshots": crate::screen_context::pending_count(&db)?,
+            "nextSummaryAt": crate::screen_context::next_summary_at(&db)?,
+            "segments": crate::screen_context::recent_segments(&db, 100)?,
+        }))
+    })
+    .await
+}
+
+/// Summarizes everything buffered now, including the still-open window.
+#[tauri::command]
+pub async fn summarize_screen_context_now(state: State<'_, AppState>) -> AppResult<usize> {
+    let db = state.db.clone();
+    let model = state.model.clone();
+    blocking(move || {
+        crate::model::ensure_ready(model.as_ref())?;
+        crate::screen_context::summarize_tick(&db, model.as_ref(), Utc::now().timestamp(), true)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn get_activity_history(
     range: String,
@@ -1280,6 +1311,12 @@ pub fn save_settings(
             if let Some(enabled) = settings.get("labsEnabled").and_then(Value::as_bool) {
                 current.labs_enabled = enabled;
             }
+            if let Some(enabled) = settings
+                .get("screenContextEnabled")
+                .and_then(Value::as_bool)
+            {
+                current.screen_context_enabled = enabled;
+            }
             if let Some(enabled) = settings.get("launchAtLogin").and_then(Value::as_bool) {
                 current.launch_at_login = enabled;
                 if enabled {
@@ -1326,7 +1363,13 @@ pub fn save_settings(
             }
             Ok(())
         })?;
-        crate::diagnostics::set_crash_enabled(state.db.settings()?.crash_reporting_enabled);
+        let saved = state.db.settings()?;
+        crate::diagnostics::set_crash_enabled(saved.crash_reporting_enabled);
+        // Turning screen context off deletes its raw buffer now, not on the
+        // next scheduler tick.
+        if !saved.screen_context_enabled {
+            crate::screen_context::clear_buffer(&state.db)?;
+        }
         Ok(())
     })?;
     // Time windows change whether capture is recording right now.
@@ -2164,6 +2207,17 @@ pub fn start_scheduler(state: Arc<AppState>) {
                 }
             }
         }
+        // Screen context: retention always; summaries only with a ready model.
+        // Reads settings itself, before every window, so a change made while
+        // the work above ran is respected.
+        if let Err(error) = crate::screen_context::summarize_tick(
+            &state.db,
+            state.model.as_ref(),
+            Utc::now().timestamp(),
+            false,
+        ) {
+            eprintln!("screen context summarizing did not complete: {error}");
+        }
         if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
             eprintln!("workflow mining tick did not complete: {error}");
         }
@@ -2218,6 +2272,7 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
         "predictionDisplayThreshold":settings.prediction_display_threshold,
         "agentSharingPaused":settings.agent_sharing_paused,
         "labsEnabled":settings.labs_enabled,
+        "screenContextEnabled":settings.screen_context_enabled,
         "crashReportingEnabled":settings.crash_reporting_enabled,
         "usageReportingEnabled":settings.usage_reporting_enabled,
         "launchAtLogin":settings.launch_at_login,

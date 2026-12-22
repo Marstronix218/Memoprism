@@ -18,6 +18,7 @@ mod platform;
 mod prediction;
 mod projects;
 mod redaction;
+mod screen_context;
 mod threading;
 mod tray;
 mod view_cache;
@@ -140,6 +141,8 @@ pub fn run() {
             commands::get_discovery_graph_history,
             commands::get_dashboard,
             commands::get_activity_history,
+            commands::get_screen_context,
+            commands::summarize_screen_context_now,
             commands::get_activity_icon,
             commands::get_activity_preview,
             commands::open_resource,

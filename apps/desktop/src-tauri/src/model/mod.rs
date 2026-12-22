@@ -438,6 +438,9 @@ mod tests {
         let allowlist = [
             "base64",
             "chrono",
+            // macOS only: CoreFoundation bindings for the Accessibility reads
+            // in screen_context (core-foundation-sys, libc; no I/O of its own).
+            "core-foundation",
             "dirs",
             "getrandom",
             "libc",
