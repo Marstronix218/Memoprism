@@ -102,7 +102,7 @@ The scheduler accepts cooldown values from 10–120 minutes. Manual generation
 uses the same in-flight guard and state/persistence path.
 
 The initial display threshold is 0.65. Unexpired provider and workflow
-candidates at or above the threshold can appear under **Likely next** on Now. Lower-confidence results
+candidates at or above the threshold can appear under **Likely next** on Now, shown only while Labs is enabled. Lower-confidence results
 remain in Shadow Mode for local evaluation. Visible cards use short evidence,
 not chain-of-thought, and allow optional correct, wrong, or dismiss feedback.
 Candidates marked wrong or dismissed are excluded from **Likely next** on every
@@ -166,7 +166,7 @@ The inference request stays on the Mac.
 
 Prediction is non-critical. An unavailable local model, malformed
 response, timeout, insufficient context, or evaluation error must not stop
-collection, the existing Now fallback, profile generation, or chat. Schema
+collection, the rest of Now, profile generation, or chat. Schema
 changes use the existing transactional migration path. New prediction
 generation also stops when the experiment is disabled or collection is paused.
 

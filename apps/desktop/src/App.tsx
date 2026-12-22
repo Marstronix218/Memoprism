@@ -3,14 +3,12 @@ import {
   Archive,
   ArrowUpRight,
   BarChart3,
-  Bot,
   Brain,
   Check,
   ChevronRight,
   CircleUserRound,
   Clock3,
   Command,
-  Copy,
   Eye,
   FileCode2,
   FlaskConical,
@@ -18,7 +16,6 @@ import {
   Layers3,
   LayoutDashboard,
   LockKeyhole,
-  MessageSquareText,
   Pause,
   Pencil,
   Plus,
@@ -33,7 +30,7 @@ import {
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import "./App.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -43,13 +40,11 @@ import { IconButton } from "@/components/ui/icon-button";
 import { Kbd } from "@/components/ui/kbd";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
-import { ContextSummary } from "./components/ContextSummary";
 import { ScreenContextView } from "./components/ScreenContext";
 import { CapturePauseControls, SidebarCaptureCard, useCaptureSummary } from "./components/CaptureControls";
 import { CommandPalette, PaletteCommand } from "./components/CommandPalette";
 import { DiagnosticsSettings, FeedbackButton } from "./components/DiagnosticsSettings";
 import { ExclusionsSettings } from "./components/ExclusionsSettings";
-import { MarkdownMessage } from "./components/MarkdownMessage";
 import {
   EmptyState,
   errorMessage,
@@ -63,46 +58,42 @@ import {
   Toggle,
 } from "./components/ui";
 import { clearResourceCache, useResource } from "./hooks/useResource";
-import { LocalModelCard, ModelNotReadyNotice, ModelSetupStep } from "./components/LocalModel";
-import { useModelStatus } from "./hooks/useModelStatus";
+import { LocalModelCard, ModelSetupStep } from "./components/LocalModel";
 import { api, isDesktopRuntime } from "./lib/api";
-import { useAppIcon } from "./lib/appIcon";
 import { percent } from "./lib/agentFormat";
-import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./lib/format";
+import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./lib/format";
 import {
   collapseRepeatedEvents,
   mergeScreenSegments,
   rangeStartSeconds,
   segmentMatches,
   takeActivityRows,
+  type TimelineEntry,
   type TimelineItem,
 } from "./lib/timeline";
 import { AgentsPage, ConnectWizard, SetupSnippet, McpApprovals } from "./pages/AgentsPage";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
+import { NowPage, requestAskFocus } from "./pages/NowPage";
+import { ActivityLogo } from "./components/ActivityLogo";
+import { formatPredictionTime } from "./components/PredictionSection";
+import { editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
 import type {
   ActivityEvent,
   BrowserProfile,
-  ChatMessage,
   DashboardData,
-  MemoryRecord,
   McpClientSetup,
   ProfileData,
-  PredictionDashboard,
-  PredictionFeedback,
   ProfileItem,
   ProfileSection,
   RangeKey,
   ScreenSegment,
   Recommendation,
   SettingsData,
-  ThreadContext,
-  ThreadContextEvent,
   TopicInsight,
   UsageSlice,
-  WorkPrediction,
   WorkThread,
 } from "./types";
 
@@ -115,7 +106,6 @@ const navigation = [
   { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Knov knows" },
   { to: "/threads", label: "Threads", icon: Layers3, group: "What Knov knows" },
   { to: "/activity", label: "Activity", icon: Activity, group: "What Knov knows" },
-  { to: "/ask", label: "Ask", icon: MessageSquareText, group: "Tools" },
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
@@ -178,7 +168,7 @@ function AppShell({ route }: { route: string }) {
   }, [labs]);
 
   const page = {
-    "/dashboard": <DashboardPage />,
+    "/dashboard": <NowPage />,
     "/threads": <ThreadsPage />,
     "/workflows": <WorkflowsPage />,
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
@@ -186,7 +176,6 @@ function AppShell({ route }: { route: string }) {
     "/agents": <AgentsPage />,
     "/activity": <ActivityPage />,
     "/profile": <ProfilePage />,
-    "/ask": <AskPage />,
     "/settings": <SettingsPage />,
   }[route];
 
@@ -219,8 +208,11 @@ function useCommands(): PaletteCommand[] {
       id: "ask",
       label: "Ask about your context",
       group: "Context",
-      keywords: "chat question ai",
-      run: () => { window.location.hash = "/ask"; },
+      keywords: "chat question ai search find",
+      run: () => {
+        window.location.hash = "/dashboard";
+        requestAskFocus();
+      },
     },
     {
       id: "collection",
@@ -261,7 +253,7 @@ const validRoutes = new Set([...navigation.map(({ to }) => to), ...LABS_ROUTES])
 
 function routeFromHash(): string {
   const candidate = window.location.hash.slice(1);
-  return candidate === "/assistant" ? "/ask" : validRoutes.has(candidate) ? candidate : "/dashboard";
+  return validRoutes.has(candidate) ? candidate : "/dashboard";
 }
 
 function useHashRoute(): string {
@@ -270,9 +262,8 @@ function useHashRoute(): string {
   useEffect(() => {
     const syncRoute = () => setRoute(routeFromHash());
     window.addEventListener("hashchange", syncRoute);
-    if (window.location.hash === "#/assistant") {
-      window.history.replaceState(null, "", "#/ask");
-    } else if (!validRoutes.has(window.location.hash.slice(1))) {
+    // Ask now lives in Now; old #/ask and #/assistant links land there too.
+    if (!validRoutes.has(window.location.hash.slice(1))) {
       window.history.replaceState(null, "", "#/dashboard");
     }
     return () => window.removeEventListener("hashchange", syncRoute);
@@ -451,504 +442,9 @@ function LogoMark() {
   return <img className="brand-mark" src="/knov-icon.svg" alt="" aria-hidden="true" />;
 }
 
-function DashboardPage() {
-  // "Now" is fixed to today; browsing other ranges belongs to Threads and Activity.
-  const resource = useResource(() => api.dashboard("today"), [], "dashboard:today");
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshMessage, setRefreshMessage] = useState("");
-
-  const refresh = async () => {
-    setRefreshing(true);
-    setRefreshMessage("Refreshing profile and recommendations…");
-    try {
-      await api.refreshProfile();
-      await resource.reload();
-      setRefreshMessage("Profile refreshed.");
-    } catch (cause) {
-      setRefreshMessage(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  return (
-    <div className="page now-page">
-      <header className="page-header">
-        <h1>Pick up where you left off.</h1>
-        <IconButton variant="secondary" label="Refresh profile" icon={<RefreshCw size={17} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()} />
-      </header>
-      {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
-
-      <ResourceState {...resource}>
-        {(data) => <DashboardContent data={data} />}
-      </ResourceState>
-    </div>
-  );
-}
-
 // Threads are grouped natively (projects after Memory corrections, else local topics).
 function deriveThreads(data: DashboardData): WorkThread[] {
   return data.threads;
-}
-
-function contextResource(event: ActivityEvent): string | undefined {
-  if (event.url) {
-    try {
-      const url = new URL(event.url);
-      if ((url.protocol === "http:" || url.protocol === "https:") && url.hostname && !url.username && !url.password) {
-        const path = url.pathname === "/" ? "" : url.pathname;
-        return `${url.hostname.replace(/^www\./, "")}${path}`.slice(0, 240);
-      }
-    } catch {
-      // Fall through to metadata-only resources.
-    }
-  }
-  return event.source === "editor" ? editorFilePath(event)?.slice(0, 240) : undefined;
-}
-
-function reopenableWebUrl(value?: string): string | undefined {
-  if (!value) return undefined;
-  const candidate = value.trim();
-  try {
-    const parsed = new URL(candidate);
-    if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-      || !parsed.hostname
-      || parsed.username
-      || parsed.password
-    ) {
-      return undefined;
-    }
-    return candidate;
-  } catch {
-    return undefined;
-  }
-}
-
-function makeThreadContext(thread: WorkThread): ThreadContext {
-  const events: ThreadContextEvent[] = thread.events.slice(0, 100).map((event) => ({
-    observedAt: event.startedAt,
-    appName: event.appName.slice(0, 100),
-    source: event.source,
-    title: (event.pageTitle || event.windowTitle)?.trim().slice(0, 300) || undefined,
-    resource: contextResource(event),
-    searchQuery: event.searchQuery?.trim().slice(0, 300) || undefined,
-    observedActiveSeconds: event.source === "history" || event.source === "editor"
-      ? undefined
-      : Math.max(0, event.durationSeconds),
-  }));
-  const modifiedFiles = [...new Map(
-    thread.events.flatMap((event) => {
-      const savedFile = event.source === "editor" ? editorFilePath(event) : undefined;
-      return [...(savedFile ? [savedFile] : []), ...(event.modifiedFiles ?? [])];
-    }).map((path) => [path.toLocaleLowerCase(), path]),
-  ).values()].slice(0, 16);
-  return {
-    version: 1,
-    subject: thread.title,
-    signalCount: thread.signalCount,
-    apps: [...new Set(thread.events.map((event) => event.appName))].slice(0, 12),
-    modifiedFiles,
-    observedFrom: thread.firstActiveAt ?? thread.events[thread.events.length - 1]?.startedAt,
-    observedThrough: thread.lastActiveAt,
-    events,
-  };
-}
-
-function makeContextBrief(context: ThreadContext): string {
-  return [
-    `Context packet: ${context.subject}`,
-    `${context.signalCount} locally observed signals${context.apps.length ? ` across ${context.apps.join(", ")}` : ""}.`,
-    context.observedFrom && context.observedThrough
-      ? `Observed from ${formatContextDateTime(context.observedFrom)} through ${formatContextDateTime(context.observedThrough)}.`
-      : "No detailed timing evidence is available in this range.",
-    context.modifiedFiles?.length
-      ? `Recent modified files (newest first): ${context.modifiedFiles.join(", ")}.`
-      : "No modified-file metadata is available for this thread.",
-    "Selected evidence candidates (the native core ranks these under the configured token budget):",
-    ...context.events.map((event) => [
-      `- ${formatContextDateTime(event.observedAt)} | ${event.source} | ${event.appName}`,
-      event.title,
-      event.resource && `resource=${event.resource}`,
-      event.searchQuery && `search=${event.searchQuery}`,
-      event.observedActiveSeconds !== undefined && `observed-active=${event.observedActiveSeconds}s`,
-    ].filter(Boolean).join(" | ")),
-    "The selected thread subject is used for local memory retrieval. Sanitized event details are read only by the on-device model when you ask with context.",
-    "Browser-history duration remains excluded because it is not reliable foreground time. Treat metadata as provisional evidence, not confirmed intent or completion.",
-  ].join("\n\n");
-}
-
-function loadThreadContext(): ThreadContext | undefined {
-  const serialized = sessionStorage.getItem("knov.active-thread-context");
-  if (!serialized) return undefined;
-  try {
-    const value = JSON.parse(serialized) as Partial<ThreadContext>;
-    if (value.version !== 1 || !value.subject || !Array.isArray(value.events)) return undefined;
-    return value as ThreadContext;
-  } catch {
-    return undefined;
-  }
-}
-
-function formatContextDateTime(value: string): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(value));
-}
-
-/** The current time, refreshed every `intervalMs` so relative times stay current. */
-function useNow(intervalMs: number): Date {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [intervalMs]);
-  return now;
-}
-
-function DashboardContent({ data }: { data: DashboardData }) {
-  // Now shows threads with recent evidence only; projects awaiting review stay on Threads.
-  const threads = useMemo(() => deriveThreads(data).filter((thread) => thread.status !== "discovered"), [data]);
-  const { settings } = useAppStatus();
-  const predictions = useResource(() => api.predictionsDashboard(), []);
-  const [selectedId, setSelectedId] = useState(() => localStorage.getItem("knov.selected-thread") ?? undefined);
-  const capture = useCaptureSummary();
-  const resumeHeading = useRef<HTMLHeadingElement>(null);
-  const switching = useRef(false);
-  const threadList = useRef<HTMLHeadingElement>(null);
-  const selected = threads.find((thread) => thread.id === selectedId) ?? threads[0];
-  const lastWorked = threads.find((thread) => thread.lastActiveAt);
-  const now = useNow(60_000);
-
-  useEffect(() => {
-    if (selectedId && !threads.some((thread) => thread.id === selectedId)) {
-      localStorage.removeItem("knov.selected-thread");
-      setSelectedId(undefined);
-    }
-  }, [selectedId, threads]);
-
-  useEffect(() => {
-    if (switching.current) {
-      resumeHeading.current?.focus();
-      switching.current = false;
-    }
-  }, [selected?.id]);
-
-  if (!selected) {
-    return (
-      <>
-        <EmptyState
-          title="No work threads yet"
-          detail={!settings.data ? "Check your capture settings to see which activity Knov can use."
-            : capture.mode === "capturing"
-              ? "As you work, Knov groups related activity into threads. Check Activity to see what’s been recorded so far."
-              : capture.label + ". " + capture.detail}
-          action={settings.data && (capture.mode === "off" || capture.mode === "paused")
-            ? <CapturePauseControls compact />
-            : capture.mode === "capturing"
-              ? <a className="ghost-button" href="#/activity">View activity</a>
-              : <a className="ghost-button" href="#/settings">Review capture settings</a>}
-        />
-        <ContextSummary />
-        <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
-      </>
-    );
-  }
-
-  const selectThread = (id: string) => {
-    setSelectedId(id);
-    localStorage.setItem("knov.selected-thread", id);
-    if (id === selected.id) resumeHeading.current?.focus();
-    else switching.current = true;
-  };
-  return (
-    <>
-      <ResumeCard
-        key={selected.id}
-        selected={selected}
-        now={now}
-        headingRef={resumeHeading}
-        onSwitch={() => threadList.current?.focus()}
-      />
-
-      <section className="thread-section">
-        <div className="section-title-row">
-          <h2 ref={threadList} tabIndex={-1}>Recent threads</h2>
-          <a className="section-link" href="#/threads">Explore all <ChevronRight size={15} /></a>
-        </div>
-        <div className="thread-grid">
-          {threads.slice(0, 4).map((thread) => <ThreadCard key={thread.id} thread={thread} selected={thread.id === selected.id} onSelect={() => selectThread(thread.id)} />)}
-        </div>
-      </section>
-
-      <section className="now-status" aria-label="Current context status">
-        {lastWorked?.lastActiveAt && <span><i className="status-light" /> Last worked on: {lastWorked.title}, {formatRelativeTime(lastWorked.lastActiveAt, now)}</span>}
-        <span>{formatDuration(data.trackedSeconds)} observed today</span>
-        <a href="#/activity">See today’s activity <ChevronRight size={14} /></a>
-        <span className="local-boundary"><ShieldCheck size={15} /> Detailed activity stays local</span>
-      </section>
-
-      <ContextSummary variant="inline" />
-      <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
-
-      {settings.data?.labsEnabled && <PredictionSection resource={predictions} threads={threads} onSelectThread={selectThread} />}
-    </>
-  );
-}
-
-function ResumeCard({ selected, now, headingRef, onSwitch }: {
-  selected: WorkThread;
-  now: Date;
-  headingRef: React.RefObject<HTMLHeadingElement | null>;
-  onSwitch: () => void;
-}) {
-  const [actionMessage, setActionMessage] = useState("");
-  const [feedbackMessage, setFeedbackMessage] = useState("");
-  const [brief, setBrief] = useState<string>();
-  const [copyError, setCopyError] = useState("");
-  const [opening, setOpening] = useState(false);
-  const previewEvent = selected.events.find((event) => reopenableWebUrl(event.url));
-  const target = reopenableWebUrl(previewEvent?.url);
-  const appName = selected.events.map((event) => event.appName.trim())
-    .find((name) => name && !/^(unknown|knov)$/i.test(name));
-  const destination = target ? domainFromUrl(target) : appName;
-  const recordThreadEvent = (eventType: string) => {
-    void api.recordProductEvent(eventType, selected.id).catch(() => undefined);
-  };
-  const resume = async () => {
-    if (opening || !destination) return;
-    setOpening(true);
-    setActionMessage(`Opening ${destination}…`);
-    try {
-      if (target) await api.openResource(target);
-      else await api.openApplication(destination);
-      setActionMessage(`Opened ${destination}.`);
-      recordThreadEvent("thread_resumed");
-    } catch {
-      setActionMessage(`Could not open ${destination}. Try again or review the brief instead.`);
-    } finally {
-      setOpening(false);
-    }
-  };
-  const copyBrief = async () => {
-    if (!brief?.trim()) return;
-    try {
-      await navigator.clipboard.writeText(brief);
-      setBrief(undefined);
-      setActionMessage("Brief copied to the clipboard.");
-      recordThreadEvent("thread_brief_copied");
-    } catch {
-      setCopyError("Could not copy automatically. Select the text and press ⌘C.");
-    }
-  };
-  const prepareAsk = () => {
-    sessionStorage.setItem(
-      "knov.active-thread-context",
-      JSON.stringify(makeThreadContext(selected)),
-    );
-    recordThreadEvent("thread_context_opened");
-  };
-  const sendThreadFeedback = async (feedback: "helpful" | "wrong" | "not_now") => {
-    setFeedbackMessage("Saving locally…");
-    try {
-      await api.recordProductEvent(`thread_feedback_${feedback}`, selected.id);
-      setFeedbackMessage(
-        feedback === "helpful"
-          ? "Great—feedback was stored locally."
-          : feedback === "wrong"
-            ? "Stored locally. Review the thread evidence or choose another thread."
-            : "Stored locally. No reminder or notification will be sent.",
-      );
-    } catch {
-      setFeedbackMessage("Could not store that feedback. Try again when local storage is available.");
-    }
-  };
-
-  return (
-    <section className="resume-card" aria-labelledby="resume-title">
-      <div className="resume-content">
-        <div className="resume-kicker">
-          <Clock3 size={15} />
-          {selected.lastActiveAt ? `Last active ${formatRelativeTime(selected.lastActiveAt, now)}` : "Recent thread"}
-          <button className="switch-thread" onClick={onSwitch}>Switch thread</button>
-        </div>
-        <h2 id="resume-title" tabIndex={-1} ref={headingRef}>{selected.title}</h2>
-        <p>{selected.summary}</p>
-        <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>
-        <div className="resume-actions">
-          {destination && <Button variant="primary" aria-describedby="resume-destination" disabled={opening} iconRight={<ArrowUpRight size={16} />} onClick={() => void resume()}>Resume thread</Button>}
-          <Button variant={destination ? "secondary" : "primary"} icon={<Copy size={16} />} onClick={() => {
-            setCopyError("");
-            setBrief(makeContextBrief(makeThreadContext(selected)));
-          }}>Review brief</Button>
-          <a className="ghost-button" href="#/ask" onClick={prepareAsk}><MessageSquareText size={16} /> Ask with context</a>
-        </div>
-        <div id="resume-destination" className="resume-destination">
-          {destination ? <>Resume opens <strong>{destination}</strong>{!target && " without reopening a specific file"}.</> : "No app or link to reopen. Use the brief to continue."}
-        </div>
-        {brief !== undefined && <Modal wide title="Review context brief" onClose={() => setBrief(undefined)}>
-          <TextArea label="Text to copy" hint="Remove any private details before sharing. Edits only affect this copy." minRows={8} maxRows={15}
-            value={brief} onChange={(event) => setBrief(event.target.value)} />
-          {copyError && <p role="alert" className="error-message">{copyError}</p>}
-          <div className="modal-actions">
-            <Button variant="secondary" onClick={() => setBrief(undefined)}>Cancel</Button>
-            <Button disabled={!brief.trim()} onClick={() => void copyBrief()}>Copy brief</Button>
-          </div>
-        </Modal>}
-        {actionMessage && <p className="action-message" role="status">{actionMessage}</p>}
-        <details className="resume-feedback">
-          <summary>Give feedback</summary>
-          <div className="thread-feedback" aria-label="Thread usefulness feedback">
-            <div>
-              <button className="feedback-button" onClick={() => void sendThreadFeedback("helpful")}>Yes, useful</button>
-              <button className="feedback-button" onClick={() => void sendThreadFeedback("wrong")}>Wrong thread</button>
-              <button className="feedback-button" onClick={() => void sendThreadFeedback("not_now")}>Not now</button>
-            </div>
-            {feedbackMessage && <small role="status">{feedbackMessage}</small>}
-          </div>
-        </details>
-      </div>
-      <EvidenceRail events={selected.events} previewEvent={previewEvent} />
-    </section>
-  );
-}
-
-const PREDICTION_DISPLAY_THRESHOLD = 0.65;
-
-function predictionExpiresAt(prediction: WorkPrediction): number {
-  if (Number.isFinite(prediction.expiresAt)) return prediction.expiresAt * 1000;
-  return Number.isFinite(prediction.createdAt)
-    ? (prediction.createdAt + Math.max(0, prediction.horizonMinutes) * 60) * 1000
-    : 0;
-}
-
-function formatPredictionTime(value: number): string {
-  return formatTime(new Date(value * 1000).toISOString());
-}
-
-function visiblePrediction(prediction: WorkPrediction, now = Date.now()): boolean {
-  return prediction.evaluationStatus === "pending"
-    && prediction.confidence >= PREDICTION_DISPLAY_THRESHOLD
-    && predictionExpiresAt(prediction) > now;
-}
-
-function PredictionSection({
-  resource,
-  threads,
-  onSelectThread,
-}: {
-  resource: ReturnType<typeof useResource<PredictionDashboard>>;
-  threads: WorkThread[];
-  onSelectThread: (id: string) => void;
-}) {
-  const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
-  const [pendingId, setPendingId] = useState<string>();
-  const [message, setMessage] = useState("");
-
-  if (resource.loading && !resource.data) {
-    return (
-      <section className="prediction-state" aria-label="Likely next">
-        <Spinner size={17} />
-        <span>Checking for a likely next step…</span>
-      </section>
-    );
-  }
-  if (resource.error && !resource.data) {
-    return (
-      <section className="prediction-state prediction-error" aria-label="Likely next">
-        <Sparkles size={17} />
-        <span>Likely next is unavailable. Your current work context is still ready below.</span>
-      </section>
-    );
-  }
-  if (!resource.data?.enabled) return null;
-
-  const prediction = resource.data.predictions
-    .filter((candidate) => !hiddenIds.has(candidate.id) && visiblePrediction(candidate))
-    .sort((a, b) => b.confidence - a.confidence)[0];
-  if (!prediction) return null;
-
-  const sendFeedback = async (feedback: PredictionFeedback) => {
-    setPendingId(prediction.id);
-    setMessage("Saving feedback locally…");
-    try {
-      await api.recordPredictionFeedback(prediction.id, feedback);
-      if (feedback === "dismissed") {
-        setHiddenIds((current) => new Set(current).add(prediction.id));
-      } else {
-        setMessage(feedback === "correct" ? "Marked correct and stored locally." : "Thanks—stored locally for evaluation.");
-      }
-    } catch {
-      setMessage("Could not store that feedback. The prediction is still visible.");
-    } finally {
-      setPendingId(undefined);
-    }
-  };
-
-  const resume = async () => {
-    setMessage("Preparing the predicted work…");
-    const safeUrl = reopenableWebUrl(prediction.nextResource?.safeLocator);
-    const thread = prediction.threadId
-      ? threads.find((candidate) => candidate.id === prediction.threadId)
-      : undefined;
-    const threadUrl = thread?.events.map((event) => reopenableWebUrl(event.url)).find(Boolean);
-
-    try {
-      if (safeUrl) {
-        await api.openResource(safeUrl);
-      } else if (threadUrl) {
-        await api.openResource(threadUrl);
-      } else if (prediction.nextResource?.type === "application") {
-        await api.openApplication(prediction.nextResource.safeLocator || prediction.nextResource.label);
-      } else if (thread) {
-        const appName = thread.events.map((event) => event.appName.trim()).find(Boolean);
-        if (!appName) throw new Error("No safe resource is available.");
-        await api.openApplication(appName);
-      } else {
-        throw new Error("No safe resource is available.");
-      }
-      if (thread) onSelectThread(thread.id);
-      setMessage("Opened the predicted work resource.");
-    } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Could not open the predicted work resource.");
-    }
-  };
-
-  return (
-    <section className="prediction-section" aria-label="Likely next">
-      <div className="prediction-heading">
-        <span><Sparkles size={15} /> Likely next</span>
-        <small>{prediction.source === "workflow" ? "From a workflow you repeat · " : ""}{Math.round(prediction.confidence * 100)}% confidence</small>
-      </div>
-      <div className="prediction-layout">
-        <div className="prediction-copy">
-          <h2>{prediction.intent}</h2>
-          <p>{prediction.reasoningSummary}</p>
-          {prediction.goal && <p className="prediction-goal">Toward your goal: <strong>{prediction.goal}</strong></p>}
-          <div className="prediction-action"><small>Likely next</small><strong>{prediction.nextAction}</strong></div>
-          <div className="prediction-controls">
-            {(prediction.nextResource || prediction.threadId) && (
-              <Button variant="primary" size="sm" iconRight={<ArrowUpRight size={15} />} onClick={() => void resume()}>Resume predicted work</Button>
-            )}
-            <button disabled={pendingId === prediction.id} className="feedback-button" onClick={() => void sendFeedback("correct")}>Correct</button>
-            <button disabled={pendingId === prediction.id} className="feedback-button" onClick={() => void sendFeedback("incorrect")}>Not what I’m doing</button>
-            <button disabled={pendingId === prediction.id} className="feedback-button" onClick={() => void sendFeedback("dismissed")}>Dismiss</button>
-          </div>
-          {message && <p className="prediction-message" role="status">{message}</p>}
-        </div>
-        <div className="prediction-evidence">
-          <strong>Based on recent work</strong>
-          <ul>
-            {prediction.evidence.slice(0, 4).map((evidence, index) => (
-              <li key={`${evidence}-${index}`}><span>{evidence}</span></li>
-            ))}
-          </ul>
-          <small>Experimental prediction · no work is executed automatically</small>
-        </div>
-      </div>
-    </section>
-  );
 }
 
 /** One place for everything Knov suggests: dismissible recommendations, then cautious patterns. */
@@ -1052,70 +548,13 @@ function DonutSummary({ items }: { items: UsageSlice[] }) {
   );
 }
 
-function ActivityPreviewCard({ event }: { event: ActivityEvent }) {
-  const resource = useResource(() => api.activityPreview(event.url!), [event.url]);
-  const [openError, setOpenError] = useState("");
-  const title = event.pageTitle || event.windowTitle || event.appName;
-
-  useEffect(() => {
-    setOpenError("");
-  }, [event.url]);
-
-  const openLink = (
-    <a className="preview-link" href={event.url} target="_blank" rel="noreferrer" onClick={(clickEvent) => {
-      if (!isDesktopRuntime()) return;
-      clickEvent.preventDefault();
-      setOpenError("");
-      void api.openResource(event.url!).catch(() => setOpenError("Could not open this resource."));
-    }}>
-      Open resource <ArrowUpRight size={13} />
-    </a>
-  );
-
-  if (resource.loading) {
-    return (
-      <section className="activity-preview loading" aria-label="Activity preview">
-        <div className="preview-placeholder"><Spinner size={20} /></div>
-        <div className="preview-copy"><span>Recent resource</span><h3>{title}</h3><small>Loading preview…</small></div>
-      </section>
-    );
-  }
-
-  if (resource.error || !resource.data) {
-    return (
-      <section className="activity-preview" aria-label="Activity preview">
-        <div className="preview-generic"><ActivityLogo event={event} /></div>
-        <div className="preview-copy"><span>Recent resource</span><h3>{title}</h3><small>Preview unavailable · the original resource is still available.</small>{openLink}{openError && <small className="preview-error" role="status">{openError}</small>}</div>
-      </section>
-    );
-  }
-
-  const preview = resource.data;
-  const previewTitle = preview.title?.trim() || title;
-
-  return (
-    <section className={`activity-preview ${preview.kind}`} aria-label="Activity preview">
-      <div className="preview-generic"><ActivityLogo event={event} /></div>
-      <div className="preview-copy">
-        <span>{preview.kind === "youtube" ? "Recent video" : "Recent resource"}</span>
-        <h3>{previewTitle}</h3>
-        <small>{domainFromUrl(event.url) || event.appName} · {formatTime(event.startedAt)}</small>
-        <small>Link-only preview. Knov does not contact the recorded site unless you open it.</small>
-        {openLink}
-        {openError && <small className="preview-error" role="status">{openError}</small>}
-      </div>
-    </section>
-  );
-}
-
-function EvidenceRail({ events, previewEvent }: { events: ActivityEvent[]; previewEvent?: ActivityEvent }) {
+function EvidenceRail({ events }: { events: ActivityEvent[] }) {
   return (
     <div className="evidence-rail">
-      {previewEvent && <ActivityPreviewCard event={previewEvent} />}
       <EditorChangeSummary events={events} />
-      <details open={!previewEvent}>
+      <details open>
         <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Observed locally</small><ChevronRight size={15} /></summary>
-        {events.length ? events.slice(0, previewEvent ? 3 : 4).map((event, index) => {
+        {events.length ? events.slice(0, 4).map((event, index) => {
           const appContext = codeActivityContext(event, events);
           return (
             <article key={event.id}>
@@ -1159,7 +598,7 @@ function ThreadReview({ thread, onChanged }: { thread: WorkThread; onChanged: (n
     setError("");
     try {
       const profile = await work();
-      clearResourceCache();
+      clearResourceCache("save_project_correction");
       setRenaming(false);
       onChanged({ text, undoId: undoable ? profile.savedCorrectionId : undefined });
     } catch (cause) {
@@ -1220,7 +659,7 @@ function ThreadsPage() {
   const undo = async (id: string) => {
     try {
       await api.removeCorrection(id);
-      clearResourceCache();
+      clearResourceCache("remove_profile_correction");
       setNotice({ text: "Undone." });
       void resource.reload();
     } catch (cause) {
@@ -1312,10 +751,13 @@ function ActivityPage() {
           <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
+              <>
+              <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="attention-grid">
                 <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
                 <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
               </div>
+              </>
             )}
           </ResourceState>
         </section>
@@ -1349,19 +791,17 @@ function ActivityPage() {
   );
 }
 
-/** A screen summary heading the timeline rows that started inside its window. */
+/** A screen summary over the timeline rows that started inside its window. */
 function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   const from = formatTime(new Date(segment.startedAt * 1000).toISOString());
   const to = formatTime(new Date(segment.endedAt * 1000).toISOString());
   return (
     <article className="screen-span-header" aria-label={`Screen context ${from}–${to}`}>
-      <time>{to}</time>
-      <div className="timeline-marker" />
       <div className="screen-span-body">
         <header>
           <ScanText size={14} aria-hidden="true" />
           <strong>{segment.title}</strong>
-          <small>Screen context · {from}–{to}{segment.apps.length ? ` · ${segment.apps.join(", ")}` : ""}</small>
+          <small>Screen context · {from}–{to}</small>
         </header>
         <p>{segment.summary}</p>
         {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
@@ -1370,36 +810,62 @@ function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   );
 }
 
+function ActivityRow({ entry, events }: { entry: TimelineEntry; events: ActivityEvent[] }) {
+  const { event, count, durationSeconds, firstStartedAt } = entry;
+  const appContext = codeActivityContext(event, events);
+  const firstTime = formatTime(firstStartedAt);
+  const lastTime = formatTime(event.startedAt);
+  return (
+    <article className="activity-row">
+      <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
+      <div className="timeline-marker" />
+      <ActivityLogo event={event} />
+      <div className="activity-copy">
+        <div>
+          <strong>{editorFilePath(event) || event.pageTitle || event.windowTitle || event.appName}</strong>
+          <span title={appContext?.title}>{event.appName}{appContext ? ` · ${appContext.label}` : ""}</span>
+        </div>
+        <p>{event.source === "editor" ? `${event.topic || "Editor history"} · File save metadata` : domainFromUrl(event.url) || event.topic || "Application focus"}</p>
+      </div>
+      <span className={`source-tag ${event.source}`}>
+        {event.source === "editor" ? "file save" : event.source}
+        {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
+      </span>
+      <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
+    </article>
+  );
+}
+
+type ActivityGroup =
+  | { kind: "row"; entry: TimelineEntry }
+  | { kind: "span"; segment: ScreenSegment; entries: TimelineEntry[] };
+
+/** Gathers each screen summary with the rows that started inside its window. */
+function groupTimelineItems(items: TimelineItem[]): ActivityGroup[] {
+  const groups: ActivityGroup[] = [];
+  for (const item of items) {
+    const last = groups[groups.length - 1];
+    if (item.kind === "screen") groups.push({ kind: "span", segment: item.segment, entries: [] });
+    else if (last?.kind === "span" && item.spanId === last.segment.id) last.entries.push(item.entry);
+    else groups.push({ kind: "row", entry: item.entry });
+  }
+  return groups;
+}
+
 function ActivityList({ items, events, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; compact?: boolean }) {
   if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
   return (
     <div className={`activity-list ${compact ? "compact" : ""}`}>
-      {items.map((item) => {
-        if (item.kind === "screen") return <ScreenSummaryRow key={`screen-${item.segment.id}`} segment={item.segment} />;
-        const { event, count, durationSeconds, firstStartedAt } = item.entry;
-        const appContext = codeActivityContext(event, events);
-        const firstTime = formatTime(firstStartedAt);
-        const lastTime = formatTime(event.startedAt);
-        return (
-          <article className={`activity-row${item.spanId !== undefined ? " in-screen-span" : ""}`} key={event.id}>
-            <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
-            <div className="timeline-marker" />
-            <ActivityLogo event={event} />
-            <div className="activity-copy">
-              <div>
-                <strong>{editorFilePath(event) || event.pageTitle || event.windowTitle || event.appName}</strong>
-                <span title={appContext?.title}>{event.appName}{appContext ? ` · ${appContext.label}` : ""}</span>
-              </div>
-              <p>{event.source === "editor" ? `${event.topic || "Editor history"} · File save metadata` : domainFromUrl(event.url) || event.topic || "Application focus"}</p>
-            </div>
-            <span className={`source-tag ${event.source}`}>
-              {event.source === "editor" ? "file save" : event.source}
-              {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
-            </span>
-            <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
-          </article>
-        );
-      })}
+      {groupTimelineItems(items).map((group) =>
+        group.kind === "row" ? (
+          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} />
+        ) : (
+          <section className="screen-span" key={`screen-${group.segment.id}`}>
+            <ScreenSummaryRow segment={group.segment} />
+            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} />)}
+          </section>
+        ),
+      )}
     </div>
   );
 }
@@ -1482,16 +948,6 @@ function codeActivityContext(event: ActivityEvent, events: ActivityEvent[]): Cod
     : undefined;
 }
 
-function editorFilePath(event: ActivityEvent): string | undefined {
-  if (event.source !== "editor") return undefined;
-  const pageTitle = event.pageTitle?.trim();
-  if (pageTitle) return pageTitle;
-  const windowTitle = event.windowTitle?.trim();
-  if (!windowTitle) return undefined;
-  const separator = windowTitle.indexOf(" — ");
-  return separator >= 0 ? windowTitle.slice(separator + 3).trim() || undefined : undefined;
-}
-
 function summarizeEditorChanges(events: ActivityEvent[]): EditorFileChange[] {
   const files = new Map<string, EditorFileChange>();
   events.forEach((event) => {
@@ -1533,20 +989,6 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
   );
 }
 
-function ActivityLogo({ event }: { event: ActivityEvent }) {
-  const icon = useAppIcon(event.appName, event.url);
-  const [failed, setFailed] = useState(false);
-
-  const fallback = event.appName.slice(0, 1).toUpperCase();
-  return (
-    <div className="app-token">
-      {icon && !failed
-        ? <img src={icon} alt="" aria-hidden="true" onError={() => setFailed(true)} />
-        : fallback}
-    </div>
-  );
-}
-
 function activityMeasure(event: ActivityEvent): string {
   return event.source === "editor" ? "saved" : formatDuration(event.durationSeconds);
 }
@@ -1568,6 +1010,23 @@ function ProfilePage() {
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
+
+  // Re-derives projects and the summary with the on-device model; corrections stay authoritative.
+  const refresh = async () => {
+    setRefreshing(true);
+    setRefreshMessage("Updating what Knov understands…");
+    try {
+      await api.refreshProfile();
+      await resource.reload();
+      setRefreshMessage("Updated from recent activity.");
+    } catch (cause) {
+      setRefreshMessage(errorMessage(cause));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const mutate = (work: Promise<ProfileData>) => {
     setError("");
@@ -1600,8 +1059,14 @@ function ProfilePage() {
         eyebrow="Reviewable memory"
         title="What Knov remembers"
         description="Profile facts and authoritative corrections are stored and retrieved locally. Raw activity stays on this Mac."
-        actions={<Button variant="primary" icon={<Plus size={16} />} onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}>Add correction</Button>}
+        actions={(
+          <div className="inline-actions">
+            <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}>Add correction</Button>
+          </div>
+        )}
       />
+      {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <ResourceState {...resource}>
         {(profile) => (
@@ -1794,99 +1259,6 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
         </Modal>
       )}
     </section>
-  );
-}
-
-function AskPage() {
-  const activeThreadContext = loadThreadContext();
-  const activeContextBrief = activeThreadContext ? makeContextBrief(activeThreadContext) : undefined;
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [retrievedMemories, setRetrievedMemories] = useState<MemoryRecord[]>([]);
-  const [error, setError] = useState("");
-  const model = useModelStatus();
-  // Browser preview answers with sample text, so only the desktop app waits for the model.
-  const modelBlocked = isDesktopRuntime() && model.status?.state !== "ready";
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!draft.trim() || sending || modelBlocked) return;
-    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: "user", content: draft.trim(), createdAt: new Date().toISOString() };
-    const next = [...messages, userMessage];
-    setMessages(next);
-    setDraft("");
-    setSending(true);
-    setError("");
-    try {
-      const result = await api.chat(next, "optimized", activeThreadContext);
-      setMessages([...next, result.message]);
-      setRetrievedMemories(result.retrievedMemories);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  return (
-    <div className="page ask-page">
-      <PageHeader
-        eyebrow="On-device"
-        title="Ask about your context"
-        description="Answers from your local activity and memory, on this Mac."
-        actions={(
-          <div className="ask-header-actions">
-            <a className="ghost-button" href="#/dashboard">Back to Now</a>
-          </div>
-        )}
-      />
-      <div className="ask-workspace">
-        <section className="chat-shell">
-          <div className="chat-context"><ShieldCheck size={15} /><span>On-device model</span><small>Raw activity stays on this Mac</small></div>
-          {activeContextBrief && <details className="active-context-preview"><summary>Review local candidate evidence</summary><pre>{activeContextBrief}</pre></details>}
-          <div className="message-list">
-            {messages.length === 0 && <p className="ask-empty">Ask about your recent activity, projects, or patterns.</p>}
-            {messages.map((message) => (
-              <article className={`message ${message.role}`} key={message.id}>
-                <div className="message-avatar">{message.role === "assistant" ? <Bot size={18} /> : <CircleUserRound size={18} />}</div>
-                <div className="message-body">
-                  {message.role === "assistant" ? (
-                    <MarkdownMessage>{message.content}</MarkdownMessage>
-                  ) : (
-                    <div className="message-content user-content">{message.content}</div>
-                  )}
-                  <time>{formatTime(message.createdAt)}</time>
-                </div>
-              </article>
-            ))}
-            {sending && <article className="message assistant"><div className="message-avatar"><Bot size={18} /></div><div className="typing"><i /><i /><i /></div></article>}
-          </div>
-          {modelBlocked && !model.loading && <ModelNotReadyNotice status={model.status} error={model.error} consequence="Questions can be answered once it's ready." />}
-          {retrievedMemories.length > 0 && <details className="active-context-preview"><summary>Retrieved memories</summary><ul>{retrievedMemories.map((memory) => <li key={memory.id}>{memory.text}</li>)}</ul></details>}
-          {error && <p className="ask-error error-message" role="alert">{error}</p>}
-          <form className="chat-composer" onSubmit={(event) => void submit(event)}>
-            <TextArea
-              className="chat-composer-field"
-              maxLength={4000}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              aria-label="Question about your context"
-              placeholder="What have I been working on recently?"
-              minRows={2}
-              maxRows={8}
-            />
-            <Button type="submit" variant="primary" disabled={!draft.trim() || sending || modelBlocked} loading={sending} iconRight={<ChevronRight size={16} />}>Send</Button>
-          </form>
-        </section>
-      </div>
-    </div>
   );
 }
 

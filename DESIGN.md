@@ -3,10 +3,10 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-20
+- Last refreshed: 2026-12-22
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
-- Evidence reviewed: `README.md`, `knov_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/dashboard.jpg`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/knov-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
-- Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and provider-backed chat, and now presents continuity through Now, Threads, evidence rails, resumable resources, and inspectable context briefs. Attention analytics remain available as secondary evidence.
+- Evidence reviewed: `README.md`, `knov_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/knov-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
+- Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and on-device chat, and presents continuity through Now, Threads, evidence rails, reopenable pages and files, and inspectable context briefs. Now also hosts ask/search over past work. Attention analytics remain available as secondary evidence.
 - Design inference: thread reconstruction currently derives from the dashboard's available activity/topic fields. Durable user-reviewed thread identities, merges, and corrections still require a native data model rather than frontend-only derivation.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
 
@@ -18,15 +18,16 @@ Knov helps a knowledge worker return to a project, understand what changed, and 
 
 The highest-value moment is not “show me how many hours I spent in Chrome.” It is:
 
-> “I am back. What was I doing, why did it matter, and what is the best next move?”
+> “I am back. What was I doing, why did it matter, and what do I need to hand my AI to keep going?”
 
 Primary jobs to be done:
 
-1. **Resume a thread:** recover the documents, tools, decisions, and likely next step behind a recent work session.
+1. **Recover your train of thought:** recover the documents, tools, and recorded decisions behind a recent work session.
 2. **Brief an AI:** make relevant behavioral context available without copying a long explanation into every new chat.
-3. **Understand attention:** see where effort went in terms of projects and outcomes, not only applications and websites.
-4. **Inspect memory:** know what Knov believes, why it believes it, and correct or remove it.
-5. **Protect boundaries:** capture less than screen-recording products while making pause, exclusion, retention, and egress unmistakable.
+3. **Find past work:** ask in natural language and get matching activity, on-screen summaries, and memory.
+4. **Understand attention:** see where effort went in terms of projects and outcomes, not only applications and websites.
+5. **Inspect memory:** know what Knov believes, why it believes it, and correct or remove it.
+6. **Protect boundaries:** capture less than screen-recording products while making pause, exclusion, retention, and egress unmistakable.
 
 Secondary jobs:
 
@@ -145,9 +146,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ### Daily workflow
 
 1. Open Knov to **Now**.
-2. See one primary card: “Continue where you left off,” including project, last active time, resources, a concise state summary, and suggested next move.
-3. Show the destination before opening it. Offer **Resume thread**, **Review brief**, **Ask with context** and **Switch thread**. When nothing can reopen, lead with the brief.
-4. Resume opens one resource or application. Keep local evidence available under **Why this thread?** and allow private details to be edited out before copying a brief.
+2. Read the **Where you left off** section: project, last active time and apps, the goal (labelled as Knov’s guess or confirmed by the user), files, pages, searches, and anything still open. Say so when only app-level evidence exists instead of padding.
+3. Ask a question in the input at the top to find something from past work, or copy the **Context for your AI** brief into a new chat.
+4. The full page row opens its named destination, so the user sees the destination before leaving. Keep local evidence available under **What this is based on** and allow private details to be edited out before copying a brief.
 5. Knov learns from explicit corrections and later behavior, without treating silence as confirmation.
 
 ### Weekly workflow
@@ -167,25 +168,26 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ## Information architecture
 
 - Primary navigation:
-  - **Now** — the daily continuity surface and universal ask box
-  - **Threads** — active projects/work streams reconstructed from behavior
-  - **Workflows** — repeated work Knov noticed, automation opportunities, and Skills
-  - **Agent** — delegated work, permissions, action history, goals, and outcomes
-  - **Memory** — durable profile, corrections, and provenance
-  - **Activity** — raw local timeline and search for auditability
-  - **Settings** — capture, privacy, provider, extension, retention, deletion
+  - **Now** — use and retrieve current context: where you left off, ask/search, and a brief for your AI
+  - **Agents** — which agents can access your context, scopes, approvals, and audit
+  - **Memory** — inspect and correct what Knov understands, with provenance
+  - **Workflows** — repeated work Knov noticed and automation opportunities
+  - **Threads** — explore projects and history reconstructed from behavior
+  - **Activity** — raw observations, plus the Attention tab for suggestions and patterns
+  - **Settings** — capture, privacy, extension, retention, deletion
 - Core routes/screens:
   - Replace current **Overview** with **Now**.
-  - Fold the standalone **Assistant** into Now and each Thread. Chat is an action on context, not the product’s separate destination.
+  - Fold the standalone **Assistant** and **Ask** page into Now. `#/ask` and `#/assistant` redirect to Now. Chat is an action on context, not the product’s separate destination.
   - Rename **Profile** to **Memory** and organize it by projects, preferences, working style, and user-authored truths.
   - Keep Activity as the factual ledger rather than the home experience.
 - Content hierarchy on Now:
-  0. Likely next and **Ready for you** (current goal, decisions waiting, an in-progress workflow, permission suggestions) appear only when they have content
-  1. Continue where you left off
-  2. Ask using current context
-  3. Active threads
-  4. Since you were away / changes worth knowing
-  5. Attention summary as supporting evidence
+  1. Quiet status line: capture state, context freshness, which agents can use your context, pending agent requests
+  2. Recent work: a one-line project switcher with recency and a link to Threads
+  3. Ask/search input. Project selection adds context to the answer. Search covers all projects. Asking opens a chat; the project summary folds below it until the chat is cleared.
+  4. Where you left off
+  5. Context for your AI
+  6. Likely next, Labs only
+- Suggestions and patterns live in Activity → Attention. Thread cards live in Threads. “Refresh understanding” lives in the Memory header.
 
 ## Design principles
 
@@ -193,7 +195,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 2. **Minimum necessary signal.** Product value must not depend on screen, audio, keystroke, or page-body capture.
 3. **Evidence before confidence theater.** Show why an inference exists; avoid unexplained percentages and certainty labels.
 4. **User truth outranks model inference.** Corrections persist and remain visually distinct.
-5. **One useful next move.** Prefer one well-supported action over a feed of generic recommendations.
+5. **Specifics over suggestions.** Show what the evidence supports (files, pages, searches, open items) and say when there is little. No generic next-move recommendations.
 6. **Context is portable.** The user’s memory should help across assistants and tools, not trap them in Knov chat.
 - Tradeoffs:
   - Less captured content means some recall questions cannot be answered; Knov should state that plainly.
@@ -213,25 +215,25 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Signature Now composition
 
-- A quiet top line: “Thursday, August 6 · Last worked on: Knov onboarding, 12 minutes ago · collection on.”
-- A large focal card: **Continue: Knov onboarding** with a 2–3 sentence state summary.
-- An evidence rail below it: VS Code → Tauri docs → extension settings, with times and source labels.
-- Primary actions: **Resume thread**, **Ask with context**, **Copy brief**.
-- A compact command field: “Ask about your work…” with scope set to Current thread / Today / All memory.
-- A visual thread field underneath, where recency, momentum, and confidence are visible without turning work into a score.
+- A single reading column. The ask/search input is the one raised surface.
+- A quiet status line: capture on, “Context from 12 minutes ago,” agents that can use your context, pending requests.
+- The input: “Ask about your work…” with optional project context for the answer. Results show activity, on-screen summaries, and memory. When the on-device model is ready, an answer appears above them.
+- **Where you left off** for the current project: goal labelled “Knov’s guess” or “Confirmed by you,” then files, clickable page titles and domains, searches, and still-open items. When no goal or screen summary is available, describe recent saves, searches or visits without inferring intent. Keep app names in the evidence disclosure. Files and pages sit side by side as single-line rows, five at a time with “Show N more”; only the newest screen summary shows until expanded. The project switcher sits under the header.
+- **Context for your AI**: a readable markdown brief with section checkboxes, an editable text area, **Copy**, and **Undo edits**. No signal counts, token budgets, or raw telemetry.
 
 ## Components
 
-- Existing components to reuse: capture status, range selector, activity rows, recommendation evidence disclosure, provider settings, exclusions, profile corrections, modal primitives
+- Existing components to reuse: capture status, range selector, activity rows, evidence disclosure, exclusions, profile corrections, modal primitives
 - New/changed components:
-  - ResumeCard
+  - WhereYouLeftOff (project, goal state, files, pages, searches, still open)
+  - AskSearchInput with scope picker
   - ThreadCard and ThreadMap
   - EvidenceRail and EvidenceDrawer
   - ContextScopePicker
-  - ContextPacketPreview
+  - ContextBrief (section checkboxes, editable text, Copy, Undo edits)
   - MemoryClaim with observed/inferred/user-authored states
   - FirstRevealReview for confirm/rename/merge/discard
-  - PrivacyBoundary strip showing Local facts → Minimized digest → Selected provider
+  - PrivacyBoundary strip showing Local facts → Minimized digest → Approved agent
 - Variants and states:
   - Thread: active, cooling, stalled, completed, unknown
   - Claim: observed, inferred, user-authored, corrected, disputed
@@ -250,7 +252,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ## Responsive behavior
 
 - Supported breakpoints/devices: desktop-first from 900 px upward; functional compact view at 720–899 px for smaller windows; extension popup/options remain separate responsive surfaces.
-- Layout adaptations: sidebar collapses to icons or a top rail; the focal ResumeCard remains first; evidence rails become horizontally scrollable or vertical; analytics stack below continuity content.
+- Layout adaptations: sidebar collapses to icons or a top rail; the ask/search input and Where you left off remain first; evidence rails become horizontally scrollable or vertical; analytics stack below continuity content.
 - Touch/hover differences: never hide required explanation or controls behind hover; hover may preview evidence, while click/keyboard opens it.
 
 ## Interaction states
@@ -260,7 +262,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Error: distinguish local collection, extension connection, provider, and inference failures with recovery actions.
 - Success: show the generated context packet or opened resource and preserve an undoable recent action where appropriate.
 - Disabled: explain why an action is unavailable and whether raw local data is still present.
-- Offline/slow network: raw timeline, thread browsing, corrections, and existing memories remain usable; mark provider-backed synthesis as waiting rather than failed.
+- Offline/slow network: raw timeline, thread browsing, corrections, and existing memories remain usable; mark model-backed synthesis as waiting rather than failed. Without the on-device model, ask/search still returns results with a note.
 
 ## Content voice
 
@@ -289,9 +291,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Phase 1 — Prove continuity (highest priority)
 
-1. [Implemented] Replace Overview’s first screen with a ResumeCard generated from existing activity/profile data.
+1. [Implemented] Replace Overview’s first screen with Now: Where you left off, generated from existing activity/profile data.
 2. [Partial] Add explicit thread grouping and evidence review. Durable rename, merge, confirm, and discard require the native thread model.
-3. [Implemented] Generate an inspectable context packet with Copy and “Ask with this context.”
+3. [Implemented] Generate an inspectable context brief with Copy, and ask/search over past work on Now.
 4. [Next] Measure resume actions, context reuse, correction rate, and next-day/next-week return.
 
 ### Phase 2 — Become model-neutral
@@ -316,7 +318,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ## Open questions
 
-- [ ] Validate whether “resume work” or “brief my AI” produces the stronger repeated habit / product owner / determines Now’s primary CTA.
+- [ ] Validate whether recovering context, briefing an AI, or searching past work produces the stronger repeated habit / product owner / determines what Now puts first after the ask/search input.
 - [ ] Test whether users understand and value metadata-minimal capture without assuming Knov can search page contents / product owner / affects promise and onboarding.
 - [ ] Decide whether Knov remains the product name; remove remaining “Knoveyla” artifacts after confirmation / brand owner / affects all surfaces.
 - [ ] Define the first thread-clustering quality threshold and correction UX / engineering + product / affects trust.

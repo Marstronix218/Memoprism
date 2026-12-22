@@ -65,7 +65,7 @@ The following table sets the boundary of the MVP. Items marked out of scope are 
 | Periodic profile generation via LLM | Social media in-app content (no API access) |
 | Chat interface using the profile | Email, Spotify, and other OAuth sources |
 | Activity dashboard, history and connection-approval notifications | Unsolicited behavioral nudges |
-| In-app work-continuity and behavioral recommendations | Autonomous actions taken on the user's behalf |
+| In-app work-continuity and behavioral recommendations (suggestions in Activity → Attention) | Autonomous actions taken on the user's behalf |
 | Activity insights and topical/media summaries | Medical, mental-health, or productivity diagnosis |
 | Selection of one or more Chrome profiles during onboarding | Automatic ingestion from Chrome profiles the user did not select |
 | Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Knov-hosted proxy, billing, or user accounts |
@@ -94,7 +94,7 @@ This user is reachable, feels the problem acutely, and can evaluate the result. 
 3. Inspect or revoke sharing rules and audit previous agent access. Pause all sharing independently of capture.
 4. Inspect, correct and suppress profile inferences, and review locally mined workflows.
 5. Exclude sensitive apps, domains and recurring local times, purge matching historic data if desired, or pause capture from the menu bar.
-6. Review activity and time allocation, or ask a question using the local model.
+6. Review activity and time allocation, or ask a question about past work from Now.
 7. Complete collection, exclusions, model download and agent connection in onboarding, with optional Chrome history and Accessibility permission.
 8. Provide feedback and optionally review crash or usage diagnostics before opening an email draft.
 
@@ -174,9 +174,9 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-18 | Provide one minimal Ask about your context chat backed by the bundled local model. | Must |
+| FR-18 | Provide one minimal ask/search input on Now, with scope set to all work or the current project. When the bundled local model is ready, it answers using the chat; when it is not, show retrieval-only results with a note. | Must |
 | FR-19 | Load the current profile as context for every conversation. | Must |
-| FR-20 | Offer a simple question composer, with the user-selected thread context available for inspection. | Must |
+| FR-20 | Offer a simple question composer. Each question also runs a local, model-free search over activity, on-device screen summaries, and Memory, honoring exclusions. The conversation is kept for the session only. | Must |
 | FR-21 | Reference profile knowledge naturally, without restating raw logs or feeling intrusive. | Must |
 | FR-22 | Allow the user to correct profile inferences when wrong, and reflect that correction. | Should |
 
@@ -200,7 +200,7 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | FR-31 | Show total tracked time and usage percentages by application and website for a user-selected time range. | Must |
 | FR-32 | Provide a chronological, filterable history of applications, window titles, websites, and page titles captured during the selected period. | Must |
 | FR-33 | Make clear which dashboard content is observed activity, which is inferred profile information, and which is a recommendation. | Must |
-| FR-34 | Show optional recommendations for useful next steps based on recent activity and the current profile. | Must |
+| FR-34 | Show optional recommendations for useful next steps based on recent activity and the current profile, in Activity → Attention rather than on Now. | Must |
 | FR-35 | Let the user dismiss a recommendation and provide feedback when it is irrelevant or unwanted. | Should |
 | FR-36 | Keep recommendations inside the app for the MVP; do not send background, push, or interruptive notifications. | Must |
 
@@ -270,7 +270,7 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 | FR-66 | Generate the first profile and next-step recommendations when bootstrap and the local model are ready. | Must |
 | FR-67 | Refresh the profile and recommendations together in one automatic nightly run, no more than once per local calendar day. | Must |
 | FR-68 | If the Mac is asleep, powered off, or the application cannot complete the nightly run, perform the missed refresh on the next available application start or collector wake without creating duplicate daily runs. | Must |
-| FR-69 | Provide a visible manual “Refresh now” control that regenerates the profile and recommendations and shows progress, success, or an actionable local model error. | Must |
+| FR-69 | Provide a visible manual “Refresh understanding” control in the Memory header that regenerates the profile and recommendations and shows progress, success, or an actionable local model error. | Must |
 
 ### 4.13 Activity insights and behavioral guidance
 

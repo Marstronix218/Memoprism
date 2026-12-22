@@ -142,6 +142,7 @@ pub fn run() {
             commands::get_dashboard,
             commands::get_activity_history,
             commands::get_screen_context,
+            commands::search_work,
             commands::summarize_screen_context_now,
             commands::get_activity_icon,
             commands::get_activity_preview,

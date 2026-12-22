@@ -33,6 +33,7 @@ import type {
   SettingsData,
   ThreadContext,
   Workflow,
+  WorkSearchResult,
 } from "../types";
 import {
   mockActivity,
@@ -45,6 +46,7 @@ import {
   mockPredictionDashboard,
   mockPredictions,
   mockSettings,
+  mockSearchWork,
 } from "./mockData";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -72,11 +74,11 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$)/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
-  if (invalidates) clearResourceCache();
+  if (invalidates) clearResourceCache(command);
   if (!isTauri()) {
     return fallback === undefined ? (undefined as T) : structuredClone(fallback);
   }
@@ -84,7 +86,7 @@ async function call<T>(command: string, args?: Record<string, unknown>, fallback
     return await invoke<T>(command, args);
   } finally {
     // Again after the change lands, so a read that raced it is not kept.
-    if (invalidates) clearResourceCache();
+    if (invalidates) clearResourceCache(command);
   }
 }
 
@@ -152,6 +154,9 @@ export const api = {
   /** With a range, every summary overlapping it; without, the 100 most recent. */
   screenContext: (range?: RangeKey) =>
     call<ScreenContextData>("get_screen_context", range ? { range } : undefined, { enabled: false, accessibilityTrusted: false, modelReady: false, pendingSnapshots: 0, nextSummaryAt: null, segments: [] }),
+  /** Local, model-free search over activity, screen summaries and Memory; respects exclusions. */
+  searchWork: (query: string) =>
+    call<WorkSearchResult>("search_work", { query }, mockSearchWork(query)),
   summarizeScreenContextNow: () => call<number>("summarize_screen_context_now", undefined, 0),
   setBrowserProfiles: (profileIds: string[]) =>
     call<void>("set_browser_profiles", { profileIds }, undefined),

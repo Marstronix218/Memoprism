@@ -634,3 +634,29 @@ export interface ScreenContextData {
   nextSummaryAt: number | null;
   segments: ScreenSegment[];
 }
+
+/* Local work search (Now) ------------------------------------------------ */
+/** One thing Knov saw that matches a question; `kind` says where it came from. */
+export interface WorkSearchHit {
+  /** activity: an observed window, page or file; screen: an on-device screen summary; memory: Memory. */
+  kind: "activity" | "screen" | "memory";
+  title: string;
+  detail?: string;
+  /** Web URLs only, query strings removed. */
+  url?: string;
+  appName?: string;
+  source?: string;
+  /** ISO 8601 */
+  lastSeenAt?: string;
+  occurrences?: number;
+  /** Memory only: whether the user wrote or confirmed it. */
+  userConfirmed?: boolean;
+}
+
+export interface WorkSearchResult {
+  query: string;
+  /** Plain-language range searched, e.g. "yesterday", "the last 30 days". */
+  rangeLabel: string;
+  terms: string[];
+  hits: WorkSearchHit[];
+}

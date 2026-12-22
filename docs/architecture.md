@@ -7,12 +7,13 @@ hosted backend.
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| React/Vite | `apps/desktop/src` | Setup, activity, memory, read-only workflows, local chat, Agents, Settings |
+| React/Vite | `apps/desktop/src` | Setup, Now (ask/search, where you left off, context brief), Agents, Memory, read-only workflows, Threads, Activity, Settings |
 | Rust/Tauri | `apps/desktop/src-tauri/src` | Native IPC, collection, scheduling and application lifecycle |
 | `db.rs`, `exclusions.rs`, `capture.rs` | Rust core | SQLite, backups, shared exclusion and pause rules, preview and purge |
 | `model/` | Rust core | Pinned model manifest, resumable download, verified model, local inference tasks, llama-server supervision |
 | `agent/` | Rust core | Semantic normalization, workflow mining and goal inference |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
+| `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
 | `bin/knov-mcp.rs` | Separate binary | MCP stdio server, forwarding to Knov on its protected Unix socket |
 | `diagnostics.rs` | Rust core | Opt-in local crash counts, aggregate usage and mail draft creation |
 | `discovery/`, `prediction/` | Rust core | Optional Labs workflow interviews and prediction evaluation |

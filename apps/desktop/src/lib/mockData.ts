@@ -11,6 +11,7 @@ import type {
   WorkflowStep,
   WorkPrediction,
   WorkThread,
+  WorkSearchResult,
 } from "../types";
 
 const now = Date.now();
@@ -587,3 +588,31 @@ export const mockContextOverview: ContextOverview = {
     ],
   },
 };
+
+/** Browser-preview stand-in for `search_work`: the same word matching over the sample activity. */
+export function mockSearchWork(query: string): WorkSearchResult {
+  const terms = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4))];
+  const seen = new Set<string>();
+  const hits = mockDashboard.recentActivity
+    .filter((event) => {
+      const haystack = [event.appName, event.windowTitle, event.pageTitle, event.url, event.searchQuery].join(" ").toLowerCase();
+      return terms.some((term) => haystack.includes(term));
+    })
+    .filter((event) => {
+      const key = event.url || event.pageTitle || event.windowTitle || event.appName;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 8)
+    .map((event) => ({
+      kind: "activity" as const,
+      title: event.pageTitle || event.windowTitle || event.appName,
+      url: event.url,
+      appName: event.appName,
+      source: event.source,
+      lastSeenAt: event.startedAt,
+      occurrences: 1,
+    }));
+  return { query, rangeLabel: "the last 30 days", terms, hits };
+}

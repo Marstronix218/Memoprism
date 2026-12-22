@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
@@ -18,18 +19,24 @@ export function screenContextStatus(data: ScreenContextData, nowSeconds = Date.n
   return `${readings} · ${next}`;
 }
 
-function SegmentCard({ segment }: { segment: ScreenSegment }) {
+export function SegmentCard({ segment, open, onToggle }: { segment: ScreenSegment; open: boolean; onToggle: () => void }) {
+  const panelId = `${useId()}-details`;
   return (
-    <article className="screen-segment">
-      <header>
+    <article className="screen-segment" data-open={open || undefined}>
+      <button type="button" className="screen-segment-toggle" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
+        <ChevronDown size={16} aria-hidden="true" className="screen-segment-chevron" />
         <strong>{segment.title}</strong>
         <small>{at(segment.startedAt)}–{at(segment.endedAt)} · {segment.apps.join(", ")}</small>
-      </header>
-      <p>{segment.summary}</p>
-      {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
-      {segment.artifacts.length > 0 && (
-        <div className="screen-segment-artifacts">
-          {segment.artifacts.map((artifact) => <span className="fact-badge" key={artifact}>{artifact}</span>)}
+      </button>
+      {open && (
+        <div className="screen-segment-details" id={panelId}>
+          <p>{segment.summary}</p>
+          {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+          {segment.artifacts.length > 0 && (
+            <div className="screen-segment-artifacts">
+              {segment.artifacts.map((artifact) => <span className="fact-badge" key={artifact}>{artifact}</span>)}
+            </div>
+          )}
         </div>
       )}
     </article>
@@ -46,6 +53,14 @@ export function ScreenContextView() {
     return () => window.clearInterval(timer);
   }, [reload]);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState<Set<number>>(() => new Set());
+  const toggle = (id: number) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [error, setError] = useState("");
   const summarizeNow = async () => {
     setBusy(true);
@@ -72,13 +87,23 @@ export function ScreenContextView() {
                 <span className="fact-badge" title="Raw text is kept at most 2 hours and deleted once summarized.">
                   {screenContextStatus(data)}
                 </span>
-                <Button variant="secondary" size="sm" disabled={busy || !data.modelReady || data.pendingSnapshots === 0} onClick={() => void summarizeNow()}>
-                  {busy ? "Summarizing…" : "Summarize now"}
-                </Button>
+                <div className="screen-toolbar-actions">
+                  {data.segments.length > 0 && (() => {
+                    const allOpen = data.segments.every((segment) => open.has(segment.id));
+                    return (
+                      <Button variant="ghost" size="sm" onClick={() => setOpen(allOpen ? new Set() : new Set(data.segments.map((segment) => segment.id)))}>
+                        {allOpen ? "Hide all details" : "Show all details"}
+                      </Button>
+                    );
+                  })()}
+                  <Button variant="secondary" size="sm" disabled={busy || !data.modelReady || data.pendingSnapshots === 0} onClick={() => void summarizeNow()}>
+                    {busy ? "Summarizing…" : "Summarize now"}
+                  </Button>
+                </div>
               </div>
               {error && <p className="error-message" role="alert">{error}</p>}
               {data.segments.length
-                ? <div className="screen-segments">{data.segments.map((segment) => <SegmentCard key={segment.id} segment={segment} />)}</div>
+                ? <div className="screen-segments">{data.segments.map((segment) => <SegmentCard key={segment.id} segment={segment} open={open.has(segment.id)} onToggle={() => toggle(segment.id)} />)}</div>
                 : <EmptyState title="No summaries yet" detail="The local model summarizes each 10-minute window once it closes." />}
             </>
           );

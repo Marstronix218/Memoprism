@@ -1986,6 +1986,290 @@ pub async fn chat(
     }))
 }
 
+const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
+const MAX_WORK_SEARCH_ACTIVITY_HITS: usize = 12;
+const MAX_WORK_SEARCH_SCREEN_HITS: usize = 4;
+const MAX_WORK_SEARCH_MEMORY_HITS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSearchHit {
+    pub kind: &'static str,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrences: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_confirmed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkSearchResult {
+    pub query: String,
+    pub range_label: String,
+    pub terms: Vec<String>,
+    pub hits: Vec<WorkSearchHit>,
+}
+
+/// Local, model-free search of past work: activity titles, screen summaries
+/// and Memory that share a meaningful word with the question.
+#[tauri::command]
+pub async fn search_work(query: String, state: State<'_, AppState>) -> AppResult<WorkSearchResult> {
+    let db = state.db.clone();
+    blocking(move || {
+        let (today_start, _) = range_bounds("today")?;
+        search_work_local(&db, &query, today_start, Utc::now().timestamp())
+    })
+    .await
+}
+
+fn search_work_local(
+    db: &Database,
+    query: &str,
+    today_start: i64,
+    now: i64,
+) -> AppResult<WorkSearchResult> {
+    let query = query.trim();
+    let length = query.chars().count();
+    if length < 2 {
+        return Err(AppError::InvalidInput(
+            "Type at least two characters to search.".into(),
+        ));
+    }
+    if length > MAX_WORK_SEARCH_QUERY_CHARS {
+        return Err(AppError::InvalidInput(format!(
+            "The search may contain at most {MAX_WORK_SEARCH_QUERY_CHARS} characters."
+        )));
+    }
+    let terms = crate::db::meaningful_query_terms(query);
+    let (start_at, end_at) = query_activity_range(query, today_start, now);
+    let exclusions = Exclusions::from_settings(&db.settings()?);
+
+    let facts = db.query_activity_facts(query, start_at, end_at, &exclusions)?;
+    let mut hits = activity_hits(&facts);
+
+    let segments = crate::screen_context::segments_between(db, start_at, end_at)?;
+    hits.extend(screen_hits(&segments, &terms, &exclusions));
+
+    let settings = db.settings()?;
+    let (mut profile, corrections) = crate::projects::ask_profile(db)?;
+    // Memory shown in the UI follows the same rules as memory shared with agents:
+    // dismissed inferences and anything naming an excluded app or site stay hidden.
+    let visible = |section: &str, values: Vec<String>| {
+        values
+            .into_iter()
+            .filter(|value| {
+                !settings
+                    .suppressed_profile_items
+                    .contains(&stable_profile_id(section, value))
+                    && !exclusions.mentions_excluded(value)
+            })
+            .collect::<Vec<_>>()
+    };
+    profile.interests = visible("interests", std::mem::take(&mut profile.interests));
+    profile.skills = visible("skills", std::mem::take(&mut profile.skills));
+    profile.patterns = visible("patterns", std::mem::take(&mut profile.patterns));
+    profile.active_projects = visible("projects", std::mem::take(&mut profile.active_projects));
+    if exclusions.mentions_excluded(&profile.summary) {
+        profile.summary.clear();
+    }
+    let memories = safe_local_search(&profile, &corrections, query, 8);
+    hits.extend(memory_hits(&memories, &terms, &exclusions));
+
+    Ok(WorkSearchResult {
+        query: query.into(),
+        range_label: query_range_label(query).into(),
+        terms,
+        hits,
+    })
+}
+
+/// Plain-language name of the range `query_activity_range` picks.
+fn query_range_label(query: &str) -> &'static str {
+    let query = query.to_ascii_lowercase();
+    if query.contains("yesterday") {
+        "yesterday"
+    } else if query.contains("today") {
+        "today"
+    } else if query.contains("this week")
+        || query.contains("past week")
+        || query.contains("last week")
+        || query.contains("7 days")
+    {
+        "the last 7 days"
+    } else {
+        "the last 30 days"
+    }
+}
+
+/// A web URL safe to show: http(s), no userinfo, no query or fragment.
+fn safe_web_url(value: &str) -> Option<String> {
+    let mut url = url::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().is_none()
+    {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    let url = url.to_string();
+    crate::context::safe_detail(&url, 2_000).filter(|safe| *safe == url)
+}
+
+fn url_label(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.");
+    crate::context::safe_detail(&format!("{host}{}", url.path().trim_end_matches('/')), 300)
+}
+
+/// Recent matching items across subjects, one per page or title, newest first.
+fn activity_hits(facts: &[crate::models::QueryActivityFacts]) -> Vec<WorkSearchHit> {
+    let mut hits = Vec::<(i64, String, WorkSearchHit)>::new();
+    for item in facts.iter().flat_map(|facts| &facts.recent_items) {
+        let url = item.url.as_deref().and_then(safe_web_url);
+        let Some(title) = item
+            .title
+            .as_deref()
+            .and_then(|title| crate::context::safe_detail(title, 300))
+            .or_else(|| url.as_deref().and_then(url_label))
+        else {
+            continue;
+        };
+        let key = match &url {
+            Some(url) => format!("url:{url}"),
+            None => format!("title:{}", title.to_lowercase()),
+        };
+        if let Some((last_seen, _, existing)) = hits.iter_mut().find(|(_, k, _)| *k == key) {
+            if item.last_seen_at > *last_seen {
+                *last_seen = item.last_seen_at;
+                existing.last_seen_at = Some(timestamp(item.last_seen_at));
+            }
+            existing.occurrences = existing.occurrences.max(Some(item.occurrences));
+            continue;
+        }
+        hits.push((
+            item.last_seen_at,
+            key,
+            WorkSearchHit {
+                kind: "activity",
+                title,
+                detail: None,
+                url,
+                app_name: crate::context::safe_detail(&item.app_name, 100),
+                source: Some(crate::context::recent_item_source(&item.source).into()),
+                last_seen_at: Some(timestamp(item.last_seen_at)),
+                occurrences: Some(item.occurrences),
+                user_confirmed: None,
+            },
+        ));
+    }
+    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
+    hits.into_iter()
+        .take(MAX_WORK_SEARCH_ACTIVITY_HITS)
+        .map(|(_, _, hit)| hit)
+        .collect()
+}
+
+/// Screen summaries that contain a query term as a whole word, newest first.
+/// Segments involving an excluded app or site are skipped, by the purge rule.
+fn screen_hits(
+    segments: &[crate::screen_context::Segment],
+    terms: &[String],
+    exclusions: &Exclusions,
+) -> Vec<WorkSearchHit> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut matched = segments
+        .iter()
+        .filter(|segment| {
+            let text = format!(
+                "{} {} {} {}",
+                segment.title,
+                segment.summary,
+                segment.artifacts.join(" "),
+                segment.actions.join(" ")
+            );
+            let lowered = text.to_lowercase();
+            !segment.apps.iter().any(|app| exclusions.excludes_app(app))
+                && !exclusions.mentions_excluded(&text)
+                && terms
+                    .iter()
+                    .any(|term| crate::db::metadata_contains_query_term(&lowered, term))
+        })
+        .filter_map(|segment| {
+            Some((
+                segment.ended_at,
+                WorkSearchHit {
+                    kind: "screen",
+                    title: crate::context::safe_detail(&segment.title, 300)?,
+                    detail: crate::context::safe_detail(&segment.summary, 280),
+                    url: None,
+                    app_name: segment
+                        .apps
+                        .first()
+                        .and_then(|app| crate::context::safe_detail(app, 100)),
+                    source: None,
+                    last_seen_at: Some(timestamp(segment.ended_at)),
+                    occurrences: None,
+                    user_confirmed: None,
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    matched.sort_by_key(|hit| std::cmp::Reverse(hit.0));
+    matched
+        .into_iter()
+        .take(MAX_WORK_SEARCH_SCREEN_HITS)
+        .map(|(_, hit)| hit)
+        .collect()
+}
+
+/// Memory records that share a query term, in `safe_local_search` order.
+fn memory_hits(
+    memories: &[crate::memory::MemoryRecord],
+    terms: &[String],
+    exclusions: &Exclusions,
+) -> Vec<WorkSearchHit> {
+    memories
+        .iter()
+        .filter(|memory| {
+            let lowered = memory.text.to_lowercase();
+            memory.score.is_some_and(|score| score > 0.0)
+                && !exclusions.mentions_excluded(&memory.text)
+                && terms
+                    .iter()
+                    .any(|term| crate::db::metadata_contains_query_term(&lowered, term))
+        })
+        .filter_map(|memory| {
+            Some(WorkSearchHit {
+                kind: "memory",
+                title: crate::context::safe_detail(&memory.text, 300)?,
+                detail: None,
+                url: None,
+                app_name: None,
+                source: None,
+                last_seen_at: None,
+                occurrences: None,
+                user_confirmed: Some(memory.source == "explicit_user"),
+            })
+        })
+        .take(MAX_WORK_SEARCH_MEMORY_HITS)
+        .collect()
+}
+
 #[tauri::command]
 pub fn get_pairing_info(state: State<'_, AppState>) -> AppResult<Value> {
     Ok(json!({
@@ -2855,6 +3139,259 @@ fn format_duration(seconds: i64) -> String {
 mod tests {
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
+
+    fn work_item(
+        title: Option<&str>,
+        url: Option<&str>,
+        at: i64,
+    ) -> crate::models::RecentActivityItem {
+        crate::models::RecentActivityItem {
+            title: title.map(str::to_owned),
+            url: url.map(str::to_owned),
+            app_name: "Google Chrome".into(),
+            source: "chrome_history".into(),
+            last_seen_at: at,
+            occurrences: 1,
+        }
+    }
+
+    fn work_facts(
+        items: Vec<crate::models::RecentActivityItem>,
+    ) -> crate::models::QueryActivityFacts {
+        crate::models::QueryActivityFacts {
+            subject: "Snowflake".into(),
+            match_basis: String::new(),
+            matched_events: items.len() as i64,
+            first_seen_at: 0,
+            last_seen_at: 0,
+            observed_span_seconds: 0,
+            observed_active_seconds: 0,
+            app_focus_seconds: 0,
+            live_browser_seconds: 0,
+            historical_visits: 0,
+            historical_reported_seconds: 0,
+            editor_changes: 0,
+            modified_files: Vec::new(),
+            recent_items: items,
+            coverage_start_at: 0,
+            coverage_end_at: 0,
+        }
+    }
+
+    fn work_segment(
+        id: i64,
+        ended_at: i64,
+        app: &str,
+        title: &str,
+        summary: &str,
+    ) -> crate::screen_context::Segment {
+        crate::screen_context::Segment {
+            id,
+            started_at: ended_at - 600,
+            ended_at,
+            apps: vec![app.into()],
+            title: title.into(),
+            summary: summary.into(),
+            artifacts: vec![],
+            actions: vec![],
+        }
+    }
+
+    #[test]
+    fn work_search_range_label_matches_the_searched_range() {
+        let (today_start, now) = (1_000_000, 1_050_000);
+        for (query, label) in [
+            ("what did I read yesterday about snowflake", "yesterday"),
+            ("pricing work today", "today"),
+            ("invoices this week", "the last 7 days"),
+            ("invoices in the past 7 days", "the last 7 days"),
+            ("snowflake pricing", "the last 30 days"),
+        ] {
+            assert_eq!(query_range_label(query), label);
+            let (start, _) = query_activity_range(query, today_start, now);
+            let expected = match label {
+                "yesterday" => today_start - 86_400,
+                "today" => today_start,
+                "the last 7 days" => now - 7 * 86_400,
+                _ => now - 30 * 86_400,
+            };
+            assert_eq!(start, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn work_search_urls_are_web_only_without_queries_or_userinfo() {
+        assert_eq!(
+            safe_web_url("https://docs.snowflake.com/guide?token=abc#part").as_deref(),
+            Some("https://docs.snowflake.com/guide")
+        );
+        assert!(safe_web_url("https://user:pw@example.com/a").is_none());
+        assert!(safe_web_url("file:///Users/me/notes.txt").is_none());
+        assert!(safe_web_url("/Users/me/notes.txt").is_none());
+        assert!(safe_web_url("chrome://settings").is_none());
+    }
+
+    #[test]
+    fn work_search_activity_hits_dedupe_across_terms_and_drop_secrets() {
+        let facts = vec![
+            work_facts(vec![
+                work_item(
+                    Some("Snowflake pricing"),
+                    Some("https://snowflake.com/pricing?ref=x"),
+                    100,
+                ),
+                work_item(Some("Authorization: Bearer abc"), None, 400),
+                work_item(None, Some("https://docs.snowflake.com/warehouses"), 200),
+            ]),
+            work_facts(vec![
+                work_item(
+                    Some("Snowflake pricing"),
+                    Some("https://snowflake.com/pricing"),
+                    300,
+                ),
+                work_item(Some("Pricing page in /Users/me/secret.txt"), None, 50),
+            ]),
+        ];
+
+        let hits = activity_hits(&facts);
+
+        let titles = hits
+            .iter()
+            .map(|hit| hit.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles,
+            [
+                "Snowflake pricing",
+                "docs.snowflake.com/warehouses",
+                "Pricing page in [local-path-redacted]"
+            ]
+        );
+        assert_eq!(
+            hits[0].url.as_deref(),
+            Some("https://snowflake.com/pricing")
+        );
+        assert_eq!(hits[0].last_seen_at, Some(timestamp(300)));
+        assert_eq!(hits[0].source.as_deref(), Some("history"));
+        assert!(hits.iter().all(|hit| hit.kind == "activity"));
+
+        let json = serde_json::to_value(&hits[2]).unwrap();
+        assert!(json.get("url").is_none());
+        assert!(json.get("userConfirmed").is_none());
+        assert_eq!(json["appName"], "Google Chrome");
+    }
+
+    #[test]
+    fn work_search_screen_hits_match_whole_terms_and_respect_exclusions() {
+        let segments = vec![
+            work_segment(
+                1,
+                500,
+                "Slack",
+                "Snowflake rollout",
+                "Discussed the warehouse plan.",
+            ),
+            work_segment(
+                2,
+                900,
+                "Excel",
+                "Budget",
+                "Compared snowflakes pricing tiers.",
+            ),
+            work_segment(3, 800, "Zoom", "Call", "Reviewed Snowflake costs."),
+            work_segment(4, 700, "Notes", "Shopping", "Bought milk."),
+        ];
+        let terms = vec!["snowflake".to_string()];
+        let exclusions = Exclusions::from_settings(&crate::models::Settings {
+            excluded_apps: vec!["Zoom".into()],
+            ..Default::default()
+        });
+
+        let hits = screen_hits(&segments, &terms, &exclusions);
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, "screen");
+        assert_eq!(hits[0].title, "Snowflake rollout");
+        assert_eq!(hits[0].app_name.as_deref(), Some("Slack"));
+        assert_eq!(hits[0].last_seen_at, Some(timestamp(500)));
+        assert!(screen_hits(&segments, &[], &Exclusions::default()).is_empty());
+    }
+
+    #[test]
+    fn work_search_memory_hits_require_a_shared_term() {
+        let record = |text: &str, source: &str, score: f64| crate::memory::MemoryRecord {
+            id: text.into(),
+            text: text.into(),
+            memory_type: "project".into(),
+            source: source.into(),
+            created_at: 0,
+            importance: None,
+            score: Some(score),
+        };
+        let memories = vec![
+            record("Prefers dark mode", "explicit_user", 0.3),
+            record(
+                "Snowflake migration — owns the rollout",
+                "explicit_user",
+                0.5,
+            ),
+            record("Snowflake cost review", "local_profile", 0.2),
+        ];
+
+        let hits = memory_hits(&memories, &["snowflake".to_string()], &Exclusions::default());
+
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].user_confirmed, Some(true));
+        assert_eq!(hits[1].user_confirmed, Some(false));
+        assert!(hits.iter().all(|hit| hit.kind == "memory"));
+
+        let excluding = Exclusions::from_settings(&crate::models::Settings {
+            excluded_apps: vec!["Snowflake".into()],
+            ..Default::default()
+        });
+        assert!(memory_hits(&memories, &["snowflake".to_string()], &excluding).is_empty());
+    }
+
+    #[test]
+    fn work_search_finds_local_activity_without_a_model_and_rejects_bad_queries() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let visit = ActivityEvent {
+            id: None,
+            occurred_at: now - 3_600,
+            ended_at: None,
+            duration_seconds: 0,
+            app_name: "Google Chrome".into(),
+            window_title: None,
+            url: Some("https://docs.snowflake.com/en/guide?secret=1".into()),
+            page_title: Some("Snowflake warehouses".into()),
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::ChromeHistory,
+            is_bootstrap: false,
+        };
+        db.insert_event(&visit, "work-search-1").unwrap();
+
+        let result = search_work_local(&db, "  snowflake warehouses  ", now - 7_200, now).unwrap();
+
+        assert_eq!(result.query, "snowflake warehouses");
+        assert_eq!(result.range_label, "the last 30 days");
+        assert_eq!(result.terms, ["snowflake", "warehouses"]);
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].title, "Snowflake warehouses");
+        assert_eq!(
+            result.hits[0].url.as_deref(),
+            Some("https://docs.snowflake.com/en/guide")
+        );
+        assert!(matches!(
+            search_work_local(&db, " a ", 0, now),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            search_work_local(&db, &"x".repeat(501), 0, now),
+            Err(AppError::InvalidInput(_))
+        ));
+    }
 
     #[test]
     fn stored_thread_files_follow_current_exclusions_and_pause_history() {

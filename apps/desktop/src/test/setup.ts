@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearResourceCache } from "../hooks/useResource";
+import { resetNowConversation } from "../pages/NowPage";
 
 // jsdom has no layout; the Select scrolls its active option into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -40,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearResourceCache();
+  resetNowConversation();
   localStorage.clear();
   window.location.hash = "";
   delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

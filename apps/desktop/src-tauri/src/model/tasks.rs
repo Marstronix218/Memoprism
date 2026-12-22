@@ -16,7 +16,9 @@ use crate::{
     context::CHAT_OUTPUT_TOKEN_RESERVE,
     db::Database,
     error::{AppError, AppResult},
-    models::{ChatMessage, ProfileDocument, Recommendation, RefreshResult, UserCorrection},
+    models::{
+        ChatMessage, CorrectionKind, ProfileDocument, Recommendation, RefreshResult, UserCorrection,
+    },
     redaction::sanitize_text,
 };
 
@@ -452,6 +454,55 @@ fn checked_model_text(value: &str, max_chars: usize) -> Option<String> {
     Some(value)
 }
 
+/// Longest model project name kept; longer ones are activity descriptions.
+const MAX_PROJECT_NAME_WORDS: usize = 6;
+/// Nouns ending in "ing" that commonly start a real project name.
+const PROJECT_NOUNS_ENDING_ING: &[&str] = &[
+    "accounting",
+    "banking",
+    "billing",
+    "booking",
+    "branding",
+    "consulting",
+    "engineering",
+    "hosting",
+    "housing",
+    "logging",
+    "marketing",
+    "onboarding",
+    "pricing",
+    "spring",
+    "string",
+    "tracking",
+    "wedding",
+];
+
+/// Whether a model-inferred project reads as a project name, not as an activity
+/// ("Engaging with … forums", "Reviewing pull requests") or a long description.
+fn project_like_name(name: &str) -> bool {
+    let words = name.split_whitespace().collect::<Vec<_>>();
+    let gerund = words.first().is_some_and(|first| {
+        let first = first.to_lowercase();
+        words.len() > 1
+            && first.chars().count() > 5
+            && first.ends_with("ing")
+            && !PROJECT_NOUNS_ENDING_ING.contains(&first.as_str())
+    });
+    words.len() <= MAX_PROJECT_NAME_WORDS && !gerund
+}
+
+/// A typed correction (rename source or target) names this model project, so the
+/// user's correction keeps it whatever its wording.
+fn named_by_correction(name: &str, corrections: &[UserCorrection]) -> bool {
+    let key = crate::work_threads::normalized_words(name);
+    corrections
+        .iter()
+        .filter(|correction| correction.kind != CorrectionKind::Note)
+        .flat_map(|correction| [Some(&correction.subject), correction.target.as_ref()])
+        .flatten()
+        .any(|value| crate::work_threads::normalized_words(value) == key)
+}
+
 pub fn refresh_profile(
     model: &dyn ModelProvider,
     db: &Database,
@@ -472,7 +523,10 @@ pub fn refresh_profile(
         profile has summary, interests, skills, activeProjects, patterns. Each recommendation has kind, title, text, evidence. \
         kind is \"continuity\" for resuming or advancing work, or \"behavioral\" for breaks and focus. \
         title is a specific headline of at most eight words naming the concrete action or project, never a generic label. \
-        evidence must clearly distinguish observation from inference.";
+        evidence must clearly distinguish observation from inference. \
+        activeProjects are short names (1-4 words) of concrete projects the user works on, as they appear in titles, files or repos \
+        (a product, repo, course, client or paper); never descriptions of activities (\"Engaging with...\", \"Reviewing...\"); \
+        never just the school, employer, organization or email account the user belongs to; omit any you are unsure of.";
     let note_corrections = crate::projects::notes(corrections.clone());
     let truth = format!(
         "{}\nPROJECT CORRECTIONS (authoritative; follow exactly):\n{}",
@@ -532,6 +586,7 @@ pub fn refresh_profile(
     profile.active_projects.retain(|value| {
         !unsafe_guidance(value)
             && !sensitive_inference(value)
+            && (project_like_name(value) || named_by_correction(value, &corrections))
             && crate::projects::keep_model_project(value, &corrections, &suppressed)
     });
     profile.updated_at = now.timestamp();
@@ -1393,5 +1448,74 @@ mod tests {
         let profile = db.profile().unwrap();
         assert_eq!(profile.skills, ["Rust"]);
         assert_eq!(profile.interests, ["AI"]);
+    }
+
+    #[test]
+    fn activity_descriptions_are_not_kept_as_model_projects() {
+        let db = Database::in_memory().unwrap();
+        let correction = |id: &str, kind, subject: &str, target: Option<&str>| UserCorrection {
+            id: id.into(),
+            kind,
+            subject: subject.into(),
+            target: target.map(Into::into),
+            ..Default::default()
+        };
+        for typed in [
+            correction(
+                "a",
+                CorrectionKind::ProjectAdd,
+                "Exploring local LLM runtimes",
+                None,
+            ),
+            correction(
+                "n",
+                CorrectionKind::ProjectRename,
+                "Minerva forums",
+                Some("Managing Minerva forum threads"),
+            ),
+        ] {
+            db.upsert_project_correction(&typed).unwrap();
+        }
+        let model = ScriptedModel::new(
+            &json!({
+                "profile": {"summary":"s","interests":[],"skills":[],"patterns":[],
+                    "activeProjects":[
+                        "Engaging with Minerva University community forums",
+                        "Reviewing pull requests",
+                        "Knov desktop app",
+                        "Onboarding flow redesign",
+                        "Spring Boot migration",
+                        "Thesis on local first software sync models",
+                        "Managing Minerva forum threads"
+                    ]},
+                "recommendations": []
+            })
+            .to_string(),
+        );
+        refresh_profile(&model, &db, "manual").unwrap();
+        assert!(model.requests.lock().unwrap()[0]
+            .system
+            .contains("never descriptions of activities"));
+        // A renamed model project survives so the user's rename still applies.
+        assert_eq!(
+            db.profile().unwrap().active_projects,
+            [
+                "Knov desktop app",
+                "Onboarding flow redesign",
+                "Spring Boot migration",
+                "Managing Minerva forum threads"
+            ]
+        );
+        // The user's own project is never filtered, whatever its wording.
+        let resolved = crate::projects::effective_projects(
+            &db.profile().unwrap().active_projects,
+            &db.corrections().unwrap(),
+            &[],
+            &crate::exclusions::Exclusions::default(),
+        );
+        assert!(resolved
+            .names()
+            .contains(&"Exploring local LLM runtimes".to_string()));
+        assert!(resolved.names().contains(&"Minerva forums".to_string()));
     }
 }

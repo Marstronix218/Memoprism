@@ -14,7 +14,7 @@ the menu bar, inspect your history, and revoke an agent's access at any time.
 
 These screenshots use sample data from Knov’s browser preview.
 
-![Knov’s Now view shows the current work thread, a suggested next step, and recent resources](docs/screenshots/now.png)
+![Knov’s Now view shows an ask/search input, where you left off on the current project, and a context brief for your AI](docs/screenshots/now.png)
 
 <details>
 <summary>View the Activity timeline</summary>
@@ -63,7 +63,7 @@ notarization, and automatic updates are deferred.
 2. **Exclusions.** Add apps, domains, and local-time weekday windows that
    Knov must never record. You can also purge existing matching activity.
 3. **Local model.** Download the model to enable profiles and the local
-   **Ask about your context** chat. The app shows download progress and verifies
+   chat on the Now page. The app shows download progress and verifies
    the model file before loading it. You can continue setup during download.
 4. **Connect agent.** Connect an agent now or later from the Agents page.
    Review the scopes and approve its first connection in Knov. Finish setup

@@ -38,7 +38,7 @@ KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   Payload size limits, historic exclusions, profile suppression and query
   redaction are tested against local data.
 - Desktop onboarding, local model, capture controls, agents and scopes,
-  approval modals, audit/export, workflow review, chat and reporting controls.
+  approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
 
 ## Native smoke test
@@ -50,7 +50,7 @@ fully isolated onboarding test when needed.
 
 1. Complete the collection, exclusions, model and agent steps on a fresh setup.
 2. Start model download. Check progress, integrity verification, and Ready state.
-3. Test Ask about your context and profile refresh when the model is ready.
+3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** on Memory.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
    and let a timed pause expire. Verify exclusions on each active collector.
 5. Connect a real MCP client from Knov, approve its first connection, request

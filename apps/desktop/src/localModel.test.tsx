@@ -178,25 +178,68 @@ describe("model onboarding step", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
 
-    expect(await screen.findByRole("heading", { name: "Pick up where you left off." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Now" })).toBeInTheDocument();
     expect(download).not.toHaveBeenCalled();
   });
 });
 
 describe("features that need the model", () => {
-  it("chat explains that the model is not ready and holds the question", async () => {
+  const searchResult = {
+    query: "What did I do today?",
+    rangeLabel: "today",
+    terms: ["today"],
+    hits: [{ kind: "activity" as const, title: "Tauri permissions guide", url: "https://example.com/tauri", appName: "Google Chrome", lastSeenAt: new Date().toISOString(), occurrences: 1 }],
+  };
+
+  async function renderNowWithModel(status: ModelStatus) {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
-    vi.mocked(api.modelStatus).mockResolvedValue(downloading(1_000_000_000));
+    vi.mocked(api.modelStatus).mockResolvedValue(status);
     captureModelEvents();
     vi.spyOn(api, "settings").mockResolvedValue(structuredClone(mockSettings));
     vi.spyOn(api, "dashboard").mockResolvedValue(structuredClone(mockDashboard));
+    vi.spyOn(api, "searchWork").mockResolvedValue(structuredClone(searchResult));
     const chat = vi.spyOn(api, "chat");
-    window.location.hash = "#/assistant";
+    window.location.hash = "#/dashboard";
     render(<App />);
+    const input = await screen.findByRole("textbox", { name: "Ask about your work" });
+    fireEvent.change(input, { target: { value: "What did I do today?" } });
+    return chat;
+  }
 
-    expect(await screen.findByText(/The local model is downloading \(40%\)\. Questions can be answered once it's ready\./)).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox", { name: "Question about your context" }), { target: { value: "What did I do today?" } });
-    expect(screen.getByRole("button", { name: /Send/ })).toBeDisabled();
+  it("explains that on-device answers are downloading and offers search meanwhile", async () => {
+    await renderNowWithModel(downloading(1_000_000_000));
+
+    expect(await screen.findByText(/On-device answers are downloading \(40%\)\./)).toBeInTheDocument();
+    expect(screen.getByText(/Search still works\./)).toBeInTheDocument();
+  });
+
+  it("does not call chat while the model is not ready, and still shows search hits", async () => {
+    const chat = await renderNowWithModel(downloading(1_000_000_000));
+    await screen.findByText(/On-device answers are downloading/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+
+    expect(await screen.findByText("Tauri permissions guide")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Found in today" })).toBeInTheDocument();
+    expect(screen.getByText(/The on-device model is downloading \(40%\)\. Until it's ready, here is what Knov found\./)).toBeInTheDocument();
+    expect(api.searchWork).toHaveBeenCalledWith("What did I do today?");
     expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("says the model is not set up when it was never installed", async () => {
+    await renderNowWithModel({ state: "notInstalled" });
+
+    expect(await screen.findByText(/On-device answers aren't set up\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model settings" })).toHaveAttribute("href", "#/settings");
+  });
+
+  it("calls chat once the model is ready", async () => {
+    const chat = await renderNowWithModel({ state: "ready" });
+    chat.mockResolvedValue({ message: { id: "a", role: "assistant", content: "You worked on Tauri.", createdAt: new Date().toISOString() }, retrievedMemories: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
+
+    expect(await screen.findByText("You worked on Tauri.")).toBeInTheDocument();
+    expect(screen.queryByText(/On-device answers/)).not.toBeInTheDocument();
   });
 });

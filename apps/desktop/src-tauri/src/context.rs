@@ -316,7 +316,7 @@ fn format_activity_fact(facts: &QueryActivityFacts) -> String {
     )
 }
 
-fn recent_item_source(source: &str) -> &'static str {
+pub(crate) fn recent_item_source(source: &str) -> &'static str {
     match source {
         "app_focus" => "collector",
         "chrome_extension" => "chrome",
@@ -491,7 +491,7 @@ fn format_thread_event(group: &ThreadEventGroup<'_>) -> Option<String> {
     Some(format!("- [selected-event] {}", fields.join("; ")))
 }
 
-fn safe_detail(value: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn safe_detail(value: &str, max_chars: usize) -> Option<String> {
     let value =
         strip_absolute_local_paths(&strip_embedded_url_queries(&clean_field(value, max_chars)));
     let lowered = value.to_ascii_lowercase();

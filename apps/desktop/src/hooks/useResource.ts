@@ -18,10 +18,19 @@ const resourceCache = new Map<string, CacheEntry>();
 /** Bumped by every clear; a response from a request that started before a clear predates the change. */
 let cacheEpoch = 0;
 
+const clearListeners = new Set<(command?: string) => void>();
+
+/** Runs `listener` on every clear, with the command behind it, for other in-memory views of activity. */
+export function onResourceCacheClear(listener: (command?: string) => void): () => void {
+  clearListeners.add(listener);
+  return () => clearListeners.delete(listener);
+}
+
 /** Drops every cached result, e.g. after settings, exclusions or a purge change what views may show. */
-export function clearResourceCache() {
+export function clearResourceCache(command?: string) {
   resourceCache.clear();
   cacheEpoch += 1;
+  clearListeners.forEach((listener) => listener(command));
 }
 
 /**

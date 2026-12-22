@@ -5,7 +5,7 @@
 //! project is known. Matching is deterministic and local: no model call happens at
 //! dashboard time.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     models::{ActivityEvent, ActivitySource, CorrectionKind, UserCorrection},
@@ -30,6 +30,64 @@ const CJK_SUBSTRING_MIN_CHARS: usize = 4;
 const GENERIC_PROJECT_WORDS: &[&str] = &[
     "and", "app", "apps", "for", "from", "into", "new", "page", "project", "projects", "site",
     "the", "website", "with", "work",
+];
+
+/// Separators between a page's own title and the site or account name after it.
+const TITLE_SEPARATORS: &[&str] = &[" - ", " – ", " — ", " | ", " · "];
+/// Site chrome is a trailing chain of at most this many title segments…
+const MAX_CHROME_SEGMENTS: usize = 3;
+/// …that ends at least this many distinct titles on the same host.
+const MIN_CHROME_TITLES: usize = 3;
+/// Mail list views (Gmail inbox, labels, search) carry no work signal.
+const MAIL_VIEWS: &[&str] = &[
+    "inbox",
+    "starred",
+    "snoozed",
+    "important",
+    "sent",
+    "sent mail",
+    "drafts",
+    "scheduled",
+    "spam",
+    "trash",
+    "bin",
+    "all mail",
+    "search results",
+];
+/// Words that start a calendar date-range title such as "December 2026" or "Week of …".
+const CALENDAR_DATE_WORDS: &[&str] = &[
+    "week",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "sept",
+    "oct",
+    "nov",
+    "dec",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
 ];
 
 /// Wording that retires a project when it applies to the project itself.
@@ -288,8 +346,9 @@ pub fn build_threads(
             .iter()
             .map(|project| (project.name.clone(), ThreadOrigin::Project, Vec::new()))
             .collect();
+        let chrome = SiteChrome::learn(events);
         for (index, event) in events.iter().enumerate() {
-            let text = Text::for_event(event, topic(index).matchable.as_deref());
+            let text = Text::for_event(event, topic(index).matchable.as_deref(), &chrome);
             let mut best: Option<(usize, usize)> = None;
             for (project, names) in matchers.iter().enumerate() {
                 let score = names
@@ -542,6 +601,166 @@ fn significant_words(value: &str) -> Vec<String> {
     tokens
 }
 
+/// A title split at [`TITLE_SEPARATORS`]; empty segments are dropped.
+fn title_segments(title: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut rest = title;
+    loop {
+        let next = TITLE_SEPARATORS
+            .iter()
+            .filter_map(|separator| rest.find(separator).map(|at| (at, separator.len())))
+            .min();
+        let Some((at, len)) = next else {
+            segments.push(rest.trim());
+            break;
+        };
+        segments.push(rest[..at].trim());
+        rest = &rest[at + len..];
+    }
+    segments.retain(|segment| !segment.is_empty());
+    segments
+}
+
+fn has_email(segment: &str) -> bool {
+    segment.split_whitespace().any(|word| {
+        let word = word.trim_matches(|character: char| !character.is_alphanumeric());
+        word.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain
+                    .split_once('.')
+                    .is_some_and(|(name, tld)| !name.is_empty() && !tld.is_empty())
+        })
+    })
+}
+
+/// Segments before the first one naming an email account. What follows the
+/// account in a mail title ("… - you@org.edu - Org Mail") is the mail app's chrome.
+fn without_account(segments: &[&str]) -> usize {
+    segments
+        .iter()
+        .position(|segment| has_email(segment))
+        .unwrap_or(segments.len())
+}
+
+/// Mail list views (inbox, labels, search) and calendar date views name no work.
+fn is_navigation_view(segments: &[&str], host: Option<&str>) -> bool {
+    let mail_account = segments.iter().any(|segment| has_email(segment));
+    let mail_site = host.is_some_and(|host| host.split('.').any(|label| label == "mail"));
+    let first = segments.first().map(|segment| segment.to_lowercase());
+    let first = first.as_deref().unwrap_or_default();
+    // "Inbox (6,817)": the unread count is optional.
+    let (view, count) = match first
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    {
+        Some((view, count))
+            if !count.is_empty()
+                && count.chars().all(|character| {
+                    character.is_ascii_digit() || matches!(character, ',' | '.' | ' ')
+                }) =>
+        {
+            (view.trim(), true)
+        }
+        _ => (first, false),
+    };
+    // A label list shows its unread count after the label name.
+    let mail_view = MAIL_VIEWS.contains(&view) || (mail_account && count);
+    let calendar = segments.iter().any(|segment| {
+        matches!(
+            segment.to_lowercase().as_str(),
+            "calendar" | "google calendar"
+        )
+    });
+    let date_view = segments.iter().any(|segment| {
+        words(segment)
+            .first()
+            .is_some_and(|word| CALENDAR_DATE_WORDS.contains(&word.as_str()))
+    });
+    (mail_view && (mail_account || mail_site)) || (calendar && date_view)
+}
+
+/// Per-host site chrome learned from the titles at hand: a trailing chain of up
+/// to [`MAX_CHROME_SEGMENTS`] segments that ends [`MIN_CHROME_TITLES`] distinct
+/// titles on one host ("… - Acme Corp - Slack", "… | Minerva University").
+/// Only browser pages are learned and stripped: an editor's "file — workspace"
+/// suffix is the project signal.
+#[derive(Debug, Default)]
+struct SiteChrome {
+    /// Host → normalized trailing chains.
+    suffixes: HashMap<String, HashSet<String>>,
+}
+
+impl SiteChrome {
+    fn learn(events: &[ActivityEvent]) -> Self {
+        let mut titles: HashMap<String, HashSet<Vec<String>>> = HashMap::new();
+        for event in events {
+            let Some(host) = event_host(event) else {
+                continue;
+            };
+            for title in [event.window_title.as_deref(), event.page_title.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let segments = title_segments(title);
+                let kept = &segments[..without_account(&segments)];
+                if !kept.is_empty() {
+                    titles.entry(host.clone()).or_default().insert(
+                        kept.iter()
+                            .map(|segment| normalized_words(segment))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        let mut suffixes: HashMap<String, HashSet<String>> = HashMap::new();
+        for (host, titles) in titles {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for title in &titles {
+                // A chain counts only where it leaves the page's own title in front.
+                for length in 1..=MAX_CHROME_SEGMENTS.min(title.len().saturating_sub(1)) {
+                    *counts
+                        .entry(title[title.len() - length..].join(" | "))
+                        .or_default() += 1;
+                }
+            }
+            let chains = counts
+                .into_iter()
+                .filter(|&(_, count)| count >= MIN_CHROME_TITLES)
+                .map(|(chain, _)| chain)
+                .collect::<HashSet<_>>();
+            if !chains.is_empty() {
+                suffixes.insert(host, chains);
+            }
+        }
+        Self { suffixes }
+    }
+
+    /// How many leading segments remain once the longest chrome chain is removed.
+    fn kept(&self, host: &str, segments: &[&str]) -> usize {
+        let Some(chains) = self.suffixes.get(host) else {
+            return segments.len();
+        };
+        (1..=MAX_CHROME_SEGMENTS.min(segments.len()))
+            .rev()
+            .find(|&length| {
+                let chain = segments[segments.len() - length..]
+                    .iter()
+                    .map(|segment| normalized_words(segment))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                chains.contains(&chain)
+            })
+            .map_or(segments.len(), |length| segments.len() - length)
+    }
+}
+
+fn event_host(event: &ActivityEvent) -> Option<String> {
+    let url = url::Url::parse(event.url.as_deref()?).ok()?;
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(str::to_string)
+}
+
 /// Searchable metadata as whole words. `tool_words` are the event's app and URL
 /// host names: they say which tool was used, not what the work was about.
 struct Text {
@@ -552,8 +771,10 @@ struct Text {
 
 impl Text {
     /// Titles, search query, URL host and path (editor workspace and file path live
-    /// in the editor window title), and the matchable topic.
-    fn for_event(event: &ActivityEvent, topic: Option<&str>) -> Self {
+    /// in the editor window title), and the matchable topic. Titles lose email
+    /// account segments and, on browser pages, the host's learned site chrome; a
+    /// mail or calendar navigation view yields no text at all.
+    fn for_event(event: &ActivityEvent, topic: Option<&str>, chrome: &SiteChrome) -> Self {
         let url = event
             .url
             .as_deref()
@@ -563,9 +784,22 @@ impl Text {
             .and_then(|url| url.host_str())
             .unwrap_or_default();
         let path = url.as_ref().map(url::Url::path).unwrap_or_default();
+        let page_host = (!host.is_empty()).then_some(host);
+        let mut titles = Vec::new();
+        for title in [event.window_title.as_deref(), event.page_title.as_deref()] {
+            let segments = title_segments(title.unwrap_or_default());
+            if is_navigation_view(&segments, page_host) {
+                return Self::from_parts([]);
+            }
+            let mut kept = &segments[..without_account(&segments)];
+            if let Some(host) = page_host {
+                kept = &kept[..chrome.kept(host, kept)];
+            }
+            titles.push(kept.join(" - "));
+        }
         let mut text = Self::from_parts([
-            event.window_title.as_deref().unwrap_or_default(),
-            event.page_title.as_deref().unwrap_or_default(),
+            titles[0].as_str(),
+            titles[1].as_str(),
             event.search_query.as_deref().unwrap_or_default(),
             host,
             path,
@@ -1163,6 +1397,145 @@ mod tests {
                 ..Default::default()
             }]
         ));
+    }
+
+    fn page(id: i64, url: &str, title: &str) -> ActivityEvent {
+        let mut page = event(
+            id,
+            NOW - id * 60,
+            ActivitySource::ChromeExtension,
+            "Google Chrome",
+            title,
+            120,
+        );
+        page.url = Some(url.into());
+        page.page_title = Some(title.into());
+        page
+    }
+
+    const MINERVA: &str = "Engaging with Minerva University community forums";
+    const GMAIL: &str = "https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJ";
+
+    #[test]
+    fn mail_account_chrome_does_not_claim_messages() {
+        let events = vec![
+            page(
+                1,
+                GMAIL,
+                "URGENT I MESSED UP BUT … - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+            page(
+                2,
+                GMAIL,
+                "Re: Minerva University community forums rollout - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+        ];
+        let threads = build(&events, &[MINERVA]);
+        // The subject still counts when it names the project.
+        assert_eq!(threads[0].events, [1]);
+    }
+
+    #[test]
+    fn mail_and_calendar_navigation_views_never_match() {
+        let views = vec![
+            page(
+                1,
+                GMAIL,
+                "Inbox (6,817) - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+            page(
+                2,
+                GMAIL,
+                "Starred - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+            page(
+                3,
+                GMAIL,
+                "Minerva forums (12) - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+            page(
+                4,
+                "https://calendar.google.com/calendar/u/0/r/month",
+                "Minerva University - Calendar - December 2026",
+            ),
+            page(
+                5,
+                "https://calendar.google.com/calendar/u/0/r/week",
+                "Minerva University - Calendar - Week of December 21, 2026",
+            ),
+        ];
+        let threads = build(&views, &["Minerva University", MINERVA]);
+        assert!(threads.iter().all(|thread| thread.events.is_empty()));
+    }
+
+    #[test]
+    fn repeated_site_suffixes_are_stripped_per_host() {
+        let slack = "https://app.slack.com/client/T1/C1";
+        let events = vec![
+            page(1, slack, "general (Channel) - Acme Corp - Slack"),
+            page(2, slack, "random (Channel) - Acme Corp - Slack"),
+            page(3, slack, "design (Channel) - Acme Corp - Slack"),
+            page(4, slack, "Acme rebrand kickoff - Acme Corp - Slack"),
+            // Another host's titles are not this host's chrome.
+            page(5, "https://docs.example.com/a", "Notes - Acme Corp"),
+        ];
+        let threads = build(&events, &["Acme Corp rebrand"]);
+        assert_eq!(threads[0].events, [3, 4]);
+
+        // Two distinct titles are not enough to call a suffix chrome.
+        let few = vec![
+            page(1, slack, "general (Channel) - Acme Corp - Slack"),
+            page(2, slack, "random (Channel) - Acme Corp - Slack"),
+        ];
+        assert_eq!(build(&few, &["Acme Corp rebrand"])[0].events, [0, 1]);
+    }
+
+    #[test]
+    fn editor_workspace_suffixes_are_kept() {
+        let events = vec![
+            focus(1, NOW - 60, "Code", "App.tsx — knov", 600),
+            focus(2, NOW - 120, "Code", "main.rs — knov", 600),
+            focus(3, NOW - 180, "Code", "lib.rs — knov", 600),
+        ];
+        assert_eq!(build(&events, &["Knov"])[0].events, [0, 1, 2]);
+    }
+
+    #[test]
+    fn org_specific_pages_still_match() {
+        let forum = "https://forum.minerva.edu/t/week-3";
+        let events = vec![
+            page(
+                1,
+                forum,
+                "Minerva University course forum – Week 3 discussion",
+            ),
+            page(
+                2,
+                GMAIL,
+                "Housing deposit - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+            page(
+                3,
+                GMAIL,
+                "Lunch? - noriaki@uni.minerva.edu - Minerva University Mail",
+            ),
+        ];
+        let threads = build(&events, &["Minerva University"]);
+        assert_eq!(threads[0].events, [0]);
+    }
+
+    #[test]
+    fn title_cleaning_helpers() {
+        assert_eq!(
+            title_segments("a - b – c — d | e · f"),
+            ["a", "b", "c", "d", "e", "f"]
+        );
+        assert_eq!(title_segments("well-known  -  x"), ["well-known", "x"]);
+        assert!(has_email("<noriaki@uni.minerva.edu>"));
+        assert!(!has_email("@handle"));
+        assert!(!has_email("a@b"));
+        assert!(!is_navigation_view(&["Inbox zero talk", "YouTube"], None));
+        assert!(!is_navigation_view(&["Calendar sync bug", "knov"], None));
     }
 
     #[test]
