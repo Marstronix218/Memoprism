@@ -56,7 +56,16 @@ export function requestAskFocus() {
  */
 let conversation: Exchange[] = [];
 const conversationListeners = new Set<() => void>();
-const PRIVACY_CHANGE = /^(save_settings|purge_|delete_all_data|remove_|dismiss_|set_browser_profiles|reimport_)/;
+/** Commands that change what Knov may show: exclusions, purges, deletion, sources, and forgotten memory. */
+const PRIVACY_COMMANDS = new Set([
+  "save_settings",
+  "purge_excluded_data",
+  "delete_all_data",
+  "set_browser_profiles",
+  "reimport_chrome_history",
+  "remove_profile_correction",
+  "dismiss_profile_inference",
+]);
 
 function setConversation(next: (current: Exchange[]) => Exchange[]) {
   conversation = next(conversation);
@@ -69,7 +78,11 @@ export function resetNowConversation() {
 }
 
 onResourceCacheClear((command) => {
-  if (command === undefined || PRIVACY_CHANGE.test(command)) resetNowConversation();
+  if (!command || !PRIVACY_COMMANDS.has(command) || !conversation.length) return;
+  // The chat is about to disappear; keep the keyboard in the composer rather than dropping it on the page.
+  const focusWasInChat = document.activeElement instanceof Element && document.activeElement.closest("[data-now-chat]") !== null;
+  resetNowConversation();
+  if (focusWasInChat) document.getElementById("now-ask-input")?.focus();
 });
 
 function useConversation(): Exchange[] {
@@ -154,9 +167,7 @@ export function NowPage() {
         ? <ProjectSwitcher threads={threads} selected={selected} onSelect={selectThread} />
         : today.loading && <div className="now-projects-placeholder" aria-hidden="true" />}
       <AskPanel thread={selected} recap={recap} />
-      {chatting ? (
-        <>
-          {recap && (
+      {chatting && recap && (
             <button
               type="button"
               className="now-summary-toggle"
@@ -168,18 +179,12 @@ export function NowPage() {
               <span>{showSummary ? "Hide" : "Show"} where you left off</span>{" "}
               <strong>{recap.thread.title}</strong>
             </button>
-          )}
-          <div id="now-dashboard" hidden={Boolean(recap) && !showSummary}>
-            {dashboard}
-            <LabsPrediction threads={threads} onSelect={selectThread} />
-          </div>
-        </>
-      ) : (
-        <div id="now-dashboard">
-          {dashboard}
-          <LabsPrediction threads={threads} onSelect={selectThread} />
-        </div>
       )}
+      {/* One container in one place, so folding it for a chat never remounts the brief, lists or predictions. */}
+      <div id="now-dashboard" hidden={chatting && Boolean(recap) && !showSummary}>
+        {dashboard}
+        <LabsPrediction threads={threads} onSelect={selectThread} />
+      </div>
     </div>
   );
 }
@@ -277,6 +282,8 @@ interface Exchange {
   /** Brief exchanges: the thread whose brief was prepared. */
   threadId?: string;
   threadTitle?: string;
+  /** Brief exchanges: section choices and hand edits, kept while the chat lasts. */
+  brief?: BriefDraft;
   search?: WorkSearchResult;
   searchError?: string;
   answer?: ChatMessage;
@@ -342,11 +349,13 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
   const update = (id: string, patch: Partial<Exchange>) =>
     setExchanges((current) => current.map((exchange) => (exchange.id === id ? { ...exchange, ...patch } : exchange)));
 
-  const ask = async (question: string) => {
+  const ask = async (question: string, fromDraft = false) => {
     const text = question.trim();
     if (!text || busy) return;
-    setDraft("");
-    if (inputRef.current) inputRef.current.style.height = "auto";
+    if (fromDraft) {
+      setDraft("");
+      if (inputRef.current) inputRef.current.style.height = "auto";
+    }
     const id = crypto.randomUUID();
 
     if (thread && BRIEF_INTENT.test(text)) {
@@ -385,7 +394,7 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void ask(draft);
+    void ask(draft, true);
   };
 
   const startOver = () => {
@@ -403,21 +412,23 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
   return (
     <section className={`now-ask${chatting ? " is-chatting" : ""}`} aria-label="Ask about your work">
       {chatting && (
-        <div className="now-chat-head">
+        <div className="now-chat-head" data-now-chat="">
           <span className="now-eyebrow">Conversation</span>
-          <button type="button" className="now-chat-new" disabled={busy} onClick={startOver}>
+          <button type="button" className="now-chat-new" onClick={startOver}>
             <SquarePen size={14} aria-hidden="true" />New chat
           </button>
         </div>
       )}
       {chatting && (
-        <div ref={transcriptRef} className="now-transcript" role="region" aria-label="Conversation" tabIndex={0}>
+        <div ref={transcriptRef} className="now-transcript" role="region" aria-label="Conversation" tabIndex={0} data-now-chat="">
           {exchanges.map((exchange) => (
             <ExchangeView
               key={exchange.id}
               exchange={exchange}
               connected={connected}
-              recap={exchange.id === latestBriefId && recap?.thread.id === exchange.threadId ? recap : undefined}
+              recap={recap}
+              latest={exchange.id === latestBriefId}
+              onBriefChange={(brief) => update(exchange.id, { brief })}
             />
           ))}
         </div>
@@ -442,12 +453,10 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
             } else if (event.key === "Escape") {
-              event.preventDefault();
               if (draft) {
+                event.preventDefault();
                 setDraft("");
                 event.currentTarget.style.height = "auto";
-              } else {
-                event.currentTarget.blur();
               }
             }
           }}
@@ -505,7 +514,15 @@ function announcement(exchange?: Exchange): string {
   return [exchange.answer ? "Answer ready." : "", found].filter(Boolean).join(" ");
 }
 
-function ExchangeView({ exchange, connected, recap }: { exchange: Exchange; connected: string[]; recap?: WorkRecap }) {
+function ExchangeView({ exchange, connected, recap, latest, onBriefChange }: {
+  exchange: Exchange;
+  connected: string[];
+  recap?: WorkRecap;
+  latest: boolean;
+  onBriefChange: (brief: BriefDraft) => void;
+}) {
+  // Only the newest brief stays editable, and only while its project is selected.
+  const briefRecap = exchange.kind === "brief" && latest && recap?.thread.id === exchange.threadId ? recap : undefined;
   return (
     <article className="now-exchange" aria-label={exchange.question}>
       <div className="now-msg user">
@@ -516,12 +533,14 @@ function ExchangeView({ exchange, connected, recap }: { exchange: Exchange; conn
         {exchange.kind === "brief" ? (
           <>
             <p className="now-answer-text">
-              {recap
+              {briefRecap
                 ? <>Here is the brief for <strong>{exchange.threadTitle}</strong>. Remove anything private, then copy it into the new session.</>
-                : <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. Select it in Recent work to review it again.</>}
-              {connected.length > 0 && <> {listNames(connected)} can also ask Knov for this directly.</>}
+                : latest
+                  ? <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. Select {exchange.threadTitle} in Recent work to see it again.</>
+                  : <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. A newer brief is further down.</>}
+              {briefRecap && connected.length > 0 && <> {listNames(connected)} can also ask Knov for this directly.</>}
             </p>
-            {recap && <BriefEditor recap={recap} />}
+            {briefRecap && <BriefEditor recap={briefRecap} saved={exchange.brief} onChange={onBriefChange} />}
           </>
         ) : (
           <>
@@ -875,6 +894,9 @@ function useBriefInputs(recap: WorkRecap) {
 
 function BriefSection({ recap }: { recap: WorkRecap }) {
   const [open, setOpen] = useState(false);
+  // Focus the text only when the user opens the editor, not when a project switch remounts it.
+  const focusOnOpen = useRef(false);
+  useEffect(() => { focusOnOpen.current = false; });
   const { included } = useBriefInputs(recap);
   const covered = included.filter((key) => DEFAULT_BRIEF_SECTIONS[key]);
 
@@ -887,19 +909,39 @@ function BriefSection({ recap }: { recap: WorkRecap }) {
             {covered.length ? <>Review {sentenceList(covered.map((key) => SECTION_PHRASES[key]))} from <strong>{recap.thread.title}</strong>.</> : <>Prepare a brief for <strong>{recap.thread.title}</strong>.</>}
           </p>
         </div>
-        {!open && <Button icon={<Copy size={15} />} onClick={() => setOpen(true)}>Review and copy brief</Button>}
+        {!open && <Button icon={<Copy size={15} />} onClick={() => { focusOnOpen.current = true; setOpen(true); }}>Review and copy brief</Button>}
       </div>
-      {open && <BriefEditor key={recap.thread.id} recap={recap} autoFocus onClose={() => setOpen(false)} />}
+      {open && <BriefEditor key={recap.thread.id} recap={recap} autoFocus={focusOnOpen.current} onClose={() => setOpen(false)} />}
     </section>
   );
 }
 
+interface BriefDraft {
+  sections: BriefSections;
+  edited?: string;
+}
+
 /** Section checkboxes, editable text, Copy and Undo edits. Used on the page and inside a chat reply. */
-function BriefEditor({ recap, autoFocus = false, onClose }: { recap: WorkRecap; autoFocus?: boolean; onClose?: () => void }) {
+function BriefEditor({ recap, autoFocus = false, onClose, saved, onChange }: {
+  recap: WorkRecap;
+  autoFocus?: boolean;
+  onClose?: () => void;
+  /** Where a chat reply keeps the draft, so it survives switching project and back. */
+  saved?: BriefDraft;
+  onChange?: (draft: BriefDraft) => void;
+}) {
   const { mcp } = useAppStatus();
   const { goal, unresolved, profile, included } = useBriefInputs(recap);
-  const [sections, setSections] = useState<BriefSections>(DEFAULT_BRIEF_SECTIONS);
-  const [edited, setEdited] = useState<string>();
+  const [sections, setSections] = useState<BriefSections>(saved?.sections ?? DEFAULT_BRIEF_SECTIONS);
+  const [edited, setEdited] = useState<string | undefined>(saved?.edited);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const firstRender = useRef(true);
+
+  useEffect(() => {
+    if (firstRender.current) { firstRender.current = false; return; }
+    onChangeRef.current?.({ sections, edited });
+  }, [sections, edited]);
   const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
   const textId = useId();
   const textRef = useRef<HTMLTextAreaElement>(null);
