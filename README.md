@@ -10,6 +10,19 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
+## Screenshots
+
+These screenshots use sample data from Knov’s browser preview.
+
+![Knov’s Now view shows the current work thread, a suggested next step, and recent resources](docs/screenshots/now.png)
+
+<details>
+<summary>View the Activity timeline</summary>
+
+![Knov’s Activity timeline shows file saves, app usage, and browser visits with timestamps and durations](docs/screenshots/activity.png)
+
+</details>
+
 ## Build and run
 
 Requirements:
