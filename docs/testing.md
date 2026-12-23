@@ -25,6 +25,19 @@ KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   cargo test --manifest-path "$M" --lib llama_server_answers -- --ignored
 ```
 
+## Context-intelligence evaluation
+
+Deterministic synthetic scenarios (no real user history) measure the current
+pipeline against the pre-milestone baseline with identical scoring. See
+[evaluation](evaluation.md).
+
+```sh
+cargo test --manifest-path "$M" eval_ -- --nocapture
+# optional, real on-device model over the same synthetic scenarios:
+KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+  cargo test --manifest-path "$M" --lib eval_real_model_report -- --ignored --nocapture
+```
+
 ## Automated coverage
 
 - Backup and migration, including v9 fixtures, clean reopens and divergent
@@ -37,6 +50,9 @@ KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 - MCP Unix socket framing/mode and stdio initialization/tool listing/calls.
   Payload size limits, historic exclusions, profile suppression and query
   redaction are tested against local data.
+- Work sessions, validated summaries, project memory lifecycle, invalidation on
+  purge/exclusion/retention, project-scoped search/chat/brief, agent context
+  range and search-query gating, agent report consent and caps, opt-in Git evidence.
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.

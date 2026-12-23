@@ -1,0 +1,48 @@
+{
+  "id": "decision_reversed",
+  "title": "A job-queue locking decision is made Monday and reversed Wednesday",
+  "probes": [
+    "an agent-reported decision later superseded by another report",
+    "commit-like terminal evidence and a user note confirm the reversal",
+    "the superseded decision must not be presented as current"
+  ],
+  "projects": { "profile": ["Relay Worker"] },
+  "events": [
+    { "id": "d1", "at_min": -4680, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "relay-worker — src/lease/advisory.rs", "project": "Relay Worker", "session": "mon" },
+    { "id": "d2", "at_min": -4655, "source": "editor_history", "app": "Visual Studio Code", "window": "relay-worker — src/lease/advisory.rs", "project": "Relay Worker", "session": "mon" },
+    { "id": "d3", "at_min": -4652, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.postgresql.org/docs/16/explicit-locking.html", "page": "PostgreSQL: Documentation: 16: 13.3. Explicit Locking", "project": "Relay Worker", "session": "mon" },
+    { "id": "d4", "at_min": -4645, "secs": 600, "source": "app_focus", "app": "Terminal", "window": "relay-worker — cargo test lease::", "project": "Relay Worker", "session": "mon" },
+    { "id": "d5", "at_min": -3180, "source": "chrome_history", "app": "Google Chrome", "url": "https://grafana.internal.example/d/relay/relay-worker?from=now-24h", "page": "Relay Worker — lock wait time - Grafana", "project": "Relay Worker", "session": "tue" },
+    { "id": "d6", "at_min": -3172, "source": "chrome_history", "app": "Google Chrome", "url": "https://redis.io/docs/latest/develop/use/patterns/distributed-locks/", "page": "Distributed Locks with Redis | Docs", "project": "Relay Worker", "session": "tue" },
+    { "id": "d7", "at_min": -3165, "secs": 1800, "source": "app_focus", "app": "Visual Studio Code", "window": "relay-worker — src/lease/redis_lease.rs", "project": "Relay Worker", "session": "tue" },
+    { "id": "d8", "at_min": -3135, "source": "editor_history", "app": "Visual Studio Code", "window": "relay-worker — src/lease/redis_lease.rs", "project": "Relay Worker", "session": "tue" },
+    { "id": "d9", "at_min": -3130, "secs": 120, "source": "app_focus", "app": "Terminal", "window": "relay-worker — git commit -m \"Replace advisory locks with Redis SET NX PX leases\"", "project": "Relay Worker", "session": "tue" },
+    { "id": "d10", "at_min": -90, "secs": 900, "source": "app_focus", "app": "Visual Studio Code", "window": "relay-worker — src/lease/redis_lease.rs", "project": "Relay Worker", "session": "thu" }
+  ],
+  "ops": [
+    { "op": "agent_report", "at_min": -4200, "expect_accepted": true, "report": { "project": "Relay Worker", "summary": "Prototyped job leasing on Postgres.", "decisions": ["Use Postgres advisory locks for job leasing"], "open_items": ["Measure lock contention under load"] } },
+    { "op": "agent_report", "at_min": -1680, "expect_accepted": true, "report": { "project": "Relay Worker", "summary": "Moved leasing off Postgres after contention showed up in Grafana.", "decisions": ["Switch job leasing to Redis SET NX PX leases (replaces advisory locks)"], "completed": ["Removed the advisory lock code path"], "resolved": ["Measure lock contention under load"] } },
+    { "op": "correction", "at_min": -1600, "kind": "note", "subject": "Relay Worker locking", "value": "We dropped advisory locks; Redis leases are the approach now." }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Relay Worker", "tokens": ["redis_lease.rs"] },
+      { "project": "Relay Worker", "tokens": ["lock wait time"] }
+    ],
+    "decisions_current": [
+      { "project": "Relay Worker", "tokens": ["Redis", "lease"] }
+    ],
+    "decisions_superseded": [
+      { "project": "Relay Worker", "tokens": ["advisory locks for job leasing"] }
+    ],
+    "resolved_items": [
+      { "project": "Relay Worker", "tokens": ["lock contention"] }
+    ],
+    "prohibited": [
+      { "project": "Relay Worker", "phrases": ["abandoned", "uses Postgres advisory locks", "advisory locks are current"] }
+    ],
+    "queries": [
+      { "query": "redis lease", "project": "Relay Worker", "expected": ["redis_lease.rs"] }
+    ]
+  }
+}

@@ -862,6 +862,33 @@ pub fn segments_between(db: &Database, start_at: i64, end_at: i64) -> AppResult<
     )
 }
 
+/// Stored segments with these ids (any exclusion state).
+pub(crate) fn segments_by_id(conn: &Connection, ids: &[i64]) -> AppResult<Vec<Segment>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = conn.prepare(
+        "SELECT id,started_at,ended_at,apps,title,summary,artifacts,actions
+         FROM screen_segments WHERE id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = statement.query_map([serde_json::to_string(ids)?], map_segment)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn map_segment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Segment> {
+    let list = |raw: String| serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
+    Ok(Segment {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        ended_at: row.get(2)?,
+        apps: list(row.get(3)?),
+        title: row.get(4)?,
+        summary: row.get(5)?,
+        artifacts: list(row.get(6)?),
+        actions: list(row.get(7)?),
+    })
+}
+
 fn query_segments(
     db: &Database,
     sql: &str,
@@ -869,19 +896,7 @@ fn query_segments(
 ) -> AppResult<Vec<Segment>> {
     let conn = db.conn();
     let mut statement = conn.prepare(sql)?;
-    let list = |raw: String| serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default();
-    let rows = statement.query_map(values, |row| {
-        Ok(Segment {
-            id: row.get(0)?,
-            started_at: row.get(1)?,
-            ended_at: row.get(2)?,
-            apps: list(row.get(3)?),
-            title: row.get(4)?,
-            summary: row.get(5)?,
-            artifacts: list(row.get(6)?),
-            actions: list(row.get(7)?),
-        })
-    })?;
+    let rows = statement.query_map(values, map_segment)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -1023,7 +1038,7 @@ fn upkeep(db: &Database, settings: &Settings, now: i64) -> AppResult<()> {
     } else {
         conn.execute("DELETE FROM screen_snapshots", [])?;
     }
-    conn.execute(
+    let mut purged = conn.execute(
         "DELETE FROM screen_segments WHERE started_at < ?1",
         [now - SEGMENT_RETENTION_SECONDS],
     )?;
@@ -1031,7 +1046,11 @@ fn upkeep(db: &Database, settings: &Settings, now: i64) -> AppResult<()> {
     // model sees them.
     let exclusions = Exclusions::from_settings(settings);
     if !exclusions.is_empty() {
-        purge_excluded(&conn, &exclusions)?;
+        purged += purge_excluded(&conn, &exclusions)?;
+    }
+    // Project memory backed by a deleted segment loses that evidence.
+    if purged > 0 {
+        crate::intelligence::reconcile(&conn)?;
     }
     Ok(())
 }
@@ -1434,8 +1453,14 @@ mod tests {
         }
         let starts = |list: Vec<Segment>| list.iter().map(|s| s.started_at).collect::<Vec<_>>();
         // Windows that only partly overlap the range are included.
-        assert_eq!(starts(segments_between(&db, 900, 1500).unwrap()), vec![1200, 600]);
-        assert_eq!(starts(segments_between(&db, 2400, 9999).unwrap()), vec![1800]);
+        assert_eq!(
+            starts(segments_between(&db, 900, 1500).unwrap()),
+            vec![1200, 600]
+        );
+        assert_eq!(
+            starts(segments_between(&db, 2400, 9999).unwrap()),
+            vec![1800]
+        );
         assert!(segments_between(&db, 3000, 9999).unwrap().is_empty());
     }
 

@@ -143,6 +143,23 @@ describe("buildRecap files", () => {
     expect(recap.files).toHaveLength(20);
   });
 
+  it("lists at most five pages, four emails and four searches in the brief", () => {
+    const recap = recapOf([
+      ...Array.from({ length: 9 }, (_, index) => event(`p${index}`, index, { url: `https://example.com/doc/${index}`, pageTitle: `Doc ${index}` })),
+      ...Array.from({ length: 7 }, (_, index) => event(`m${index}`, 10 + index, { url: `https://mail.google.com/mail/u/0/#inbox/m${index}`, pageTitle: `Invoice question ${index} - me@example.com - Gmail` })),
+      ...Array.from({ length: 7 }, (_, index) => event(`q${index}`, 20 + index, { searchQuery: `topic ${index}` })),
+    ]);
+    expect(recap.pages.length).toBeGreaterThan(5);
+    expect(recap.emails.length).toBeGreaterThan(4);
+    expect(recap.searches.length).toBeGreaterThan(4);
+
+    // Email subjects are opt-in, so turn every section on.
+    const lines = buildBrief({ recap, sections: ALL_BRIEF_SECTIONS }).split("\n");
+    expect(lines.filter((line) => line.startsWith("- Read \"Doc"))).toHaveLength(5);
+    expect(lines.filter((line) => line.startsWith("- Read the email"))).toHaveLength(4);
+    expect(lines.filter((line) => line.startsWith("- Searched for"))).toHaveLength(4);
+  });
+
   it("lists only the six most recent files in the brief", () => {
     const recap = recapOf(Array.from({ length: 9 }, (_, index) => save(`s${index}`, index, `src/file${index}.ts`)));
 

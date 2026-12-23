@@ -29,7 +29,7 @@ use crate::{
     analytics::{estimated_tokens, provider_scaled_measurement, InferenceRun},
     capture::CaptureState,
     context::{
-        build_baseline_context, build_optimized_context_package, compose_measured_prompt,
+        build_baseline_context, build_scoped_context_package, compose_measured_prompt,
         configured_context_token_budget, configured_request_token_budget,
         CHAT_OUTPUT_TOKEN_RESERVE,
     },
@@ -275,7 +275,7 @@ const HISTORY_PAGE_SIZE: usize = 1_000;
 
 /// Newest-first history for `[start_at, end_at]`, paged past the single-query limit
 /// up to `ceiling` events.
-fn paged_history(
+pub(crate) fn paged_history(
     db: &Database,
     start_at: i64,
     end_at: i64,
@@ -303,7 +303,7 @@ fn paged_history(
 /// Work threads over the thread window, anchored on the user-corrected profile
 /// projects, or on local topics when there are none. Status always uses the
 /// 7-day lookback; a wider range only adds older evidence for review.
-fn dashboard_threads(
+pub(crate) fn dashboard_threads(
     db: &Database,
     settings: &Settings,
     rules: &Exclusions,
@@ -315,17 +315,7 @@ fn dashboard_threads(
     let semantic = semantic_topics(history);
     let semantic_topic =
         |event: &crate::models::ActivityEvent| event.id.and_then(|id| semantic.get(&id));
-    let allowed = |topic: Option<String>| topic.filter(|value| !rules.mentions_excluded(value));
-    let topics = history
-        .iter()
-        .map(|event| {
-            let semantic = semantic_topic(event).map(String::as_str);
-            crate::work_threads::EventTopics {
-                display: allowed(display_topic(event, semantic)),
-                matchable: allowed(matchable_topic(event, semantic)),
-            }
-        })
-        .collect::<Vec<_>>();
+    let topics = thread_event_topics(history, &semantic, rules);
     let projects = crate::projects::effective_projects(
         &db.profile()?.active_projects,
         &db.corrections()?,
@@ -357,8 +347,16 @@ fn dashboard_threads(
                 .take(THREAD_EVENT_LIMIT)
                 .map(|&index| {
                     let event = &history[index];
+                    // Thread evidence is shown and briefed: no absolute paths.
+                    let mut shown = event.clone();
+                    for title in [&mut shown.window_title, &mut shown.page_title]
+                        .into_iter()
+                        .flatten()
+                    {
+                        *title = crate::redaction::shorten_local_paths(title);
+                    }
                     activity_to_ui_with_topic(
-                        event.clone(),
+                        shown,
                         semantic_topic(event).map(String::as_str),
                         // The scan already starts at the thread window.
                         &event_modified_files(event, editor_changes, i64::MIN),
@@ -381,6 +379,30 @@ fn dashboard_threads(
             })
         })
         .collect())
+}
+
+/// Each event's local topics for thread grouping and project matching, given
+/// the `semantic` topics of the same events. Topics naming an excluded app or
+/// site are dropped.
+pub(crate) fn thread_event_topics(
+    history: &[crate::models::ActivityEvent],
+    semantic: &HashMap<i64, String>,
+    rules: &Exclusions,
+) -> Vec<crate::work_threads::EventTopics> {
+    let allowed = |topic: Option<String>| topic.filter(|value| !rules.mentions_excluded(value));
+    history
+        .iter()
+        .map(|event| {
+            let semantic = event
+                .id
+                .and_then(|id| semantic.get(&id))
+                .map(String::as_str);
+            crate::work_threads::EventTopics {
+                display: allowed(display_topic(event, semantic)),
+                matchable: allowed(matchable_topic(event, semantic)),
+            }
+        })
+        .collect()
 }
 
 fn event_topic(
@@ -1336,6 +1358,9 @@ pub fn save_settings(
             {
                 current.screen_context_all_displays = enabled;
             }
+            if let Some(enabled) = settings.get("gitContextEnabled").and_then(Value::as_bool) {
+                current.git_context_enabled = enabled;
+            }
             if let Some(enabled) = settings.get("launchAtLogin").and_then(Value::as_bool) {
                 current.launch_at_login = enabled;
                 if enabled {
@@ -1600,8 +1625,22 @@ fn mcp_overview(state: &AppState) -> AppResult<Value> {
                 && grant.expires_at.is_none_or(|at| at > now)
         })
         .collect::<Vec<_>>();
+    // Current projects for the per-agent project control. `key` is what an
+    // allowlist stores; `keys` adds earlier names, which keep access after a rename.
+    let projects = crate::projects::resolved(&state.db)?
+        .active
+        .iter()
+        .map(|project| {
+            let keys = std::iter::once(&project.name)
+                .chain(&project.aliases)
+                .map(|name| crate::projects::project_key(name))
+                .filter(|key| !key.is_empty())
+                .collect::<Vec<_>>();
+            json!({"name":project.name,"key":crate::projects::project_key(&project.name),"keys":keys})
+        })
+        .collect::<Vec<_>>();
     Ok(
-        json!({"clients":clients,"pending":pending,"globalGrants":global_grants,"sharingPaused":state.db.settings()?.agent_sharing_paused,"binaryPath":crate::mcp::config::mcp_binary_path().ok(),"serverRunning":state.mcp_running}),
+        json!({"clients":clients,"pending":pending,"globalGrants":global_grants,"projects":projects,"sharingPaused":state.db.settings()?.agent_sharing_paused,"binaryPath":crate::mcp::config::mcp_binary_path().ok(),"serverRunning":state.mcp_running}),
     )
 }
 #[tauri::command]
@@ -1650,6 +1689,19 @@ pub fn set_mcp_grant(
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
     state.mcp.set_grant(client_id.as_deref(), &input)?;
+    mcp_overview(&state)
+}
+/// Limits which projects an agent may see: `null` = every project, `[]` =
+/// none, otherwise keys (or names) of current projects.
+#[tauri::command]
+pub fn set_mcp_project_allowlist(
+    client_id: String,
+    projects: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> AppResult<Value> {
+    state
+        .mcp
+        .set_project_allowlist(&client_id, projects.as_deref())?;
     mcp_overview(&state)
 }
 #[tauri::command]
@@ -1823,6 +1875,7 @@ pub async fn chat(
     messages: Vec<UiChatMessage>,
     mode: Option<String>,
     thread_context: Option<ThreadContext>,
+    project: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
     let last = messages
@@ -1890,19 +1943,44 @@ pub async fn chat(
         "7d":state.db.chat_activity_summary(now - 7 * 86_400, now)?,
         "30d":state.db.chat_activity_summary(now - 30 * 86_400, now)?
     });
+    // A question about one project is answered from that project only: its
+    // understanding leads the context and activity facts come from its sessions.
+    let rules = Exclusions::from_settings(&state.db.settings()?);
+    let scoped = chat_project_scope(&state.db, &rules, project.as_deref(), now)?;
+    if scoped.is_some() {
+        // The server-side project unit replaces the client's thread context:
+        // its events carry no ids to check against the project's sessions and
+        // may come from another thread, as may its files and apps.
+        thread_context = None;
+    }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
-    let retrieved_memories = safe_local_search(&profile, &corrections, &memory_query, 8);
+    let retrieved_memories = chat_memories(
+        &state.db,
+        &profile,
+        &corrections,
+        &memory_query,
+        scoped.as_ref(),
+    )?;
     let memory_provider = "local-profile";
     let (activity_start, activity_end) = query_activity_range(&last.content, today_start, now);
-    let mut activity_facts = state.db.query_activity_facts(
+    let scope_events = match &scoped {
+        Some(understanding) => {
+            chat_fact_scope(&state.db, understanding, activity_start, activity_end)?
+        }
+        None => None,
+    };
+    let mut activity_facts = state.db.query_activity_facts_in(
         &activity_query,
         activity_start,
         activity_end,
-        &Exclusions::from_settings(&state.db.settings()?),
+        &rules,
+        scope_events.as_ref(),
     )?;
-    if crate::db::recent_file_activity_intent(&last.content) {
+    // Scoped answers name files from the project's own sessions (its
+    // understanding); the editor's working tree may belong to another project.
+    if scoped.is_none() && crate::db::recent_file_activity_intent(&last.content) {
         let modified_files = chat_modified_files(
             &state.db,
             thread_context.as_ref(),
@@ -1921,14 +1999,25 @@ pub async fn chat(
         &activity_facts,
         thread_context.as_ref(),
     );
-    let optimized_package = build_optimized_context_package(
+    // The packer counts with the analytics estimate; three quarters keeps
+    // the package inside the budget under the stricter estimate the model
+    // gate applies, which allows up to a third more tokens.
+    let context_budget = configured_context_token_budget().min(available_context_tokens * 3 / 4);
+    let project_text = scoped.as_ref().map(|understanding| {
+        crate::intelligence::understanding::chat_context_text(
+            understanding,
+            (context_budget.max(0) as usize) / 3,
+        )
+    });
+    let optimized_package = build_scoped_context_package(
         &retrieved_memories,
         &activity_facts,
         thread_context.as_ref(),
-        // The packer counts with the analytics estimate; three quarters keeps
-        // the package inside the budget under the stricter estimate the model
-        // gate applies, which allows up to a third more tokens.
-        configured_context_token_budget().min(available_context_tokens * 3 / 4),
+        scoped
+            .as_ref()
+            .zip(project_text.as_deref())
+            .map(|(understanding, text)| (understanding.project.name.as_str(), text)),
+        context_budget,
     );
     let optimized_context = &optimized_package.text;
     let baseline_prompt =
@@ -2019,26 +2108,40 @@ pub struct WorkSearchResult {
     pub range_label: String,
     pub terms: Vec<String>,
     pub hits: Vec<WorkSearchHit>,
+    /// The project the search was limited to, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// Local, model-free search of past work: activity titles, screen summaries
-/// and Memory that share a meaningful word with the question.
+/// and Memory that share a meaningful word with the question. With
+/// `project` (thread id, name or alias) only that project's memory, sessions
+/// and session evidence are searched.
 #[tauri::command]
-pub async fn search_work(query: String, state: State<'_, AppState>) -> AppResult<WorkSearchResult> {
+pub async fn search_work(
+    query: String,
+    project: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<WorkSearchResult> {
     let db = state.db.clone();
     blocking(move || {
-        let (today_start, _) = range_bounds("today")?;
-        search_work_local(&db, &query, today_start, Utc::now().timestamp())
+        let now = Utc::now().timestamp();
+        match project
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(project) => search_work_project(&db, &query, project, now),
+            None => {
+                let (today_start, _) = range_bounds("today")?;
+                search_work_local(&db, &query, today_start, now)
+            }
+        }
     })
     .await
 }
 
-fn search_work_local(
-    db: &Database,
-    query: &str,
-    today_start: i64,
-    now: i64,
-) -> AppResult<WorkSearchResult> {
+fn checked_search_query(query: &str) -> AppResult<&str> {
     let query = query.trim();
     let length = query.chars().count();
     if length < 2 {
@@ -2051,11 +2154,89 @@ fn search_work_local(
             "The search may contain at most {MAX_WORK_SEARCH_QUERY_CHARS} characters."
         )));
     }
+    Ok(query)
+}
+
+/// [`search_work`] limited to one project, in the same result shape.
+pub(crate) fn search_work_project(
+    db: &Database,
+    query: &str,
+    project: &str,
+    now: i64,
+) -> AppResult<WorkSearchResult> {
+    use crate::intelligence::{memory_store::Provenance, understanding};
+    let query = checked_search_query(query)?;
+    let rules = Exclusions::from_settings(&db.settings()?);
+    let search =
+        understanding::search_project(db, &rules, project, query, now)?.ok_or_else(|| {
+            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+        })?;
+    let hits = search
+        .hits
+        .into_iter()
+        .map(|hit| {
+            let (kind, source) = match hit.kind {
+                "memory" => ("memory", "memory"),
+                "screen" => ("screen", "screen"),
+                "session" => ("activity", "session"),
+                _ => ("activity", "project"),
+            };
+            WorkSearchHit {
+                kind,
+                title: hit.title,
+                detail: hit.detail,
+                url: hit.url,
+                app_name: hit.app_name,
+                source: Some(source.into()),
+                last_seen_at: Some(timestamp(hit.at)),
+                occurrences: Some(hit.occurrences as i64),
+                user_confirmed: (kind == "memory")
+                    .then_some(hit.provenance == Provenance::UserConfirmed),
+            }
+        })
+        .collect();
+    let range = match search.since {
+        Some(since) => format!(
+            "since {}",
+            Local
+                .timestamp_opt(since, 0)
+                .single()
+                .map(|time| time.format("%b %-d, %H:%M").to_string())
+                .unwrap_or_default()
+        ),
+        None => "the last 60 days".into(),
+    };
+    Ok(WorkSearchResult {
+        query: query.into(),
+        range_label: format!("{}, {range}", search.project.name),
+        terms: search.terms,
+        hits,
+        project: Some(search.project.name),
+    })
+}
+
+pub(crate) fn search_work_local(
+    db: &Database,
+    query: &str,
+    today_start: i64,
+    now: i64,
+) -> AppResult<WorkSearchResult> {
+    let query = checked_search_query(query)?;
     let terms = crate::db::meaningful_query_terms(query);
     let (start_at, end_at) = query_activity_range(query, today_start, now);
+    // A stated time ("yesterday", "since last week") is a filter: only what
+    // was seen inside it, and no undated Memory.
+    let states_time = query_range_label(query) != DEFAULT_QUERY_RANGE_LABEL;
     let exclusions = Exclusions::from_settings(&db.settings()?);
 
-    let facts = db.query_activity_facts(query, start_at, end_at, &exclusions)?;
+    let mut facts = db.query_activity_facts(query, start_at, end_at, &exclusions)?;
+    if states_time {
+        for facts in &mut facts {
+            facts
+                .recent_items
+                .retain(|item| item.last_seen_at >= start_at && item.last_seen_at <= end_at);
+        }
+    }
     let mut hits = activity_hits(&facts);
 
     let segments = crate::screen_context::segments_between(db, start_at, end_at)?;
@@ -2083,15 +2264,171 @@ fn search_work_local(
     if exclusions.mentions_excluded(&profile.summary) {
         profile.summary.clear();
     }
-    let memories = safe_local_search(&profile, &corrections, query, 8);
-    hits.extend(memory_hits(&memories, &terms, &exclusions));
+    if !states_time {
+        let memories = safe_local_search(&profile, &corrections, query, 8);
+        hits.extend(memory_hits(&memories, &terms, &exclusions));
+    }
 
     Ok(WorkSearchResult {
         query: query.into(),
         range_label: query_range_label(query).into(),
         terms,
         hits,
+        project: None,
     })
+}
+
+const DEFAULT_QUERY_RANGE_LABEL: &str = "the last 30 days";
+
+// ------------------------------------------------------------ project understanding
+
+const DEFAULT_BRIEF_BUDGET_TOKENS: usize = 1_500;
+const MIN_BRIEF_BUDGET_TOKENS: usize = 150;
+const MAX_BRIEF_BUDGET_TOKENS: usize = 8_000;
+
+/// What Knov understands about one project (thread id, name or alias);
+/// `None` when it names no current project.
+#[tauri::command]
+pub async fn get_project_understanding(
+    project: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<crate::intelligence::understanding::ProjectUnderstanding>> {
+    use crate::intelligence::understanding::{project_understanding, Purpose};
+    let db = state.db.clone();
+    blocking(move || {
+        crate::view_cache::views().get_or_compute(
+            &db,
+            &format!("understanding:{project}"),
+            crate::view_cache::VIEW_TTL,
+            || {
+                let rules = Exclusions::from_settings(&db.settings()?);
+                project_understanding(&db, &rules, &project, Utc::now().timestamp(), Purpose::Ui)
+            },
+        )
+    })
+    .await
+}
+
+/// A Markdown brief of one project for a fresh AI session: the `sections`
+/// asked for (ids, all by default), within about `budget_tokens`.
+#[tauri::command]
+pub async fn get_project_brief(
+    project: String,
+    sections: Option<Vec<String>>,
+    budget_tokens: Option<usize>,
+    state: State<'_, AppState>,
+) -> AppResult<Option<crate::intelligence::understanding::ProjectBrief>> {
+    use crate::intelligence::understanding::{
+        project_understanding, render_brief, Purpose, BRIEF_SECTION_IDS,
+    };
+    if let Some(unknown) = sections
+        .iter()
+        .flatten()
+        .find(|id| !BRIEF_SECTION_IDS.contains(&id.as_str()))
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Unknown brief section \"{unknown}\"."
+        )));
+    }
+    let budget = budget_tokens
+        .unwrap_or(DEFAULT_BRIEF_BUDGET_TOKENS)
+        .clamp(MIN_BRIEF_BUDGET_TOKENS, MAX_BRIEF_BUDGET_TOKENS);
+    let db = state.db.clone();
+    blocking(move || {
+        let rules = Exclusions::from_settings(&db.settings()?);
+        Ok(project_understanding(
+            &db,
+            &rules,
+            &project,
+            Utc::now().timestamp(),
+            Purpose::Brief,
+        )?
+        .map(|understanding| render_brief(&understanding, sections.as_deref(), budget)))
+    })
+    .await
+}
+
+/// The user's action on a project memory item: `confirm`, `edit` (with
+/// `text`), `dispute`, `forget`, `resolve` or `reopen`. Returns the item
+/// afterwards (`None` once forgotten).
+#[tauri::command]
+pub async fn project_memory_action(
+    item_id: String,
+    action: String,
+    text: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Option<crate::intelligence::memory_store::MemoryItem>> {
+    use crate::intelligence::memory_store::{apply_user_action, UserAction};
+    let action = match action.as_str() {
+        "confirm" => UserAction::Confirm,
+        "edit" => UserAction::Edit(
+            text.filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| AppError::InvalidInput("Editing needs the new text.".into()))?,
+        ),
+        "dispute" => UserAction::Dispute,
+        "forget" => UserAction::Forget,
+        "resolve" => UserAction::Resolve,
+        "reopen" => UserAction::Reopen,
+        _ => return Err(AppError::InvalidInput("Unsupported memory action.".into())),
+    };
+    let db = state.db.clone();
+    blocking(move || apply_user_action(&db, &item_id, action, Utc::now().timestamp())).await
+}
+
+/// Adds something the user states about a project (user-confirmed).
+#[tauri::command]
+pub async fn add_project_memory(
+    project: String,
+    kind: String,
+    text: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::memory_store::MemoryItem> {
+    use crate::intelligence::{memory_store, understanding};
+    let kind = memory_store::MemoryKind::parse(kind.trim())
+        .ok_or_else(|| AppError::InvalidInput("Unsupported memory kind.".into()))?;
+    let db = state.db.clone();
+    blocking(move || {
+        let rules = Exclusions::from_settings(&db.settings()?);
+        let resolved = understanding::resolve_project(&db, &rules, &project)?.ok_or_else(|| {
+            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+        })?;
+        memory_store::add_user_item(&db, &resolved.name, kind, &text, Utc::now().timestamp())
+    })
+    .await
+}
+
+/// Project memory with history, for one project or all of them.
+#[tauri::command]
+pub async fn list_project_memory(
+    project: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::intelligence::understanding::ProjectMemory>> {
+    let db = state.db.clone();
+    blocking(move || {
+        let rules = Exclusions::from_settings(&db.settings()?);
+        crate::intelligence::understanding::project_memory(&db, &rules, project.as_deref())
+    })
+    .await
+}
+
+/// Active reports agents sent about projects, newest first.
+#[tauri::command]
+pub async fn list_agent_reports(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::intelligence::understanding::AgentReportView>> {
+    let db = state.db.clone();
+    blocking(move || {
+        let rules = Exclusions::from_settings(&db.settings()?);
+        crate::intelligence::understanding::agent_reports(&db, &rules)
+    })
+    .await
+}
+
+/// Deletes an agent report and what only it supported.
+#[tauri::command]
+pub async fn delete_agent_report(id: String, state: State<'_, AppState>) -> AppResult<bool> {
+    let db = state.db.clone();
+    blocking(move || crate::intelligence::memory_store::delete_agent_report(&db, &id)).await
 }
 
 /// Plain-language name of the range `query_activity_range` picks.
@@ -2108,12 +2445,12 @@ fn query_range_label(query: &str) -> &'static str {
     {
         "the last 7 days"
     } else {
-        "the last 30 days"
+        DEFAULT_QUERY_RANGE_LABEL
     }
 }
 
 /// A web URL safe to show: http(s), no userinfo, no query or fragment.
-fn safe_web_url(value: &str) -> Option<String> {
+pub(crate) fn safe_web_url(value: &str) -> Option<String> {
     let mut url = url::Url::parse(value.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -2523,6 +2860,22 @@ pub fn start_scheduler(state: Arc<AppState>) {
         ) {
             eprintln!("screen context summarizing did not complete: {error}");
         }
+        // Work sessions are rebuilt from stored evidence without the model; a
+        // tick with no new evidence is a cheap no-op.
+        if let Err(error) = crate::intelligence::refresh_sessions(&state.db, Utc::now().timestamp())
+        {
+            eprintln!("work session refresh did not complete: {error}");
+        }
+        // Evidence-checked session summaries into project memory; only the
+        // deterministic upkeep (stale items) runs while the model is not ready.
+        if let Err(error) = crate::intelligence::summarize_tick(
+            &state.db,
+            state.model.as_ref(),
+            Utc::now().timestamp(),
+            crate::intelligence::SESSION_SUMMARIES_PER_TICK,
+        ) {
+            eprintln!("work session summarizing did not complete: {error}");
+        }
         if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
             eprintln!("workflow mining tick did not complete: {error}");
         }
@@ -2579,6 +2932,7 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
         "labsEnabled":settings.labs_enabled,
         "screenContextEnabled":settings.screen_context_enabled,
         "screenContextAllDisplays":settings.screen_context_all_displays,
+        "gitContextEnabled":settings.git_context_enabled,
         "crashReportingEnabled":settings.crash_reporting_enabled,
         "usageReportingEnabled":settings.usage_reporting_enabled,
         "launchAtLogin":settings.launch_at_login,
@@ -2748,11 +3102,14 @@ fn matchable_topic(
     semantic_topic: Option<&str>,
 ) -> Option<String> {
     semantic_topic.map(str::to_string).or_else(|| {
-        (event.source == crate::models::ActivitySource::EditorHistory)
-            .then_some(event.window_title.as_deref())
-            .flatten()
-            .and_then(|title| title.split_once(" — "))
-            .map(|(workspace, _)| workspace.to_string())
+        matches!(
+            event.source,
+            crate::models::ActivitySource::EditorHistory | crate::models::ActivitySource::GitCommit
+        )
+        .then_some(event.window_title.as_deref())
+        .flatten()
+        .and_then(|title| title.split_once(" — "))
+        .map(|(workspace, _)| workspace.to_string())
     })
 }
 
@@ -2762,7 +3119,11 @@ fn display_topic(
     semantic_topic: Option<&str>,
 ) -> Option<String> {
     matchable_topic(event, semantic_topic).or_else(|| {
-        (event.source != crate::models::ActivitySource::EditorHistory)
+        let workspace_event = matches!(
+            event.source,
+            crate::models::ActivitySource::EditorHistory | crate::models::ActivitySource::GitCommit
+        );
+        (!workspace_event)
             .then(|| inferred_topic(event).map(str::to_string))
             .flatten()
     })
@@ -2791,6 +3152,7 @@ fn activity_to_ui_with_topic(
             crate::models::ActivitySource::ChromeHistory=>"history",
             crate::models::ActivitySource::ChromeExtension=>"chrome",
             crate::models::ActivitySource::EditorHistory=>"editor",
+            crate::models::ActivitySource::GitCommit=>"commit",
         }
     })
 }
@@ -2806,12 +3168,37 @@ fn range_bounds(range: &str) -> AppResult<(i64, i64)> {
             .unwrap_or(now.timestamp() - 86_400),
         "7d" => now.timestamp() - 7 * 86_400,
         "30d" => now.timestamp() - 30 * 86_400,
-        _ => return Err(AppError::InvalidInput("Unsupported date range.".into())),
+        other => return day_bounds(other),
     };
     Ok((start, now.timestamp()))
 }
 
-fn query_activity_range(query: &str, today_start: i64, now: i64) -> (i64, i64) {
+/// `day:YYYY-MM-DD`: that local calendar day, midnight to midnight (capped at now).
+fn day_bounds(range: &str) -> AppResult<(i64, i64)> {
+    let invalid = || AppError::InvalidInput("Unsupported date range.".into());
+    let day = range
+        .strip_prefix("day:")
+        .and_then(|value| chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok())
+        .ok_or_else(invalid)?;
+    let local_midnight = |date: chrono::NaiveDate| {
+        date.and_hms_opt(0, 0, 0)
+            .and_then(|value| Local.from_local_datetime(&value).earliest())
+            .map(|value| value.timestamp())
+    };
+    let start = local_midnight(day).ok_or_else(invalid)?;
+    let end = day
+        .succ_opt()
+        .and_then(local_midnight)
+        .map(|value| value - 1)
+        .ok_or_else(invalid)?;
+    let now = Utc::now().timestamp();
+    if start > now {
+        return Err(AppError::InvalidInput("That day hasn't happened yet.".into()));
+    }
+    Ok((start, end.min(now)))
+}
+
+pub(crate) fn query_activity_range(query: &str, today_start: i64, now: i64) -> (i64, i64) {
     let query = query.to_ascii_lowercase();
     if query.contains("yesterday") {
         (today_start - 86_400, today_start.saturating_sub(1))
@@ -3013,6 +3400,108 @@ fn contains_known_activity_subject(question: &str) -> bool {
     .any(|subject| question.contains(subject))
 }
 
+/// The project a chat question is scoped to: the `project` argument (thread
+/// id, name or alias; unknown is an error), else the selected thread when its
+/// subject names a project. Its understanding for agents, or `None`.
+/// The project a chat question is scoped to: only one the caller names
+/// explicitly. A thread context alone (a topic thread, or a stale selection)
+/// never narrows the answer to a project.
+fn chat_project_scope(
+    db: &Database,
+    rules: &Exclusions,
+    project: Option<&str>,
+    now: i64,
+) -> AppResult<Option<crate::intelligence::understanding::ProjectUnderstanding>> {
+    use crate::intelligence::understanding::{project_understanding, Purpose};
+    let Some(project) = project.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    project_understanding(db, rules, project, now, Purpose::Agent)?
+        .map(Some)
+        .ok_or_else(|| {
+            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+        })
+}
+
+/// Approved memories for a chat answer. Scoped to a project, the profile's
+/// project list is left out, and so is every memory (profile summary,
+/// interest, pattern or user note) that names another project, current or
+/// retired, by name or earlier name; memories naming no other project stay.
+fn chat_memories(
+    db: &Database,
+    profile: &crate::models::ProfileDocument,
+    corrections: &[UserCorrection],
+    query: &str,
+    scoped: Option<&crate::intelligence::understanding::ProjectUnderstanding>,
+) -> AppResult<Vec<crate::memory::MemoryRecord>> {
+    const LIMIT: usize = 8;
+    let Some(understanding) = scoped else {
+        return Ok(safe_local_search(profile, corrections, query, LIMIT));
+    };
+    let own = std::iter::once(&understanding.project.name)
+        .chain(&understanding.project.aliases)
+        .map(|name| crate::projects::project_key(name))
+        .collect::<HashSet<_>>();
+    let resolved = crate::projects::resolved(db)?;
+    let others = resolved
+        .active
+        .iter()
+        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
+        .chain(resolved.retired.iter().map(|project| &project.name))
+        .filter(|name| !own.contains(&crate::projects::project_key(name)))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut memories = safe_local_search(profile, corrections, query, usize::MAX);
+    memories.retain(|memory| {
+        memory.memory_type != "project"
+            && !others
+                .iter()
+                .any(|name| crate::work_threads::mentions_phrase(&memory.text, name))
+    });
+    memories.truncate(LIMIT);
+    Ok(memories)
+}
+
+/// The events a scoped chat's activity facts are limited to: the project's
+/// session events in `[start, end]`. When no stored session covers the
+/// asked time, the events the project matcher attributes to it in that
+/// range. Never unscoped: a project-scoped answer must not draw on other
+/// projects' activity, so an empty set means "no facts for this project".
+fn chat_fact_scope(
+    db: &Database,
+    understanding: &crate::intelligence::understanding::ProjectUnderstanding,
+    start: i64,
+    end: i64,
+) -> AppResult<Option<HashSet<i64>>> {
+    let identity = &understanding.project;
+    let ids = crate::intelligence::understanding::project_event_ids(db, identity, start, end)?;
+    if !ids.is_empty() {
+        return Ok(Some(ids));
+    }
+    let evidence = crate::intelligence::evidence::load(db, start, end)?;
+    let project = crate::projects::Project {
+        name: identity.name.clone(),
+        aliases: identity.aliases.clone(),
+        added_by: None,
+        renamed: None,
+        model_name: None,
+    };
+    let attributed = crate::work_threads::attribute_events(
+        &evidence.events,
+        &evidence.topics,
+        std::slice::from_ref(&project),
+    );
+    Ok(Some(
+        evidence
+            .events
+            .iter()
+            .zip(attributed)
+            .filter(|(_, matched)| matched.is_some())
+            .filter_map(|(event, _)| event.id)
+            .collect(),
+    ))
+}
+
 fn validated_thread_context(context: Option<ThreadContext>) -> AppResult<Option<ThreadContext>> {
     let Some(context) = context else {
         return Ok(None);
@@ -3139,6 +3628,24 @@ fn format_duration(seconds: i64) -> String {
 mod tests {
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
+
+    #[test]
+    fn day_range_covers_one_local_day() {
+        let yesterday = Local::now().date_naive().pred_opt().unwrap();
+        let (start, end) = range_bounds(&format!("day:{}", yesterday.format("%Y-%m-%d"))).unwrap();
+        assert_eq!(start, range_bounds("today").unwrap().0 - (end - start + 1));
+        assert!((82_799..=90_000).contains(&(end - start)));
+
+        let today = Local::now().date_naive();
+        let (start, end) = range_bounds(&format!("day:{}", today.format("%Y-%m-%d"))).unwrap();
+        assert_eq!(start, range_bounds("today").unwrap().0);
+        assert!(end <= Utc::now().timestamp());
+
+        let tomorrow = today.succ_opt().unwrap();
+        assert!(range_bounds(&format!("day:{}", tomorrow.format("%Y-%m-%d"))).is_err());
+        assert!(range_bounds("day:not-a-date").is_err());
+        assert!(range_bounds("90d").is_err());
+    }
 
     fn work_item(
         title: Option<&str>,
@@ -3338,7 +3845,11 @@ mod tests {
             record("Snowflake cost review", "local_profile", 0.2),
         ];
 
-        let hits = memory_hits(&memories, &["snowflake".to_string()], &Exclusions::default());
+        let hits = memory_hits(
+            &memories,
+            &["snowflake".to_string()],
+            &Exclusions::default(),
+        );
 
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].user_confirmed, Some(true));
@@ -4433,6 +4944,194 @@ mod tests {
             3
         );
         assert!(selected.len() > RECENT_ACTIVITY_LIMIT);
+    }
+
+    #[test]
+    fn chat_scopes_to_a_project_only_when_named_and_never_to_other_projects() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument {
+                active_projects: vec!["Knov".into()],
+                ..Default::default()
+            },
+            &[],
+            "2026-12-21",
+            "manual",
+            None,
+        )
+        .unwrap();
+        let now = 1_798_538_400;
+        let old = now - 3 * 86_400;
+        let save = |at: i64| ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at),
+            duration_seconds: 0,
+            app_name: "Code".into(),
+            window_title: Some("knov — src/collector.rs".into()),
+            url: None,
+            page_title: Some("src/collector.rs".into()),
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::EditorHistory,
+            is_bootstrap: false,
+        };
+        for (index, at) in [old, old + 60].into_iter().enumerate() {
+            db.insert_event(&save(at), &format!("save-{index}"))
+                .unwrap();
+        }
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let rules = Exclusions::default();
+        // A thread context alone never scopes.
+        assert!(chat_project_scope(&db, &rules, None, now)
+            .unwrap()
+            .is_none());
+        let scoped = chat_project_scope(&db, &rules, Some("Knov"), now)
+            .unwrap()
+            .expect("named project");
+        // Its sessions cover three days ago…
+        let covered = chat_fact_scope(&db, &scoped, old - 60, old + 3_600).unwrap();
+        assert_eq!(covered.map(|ids| ids.len()), Some(2));
+        // …but not today: no session covers it, and no event today names the
+        // project, so the answer gets no activity facts rather than other
+        // projects' activity.
+        let other = crate::models::ActivityEvent {
+            window_title: Some("Payroll export — Numbers".into()),
+            source: ActivitySource::AppFocus,
+            app_name: "Numbers".into(),
+            duration_seconds: 300,
+            ended_at: Some(now - 1_500),
+            ..save(now - 1_800)
+        };
+        db.insert_event(&other, "other-today").unwrap();
+        assert_eq!(
+            chat_fact_scope(&db, &scoped, now - 3_600, now).unwrap(),
+            Some(HashSet::new())
+        );
+        // An unsessioned event that names the project is still in scope.
+        let named = crate::models::ActivityEvent {
+            window_title: Some("Knov roadmap — Notes".into()),
+            source: ActivitySource::AppFocus,
+            app_name: "Notes".into(),
+            duration_seconds: 120,
+            ended_at: Some(now - 480),
+            ..save(now - 600)
+        };
+        db.insert_event(&named, "named-today").unwrap();
+        assert_eq!(
+            chat_fact_scope(&db, &scoped, now - 3_600, now)
+                .unwrap()
+                .map(|ids| ids.len()),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn project_scoped_chat_context_names_no_other_project() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument {
+                summary: "Builds Alpha Ledger and Beta Payments.".into(),
+                interests: vec!["Rust tooling".into()],
+                active_projects: vec!["Alpha Ledger".into(), "Beta Payments".into()],
+                ..Default::default()
+            },
+            &[],
+            "2026-12-21",
+            "manual",
+            None,
+        )
+        .unwrap();
+        let now = 1_798_538_400;
+        let note = |id: &str, subject: &str, value: &str| {
+            db.upsert_correction(&UserCorrection {
+                id: id.into(),
+                kind: crate::models::CorrectionKind::Note,
+                subject: subject.into(),
+                value: value.into(),
+                created_at: now - 600,
+                updated_at: now - 600,
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        note("n-alpha", "Alpha Ledger", "Keep the ledger export in CSV");
+        note("n-beta", "Beta Payments", "Retry Stripe webhooks twice");
+        note("n-generic", "Answers", "Prefer short answers");
+        let save = |at: i64, workspace: &str, file: &str| ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at),
+            duration_seconds: 0,
+            app_name: "Code".into(),
+            window_title: Some(format!("{workspace} — {file}")),
+            url: None,
+            page_title: Some(file.into()),
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::EditorHistory,
+            is_bootstrap: false,
+        };
+        let events = [
+            save(now - 7_200, "alpha-ledger", "src/export.rs"),
+            save(now - 7_100, "alpha-ledger", "src/export.rs"),
+            save(now - 3_600, "beta-payments", "src/charges.rs"),
+            save(now - 3_500, "beta-payments", "src/charges.rs"),
+        ];
+        for (index, event) in events.iter().enumerate() {
+            db.insert_event(event, &format!("save-{index}")).unwrap();
+        }
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let rules = Exclusions::default();
+        let (profile, corrections) = crate::projects::ask_profile(&db).unwrap();
+        let question = "What did I do on Alpha Ledger and payments, answers in short?";
+
+        // Unscoped, the profile, its project list and every note qualify.
+        let unscoped = chat_memories(&db, &profile, &corrections, question, None).unwrap();
+        assert!(unscoped.iter().any(|memory| memory.text.contains("Beta")));
+
+        let scoped = chat_project_scope(&db, &rules, Some("Alpha Ledger"), now)
+            .unwrap()
+            .expect("named project");
+        let memories = chat_memories(&db, &profile, &corrections, question, Some(&scoped)).unwrap();
+        let texts = memories
+            .iter()
+            .map(|memory| memory.text.as_str())
+            .collect::<Vec<_>>();
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("ledger export in CSV")));
+        assert!(texts
+            .iter()
+            .any(|text| text.contains("Prefer short answers")));
+        assert!(texts.iter().any(|text| text.contains("Rust tooling")));
+        assert!(memories
+            .iter()
+            .all(|memory| memory.memory_type != "project"));
+
+        let ids = chat_fact_scope(&db, &scoped, now - 86_400, now)
+            .unwrap()
+            .unwrap();
+        let facts = db
+            .query_activity_facts_in(question, now - 86_400, now, &rules, Some(&ids))
+            .unwrap();
+        let text = crate::intelligence::understanding::chat_context_text(&scoped, 800);
+        // chat() sends no client thread context with a scoped project.
+        let package = build_scoped_context_package(
+            &memories,
+            &facts,
+            None,
+            Some((scoped.project.name.as_str(), text.as_str())),
+            2_500,
+        );
+        assert!(package.text.contains("Alpha Ledger"));
+        for leaked in ["Beta", "beta-payments", "charges.rs", "Stripe"] {
+            assert!(
+                !package.text.contains(leaked),
+                "{leaked} leaked into: {}",
+                package.text
+            );
+        }
     }
 }
 

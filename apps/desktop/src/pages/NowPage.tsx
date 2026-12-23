@@ -1,5 +1,5 @@
 import { ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, ClipboardList, Copy, FileCode2, Folder, Globe, History, Layers, Mail, Search, RotateCcw, SquarePen } from "lucide-react";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
@@ -7,9 +7,10 @@ import { ActivityLogo } from "../components/ActivityLogo";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { PredictionSection } from "../components/PredictionSection";
+import { claimMark, MemoryActions, relativeSeconds } from "../components/ProjectMemory";
 import { errorMessage, ResourceState } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
-import { onResourceCacheClear, useResource } from "../hooks/useResource";
+import { useResource } from "../hooks/useResource";
 import { makeThreadContext, reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
 import { domainFromUrl, formatRelativeTime, formatTime } from "../lib/format";
@@ -27,11 +28,27 @@ import {
   type BriefSections,
   type WorkRecap,
 } from "../lib/workRecap";
+import { setConversation, useConversation, type BriefDraft, type Exchange } from "../lib/nowConversation";
 import { useAppStatus } from "../state/AppStatus";
-import type { ChatMessage, DashboardData, ModelStatus, ScreenSegment, WorkSearchHit, WorkSearchResult, WorkThread } from "../types";
+import type {
+  BriefSectionId,
+  ChatMessage,
+  DashboardData,
+  ModelStatus,
+  ProjectBrief,
+  ProjectResource,
+  ProjectUnderstanding,
+  ScreenSegment,
+  UnderstandingItem,
+  WorkSearchHit,
+  WorkSearchResult,
+  WorkThread,
+} from "../types";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
 export const FOCUS_ASK_EVENT = "knov:focus-ask";
+export { resetNowConversation } from "../lib/nowConversation";
+
 const SELECTED_THREAD_KEY = "knov.selected-thread";
 const MAX_SEARCH_CHARS = 500;
 /** Projects shown in the switcher at the top; the rest are one click away in Threads. */
@@ -46,53 +63,6 @@ let focusAskPending = false;
 export function requestAskFocus() {
   focusAskPending = true;
   window.dispatchEvent(new Event(FOCUS_ASK_EVENT));
-}
-
-/*
- * The conversation lives in memory for the app session, like the resource cache:
- * it survives leaving Now (an answer that arrives meanwhile is kept) but never
- * reaches web storage, and it is dropped when exclusions, purges or data
- * deletion change what Knov may show.
- */
-let conversation: Exchange[] = [];
-const conversationListeners = new Set<() => void>();
-/** Commands that change what Knov may show: exclusions, purges, deletion, sources, and forgotten memory. */
-const PRIVACY_COMMANDS = new Set([
-  "save_settings",
-  "purge_excluded_data",
-  "delete_all_data",
-  "set_browser_profiles",
-  "reimport_chrome_history",
-  "remove_profile_correction",
-  "dismiss_profile_inference",
-]);
-
-function setConversation(next: (current: Exchange[]) => Exchange[]) {
-  conversation = next(conversation);
-  conversationListeners.forEach((listener) => listener());
-}
-
-/** Clears the conversation (tests, and privacy-relevant changes). */
-export function resetNowConversation() {
-  setConversation(() => []);
-}
-
-onResourceCacheClear((command) => {
-  if (!command || !PRIVACY_COMMANDS.has(command) || !conversation.length) return;
-  // The chat is about to disappear; keep the keyboard in the composer rather than dropping it on the page.
-  const focusWasInChat = document.activeElement instanceof Element && document.activeElement.closest("[data-now-chat]") !== null;
-  resetNowConversation();
-  if (focusWasInChat) document.getElementById("now-ask-input")?.focus();
-});
-
-function useConversation(): Exchange[] {
-  return useSyncExternalStore(
-    (listener) => {
-      conversationListeners.add(listener);
-      return () => conversationListeners.delete(listener);
-    },
-    () => conversation,
-  );
 }
 
 /**
@@ -122,6 +92,13 @@ export function NowPage() {
     () => (selected ? buildRecap(selected, segments, { excludedApps, excludedDomains, includeWorkspaceChanges }) : undefined),
     [selected, segments, excludedApps, excludedDomains, includeWorkspaceChanges],
   );
+  const understanding = useUnderstanding(selected);
+  // Corrections bump this so the brief is rebuilt from the changed memory.
+  const [revision, setRevision] = useState(0);
+  const corrected = useCallback(async () => {
+    setRevision((value) => value + 1);
+    await understanding.reload();
+  }, [understanding.reload]);
   const chatting = useConversation().length > 0;
   const [showSummary, setShowSummary] = useState(false);
 
@@ -150,8 +127,10 @@ export function NowPage() {
           ? <p className="now-error" role="alert">Couldn't load older work: {longer.error}</p>
         : recap
           ? <>
-              <LeftOff key={recap.thread.id} recap={recap} />
-              <BriefSection recap={recap} />
+              {understanding.data
+                ? <ProjectLeftOff key={recap.thread.id} recap={recap} understanding={understanding.data} onCorrected={corrected} />
+                : <LeftOff key={recap.thread.id} recap={recap} />}
+              <BriefSection recap={recap} revision={revision} />
             </>
           : <FirstRun />)}
     </ResourceState>
@@ -168,17 +147,17 @@ export function NowPage() {
         : today.loading && <div className="now-projects-placeholder" aria-hidden="true" />}
       <AskPanel thread={selected} recap={recap} />
       {chatting && recap && (
-            <button
-              type="button"
-              className="now-summary-toggle"
-              aria-expanded={showSummary}
-              aria-controls="now-dashboard"
-              onClick={() => setShowSummary((open) => !open)}
-            >
-              <ChevronDown size={15} aria-hidden="true" />
-              <span>{showSummary ? "Hide" : "Show"} where you left off</span>{" "}
-              <strong>{recap.thread.title}</strong>
-            </button>
+        <button
+          type="button"
+          className="now-summary-toggle"
+          aria-expanded={showSummary}
+          aria-controls="now-dashboard"
+          onClick={() => setShowSummary((open) => !open)}
+        >
+          <ChevronDown size={15} aria-hidden="true" />
+          <span>{showSummary ? "Hide" : "Show"} where you left off</span>{" "}
+          <strong>{recap.thread.title}</strong>
+        </button>
       )}
       {/* One container in one place, so folding it for a chat never remounts the brief, lists or predictions. */}
       <div id="now-dashboard" hidden={chatting && Boolean(recap) && !showSummary}>
@@ -187,6 +166,32 @@ export function NowPage() {
       </div>
     </div>
   );
+}
+
+/** A named project's id, for the backend's project-scoped commands; topics have none. */
+function projectRef(thread?: WorkThread): string | undefined {
+  return thread?.origin === "project" ? thread.id : undefined;
+}
+
+function hasContent(understanding: ProjectUnderstanding): boolean {
+  return Boolean(understanding.recap || understanding.narrative || understanding.objective
+    || understanding.decisions.length || understanding.open.length || understanding.stale.length || understanding.resources.length);
+}
+
+/**
+ * Knov's shared understanding of the selected project (the same one agents get).
+ * `data` is set only once it belongs to this project and says something; until
+ * then, and for topics or projects with no sessions yet, Now shows the local recap.
+ */
+function useUnderstanding(thread?: WorkThread) {
+  const project = projectRef(thread);
+  const resource = useResource(
+    () => (project ? api.projectUnderstanding(project) : Promise.resolve(null)),
+    [project],
+    project ? `understanding:${project}` : undefined,
+  );
+  const current = resource.data && resource.data.project.id === project && hasContent(resource.data) ? resource.data : undefined;
+  return { data: current, reload: resource.reload };
 }
 
 /* Trust: capture, freshness, agents ---------------------------------------- */
@@ -273,25 +278,6 @@ function ProjectSwitcher({ threads, selected, onSelect }: { threads: WorkThread[
 }
 
 /* Ask and search ---------------------------------------------------------- */
-
-interface Exchange {
-  id: string;
-  question: string;
-  scopeLabel?: string;
-  kind: "ask" | "brief";
-  /** Brief exchanges: the thread whose brief was prepared. */
-  threadId?: string;
-  threadTitle?: string;
-  /** Brief exchanges: section choices and hand edits, kept while the chat lasts. */
-  brief?: BriefDraft;
-  search?: WorkSearchResult;
-  searchError?: string;
-  answer?: ChatMessage;
-  answerError?: string;
-  /** Why no model answer was attempted. */
-  modelNote?: string;
-  pending: boolean;
-}
 
 /** Requests for a brief, phrased as commands: "Prepare context for a new Claude Code session", "Draft a brief for…". */
 const BRIEF_INTENT = /^(please\s+)?(prepare|make|build|draft|write|create|copy|get)\s+(me\s+)?((a|the|my|some)\s+)?(context|brief|context brief)\b/i;
@@ -380,11 +366,13 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
       pending: true,
     }]);
 
-    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
+    // A named project scopes search and answer to it; a topic only adds its activity to the answer.
+    const project = projectRef(projectScope);
+    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS), project)
       .then((result) => update(id, { search: result }))
       .catch((cause) => update(id, { searchError: errorMessage(cause) }));
     const answer = modelReady
-      ? api.chat([...history, message], "optimized", projectScope ? makeThreadContext(projectScope) : undefined)
+      ? api.chat([...history, message], "optimized", projectScope ? makeThreadContext(projectScope) : undefined, project)
         .then((result) => update(id, { answer: result.message }))
         .catch((cause) => update(id, { answerError: errorMessage(cause) }))
       : Promise.resolve();
@@ -466,7 +454,7 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
           {thread ? (
             <div className="now-scope" role="group" aria-label="Answer context">
               <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}><Layers size={14} aria-hidden="true" />All my work</button>
-              <button type="button" aria-pressed={scope === "project"} onClick={() => setScope("project")} title={`Include ${thread.title} in the answer. Search covers all work.`}>
+              <button type="button" aria-pressed={scope === "project"} onClick={() => setScope("project")} title={projectRef(thread) ? `Answer and search within ${thread.title}.` : `Include ${thread.title} in the answer. Search covers all work.`}>
                 <Folder size={14} aria-hidden="true" /><span className="now-scope-name">{thread.title}</span>
               </button>
             </div>
@@ -538,9 +526,9 @@ function ExchangeView({ exchange, connected, recap, latest, onBriefChange }: {
                 : latest
                   ? <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. Select {exchange.threadTitle} in Recent work to see it again.</>
                   : <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. A newer brief is further down.</>}
-              {briefRecap && connected.length > 0 && <> {listNames(connected)} can also ask Knov for this directly.</>}
+              {briefRecap && connected.length > 0 && projectRef(briefRecap.thread) && <> {listNames(connected)} can also fetch it with <code>get_project_context</code> if you've given {connected.length === 1 ? "it" : "them"} access to your projects.</>}
             </p>
-            {briefRecap && <BriefEditor recap={briefRecap} saved={exchange.brief} onChange={onBriefChange} />}
+            {briefRecap && <BriefEditor recap={briefRecap} revision={0} saved={exchange.brief} onChange={onBriefChange} />}
           </>
         ) : (
           <>
@@ -549,7 +537,7 @@ function ExchangeView({ exchange, connected, recap, latest, onBriefChange }: {
             {exchange.modelNote && <p className="now-muted">{exchange.modelNote}</p>}
             {exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
             {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
-            {exchange.scopeLabel && exchange.search && <p className="now-muted">Search results include all projects.</p>}
+            {exchange.scopeLabel && exchange.search && !exchange.search.project && <p className="now-muted">Search results include all projects.</p>}
             {exchange.search && <SearchHits result={exchange.search} />}
           </>
         )}
@@ -755,6 +743,238 @@ function LeftOff({ recap }: { recap: WorkRecap }) {
   );
 }
 
+const PROGRESS_LIMIT = 3;
+const CLAIM_LIMIT = 5;
+
+/**
+ * Where you left off, from Knov's shared project understanding: what you were
+ * doing (observed, then Knov's likely reading), why, what was decided, what is
+ * still open and the files and pages involved. Only parts with data render.
+ */
+function ProjectLeftOff({ recap, understanding, onCorrected }: {
+  recap: WorkRecap;
+  understanding: ProjectUnderstanding;
+  onCorrected: () => Promise<void>;
+}) {
+  const now = useNow(60_000);
+  const { context } = useAppStatus();
+  const { thread } = recap;
+  const lastActiveAt = understanding.lastActiveAt ? new Date(understanding.lastActiveAt * 1000).toISOString() : recap.lastActiveAt;
+  const away = awayGap(lastActiveAt, now);
+  // Knov's goal from the context overview only stands in when the project has no objective.
+  const goal = understanding.objective ? undefined : goalForThread(context.data?.state, thread);
+  const progress = understanding.progress
+    .filter((item) => item.text !== understanding.recap?.text && !understanding.recap?.text.startsWith(item.text))
+    .slice(0, PROGRESS_LIMIT);
+  const files = understanding.resources.filter((resource) => resource.kind === "file");
+  const pages = understanding.resources.filter((resource) => resource.kind !== "file");
+  const stillOpen = understanding.open.length + understanding.stale.length;
+
+  return (
+    <section className="now-section now-leftoff" aria-labelledby="leftoff-title">
+      <div className="now-section-head">
+        <span className="now-eyebrow">{away ? "Welcome back" : "Where you left off"}</span>
+        {lastActiveAt && <small>Last active {away?.label ?? formatRelativeTime(lastActiveAt, now)}</small>}
+      </div>
+
+      <h2 id="leftoff-title" tabIndex={-1}>{thread.title}</h2>
+      {understanding.recap && <p className="now-lede">{understanding.recap.text}</p>}
+      {understanding.narrative && (
+        <p className="now-likely"><span className="now-likely-label">Likely:</span> {understanding.narrative.text}</p>
+      )}
+
+      {understanding.objective && <ObjectiveLine item={understanding.objective} onCorrected={onCorrected} />}
+      {goal && <GoalLine goal={goal} />}
+
+      {recap.screen.length > 0 && (
+        <div className="now-screen">
+          <CappedList
+            items={recap.screen}
+            limit={1}
+            moreLabel={(count) => `Show ${count} earlier on-screen summar${count === 1 ? "y" : "ies"}`}
+            render={(segment) => <li key={segment.id}><ScreenNote segment={segment} /></li>}
+          />
+        </div>
+      )}
+
+      {understanding.decisions.length > 0 && (
+        <div className="now-claims">
+          <h3>Recent decisions</h3>
+          <CappedList
+            items={understanding.decisions}
+            limit={CLAIM_LIMIT}
+            render={(item) => <ClaimRow key={item.id} item={item} onCorrected={onCorrected} />}
+          />
+        </div>
+      )}
+
+      {stillOpen > 0 && (
+        <div className="now-claims">
+          <h3>Still open</h3>
+          <ul>
+            {understanding.open.map((item) => <ClaimRow key={item.id} item={item} onCorrected={onCorrected} />)}
+            {understanding.stale.map((item) => (
+              <ClaimRow key={item.id} item={item} onCorrected={onCorrected} note={`not seen since ${relativeSeconds(item.lastSupportedAt, now)}`} />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {progress.length > 0 && (
+        <div className="now-claims">
+          <h3>Recent progress</h3>
+          <ul>
+            {progress.map((item) => {
+              const mark = claimMark(item.provenance, item.sourceAgentName);
+              return (
+                <li key={`${item.itemId ?? item.sessionId ?? item.text}-${item.at}`} className="now-claim">
+                  <div className="now-claim-body">
+                    <span>{item.text}</span>
+                    <small>{[relativeSeconds(item.at, now), mark].filter(Boolean).join(" · ")}</small>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
+      {(files.length > 0 || pages.length > 0) && (
+        <div className="now-resources" role="group" aria-labelledby="leftoff-resources">
+          <h3 id="leftoff-resources">Relevant resources</h3>
+          <div className="now-recap">
+            {files.length > 0 && (
+              <RecapGroup icon={<FileCode2 size={15} aria-hidden="true" />} title="Files" count={files.length}>
+                <CappedList items={files} limit={LIST_LIMIT} render={(file) => <ResourceRow key={`${file.detail ?? file.label}`} resource={file} now={now} />} />
+              </RecapGroup>
+            )}
+            {pages.length > 0 && (
+              <RecapGroup icon={<Globe size={15} aria-hidden="true" />} title="Pages" count={pages.length}>
+                <CappedList items={pages} limit={LIST_LIMIT} render={(page) => <ResourceRow key={`${page.url ?? page.label}`} resource={page} now={now} />} />
+              </RecapGroup>
+            )}
+          </div>
+        </div>
+      )}
+
+      <UnderstandingEvidence understanding={understanding} apps={recap.apps} />
+    </section>
+  );
+}
+
+/** The project's objective, with the quick yes/no Now always offered for a goal. */
+function ObjectiveLine({ item, onCorrected }: { item: UnderstandingItem; onCorrected: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const confirmed = item.provenance === "user_confirmed";
+  const mark = claimMark(item.provenance, item.sourceAgentName);
+  const review = async (action: "confirm" | "dispute") => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.projectMemoryAction(item.id, action);
+      await onCorrected();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="now-goal" role="group" aria-label="Objective">
+      <span className="now-goal-label">Objective</span>
+      <strong>{item.text}</strong>
+      {confirmed
+        ? <small className="confirmed"><Check size={13} aria-hidden="true" /> Confirmed by you</small>
+        : <>
+            {mark && <small>{mark}</small>}
+            <button type="button" className="now-link" disabled={busy} onClick={() => void review("confirm")}>That's right</button>
+            <button type="button" className="now-link" disabled={busy} onClick={() => void review("dispute")}>Not right</button>
+          </>}
+      <MemoryActions item={item} onChanged={onCorrected} hide={["confirm", "dispute"]} />
+      {error && <p className="now-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+/** One decision or open item: its text, a mark only for guesses and agent reports, and corrections. */
+function ClaimRow({ item, onCorrected, note }: { item: UnderstandingItem; onCorrected: () => Promise<void>; note?: string }) {
+  const mark = claimMark(item.provenance, item.sourceAgentName);
+  const meta = [item.kind === "blocker" ? "blocker" : undefined, mark, note].filter(Boolean).join(" · ");
+  return (
+    <li className={`now-claim${note ? " is-stale" : ""}`}>
+      <div className="now-claim-body">
+        <span title={item.reasoning ? `Because ${item.reasoning.replace(/^because\s+/i, "")}` : undefined}>{item.text}</span>
+        {meta && <small>{meta}</small>}
+      </div>
+      <MemoryActions item={item} onChanged={onCorrected} />
+    </li>
+  );
+}
+
+function ResourceRow({ resource, now }: { resource: ProjectResource; now: Date }) {
+  const when = relativeSeconds(resource.lastAt, now);
+  const url = reopenableWebUrl(resource.url);
+  if (resource.kind !== "file" && url) {
+    return (
+      <li className="with-action">
+        <OpenButton url={url} label={resource.label}>
+          <span className="now-page-title" title={resource.label}>{resource.label}</span>
+          <span className="now-path">{resource.detail ?? domainFromUrl(url)}</span>
+          <small>{when}</small>
+        </OpenButton>
+      </li>
+    );
+  }
+  const folder = resource.kind === "file" && resource.detail ? parentPath(resource.detail, resource.label) : resource.detail ?? "";
+  return (
+    <li className="now-row" title={resource.detail ?? resource.label}>
+      {resource.kind === "file" ? <code>{resource.label}</code> : <span>{resource.label}</span>}
+      <span className="now-path">{folder}</span>
+      <small>{when}</small>
+    </li>
+  );
+}
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** "What this is based on" for the understanding: counts, a few sample labels, and what's uncertain. */
+function UnderstandingEvidence({ understanding, apps }: { understanding: ProjectUnderstanding; apps: string[] }) {
+  const basis = understanding.basedOn;
+  const seen = [
+    basis.files && plural(basis.files, "file"),
+    basis.pages && plural(basis.pages, "page"),
+    basis.searches && plural(basis.searches, "search", "searches"),
+    basis.screenSummaries && plural(basis.screenSummaries, "on-screen summary", "on-screen summaries"),
+  ].filter(Boolean) as string[];
+  const kept = [
+    basis.memoryItems && plural(basis.memoryItems, "remembered item"),
+    basis.agentReports && plural(basis.agentReports, "agent report"),
+  ].filter(Boolean) as string[];
+  const lines = [
+    basis.sessions ? `${plural(basis.sessions, "work session")} on this project${seen.length ? `, involving ${sentenceList(seen)}` : ""}.` : undefined,
+    kept.length ? `${sentenceList(kept)}.` : undefined,
+  ].filter(Boolean) as string[];
+  if (!lines.length && !basis.samples.length && !understanding.uncertainties.length) return null;
+  return (
+    <details className="now-evidence">
+      <summary>What this is based on</summary>
+      {lines.map((line) => <p key={line} className="now-muted">{line}</p>)}
+      {apps.length > 0 && <p className="now-muted">Activity in {listNames(apps)}.</p>}
+      {basis.samples.length > 0 && <ul className="now-basis">{basis.samples.map((sample) => <li key={sample}>{sample}</li>)}</ul>}
+      {understanding.uncertainties.length > 0 && (
+        <>
+          <h3 className="now-basis-head">Not certain</h3>
+          <ul className="now-basis">{understanding.uncertainties.map((line) => <li key={line}>{line}</li>)}</ul>
+        </>
+      )}
+      <p className="now-muted">Window titles, page addresses and file-save times observed on this Mac. <a className="now-link" href="#/activity">See the full timeline</a></p>
+    </details>
+  );
+}
+
 function RecapGroup({ icon, title, count, children }: { icon: ReactNode; title: string; count: number; children: ReactNode }) {
   return (
     <div className="now-recap-group">
@@ -892,13 +1112,57 @@ function useBriefInputs(recap: WorkRecap) {
   return { goal, unresolved, profile: profile.data, included };
 }
 
-function BriefSection({ recap }: { recap: WorkRecap }) {
+/** Knov's project brief sections, as the checkboxes and the lede name them. */
+const PROJECT_SECTION_LABELS: Record<BriefSectionId, string> = {
+  project: "Project",
+  objective: "Objective",
+  current_work: "Where you left off",
+  recent_progress: "Recent progress",
+  decisions: "Decisions",
+  outstanding: "Still open",
+  resources: "Files and sources",
+  uncertainties: "What's uncertain",
+};
+
+const PROJECT_SECTION_PHRASES: Record<BriefSectionId, string> = {
+  project: "the project",
+  objective: "the objective",
+  current_work: "where you left off",
+  recent_progress: "recent progress",
+  decisions: "decisions",
+  outstanding: "what's still open",
+  resources: "files and sources",
+  uncertainties: "what's uncertain",
+};
+
+/** Sections the user can leave out; the project header always stays. */
+function optionalSections(brief: ProjectBrief) {
+  return brief.sections.filter((section) => section.available && section.id !== "project");
+}
+
+/**
+ * Knov's brief for a named project (the same one agents get), or null when
+ * Knov has none, e.g. for a topic or a project without sessions yet.
+ */
+function useProjectBrief(thread: WorkThread, picked: BriefSectionId[] | undefined, revision: number) {
+  const project = projectRef(thread);
+  const key = picked ? picked.join(",") : "default";
+  return useResource<ProjectBrief | null>(
+    () => (project ? api.projectBrief(project, picked) : Promise.resolve(null)),
+    [project, key, revision],
+    project ? `brief:${project}:${key}` : undefined,
+  );
+}
+
+function BriefSection({ recap, revision }: { recap: WorkRecap; revision: number }) {
   const [open, setOpen] = useState(false);
   // Focus the text only when the user opens the editor, not when a project switch remounts it.
-  const focusOnOpen = useRef(false);
-  useEffect(() => { focusOnOpen.current = false; });
+  const [focusFor, setFocusFor] = useState<string>();
   const { included } = useBriefInputs(recap);
-  const covered = included.filter((key) => DEFAULT_BRIEF_SECTIONS[key]);
+  const brief = useProjectBrief(recap.thread, undefined, revision);
+  const covered = brief.data
+    ? optionalSections(brief.data).map((section) => PROJECT_SECTION_PHRASES[section.id])
+    : included.filter((key) => DEFAULT_BRIEF_SECTIONS[key]).map((key) => SECTION_PHRASES[key]);
 
   return (
     <section id="now-brief" className="now-section now-brief" aria-labelledby="brief-title">
@@ -906,25 +1170,27 @@ function BriefSection({ recap }: { recap: WorkRecap }) {
         <div>
           <h2 id="brief-title">Context for your AI</h2>
           <p className="now-lede">
-            {covered.length ? <>Review {sentenceList(covered.map((key) => SECTION_PHRASES[key]))} from <strong>{recap.thread.title}</strong>.</> : <>Prepare a brief for <strong>{recap.thread.title}</strong>.</>}
+            {covered.length ? <>Review {sentenceList(covered)} from <strong>{recap.thread.title}</strong>.</> : <>Prepare a brief for <strong>{recap.thread.title}</strong>.</>}
           </p>
         </div>
-        {!open && <Button icon={<Copy size={15} />} onClick={() => { focusOnOpen.current = true; setOpen(true); }}>Review and copy brief</Button>}
+        {!open && <Button icon={<Copy size={15} />} onClick={() => { setFocusFor(recap.thread.id); setOpen(true); }}>Review and copy brief</Button>}
       </div>
-      {open && <BriefEditor key={recap.thread.id} recap={recap} autoFocus={focusOnOpen.current} onClose={() => setOpen(false)} />}
+      {open && <BriefEditor key={recap.thread.id} recap={recap} revision={revision} autoFocus={focusFor === recap.thread.id} onFocused={() => setFocusFor(undefined)} onClose={() => setOpen(false)} />}
     </section>
   );
 }
 
-interface BriefDraft {
-  sections: BriefSections;
-  edited?: string;
-}
-
-/** Section checkboxes, editable text, Copy and Undo edits. Used on the page and inside a chat reply. */
-function BriefEditor({ recap, autoFocus = false, onClose, saved, onChange }: {
+/**
+ * Section checkboxes, editable text, Copy and Undo edits. Used on the page and inside a chat reply.
+ * The text is Knov's project brief; the local recap builds it only when Knov has none.
+ * Nothing is sent anywhere: the user copies what they choose.
+ */
+function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, saved, onChange }: {
   recap: WorkRecap;
+  /** Bumped after a memory correction, so the brief reflects it. */
+  revision: number;
   autoFocus?: boolean;
+  onFocused?: () => void;
   onClose?: () => void;
   /** Where a chat reply keeps the draft, so it survives switching project and back. */
   saved?: BriefDraft;
@@ -933,27 +1199,44 @@ function BriefEditor({ recap, autoFocus = false, onClose, saved, onChange }: {
   const { mcp } = useAppStatus();
   const { goal, unresolved, profile, included } = useBriefInputs(recap);
   const [sections, setSections] = useState<BriefSections>(saved?.sections ?? DEFAULT_BRIEF_SECTIONS);
+  const [picked, setPicked] = useState<BriefSectionId[] | undefined>(saved?.picked);
   const [edited, setEdited] = useState<string | undefined>(saved?.edited);
+  const remote = useProjectBrief(recap.thread, picked, revision);
+  // The local recap stands in only when Knov has no brief (or couldn't build one).
+  const local = remote.data === null || (remote.data === undefined && Boolean(remote.error));
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const firstRender = useRef(true);
 
   useEffect(() => {
     if (firstRender.current) { firstRender.current = false; return; }
-    onChangeRef.current?.({ sections, edited });
-  }, [sections, edited]);
+    onChangeRef.current?.({ sections, picked, edited });
+  }, [sections, picked, edited]);
   const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
   const textId = useId();
   const textRef = useRef<HTMLTextAreaElement>(null);
   const generated = useMemo(
-    () => buildBrief({ recap, goal, profile, unresolved, sections }),
-    [recap, goal, unresolved, profile, sections],
+    () => (remote.data ? remote.data.markdown : local ? buildBrief({ recap, goal, profile, unresolved, sections }) : ""),
+    [remote.data, local, recap, goal, unresolved, profile, sections],
   );
   const text = edited ?? generated;
+  const preparing = !remote.data && !local;
+  const remoteSections = remote.data ? optionalSections(remote.data) : [];
+  const togglePicked = (id: BriefSectionId, checked: boolean) => {
+    const current = picked ?? remoteSections.map((section) => section.id);
+    const next = checked ? [...new Set([...current, id])] : current.filter((value) => value !== id);
+    setPicked(["project", ...next.filter((value) => value !== "project")]);
+    setEdited(undefined);
+    setStatus("idle");
+  };
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map((client) => client.reportedName || client.label);
 
   useEffect(() => {
-    if (autoFocus) textRef.current?.focus();
+    if (!autoFocus) return;
+    textRef.current?.focus();
+    onFocused?.();
+    // Once, when asked; onFocused clears the request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus]);
 
   const copy = async () => {
@@ -971,11 +1254,25 @@ function BriefEditor({ recap, autoFocus = false, onClose, saved, onChange }: {
       {onClose && (
         <p className="now-agent-note">
           {mcp.data?.sharingPaused ? "Agent sharing is paused." : agents.length
-            ? <>{listNames(agents)} can request context within the access you approved.</>
+            ? remote.data
+              ? <>{listNames(agents)} can also fetch this with <code>get_project_context</code> if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
+              : <>{listNames(agents)} can request context within the access you approved.</>
             : <a className="now-link" href="#/agents">Connect an agent</a>}
         </p>
       )}
-      {included.length > 1 && (
+      {remote.data ? remoteSections.length > 1 && (
+        <fieldset className="now-brief-sections">
+          <legend>Include</legend>
+          {remoteSections.map((section) => (
+            <Checkbox
+              key={section.id}
+              label={PROJECT_SECTION_LABELS[section.id]}
+              checked={picked ? picked.includes(section.id) : true}
+              onChange={(event) => togglePicked(section.id, event.target.checked)}
+            />
+          ))}
+        </fieldset>
+      ) : local && included.length > 1 && (
         <fieldset className="now-brief-sections">
           <legend>Include</legend>
           {included.map((key) => (
@@ -993,6 +1290,7 @@ function BriefEditor({ recap, autoFocus = false, onClose, saved, onChange }: {
           ))}
         </fieldset>
       )}
+      {preparing && <p className="now-quiet" role="status"><Spinner size={14} /> Preparing the brief…</p>}
       <label htmlFor={textId} className="sr-only">Context brief</label>
       <textarea
         id={textId}

@@ -222,7 +222,7 @@ describe("features that need the model", () => {
     expect(await screen.findByText("Tauri permissions guide")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Found in today" })).toBeInTheDocument();
     expect(screen.getByText(/The on-device model is downloading \(40%\)\. Until it's ready, here is what Knov found\./)).toBeInTheDocument();
-    expect(api.searchWork).toHaveBeenCalledWith("What did I do today?");
+    expect(api.searchWork).toHaveBeenCalledWith("What did I do today?", undefined);
     expect(chat).not.toHaveBeenCalled();
   });
 

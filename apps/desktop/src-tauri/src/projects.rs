@@ -55,8 +55,21 @@ impl ResolvedProjects {
     }
 }
 
-fn key(name: &str) -> String {
+/// The normalized key two project names compare by (case and punctuation ignored).
+pub(crate) fn project_key(name: &str) -> String {
     normalized_words(name)
+}
+
+/// Whether an agent's project allowlist (project keys; `None` = every
+/// project) covers `project` by its current or an earlier name, so a rename
+/// keeps access. A key of a retired or unknown project matches nothing.
+pub(crate) fn allowlist_covers(allowlist: Option<&[String]>, project: &Project) -> bool {
+    allowlist.is_none_or(|keys| {
+        std::iter::once(&project.name)
+            .chain(&project.aliases)
+            .map(|name| project_key(name))
+            .any(|key| !key.is_empty() && keys.contains(&key))
+    })
 }
 
 struct Rename<'a> {
@@ -76,17 +89,20 @@ fn follow<'a>(
     let mut last = None;
     for _ in 0..MAX_RENAME_STEPS {
         let current = path[path.len() - 1];
-        let Some(rename) = renames.get(&key(current)) else {
+        let Some(rename) = renames.get(&project_key(current)) else {
             break;
         };
-        if let Some(start) = path.iter().position(|seen| key(seen) == key(rename.to)) {
+        if let Some(start) = path
+            .iter()
+            .position(|seen| project_key(seen) == project_key(rename.to))
+        {
             let canonical = *path[start..]
                 .iter()
-                .min_by_key(|value| key(value))
+                .min_by_key(|value| project_key(value))
                 .expect("a cycle has members");
             let passed = path
                 .into_iter()
-                .filter(|value| key(value) != key(canonical))
+                .filter(|value| project_key(value) != project_key(canonical))
                 .collect();
             return (canonical, passed, None);
         }
@@ -125,14 +141,14 @@ pub fn effective_projects(
         .cloned()
         .collect::<Vec<_>>();
     let retired_keys = typed(CorrectionKind::ProjectRetire)
-        .map(|correction| key(&correction.subject))
+        .map(|correction| project_key(&correction.subject))
         .collect::<HashSet<_>>();
     let renames = typed(CorrectionKind::ProjectRename)
         .filter_map(|correction| {
             let from = correction.target.as_deref()?.trim();
-            (!from.is_empty() && key(from) != key(&correction.subject)).then(|| {
+            (!from.is_empty() && project_key(from) != project_key(&correction.subject)).then(|| {
                 (
-                    key(from),
+                    project_key(from),
                     Rename {
                         to: correction.subject.trim(),
                         id: &correction.id,
@@ -158,7 +174,9 @@ pub fn effective_projects(
         }
         let (name, passed, rename) = follow(candidate, &renames);
         let chain = passed.iter().copied().chain([name]).collect::<Vec<_>>();
-        if chain.iter().any(|value| retired_keys.contains(&key(value)))
+        if chain
+            .iter()
+            .any(|value| retired_keys.contains(&project_key(value)))
             || chain.iter().any(|value| rules.mentions_excluded(value))
             || (added_by.is_none() && chain.iter().any(|value| project_retired_by(value, &notes)))
         {
@@ -167,15 +185,15 @@ pub fn effective_projects(
         let aliases = passed.iter().map(|value| value.to_string());
         match active
             .iter_mut()
-            .find(|project| key(&project.name) == key(name))
+            .find(|project| project_key(&project.name) == project_key(name))
         {
             Some(existing) => {
                 for alias in aliases {
-                    if key(&alias) != key(&existing.name)
+                    if project_key(&alias) != project_key(&existing.name)
                         && !existing
                             .aliases
                             .iter()
-                            .any(|known| key(known) == key(&alias))
+                            .any(|known| project_key(known) == project_key(&alias))
                     {
                         existing.aliases.push(alias);
                     }
@@ -193,7 +211,10 @@ pub fn effective_projects(
             None => {
                 let mut unique = Vec::<String>::new();
                 for alias in aliases {
-                    if !unique.iter().any(|known| key(known) == key(&alias)) {
+                    if !unique
+                        .iter()
+                        .any(|known| project_key(known) == project_key(&alias))
+                    {
                         unique.push(alias);
                     }
                 }
@@ -344,7 +365,7 @@ pub fn validate_project_correction(
                 target.ok_or("The project being renamed is required.")?,
                 "The project being renamed",
             )?;
-            if key(&target) == key(&name) {
+            if project_key(&target) == project_key(&name) {
                 return Err("Choose a different name to rename the project.".into());
             }
             Ok((name, Some(target)))

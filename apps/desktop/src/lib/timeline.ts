@@ -1,4 +1,4 @@
-import type { ActivityEvent, RangeKey, ScreenSegment } from "../types";
+import type { ActivityEvent, ActivityRange, ScreenSegment } from "../types";
 import { domainFromUrl } from "./format";
 
 /** Back-to-back repeats further apart than this stay separate rows. */
@@ -16,8 +16,9 @@ export interface TimelineEntry {
 }
 
 function repeatKey(event: ActivityEvent): string | undefined {
-  // Each file save is a discrete signal that the Saved files summary counts.
-  if (event.source === "editor") return undefined;
+  // Each file save is a discrete signal that the Saved files summary counts;
+  // each commit is its own change.
+  if (event.source === "editor" || event.source === "commit") return undefined;
   return [
     event.source,
     event.appName,
@@ -58,7 +59,9 @@ export type TimelineItem =
   | { kind: "screen"; segment: ScreenSegment };
 
 /** Unix seconds where a range starts, matching the backend's range bounds. */
-export function rangeStartSeconds(range: RangeKey, now = new Date()): number {
+export function rangeStartSeconds(range: ActivityRange, now = new Date()): number {
+  const day = range.startsWith("day:") ? parseDayKey(range.slice(4)) : undefined;
+  if (day) return Math.floor(day.getTime() / 1000);
   if (range === "today") {
     const midnight = new Date(now);
     midnight.setHours(0, 0, 0, 0);
@@ -117,4 +120,18 @@ export function takeActivityRows(items: TimelineItem[], activityCount: number): 
     end = index + 1;
   }
   return items;
+}
+
+/** `YYYY-MM-DD` for a local date. */
+export function dayKey(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Local midnight of a `YYYY-MM-DD` key, or undefined when it isn't a real date. */
+export function parseDayKey(key: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!match) return undefined;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return dayKey(date) === key ? date : undefined;
 }

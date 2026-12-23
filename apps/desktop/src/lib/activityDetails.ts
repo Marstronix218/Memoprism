@@ -12,6 +12,32 @@ export function editorFilePath(event: ActivityEvent): string | undefined {
   return separator >= 0 ? windowTitle.slice(separator + 3).trim() || undefined : undefined;
 }
 
+export interface CommitDetails {
+  subject: string;
+  branch?: string;
+  files: string[];
+}
+
+/**
+ * A Git commit event's subject, branch and changed files. The backend stores
+ * the subject as the page title and "{workspace} — {subject} · {branch} · {files}"
+ * as the window title.
+ */
+export function commitDetails(event: ActivityEvent): CommitDetails | undefined {
+  if (event.source !== "commit") return undefined;
+  const subject = event.pageTitle?.trim() || "";
+  const title = event.windowTitle ?? "";
+  const separator = title.indexOf(" — ");
+  const rest = separator >= 0 ? title.slice(separator + 3) : "";
+  const tail = subject && rest.startsWith(`${subject} · `) ? rest.slice(subject.length + 3) : "";
+  const [branch, ...files] = tail ? tail.split(" · ") : [];
+  return {
+    subject: subject || rest || "Commit",
+    branch: branch || undefined,
+    files: files.join(" · ").split(", ").map((file) => file.trim()).filter(Boolean),
+  };
+}
+
 /** An http(s) URL that is safe to hand to the system browser, else undefined. */
 export function reopenableWebUrl(value?: string): string | undefined {
   if (!value) return undefined;
@@ -57,14 +83,14 @@ export function makeThreadContext(thread: WorkThread): ThreadContext {
     title: (event.pageTitle || event.windowTitle)?.trim().slice(0, 300) || undefined,
     resource: contextResource(event),
     searchQuery: event.searchQuery?.trim().slice(0, 300) || undefined,
-    observedActiveSeconds: event.source === "history" || event.source === "editor"
+    observedActiveSeconds: event.source === "history" || event.source === "editor" || event.source === "commit"
       ? undefined
       : Math.max(0, event.durationSeconds),
   }));
   const modifiedFiles = [...new Map(
     thread.events.flatMap((event) => {
       const savedFile = event.source === "editor" ? editorFilePath(event) : undefined;
-      return [...(savedFile ? [savedFile] : []), ...(event.modifiedFiles ?? [])];
+      return [...(savedFile ? [savedFile] : []), ...(commitDetails(event)?.files ?? []), ...(event.modifiedFiles ?? [])];
     }).map((path) => [path.toLocaleLowerCase(), path]),
   ).values()].slice(0, 16);
   return {

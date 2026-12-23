@@ -4,8 +4,8 @@ import { requestAskFocus } from "./NowPage";
 import App from "../App";
 import { clearResourceCache } from "../hooks/useResource";
 import { api } from "../lib/api";
-import { mockBrowsers, mockContextOverview, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings, mockThread } from "../lib/mockData";
-import type { ActivityEvent, CaptureState, ChatRunResult, McpClient, McpOverview, WorkSearchResult } from "../types";
+import { mockBrowsers, mockContextOverview, mockDashboard, mockPredictionDashboard, mockProfile, mockProjectBrief, mockProjectUnderstanding, mockSettings, mockThread } from "../lib/mockData";
+import type { ActivityEvent, CaptureState, ChatRunResult, McpClient, McpOverview, ProjectUnderstanding, UnderstandingItem, WorkSearchResult } from "../types";
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -53,8 +53,11 @@ function stubApi() {
   vi.spyOn(api, "predictionsDashboard").mockResolvedValue(clone(mockPredictionDashboard));
   vi.spyOn(api, "openResource").mockResolvedValue(undefined);
   vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
-  vi.spyOn(api, "searchWork").mockImplementation(async (query) => searchResult({ query }));
+  vi.spyOn(api, "searchWork").mockImplementation(async (query, project) => searchResult({ query, ...(project ? { project: "Knov implementation" } : {}) }));
   vi.spyOn(api, "chat").mockResolvedValue(chatResult("You were validating the permission bridge."));
+  // Most tests cover the local recap, which Now shows when Knov has no project understanding.
+  vi.spyOn(api, "projectUnderstanding").mockResolvedValue(null);
+  vi.spyOn(api, "projectBrief").mockResolvedValue(null);
 }
 
 async function renderNow() {
@@ -217,7 +220,7 @@ describe("asking from Now", () => {
     await ask("What was I reading about Tauri?");
 
     await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
-    expect(api.searchWork).toHaveBeenCalledWith("What was I reading about Tauri?");
+    expect(api.searchWork).toHaveBeenCalledWith("What was I reading about Tauri?", undefined);
     expect(vi.mocked(api.chat).mock.calls[0][0].at(-1)).toMatchObject({ role: "user", content: "What was I reading about Tauri?" });
     expect(vi.mocked(api.chat).mock.calls[0][1]).toBe("optimized");
   });
@@ -333,13 +336,30 @@ describe("asking from Now", () => {
     expect(await screen.findByText("about Knov implementation")).toBeInTheDocument();
   });
 
-  it("still searches everything when the scope is a thread", async () => {
+  it("scopes search and the answer to a named project when that is the scope", async () => {
     await renderNow();
 
     fireEvent.click(scopeButton("Knov implementation"));
     await ask("tauri");
 
-    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri"));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", "knov-implementation"));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.chat).mock.calls[0][3]).toBe("knov-implementation");
+    expect(await screen.findByRole("heading", { name: /^Found in/ })).toBeInTheDocument();
+    expect(screen.queryByText("Search results include all projects.")).not.toBeInTheDocument();
+  });
+
+  it("says search covers all projects when the scope is a topic rather than a named project", async () => {
+    await renderNow();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Product planning/ }));
+    fireEvent.click(await within(screen.getByRole("group", { name: "Answer context" })).findByRole("button", { name: "Product planning" }));
+    await ask("tauri");
+
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", undefined));
+    await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.chat).mock.calls[0][2]).toMatchObject({ subject: "Product planning" });
+    expect(vi.mocked(api.chat).mock.calls[0][3]).toBeUndefined();
     expect(await screen.findByText("Search results include all projects.")).toBeVisible();
   });
 
@@ -424,8 +444,29 @@ describe("asking from Now", () => {
 
     fireEvent.change(input, { target: { value: "tauri" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri"));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", undefined));
     expect(input).toHaveValue("");
+  });
+
+  it("keeps focus in an empty composer when Escape is pressed", async () => {
+    await renderNow();
+    const input = screen.getByRole("textbox", { name: "Ask about your work" });
+    input.focus();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(input).toHaveFocus();
+  });
+
+  it("keeps a typed draft when a quick prompt is clicked", async () => {
+    await renderNow();
+    const input = screen.getByRole("textbox", { name: "Ask about your work" });
+    fireEvent.change(input, { target: { value: "half-written question" } });
+
+    fireEvent.click(within(screen.getByLabelText("Example questions")).getByRole("button", { name: "This week’s research" }));
+
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("What have I been researching this week?", undefined));
+    expect(input).toHaveValue("half-written question");
   });
 
   it("clears the conversation and keeps it out of web storage", async () => {
@@ -441,13 +482,20 @@ describe("asking from Now", () => {
     expect(screen.getByLabelText("Example questions")).toBeInTheDocument();
   });
 
-  it("disables Clear conversation while an answer is on its way", async () => {
+  it("lets New chat end a conversation whose answer never arrives", async () => {
     vi.mocked(api.chat).mockReturnValue(new Promise(() => undefined));
     await renderNow();
-
     await ask("tauri");
+    expect(screen.getByRole("button", { name: "Ask" })).toBeDisabled();
 
-    expect(await screen.findByRole("button", { name: "New chat" })).toBeDisabled();
+    const newChat = await screen.findByRole("button", { name: "New chat" });
+    expect(newChat).toBeEnabled();
+    fireEvent.click(newChat);
+
+    expect(screen.queryByRole("region", { name: "Conversation" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Example questions")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Ask about your work" }), { target: { value: "again" } });
+    expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled();
   });
 
   it("keeps an answer that arrives after leaving Now", async () => {
@@ -470,12 +518,12 @@ describe("asking from Now", () => {
     await ask("tauri");
     await screen.findByText("You were validating the permission bridge.");
 
-    act(() => clearResourceCache("remove_correction"));
+    act(() => clearResourceCache("remove_profile_correction"));
 
     expect(screen.queryByText("You were validating the permission bridge.")).not.toBeInTheDocument();
   });
 
-  it.each(["save_settings", "purge_activity", "delete_all_data", "dismiss_recommendation", "set_browser_profiles", "reimport_chrome_history"])(
+  it.each(["save_settings", "purge_excluded_data", "delete_all_data", "set_browser_profiles", "reimport_chrome_history", "dismiss_profile_inference", "delete_agent_report", "forget_project_memory"])(
     "forgets the conversation after %s",
     async (command) => {
       await renderNow();
@@ -488,7 +536,7 @@ describe("asking from Now", () => {
     },
   );
 
-  it.each(["review_goal", "set_capture_pause"])("keeps the conversation after %s", async (command) => {
+  it.each(["review_goal", "set_capture_pause", "remove_mcp_client", "dismiss_recommendation", "save_project_correction", "set_mcp_grant"])("keeps the conversation after %s", async (command) => {
     await renderNow();
     await ask("tauri");
     await screen.findByText("You were validating the permission bridge.");
@@ -498,14 +546,26 @@ describe("asking from Now", () => {
     expect(screen.getByText("You were validating the permission bridge.")).toBeInTheDocument();
   });
 
-  it("forgets the conversation when caches are cleared without a command", async () => {
+  it("keeps the conversation when caches are cleared without a command", async () => {
     await renderNow();
     await ask("tauri");
     await screen.findByText("You were validating the permission bridge.");
 
     act(() => clearResourceCache());
 
-    expect(screen.queryByText("You were validating the permission bridge.")).not.toBeInTheDocument();
+    expect(screen.getByText("You were validating the permission bridge.")).toBeInTheDocument();
+  });
+
+  it("moves focus back to the composer when a privacy reset removes the chat it was in", async () => {
+    await renderNow();
+    await ask("tauri");
+    await screen.findByText("You were validating the permission bridge.");
+    screen.getByRole("button", { name: "New chat" }).focus();
+
+    act(() => clearResourceCache("delete_all_data"));
+
+    expect(screen.queryByRole("region", { name: "Conversation" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveFocus();
   });
 
   it("announces the result to screen readers without reading the whole answer", async () => {
@@ -593,7 +653,24 @@ describe("preparing a brief by asking", () => {
 
     const transcript = screen.getByRole("region", { name: "Conversation" });
     expect(within(transcript).getAllByRole("textbox", { name: "Context brief" })).toHaveLength(1);
-    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Prepared a brief for Knov implementation.");
+    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Prepared a brief for Knov implementation. A newer brief is further down.");
+  });
+
+  it("keeps edits to the chat's brief after switching project and back", async () => {
+    await renderNow();
+    await ask("Prepare context for a new session");
+    const brief = await within(screen.getByRole("region", { name: "Conversation" })).findByRole("textbox", { name: "Context brief" });
+    fireEvent.change(brief, { target: { value: "Edited in the chat" } });
+    const switcher = screen.getByRole("navigation", { name: "Recent work" });
+
+    fireEvent.click(within(switcher).getByRole("button", { name: "Product planning" }));
+    const transcript = screen.getByRole("region", { name: "Conversation" });
+    expect(within(transcript).queryByRole("textbox", { name: "Context brief" })).not.toBeInTheDocument();
+    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Select Knov implementation in Recent work to see it again.");
+
+    fireEvent.click(within(switcher).getByRole("button", { name: "Knov implementation" }));
+    expect(within(screen.getByRole("region", { name: "Conversation" })).getByRole("textbox", { name: "Context brief" })).toHaveValue("Edited in the chat");
+    expect(screen.getByRole("button", { name: "Undo edits" })).toBeInTheDocument();
   });
 
   it.each([
@@ -777,6 +854,32 @@ describe("Now brief", () => {
     expect(await screen.findByText(/Claude Code can request context within the access you approved/)).toBeInTheDocument();
   });
 
+  it("focuses the brief text when opened, but leaves focus on the switcher after a project switch", async () => {
+    await renderNow();
+    const brief = await openBrief();
+    expect(brief).toHaveFocus();
+    const planning = within(screen.getByRole("navigation", { name: "Recent work" })).getByRole("button", { name: "Product planning" });
+    planning.focus();
+
+    fireEvent.click(planning);
+
+    await waitFor(() => expect((screen.getByRole("textbox", { name: "Context brief" }) as HTMLTextAreaElement).value).toContain("# Context: Product planning"));
+    expect(planning).toHaveFocus();
+  });
+
+  it("keeps brief edits and expanded state while a chat folds the page away", async () => {
+    await renderNow();
+    const brief = await openBrief();
+    fireEvent.change(brief, { target: { value: "Edited by hand" } });
+
+    await ask("tauri");
+    await screen.findByText("You were validating the permission bridge.");
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+
+    expect(screen.getByRole("textbox", { name: "Context brief" })).toBe(brief);
+    expect(brief).toHaveValue("Edited by hand");
+  });
+
   it("starts from the generated text again after switching thread", async () => {
     await renderNow();
     const brief = await openBrief();
@@ -834,6 +937,23 @@ describe("Now thread selection", () => {
     expect(planning).toHaveFocus();
     expect(within(switcher).getByRole("button", { name: "Knov implementation" })).not.toHaveAttribute("aria-current");
     expect(within(switcher).getByText("Showing Product planning")).toHaveClass("sr-only");
+  });
+
+  it("switches project while an answer is still on its way, and the answer lands in the same chat", async () => {
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValue(new Promise((done) => { resolve = done; }));
+    await renderNow();
+    await ask("tauri");
+    await waitFor(() => expect(api.chat).toHaveBeenCalled());
+
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Recent work" })).getByRole("button", { name: "Product planning" }));
+    expect(await screen.findByRole("button", { name: /Show where you left off Product planning/ })).toBeInTheDocument();
+    await act(async () => { resolve(chatResult("Answered after the switch.")); });
+
+    const transcript = screen.getByRole("region", { name: "Conversation" });
+    expect(within(transcript).getByText("Answered after the switch.")).toBeInTheDocument();
+    expect(within(transcript).queryByText("Looking through your activity…")).not.toBeInTheDocument();
+    expect(vi.mocked(api.chat).mock.calls[0][2]).toBeUndefined();
   });
 
   it("switches project from the top while a conversation is open", async () => {
@@ -1198,6 +1318,240 @@ describe("Now goal and context", () => {
     expect(screen.getByRole("heading", { name: "Files" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Pages" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Searches" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Now project understanding", () => {
+  const understanding = (overrides: Partial<ProjectUnderstanding> = {}): ProjectUnderstanding =>
+    ({ ...mockProjectUnderstanding("knov-implementation")!, ...overrides });
+  const item = (overrides: Partial<UnderstandingItem>): UnderstandingItem => ({
+    id: "item", kind: "decision", text: "A decision", provenance: "observed", status: "current", certainty: "medium",
+    createdAt: 1, lastSupportedAt: Math.floor(Date.now() / 1000) - 30 * 86_400, updatedAt: 1, ...overrides,
+  });
+
+  beforeEach(() => {
+    stubApi();
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding());
+    vi.mocked(api.projectBrief).mockImplementation(async (project, sections) => mockProjectBrief(project, sections));
+    vi.spyOn(api, "projectMemoryAction").mockResolvedValue(null);
+  });
+
+  function leftOff() {
+    return screen.getByRole("heading", { level: 2, name: "Knov implementation" }).closest("section") as HTMLElement;
+  }
+
+  /** The understanding replaces the local recap once it loads. */
+  async function understood() {
+    await screen.findByText(/^Edited collector.rs and permissions.rs/, { selector: ".now-lede" });
+    return leftOff();
+  }
+
+  it("asks for the selected project's understanding by its thread id", async () => {
+    await renderNow();
+    await waitFor(() => expect(api.projectUnderstanding).toHaveBeenCalledWith("knov-implementation"));
+  });
+
+  it("shows what was done, Knov's labelled likely reading, the objective, decisions, open items and resources", async () => {
+    await renderNow();
+
+    const section = await understood();
+    expect(within(section).getByText("Likely:").closest("p")).toHaveTextContent("Likely: Worked on the macOS permission bridge for the native collector.");
+    const objective = within(section).getByRole("group", { name: "Objective" });
+    expect(objective).toHaveTextContent("Ship the Knov desktop alpha with local-only collection");
+    expect(objective).toHaveTextContent("Confirmed by you");
+    const decisions = within(section).getByRole("heading", { name: "Recent decisions" }).parentElement!;
+    expect(decisions).toHaveTextContent("Use Tauri capabilities instead of a custom permission bridge");
+    expect(decisions).toHaveTextContent("reported by Claude Code");
+    const open = within(section).getByRole("heading", { name: "Still open" }).parentElement!;
+    expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
+    expect(open).toHaveTextContent("Knov's guess");
+    const resources = within(section).getByRole("group", { name: "Relevant resources" });
+    expect(within(resources).getByText("collector.rs")).toBeInTheDocument();
+    expect(within(resources).getAllByText("src-tauri/src")[0]).toHaveClass("now-path");
+    fireEvent.click(within(resources).getByRole("button", { name: "Open Capabilities | Tauri in your browser" }));
+    await waitFor(() => expect(api.openResource).toHaveBeenCalledWith("https://v2.tauri.app/security/capabilities/"));
+    // No confidence numbers or raw counts in the summary itself.
+    expect(section.querySelector(".now-leftoff > p")?.textContent ?? "").not.toMatch(/%|confidence/i);
+  });
+
+  it("renders only the parts that have data", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
+      narrative: undefined, objective: undefined, decisions: [], open: [], stale: [], progress: [], resources: [],
+    }));
+    await renderNow();
+
+    const section = await understood();
+    expect(within(section).queryByText("Likely:")).not.toBeInTheDocument();
+    expect(within(section).queryByRole("group", { name: "Objective" })).not.toBeInTheDocument();
+    expect(within(section).queryByRole("heading", { name: "Recent decisions" })).not.toBeInTheDocument();
+    expect(within(section).queryByRole("heading", { name: "Still open" })).not.toBeInTheDocument();
+    expect(within(section).queryByRole("group", { name: "Relevant resources" })).not.toBeInTheDocument();
+  });
+
+  it("falls back to the local recap when Knov has no understanding of the project", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(null);
+    await renderNow();
+
+    await waitFor(() => expect(api.projectUnderstanding).toHaveBeenCalled());
+    const section = leftOff();
+    expect(within(section).queryByRole("group", { name: "Relevant resources" })).not.toBeInTheDocument();
+    expect(within(section).queryByText("Likely:")).not.toBeInTheDocument();
+    expect(within(section).getByRole("heading", { name: /Pages/ })).toBeInTheDocument();
+  });
+
+  it("falls back to the local recap when the understanding has nothing to say yet", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
+      recap: undefined, narrative: undefined, objective: undefined, decisions: [], open: [], stale: [], progress: [], resources: [],
+    }));
+    await renderNow();
+
+    await waitFor(() => expect(api.projectUnderstanding).toHaveBeenCalled());
+    expect(within(leftOff()).getByRole("heading", { name: /Pages/ })).toBeInTheDocument();
+  });
+
+  it("de-emphasises an open item Knov hasn't seen for weeks", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
+      open: [], stale: [item({ id: "stale-1", kind: "open_question", text: "Should screenshots ever be stored?", status: "stale" })],
+    }));
+    await renderNow();
+
+    const row = (await screen.findByText("Should screenshots ever be stored?")).closest("li")!;
+    expect(row).toHaveClass("is-stale");
+    expect(row).toHaveTextContent(/not seen since (about )?1 month ago|not seen since 30 days ago/);
+  });
+
+  it("offers to edit the note behind a note-derived item instead of correcting it", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
+      open: [item({ id: "note:corr-1", kind: "blocker", text: "Notarization fails on the CI runner", provenance: "user_confirmed", status: "open" })],
+    }));
+    await renderNow();
+
+    const row = (await screen.findByText("Notarization fails on the CI runner")).closest("li")!;
+    expect(within(row).getByRole("link", { name: "Edit note" })).toHaveAttribute("href", "#/profile");
+    expect(within(row).queryByRole("button", { name: /^Correct/ })).not.toBeInTheDocument();
+  });
+
+  it("disputes an item and refreshes the understanding", async () => {
+    vi.mocked(api.projectUnderstanding)
+      .mockResolvedValueOnce(understanding())
+      .mockResolvedValue(understanding({ open: [] }));
+    await renderNow();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Correct “Accessibility permission prompt fails after reinstall”" }));
+    fireEvent.click(within(screen.getByRole("group", { name: /Corrections for/ })).getByRole("button", { name: "Not right" }));
+
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-blocker", "dispute", undefined));
+    await waitFor(() => expect(screen.queryByText("Accessibility permission prompt fails after reinstall")).not.toBeInTheDocument());
+    expect(vi.mocked(api.projectUnderstanding).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("edits a decision in place", async () => {
+    await renderNow();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Correct “Use Tauri capabilities instead of a custom permission bridge”" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Correct the wording" }), { target: { value: "Use Tauri capabilities for every permission" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-decision", "edit", "Use Tauri capabilities for every permission"));
+  });
+
+  it("resolves an open item and shows the error when a correction fails", async () => {
+    vi.mocked(api.projectMemoryAction).mockRejectedValueOnce(new Error("Memory is locked"));
+    await renderNow();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Correct “Accessibility permission prompt fails after reinstall”" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark resolved" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Memory is locked");
+    expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-blocker", "resolve", undefined);
+  });
+
+  it("confirms an inferred objective inline", async () => {
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
+      objective: item({ id: "objective-1", kind: "objective", text: "Ship the permission bridge", provenance: "inferred" }),
+    }));
+    await renderNow();
+
+    const objective = await screen.findByRole("group", { name: "Objective" });
+    expect(objective).toHaveTextContent("Knov's guess");
+    fireEvent.click(within(objective).getByRole("button", { name: "That's right" }));
+
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("objective-1", "confirm"));
+    await waitFor(() => expect(vi.mocked(api.projectUnderstanding).mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("explains what the understanding is based on, including what's uncertain", async () => {
+    await renderNow();
+
+    const evidence = within(await understood()).getByText("What this is based on").closest("details")!;
+    expect(evidence).toHaveTextContent("3 work sessions on this project, involving 5 files, 6 pages, 2 searches and 1 on-screen summary.");
+    expect(evidence).toHaveTextContent("5 remembered items and 2 agent reports.");
+    expect(evidence).toHaveTextContent("Not certain");
+    expect(evidence).toHaveTextContent("is inferred from a failing terminal run");
+  });
+
+  describe("brief", () => {
+    async function openBrief() {
+      fireEvent.click(await screen.findByRole("button", { name: "Review and copy brief" }));
+      const text = (await screen.findByRole("textbox", { name: "Context brief" })) as HTMLTextAreaElement;
+      await waitFor(() => expect(text.value).toContain("# Project: Knov implementation"));
+      return text;
+    }
+
+    it("uses Knov's project brief and its available sections", async () => {
+      await renderNow();
+      const text = await openBrief();
+
+      expect(api.projectBrief).toHaveBeenCalledWith("knov-implementation", undefined);
+      expect(text.value).toContain("## Decisions and constraints");
+      const include = screen.getByRole("group", { name: "Include" });
+      for (const label of ["Objective", "Where you left off", "Recent progress", "Decisions", "Still open", "Files and sources", "What's uncertain"]) {
+        expect(within(include).getByRole("checkbox", { name: label })).toBeChecked();
+      }
+      expect(within(include).queryByRole("checkbox", { name: "Project" })).not.toBeInTheDocument();
+    });
+
+    it("asks for the brief again without a section the user leaves out", async () => {
+      await renderNow();
+      const text = await openBrief();
+
+      fireEvent.click(screen.getByRole("checkbox", { name: "Decisions" }));
+
+      await waitFor(() => expect(text.value).not.toContain("## Decisions and constraints"));
+      const sections = vi.mocked(api.projectBrief).mock.calls.at(-1)![1]!;
+      expect(sections).toContain("project");
+      expect(sections).not.toContain("decisions");
+      expect(screen.getByRole("checkbox", { name: "Decisions" })).not.toBeChecked();
+    });
+
+    it("copies the text as the user edited it, and nothing else", async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+      try {
+        await renderNow();
+        const text = await openBrief();
+
+        const trimmed = text.value.replace(/## Files and sources[\s\S]*?(?=\n\n##|$)/, "").trim();
+        fireEvent.change(text, { target: { value: trimmed } });
+        fireEvent.click(screen.getByRole("button", { name: "Copy brief" }));
+
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith(trimmed));
+        expect(trimmed).not.toContain("src-tauri/src/collector.rs");
+        expect(await screen.findByText("On your clipboard. Nothing was sent anywhere.")).toBeInTheDocument();
+      } finally {
+        Reflect.deleteProperty(navigator, "clipboard");
+      }
+    });
+
+    it("says connected agents with project access can fetch it with get_project_context", async () => {
+      vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()] }));
+      await renderNow();
+      await openBrief();
+
+      const note = await screen.findByText(/can also fetch this with/);
+      expect(note).toHaveTextContent("Claude Code can also fetch this with get_project_context if you've given it access to your projects.");
+    });
   });
 });
 

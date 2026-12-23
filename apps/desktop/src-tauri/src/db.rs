@@ -18,6 +18,27 @@ use crate::{
     },
 };
 
+/// Current `mcp_grants` columns and CHECKs, shared by the consent DDL that is
+/// re-run on open and by the migration that rebuilds the table.
+macro_rules! mcp_grants_columns {
+    () => {
+        "
+  id TEXT PRIMARY KEY,
+  client_id TEXT REFERENCES mcp_clients(id) ON DELETE CASCADE,  -- NULL = all agents
+  scope TEXT NOT NULL CHECK(scope IN ('profile','projects','recent_activity','search','raw_activity','project_updates')),
+  mode TEXT NOT NULL CHECK(mode IN ('allow','ask','deny')),
+  max_range TEXT CHECK(max_range IS NULL OR max_range IN ('1h','24h','7d','30d')),
+  include_search_queries INTEGER NOT NULL DEFAULT 0 CHECK(include_search_queries IN (0,1)),
+  source TEXT NOT NULL CHECK(source IN ('wizard','user','approval')),
+  created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER,
+  CHECK(expires_at IS NULL OR expires_at > created_at),
+  CHECK(mode='deny' OR scope IN ('profile','projects','project_updates') OR max_range IS NOT NULL),
+  CHECK(scope<>'raw_activity' OR mode<>'allow' OR (client_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at-created_at<=86400 AND max_range IN ('1h','24h'))),
+  CHECK(scope<>'project_updates' OR max_range IS NULL),
+  CHECK(scope<>'project_updates' OR mode='deny' OR (client_id IS NOT NULL AND source<>'wizard'))"
+    };
+}
+
 macro_rules! predictions_v1_columns {
     () => {
         "id TEXT PRIMARY KEY, batch_id TEXT NOT NULL, rank INTEGER NOT NULL, created_at INTEGER NOT NULL,
@@ -99,7 +120,93 @@ ALTER TABLE workflows ADD COLUMN model_title TEXT;
 ALTER TABLE workflows ADD COLUMN model_summary TEXT;
 ALTER TABLE workflows ADD COLUMN model_input TEXT;
 "#;
-const MIGRATION_MCP_CONSENT: &str = r#"CREATE TABLE IF NOT EXISTS mcp_clients (
+/// Work sessions, project memory with provenance and evidence links, memory
+/// tombstones, agent reports and intelligence watermarks.
+const MIGRATION_CONTEXT_INTELLIGENCE: &str = r#"
+CREATE TABLE IF NOT EXISTS work_sessions (
+  id TEXT PRIMARY KEY,
+  project_key TEXT,
+  project_name TEXT,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  active_seconds INTEGER NOT NULL DEFAULT 0,
+  event_count INTEGER NOT NULL DEFAULT 0,
+  facts_json TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  summary_json TEXT,
+  summary_input_hash TEXT,
+  summary_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(summary_status IN ('pending','done','rejected','skipped')),
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS work_sessions_project_idx ON work_sessions(project_key, ended_at DESC);
+CREATE INDEX IF NOT EXISTS work_sessions_time_idx ON work_sessions(started_at, ended_at);
+CREATE TABLE IF NOT EXISTS work_session_events (
+  session_id TEXT NOT NULL REFERENCES work_sessions(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL,
+  attribution TEXT NOT NULL CHECK(attribution IN ('direct','contextual','interruption')),
+  PRIMARY KEY(session_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS work_session_events_event_idx ON work_session_events(event_id);
+CREATE TABLE IF NOT EXISTS project_memory_items (
+  id TEXT PRIMARY KEY,
+  project_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('objective','decision','blocker','open_question',
+    'completed','finding','constraint','preference','fact')),
+  text TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  provenance TEXT NOT NULL CHECK(provenance IN ('observed','inferred','user_confirmed','agent_reported')),
+  status TEXT NOT NULL,
+  certainty TEXT NOT NULL CHECK(certainty IN ('high','medium','low')),
+  reasoning TEXT,
+  source_agent TEXT,
+  source_agent_name TEXT,
+  superseded_by TEXT,
+  resolved_by TEXT,
+  conflicts_with TEXT,
+  created_at INTEGER NOT NULL,
+  last_supported_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  user_edited INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(project_key, kind, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS project_memory_items_project_idx ON project_memory_items(project_key, kind, status);
+CREATE TABLE IF NOT EXISTS project_memory_evidence (
+  item_id TEXT NOT NULL REFERENCES project_memory_items(id) ON DELETE CASCADE,
+  ref_kind TEXT NOT NULL CHECK(ref_kind IN ('event','segment','session','agent_report','correction')),
+  ref_id TEXT NOT NULL,
+  model_derived INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(item_id, ref_kind, ref_id)
+);
+CREATE INDEX IF NOT EXISTS project_memory_evidence_ref_idx ON project_memory_evidence(ref_kind, ref_id);
+CREATE TABLE IF NOT EXISTS project_memory_tombstones (
+  project_key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(project_key, kind, dedupe_key)
+);
+CREATE TABLE IF NOT EXISTS agent_project_reports (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  project_key TEXT NOT NULL,
+  received_at INTEGER NOT NULL,
+  payload_json TEXT NOT NULL,
+  request_id TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','deleted'))
+);
+CREATE INDEX IF NOT EXISTS agent_project_reports_project_idx ON agent_project_reports(project_key, received_at DESC);
+CREATE TABLE IF NOT EXISTS intelligence_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"#;
+
+/// MCP grant rules. Re-run on every open by schema repair, so fresh installs
+/// get the current CHECKs; existing tables change only through migrations.
+const MIGRATION_MCP_CONSENT: &str = concat!(
+    r#"CREATE TABLE IF NOT EXISTS mcp_clients (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 80),
   kind TEXT NOT NULL CHECK(kind IN ('claude_desktop','claude_code','cursor','codex','other')),
@@ -113,19 +220,11 @@ const MIGRATION_MCP_CONSENT: &str = r#"CREATE TABLE IF NOT EXISTS mcp_clients (
 CREATE UNIQUE INDEX IF NOT EXISTS mcp_clients_anon_idx ON mcp_clients(COALESCE(reported_name,'')) WHERE token_hash IS NULL AND status='pending';
 CREATE INDEX IF NOT EXISTS mcp_clients_status_idx ON mcp_clients(status, last_seen_at DESC);
 
-CREATE TABLE IF NOT EXISTS mcp_grants (
-  id TEXT PRIMARY KEY,
-  client_id TEXT REFERENCES mcp_clients(id) ON DELETE CASCADE,  -- NULL = all agents
-  scope TEXT NOT NULL CHECK(scope IN ('profile','projects','recent_activity','search','raw_activity')),
-  mode TEXT NOT NULL CHECK(mode IN ('allow','ask','deny')),
-  max_range TEXT CHECK(max_range IS NULL OR max_range IN ('1h','24h','7d','30d')),
-  include_search_queries INTEGER NOT NULL DEFAULT 0 CHECK(include_search_queries IN (0,1)),
-  source TEXT NOT NULL CHECK(source IN ('wizard','user','approval')),
-  created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER,
-  CHECK(expires_at IS NULL OR expires_at > created_at),
-  CHECK(mode='deny' OR scope IN ('profile','projects') OR max_range IS NOT NULL),
-  CHECK(scope<>'raw_activity' OR mode<>'allow' OR (client_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at-created_at<=86400 AND max_range IN ('1h','24h'))));
-CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;
+"#,
+    "CREATE TABLE IF NOT EXISTS mcp_grants (",
+    mcp_grants_columns!(),
+    ");\n",
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS mcp_requests (
   id TEXT PRIMARY KEY,
@@ -150,7 +249,33 @@ CREATE TABLE IF NOT EXISTS mcp_audit (
   duration_ms INTEGER NOT NULL DEFAULT 0 CHECK(duration_ms>=0));
 CREATE INDEX IF NOT EXISTS mcp_audit_time_idx ON mcp_audit(at DESC);
 CREATE INDEX IF NOT EXISTS mcp_audit_client_idx ON mcp_audit(client_id, at DESC);
-"#;
+"#
+);
+/// Adds the `project_updates` write scope: rangeless, and an allow rule only
+/// for one agent and never from the setup wizard. Rebuilds `mcp_grants` so its
+/// scope CHECK includes the new scope; every existing row is kept.
+const MIGRATION_MCP_PROJECT_UPDATES: &str = concat!(
+    // Databases whose migration history diverged may lack the table.
+    "CREATE TABLE IF NOT EXISTS mcp_grants (",
+    mcp_grants_columns!(),
+    ");\n",
+    "CREATE TABLE mcp_grants_next (",
+    mcp_grants_columns!(),
+    ");\n",
+    r#"INSERT INTO mcp_grants_next (id,client_id,scope,mode,max_range,include_search_queries,source,
+  created_at,expires_at,revoked_at)
+SELECT id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at,revoked_at
+FROM mcp_grants;
+DROP TABLE mcp_grants;
+ALTER TABLE mcp_grants_next RENAME TO mcp_grants;
+CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;
+"#
+);
+/// Optional per-agent project allowlist: a JSON array of project keys
+/// (`projects::project_key`), NULL = every project. Existing agents keep
+/// NULL, so their access is unchanged. Schema repair adds the column to a
+/// table recreated by [`MIGRATION_MCP_CONSENT`].
+const MIGRATION_MCP_PROJECT_ALLOWLIST: &str = "ALTER TABLE mcp_clients ADD COLUMN project_allowlist TEXT CHECK(project_allowlist IS NULL OR json_type(project_allowlist)='array');";
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -430,6 +555,9 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_MCP_CONSENT,
     MIGRATION_TYPED_CORRECTIONS,
     MIGRATION_WORKFLOW_MODEL_NAMES,
+    MIGRATION_CONTEXT_INTELLIGENCE,
+    MIGRATION_MCP_PROJECT_UPDATES,
+    MIGRATION_MCP_PROJECT_ALLOWLIST,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -586,6 +714,14 @@ impl Database {
         conn.execute_batch(CONTEXT_SCHEMA_REPAIR)?;
         conn.execute_batch(MIGRATION_DROP_AGENT_EXECUTION)?;
         conn.execute_batch(MIGRATION_MCP_CONSENT)?;
+        let allowlist = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('mcp_clients') WHERE name='project_allowlist'",
+            )?
+            .exists([])?;
+        if !allowlist {
+            conn.execute_batch(MIGRATION_MCP_PROJECT_ALLOWLIST)?;
+        }
         conn.execute_batch(SCHEMA_REPAIR)?;
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
@@ -787,7 +923,22 @@ impl Database {
                 statement.execute([id])?;
             }
         }
+        let segments_before = segment_ids(&tx)?;
         crate::screen_context::purge_excluded(&tx, exclusions)?;
+        let segments_after = segment_ids(&tx)?;
+        let purged_events = matches
+            .activity_events
+            .iter()
+            .filter_map(|id| match id {
+                rusqlite::types::Value::Integer(id) => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let purged_segments = segments_before
+            .difference(&segments_after)
+            .copied()
+            .collect::<Vec<_>>();
+        crate::intelligence::purge_derived(&tx, exclusions, &purged_events, &purged_segments)?;
         tx.commit()?;
         Ok(matches.counts())
     }
@@ -872,6 +1023,9 @@ impl Database {
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
+        if purged > 0 {
+            crate::intelligence::reconcile(&conn)?;
+        }
         Ok(purged)
     }
 
@@ -1030,10 +1184,13 @@ impl Database {
             )?;
         }
         if let Some(cutoff) = bootstrap_cutoff {
-            tx.execute(
+            let deleted = tx.execute(
                 "DELETE FROM activity_events WHERE is_bootstrap=1 AND occurred_at < ?1",
                 [cutoff],
             )?;
+            if deleted > 0 {
+                crate::intelligence::reconcile(&tx)?;
+            }
         }
         let mut settings = read_settings(&tx)?;
         settings.initial_profile_completed = true;
@@ -1076,7 +1233,7 @@ impl Database {
 
     pub fn profile_digest(&self, since: i64) -> AppResult<serde_json::Value> {
         let now = Utc::now().timestamp();
-        let events = events_between(&self.conn(), since, now)?;
+        let events = allowed_events_between(&self.conn(), since, now)?;
         // Overlapping focus rows share time instead of each claiming it, so
         // per-app totals never exceed wall-clock time. History visits keep
         // their occurrence counts but claim no app time, as on the dashboard.
@@ -1114,7 +1271,9 @@ impl Database {
         end_at: i64,
     ) -> AppResult<serde_json::Value> {
         let conn = self.conn();
-        let events = events_between(&conn, start_at, end_at)?;
+        let rules = Exclusions::from_settings(&read_settings(&conn)?);
+        let mut events = events_between(&conn, start_at, end_at)?;
+        events.retain(|event| !rules.matches_event(event));
         let shares = attribute_time(&events, start_at, end_at);
         let tracked_seconds = whole_seconds(shares.app.iter().sum());
         let sustained_seconds = whole_seconds(
@@ -1166,12 +1325,13 @@ impl Database {
         ))?;
         let historical_sites = history_site_statement
             .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "domain":row.get::<_,String>(0)?,
-                    "visits":row.get::<_,i64>(1)?
-                }))
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(domain, _)| !rules.excludes_url(&format!("https://{domain}/")))
+            .map(|(domain, visits)| serde_json::json!({"domain":domain,"visits":visits}))
+            .collect::<Vec<_>>();
 
         let mut editor_statement = conn.prepare(
             "SELECT app_name,COALESCE(window_title,''),MAX(occurred_at),COUNT(*)
@@ -1182,14 +1342,27 @@ impl Database {
         )?;
         let recent_editor_changes = editor_statement
             .query_map(params![start_at, end_at], |row| {
-                Ok(serde_json::json!({
-                    "editor":row.get::<_,String>(0)?,
-                    "resource":row.get::<_,String>(1)?,
-                    "lastChangedAt":row.get::<_,i64>(2)?,
-                    "changes":row.get::<_,i64>(3)?
-                }))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(editor, resource, _, _)| {
+                !rules.excludes_app(editor) && !rules.mentions_excluded(resource)
+            })
+            .map(|(editor, resource, last_changed_at, changes)| {
+                serde_json::json!({
+                    "editor":editor,
+                    "resource":resource,
+                    "lastChangedAt":last_changed_at,
+                    "changes":changes
+                })
+            })
+            .collect::<Vec<_>>();
 
         Ok(serde_json::json!({
             "startAt":start_at,
@@ -1211,6 +1384,19 @@ impl Database {
         end_at: i64,
         exclusions: &Exclusions,
     ) -> AppResult<Vec<QueryActivityFacts>> {
+        self.query_activity_facts_in(query, start_at, end_at, exclusions, None)
+    }
+
+    /// [`Self::query_activity_facts`] over only the events in `scope` (event
+    /// ids) when one is given, e.g. one project's work sessions.
+    pub(crate) fn query_activity_facts_in(
+        &self,
+        query: &str,
+        start_at: i64,
+        end_at: i64,
+        exclusions: &Exclusions,
+        scope: Option<&HashSet<i64>>,
+    ) -> AppResult<Vec<QueryActivityFacts>> {
         let terms = meaningful_query_terms(query);
         let searches = if terms.is_empty() && activity_metric_intent(query) {
             vec![None]
@@ -1229,7 +1415,7 @@ impl Database {
                         lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
                               COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
                               COALESCE(search_query,'')),
-                        COALESCE(app_name,''),window_title,page_title,url,search_query
+                        COALESCE(app_name,''),window_title,page_title,url,search_query,id
                  FROM activity_events
                  WHERE (
                    (source IN ('app_focus','chrome_extension')
@@ -1269,6 +1455,9 @@ impl Database {
 
             for row in rows {
                 let event = row?;
+                if scope.is_some_and(|scope| !scope.contains(&event.id)) {
+                    continue;
+                }
                 let (occurred_at, ended_at, duration_seconds, source) = (
                     event.occurred_at,
                     event.ended_at,
@@ -1331,6 +1520,8 @@ impl Database {
                         ));
                     }
                     ActivitySource::EditorHistory => editor_changes += 1,
+                    // A commit is an instant with no observed time.
+                    ActivitySource::GitCommit => {}
                 }
             }
 
@@ -1459,6 +1650,13 @@ impl Database {
             "extension_state",
             "screen_snapshots",
             "screen_segments",
+            "work_session_events",
+            "work_sessions",
+            "project_memory_evidence",
+            "project_memory_items",
+            "project_memory_tombstones",
+            "agent_project_reports",
+            "intelligence_state",
             "settings",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
@@ -1670,6 +1868,12 @@ impl ExcludedRows {
     }
 }
 
+fn segment_ids(conn: &Connection) -> AppResult<std::collections::HashSet<i64>> {
+    let mut statement = conn.prepare("SELECT id FROM screen_segments")?;
+    let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 fn excluded_rows(conn: &Connection, exclusions: &Exclusions) -> AppResult<ExcludedRows> {
     let mut rows = ExcludedRows::default();
     if exclusions.is_empty() {
@@ -1744,6 +1948,7 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
 }
 
 struct FactEvent {
+    id: i64,
     occurred_at: i64,
     ended_at: Option<i64>,
     duration_seconds: i64,
@@ -1797,6 +2002,7 @@ fn map_fact_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactEvent> {
         page_title: row.get(7)?,
         url: row.get(8)?,
         search_query: row.get(9)?,
+        id: row.get(10)?,
     })
 }
 
@@ -2099,7 +2305,9 @@ pub(crate) fn attribute_time(
         let tier = match event.source {
             ActivitySource::AppFocus => Some(2),
             ActivitySource::ChromeExtension => Some(1),
-            ActivitySource::ChromeHistory | ActivitySource::EditorHistory => None,
+            ActivitySource::ChromeHistory
+            | ActivitySource::EditorHistory
+            | ActivitySource::GitCommit => None,
         };
         (span(event), tier)
     }));
@@ -2113,7 +2321,9 @@ pub(crate) fn attribute_time(
             ActivitySource::AppFocus if event.url.is_some() || blocks(event) => Some(2),
             ActivitySource::ChromeExtension => Some(1),
             ActivitySource::ChromeHistory => Some(0),
-            ActivitySource::AppFocus | ActivitySource::EditorHistory => None,
+            ActivitySource::AppFocus
+            | ActivitySource::EditorHistory
+            | ActivitySource::GitCommit => None,
         };
         (span(event), tier)
     }));
@@ -2244,6 +2454,18 @@ fn ranked_usage<K: Ord + std::hash::Hash>(
 }
 
 /// Only the columns time attribution and grouping read are loaded.
+/// [`events_between`] without events the current exclusions match (read side).
+fn allowed_events_between(
+    conn: &Connection,
+    start_at: i64,
+    end_at: i64,
+) -> AppResult<Vec<ActivityEvent>> {
+    let rules = Exclusions::from_settings(&read_settings(conn)?);
+    let mut events = events_between(conn, start_at, end_at)?;
+    events.retain(|event| !rules.matches_event(event));
+    Ok(events)
+}
+
 fn events_between(conn: &Connection, start_at: i64, end_at: i64) -> AppResult<Vec<ActivityEvent>> {
     let mut statement = conn.prepare(
         "SELECT NULL,occurred_at,NULL,duration_seconds,app_name,window_title,url,NULL,
@@ -2819,6 +3041,70 @@ mod tests {
             .is_err());
         db.delete_all_local_data().unwrap();
         assert!(db.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn context_intelligence_migration_backs_up_and_keeps_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        build_v9_fixture(&path);
+        let original = table_counts(&Connection::open(&path).unwrap());
+        let db = Database::open(&path).unwrap();
+
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        assert_eq!(table_counts(&db.conn()), original);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        for table in [
+            "work_sessions",
+            "work_session_events",
+            "project_memory_items",
+            "project_memory_evidence",
+            "project_memory_tombstones",
+            "agent_project_reports",
+            "intelligence_state",
+        ] {
+            let count: i64 = db
+                .conn()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        // Session links and memory evidence cascade with their parent row.
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
+               facts_json,input_hash,updated_at) VALUES('s1','knov','Knov',1,2,'{}','h',3);
+             INSERT INTO work_session_events(session_id,event_id,attribution) VALUES('s1',1,'direct');
+             INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,status,
+               certainty,created_at,last_supported_at,updated_at)
+             VALUES('m1','knov','decision','Use SQLite','sqlite','observed','current','high',1,1,1);
+             INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id) VALUES('m1','event','1');
+             DELETE FROM work_sessions;
+             DELETE FROM project_memory_items;",
+        )
+        .unwrap();
+        for table in ["work_session_events", "project_memory_evidence"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        assert!(conn
+            .execute(
+                "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('m2','knov','rumor','x','x','observed','current','high',1,1,1)",
+                [],
+            )
+            .is_err());
     }
 
     #[test]
@@ -4044,5 +4330,249 @@ mod tests {
             db.exclusion_purge_preview(&Exclusions::default()).unwrap(),
             PurgeCounts::default()
         );
+    }
+
+    #[test]
+    fn project_updates_migration_keeps_grants_and_allows_only_client_rules() {
+        // `mcp_grants` as created before the project_updates scope existed.
+        const OLD_MCP_GRANTS: &str = "CREATE TABLE mcp_grants (
+  id TEXT PRIMARY KEY,
+  client_id TEXT REFERENCES mcp_clients(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL CHECK(scope IN ('profile','projects','recent_activity','search','raw_activity')),
+  mode TEXT NOT NULL CHECK(mode IN ('allow','ask','deny')),
+  max_range TEXT CHECK(max_range IS NULL OR max_range IN ('1h','24h','7d','30d')),
+  include_search_queries INTEGER NOT NULL DEFAULT 0 CHECK(include_search_queries IN (0,1)),
+  source TEXT NOT NULL CHECK(source IN ('wizard','user','approval')),
+  created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER,
+  CHECK(expires_at IS NULL OR expires_at > created_at),
+  CHECK(mode='deny' OR scope IN ('profile','projects') OR max_range IS NOT NULL),
+  CHECK(scope<>'raw_activity' OR mode<>'allow' OR (client_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at-created_at<=86400 AND max_range IN ('1h','24h'))));
+CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        let grant_rows = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at,revoked_at FROM mcp_grants ORDER BY id")
+                .unwrap()
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{}|{:?}|{}|{}|{:?}|{}|{}|{}|{:?}|{:?}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, Option<i64>>(9)?
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..14] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("DROP TABLE mcp_grants;").unwrap();
+            conn.execute_batch(OLD_MCP_GRANTS).unwrap();
+            conn.pragma_update(None, "user_version", 14).unwrap();
+            conn.execute_batch(
+                "INSERT INTO mcp_clients(id,label,kind,status,token_hash,token_hint,created_at,approved_at,reported_name,approved_name)
+                 VALUES('c1','Codex','codex','approved','0000000000000000000000000000000000000000000000000000000000000000','0000',1,2,'Codex','Codex');
+                 INSERT INTO mcp_grants(id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at,revoked_at) VALUES
+                   ('g1',NULL,'profile','allow',NULL,0,'wizard',10,NULL,NULL),
+                   ('g2','c1','recent_activity','allow','7d',1,'user',11,NULL,NULL),
+                   ('g3','c1','raw_activity','allow','1h',0,'approval',12,3612,NULL),
+                   ('g4','c1','search','deny',NULL,0,'approval',13,NULL,NULL),
+                   ('g5','c1','projects','ask',NULL,0,'user',14,NULL,20);",
+            )
+            .unwrap();
+            grant_rows(&conn)
+        };
+        let db = Database::open(&path).unwrap();
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        assert_eq!(grant_rows(&db.conn()), before);
+        // The new scope: allowed for one agent, never ranged, never from the wizard
+        // or for all agents (except to deny).
+        let insert = |id: &str,
+                      client: Option<&str>,
+                      scope: &str,
+                      mode: &str,
+                      range: Option<&str>,
+                      source: &str| {
+            db.conn().execute(
+                "INSERT INTO mcp_grants(id,client_id,scope,mode,max_range,source,created_at) VALUES(?1,?2,?3,?4,?5,?6,100)",
+                params![id, client, scope, mode, range, source],
+            )
+        };
+        insert(
+            "n1",
+            Some("c1"),
+            "project_updates",
+            "allow",
+            None,
+            "approval",
+        )
+        .unwrap();
+        insert("n3", None, "project_updates", "deny", None, "user").unwrap();
+        db.conn()
+            .execute("DELETE FROM mcp_grants WHERE id IN ('n1','n3')", [])
+            .unwrap();
+        assert!(insert("n5", None, "project_updates", "allow", None, "user").is_err());
+        assert!(insert("n6", Some("c1"), "project_updates", "allow", None, "wizard").is_err());
+        assert!(insert(
+            "n7",
+            Some("c1"),
+            "project_updates",
+            "allow",
+            Some("7d"),
+            "user"
+        )
+        .is_err());
+        // Old rules are unchanged.
+        assert!(insert("o1", None, "recent_activity", "allow", None, "user").is_err());
+        assert!(insert("o2", None, "everything", "allow", None, "user").is_err());
+        assert!(db.conn().execute(
+            "INSERT INTO mcp_grants(id,client_id,scope,mode,max_range,source,created_at,expires_at) VALUES('o3',NULL,'raw_activity','allow','1h','user',100,200)",
+            [],
+        ).is_err());
+        // The active-rule index survived the rebuild.
+        assert!(insert(
+            "o4",
+            Some("c1"),
+            "recent_activity",
+            "allow",
+            Some("24h"),
+            "user"
+        )
+        .is_err());
+        // Re-opening (schema repair) changes nothing and takes no new backup.
+        drop(db);
+        let backups = backup_files(directory.path()).len();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(backup_files(directory.path()).len(), backups);
+        assert_eq!(grant_rows(&db.conn()), before);
+    }
+
+    #[test]
+    fn project_allowlist_migration_keeps_agents_and_defaults_to_all_projects() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        let client_rows = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT id,label,kind,status,token_hash,token_hint,created_at,approved_at,reported_name,approved_name FROM mcp_clients ORDER BY id")
+                .unwrap()
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{}|{}|{}|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..15] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 15).unwrap();
+            conn.execute_batch(
+                "INSERT INTO mcp_clients(id,label,kind,status,token_hash,token_hint,created_at,approved_at,reported_name,approved_name)
+                 VALUES('c1','Codex','codex','approved','0000000000000000000000000000000000000000000000000000000000000000','0000',1,2,'Codex','Codex'),
+                       ('c2','Pending','other','pending',NULL,NULL,3,NULL,'pending-client',NULL);",
+            )
+            .unwrap();
+            client_rows(&conn)
+        };
+        let db = Database::open(&path).unwrap();
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        assert_eq!(client_rows(&db.conn()), before);
+        let unset: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM mcp_clients WHERE project_allowlist IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(unset, 2);
+        // Only a JSON array (or NULL) is stored.
+        let set = |value: &str| {
+            db.conn().execute(
+                "UPDATE mcp_clients SET project_allowlist=?1 WHERE id='c1'",
+                [value],
+            )
+        };
+        set(r#"["atlas"]"#).unwrap();
+        set("[]").unwrap();
+        assert!(set("atlas").is_err());
+        assert!(set(r#"{"atlas":true}"#).is_err());
+        // Re-opening changes nothing and takes no new backup.
+        drop(db);
+        let backups = backup_files(directory.path()).len();
+        let db = Database::open(&path).unwrap();
+        assert_eq!(backup_files(directory.path()).len(), backups);
+        assert_eq!(client_rows(&db.conn()), before);
+    }
+
+    #[test]
+    fn schema_repair_adds_the_project_allowlist_to_a_recreated_client_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("knov.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in MIGRATIONS {
+                conn.execute_batch(sql).unwrap();
+            }
+            // A table rebuilt from MIGRATION_MCP_CONSENT alone has no allowlist.
+            conn.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE mcp_clients;")
+                .unwrap();
+            conn.execute_batch(MIGRATION_MCP_CONSENT).unwrap();
+            conn.pragma_update(None, "user_version", MIGRATIONS.len())
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let has_column: bool = db
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_clients') WHERE name='project_allowlist')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_column);
+        // A fresh install has it too.
+        let fresh = Database::in_memory().unwrap();
+        let has_column: bool = fresh
+            .conn()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('mcp_clients') WHERE name='project_allowlist')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_column);
     }
 }

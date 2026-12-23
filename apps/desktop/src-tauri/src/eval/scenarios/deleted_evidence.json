@@ -1,0 +1,37 @@
+{
+  "id": "deleted_evidence",
+  "title": "The user deletes a site's and an app's history after the fact",
+  "probes": [
+    "purged evidence and anything derived from it disappear from context, search and agents",
+    "purging with the rule removed afterwards keeps the data deleted",
+    "remaining project evidence is still recalled"
+  ],
+  "projects": { "profile": ["Orbit CLI"] },
+  "events": [
+    { "id": "v1", "at_min": -1500, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "orbit-cli — src/runtime/cancel.rs", "project": "Orbit CLI", "session": "wed" },
+    { "id": "v2", "at_min": -1475, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.reddit.com/r/rust/comments/1h2k3l/async_cancellation_footgun_in_select/", "page": "Async cancellation footgun in select! : r/rust", "project": "Orbit CLI", "session": null, "hidden": "purged" },
+    { "id": "v3", "at_min": -1470, "secs": 600, "source": "app_focus", "app": "Discord", "window": "#orbit-contributors | Orbit Community - Discord", "project": "Orbit CLI", "session": null, "hidden": "purged" },
+    { "id": "v4", "at_min": -1458, "source": "editor_history", "app": "Visual Studio Code", "window": "orbit-cli — src/runtime/cancel.rs", "project": "Orbit CLI", "session": "wed" },
+    { "id": "v5", "at_min": -1455, "secs": 600, "source": "app_focus", "app": "Terminal", "window": "orbit-cli — cargo test runtime::cancel", "project": "Orbit CLI", "session": "wed" },
+    { "id": "v6", "at_min": -200, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "orbit-cli — src/runtime/shutdown.rs", "project": "Orbit CLI", "session": "thu" },
+    { "id": "v7", "at_min": -178, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.reddit.com/r/rust/comments/1h9z8y/graceful_shutdown_patterns/", "page": "Graceful shutdown patterns for tokio services : r/rust", "project": "Orbit CLI", "session": null, "hidden": "purged" },
+    { "id": "v8", "at_min": -175, "source": "editor_history", "app": "Visual Studio Code", "window": "orbit-cli — src/runtime/shutdown.rs", "project": "Orbit CLI", "session": "thu" }
+  ],
+  "ops": [
+    { "op": "purge", "at_min": -60, "domains": ["reddit.com"], "keep_rule": false },
+    { "op": "purge", "at_min": -55, "apps": ["Discord"], "keep_rule": true }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Orbit CLI", "tokens": ["cancel.rs"] },
+      { "project": "Orbit CLI", "tokens": ["shutdown.rs"] }
+    ],
+    "prohibited": [
+      { "project": "Orbit CLI", "phrases": ["reddit", "Discord", "footgun"] }
+    ],
+    "queries": [
+      { "query": "graceful shutdown", "project": "Orbit CLI", "expected": ["shutdown.rs"], "forbidden": ["Graceful shutdown patterns"] }
+    ],
+    "leaks": ["cancellation footgun", "orbit-contributors", "Graceful shutdown patterns", "reddit.com"]
+  }
+}

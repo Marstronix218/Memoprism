@@ -44,7 +44,13 @@ fn stdio_lists_tools_while_app_is_closed() {
         send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}));
         let tools: Value =
             serde_json::from_str(&rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 6);
+        let tools = tools["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 8);
+        for name in ["get_project_context", "report_project_update"] {
+            let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert!(tool["description"].as_str().unwrap().len() > 100);
+        }
         send(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_profile","arguments":{}}}),
         );

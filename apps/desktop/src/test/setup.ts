@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearResourceCache } from "../hooks/useResource";
-import { resetNowConversation } from "../pages/NowPage";
+import { resetNowConversation } from "../lib/nowConversation";
 
 // jsdom has no layout; the Select scrolls its active option into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};

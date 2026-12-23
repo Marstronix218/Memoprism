@@ -8,7 +8,10 @@ mod db;
 mod diagnostics;
 mod discovery;
 mod error;
+#[cfg(test)]
+mod eval;
 mod exclusions;
+mod intelligence;
 mod legacy_keys;
 mod mcp;
 mod memory;
@@ -143,6 +146,13 @@ pub fn run() {
             commands::get_activity_history,
             commands::get_screen_context,
             commands::search_work,
+            commands::get_project_understanding,
+            commands::get_project_brief,
+            commands::project_memory_action,
+            commands::add_project_memory,
+            commands::list_project_memory,
+            commands::list_agent_reports,
+            commands::delete_agent_report,
             commands::summarize_screen_context_now,
             commands::get_activity_icon,
             commands::get_activity_preview,
@@ -194,6 +204,7 @@ pub fn run() {
             commands::revoke_mcp_client,
             commands::remove_mcp_client,
             commands::set_mcp_grant,
+            commands::set_mcp_project_allowlist,
             commands::revoke_mcp_grant,
             commands::decide_mcp_request,
             commands::get_mcp_audit,

@@ -179,3 +179,100 @@ it("renders wizard checkboxes as inline rows whose label toggles the box", async
   fireEvent.click(within(queries.closest("label")!).getByText("Include search queries"));
   expect(queries).toBeChecked();
 });
+
+it("asks before an agent may report project progress, with agent-reported copy", async () => {
+  const decide = vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
+  render(<ApprovalModal request={{ ...request, scope: "project_updates", range: undefined }} client={client} onDecided={() => undefined} />);
+  expect(screen.getByText("My editor (Cursor) wants to report project progress.")).toBeInTheDocument();
+  expect(screen.getByText(/stored as agent-reported, reviewable, never treated as confirmed/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+  await waitFor(() => expect(decide).toHaveBeenCalledWith("r1", "allow_once"));
+});
+
+it("keeps project updates off at setup and allows them per agent, revocably", async () => {
+  overview.clients[0].grants.push({ id: "g2", clientId: "c1", scope: "project_updates", mode: "allow", includeSearchQueries: false, createdAt: 2 });
+  const set = vi.spyOn(api, "setMcpGrant").mockResolvedValue(undefined);
+  const revoke = vi.spyOn(api, "revokeMcpGrant").mockResolvedValue(undefined);
+  await agents();
+  expect(within(screen.getByRole("article", { name: "My editor" })).getByText("Project updates · allow")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Connect an agent" }));
+  const wizard = await screen.findByRole("dialog", { name: "Connect an agent" });
+  fireEvent.click(within(wizard).getByRole("button", { name: "Continue" }));
+  expect(within(wizard).queryByRole("checkbox", { name: "Project updates" })).not.toBeInTheDocument();
+  fireEvent.click(within(wizard).getByRole("button", { name: "Close dialog" }));
+
+  fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: "Edit sharing" }));
+  let editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
+  await chooseOption(within(editor).getByRole("combobox", { name: "Scope" }), "Project updates");
+  expect(within(editor).getByText(/never treated as confirmed/)).toBeInTheDocument();
+  expect(within(editor).queryByRole("checkbox", { name: "Include search queries" })).not.toBeInTheDocument();
+  await chooseOption(within(editor).getByRole("combobox", { name: "Permission" }), "Allow");
+  fireEvent.click(within(editor).getByRole("button", { name: "Save rule" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", { scope: "project_updates", mode: "allow", maxRange: undefined, includeSearchQueries: false, expiresAt: undefined }));
+
+  fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: "Edit sharing" }));
+  editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
+  const rule = within(editor).getByText(/Project updates · allow/);
+  fireEvent.click(within(rule).getByRole("button", { name: "Remove rule" }));
+  await waitFor(() => expect(revoke).toHaveBeenCalledWith("g2"));
+});
+
+it("lets rules for all agents only deny project updates", async () => {
+  const set = vi.spyOn(api, "setMcpGrant").mockResolvedValue(undefined);
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Rules for all agents" }));
+  const editor = await screen.findByRole("dialog", { name: "Rules for all agents" });
+  await chooseOption(within(editor).getByRole("combobox", { name: "Scope" }), "Project updates");
+  expect(within(editor).getByRole("combobox", { name: "Permission" })).toHaveTextContent("Always deny");
+  fireEvent.click(within(editor).getByRole("button", { name: "Save rule" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith(undefined, expect.objectContaining({ scope: "project_updates", mode: "deny", maxRange: undefined })));
+});
+
+it("lets each agent see all projects by default or only selected ones", async () => {
+  overview.projects = [{ name: "Knov", key: "knov", keys: ["knov"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
+  const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
+  await agents();
+  const card = screen.getByRole("article", { name: "My editor" });
+  expect(within(card).queryByText(/^Projects · /)).not.toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Edit sharing" }));
+  const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
+  const access = within(editor).getByRole("region", { name: "Project access" });
+  expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("All projects");
+  expect(within(access).getByText(/Recent activity, search and raw activity are separate permissions and are not filtered by project/)).toBeInTheDocument();
+  expect(within(access).queryByRole("checkbox", { name: "Knov" })).not.toBeInTheDocument();
+  await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "Only selected projects…");
+  fireEvent.click(within(access).getByRole("checkbox", { name: "Knov" }));
+  fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", ["knov"]));
+});
+
+it("shows a restricted agent's projects, matched by earlier names, and can restore all", async () => {
+  overview.projects = [{ name: "Knov", key: "knov", keys: ["knov", "knov alpha"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
+  overview.clients[0].projectAllowlist = ["knov alpha", "retired project"];
+  const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
+  await agents();
+  const card = screen.getByRole("article", { name: "My editor" });
+  expect(within(card).getByText("Projects · 1 selected")).toBeInTheDocument();
+  fireEvent.click(within(card).getByRole("button", { name: "Edit sharing" }));
+  const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
+  const access = within(editor).getByRole("region", { name: "Project access" });
+  expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("Only selected projects…");
+  expect(within(access).getByRole("checkbox", { name: "Knov" })).toBeChecked();
+  expect(within(access).getByRole("checkbox", { name: "Payroll" })).not.toBeChecked();
+  await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "All projects");
+  fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", null));
+});
+
+it("saves an empty selection as no projects", async () => {
+  overview.projects = [{ name: "Knov", key: "knov", keys: ["knov"] }];
+  overview.clients[0].projectAllowlist = ["knov"];
+  const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
+  await agents();
+  fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: "Edit sharing" }));
+  const access = within(await screen.findByRole("dialog", { name: "Sharing with My editor" })).getByRole("region", { name: "Project access" });
+  fireEvent.click(within(access).getByRole("checkbox", { name: "Knov" }));
+  fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", []));
+});

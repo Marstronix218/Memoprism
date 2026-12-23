@@ -1,0 +1,41 @@
+{
+  "id": "researcher_comparing_sources",
+  "title": "Researcher compares papers on sleep and memory across PubMed, PDFs and notes",
+  "probes": [
+    "reading-tool evidence (Preview PDFs, Zotero, Obsidian) without the project name in titles",
+    "opening a paper must not be reported as having read or concluded it",
+    "a background music video is unrelated",
+    "temporal search returns only today's session"
+  ],
+  "projects": { "added": ["Sleep & Memory Review"] },
+  "events": [
+    { "id": "r1", "at_min": -1700, "source": "chrome_history", "app": "Google Chrome", "url": "https://pubmed.ncbi.nlm.nih.gov/31234567/", "page": "Slow-wave sleep and declarative memory consolidation: a meta-analysis - PubMed", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r2", "at_min": -1692, "source": "chrome_history", "app": "Google Chrome", "url": "https://scholar.google.com/scholar?q=targeted+memory+reactivation+sleep", "page": "targeted memory reactivation sleep - Google Scholar", "search": "targeted memory reactivation sleep", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r3", "at_min": -1688, "secs": 420, "source": "app_focus", "app": "Zotero", "window": "Zotero — My Library › Sleep & Memory Review", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r4", "at_min": -1680, "secs": 1200, "source": "app_focus", "app": "Preview", "window": "Rasch_Born_2013_About_Sleeps_Role_in_Memory.pdf", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r5", "at_min": -1658, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.nature.com/articles/s41593-019-0467-3", "page": "Sleep spindles and memory reprocessing | Nature Neuroscience", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r6", "at_min": -1650, "secs": 700, "source": "app_focus", "app": "Obsidian", "window": "Comparison table — sources — Research Vault — Obsidian", "project": "Sleep & Memory Review", "session": "wed" },
+    { "id": "r7", "at_min": -240, "source": "chrome_history", "app": "Google Chrome", "url": "https://docs.google.com/document/d/1AbCdEf/edit", "page": "Sleep & Memory Review — draft v3 - Google Docs", "project": "Sleep & Memory Review", "session": "thu" },
+    { "id": "r8", "at_min": -232, "secs": 900, "source": "app_focus", "app": "Preview", "window": "Stickgold_2005_Sleep-dependent_memory_consolidation.pdf", "project": "Sleep & Memory Review", "session": "thu" },
+    { "id": "r9", "at_min": -215, "source": "chrome_history", "app": "Google Chrome", "url": "https://pubmed.ncbi.nlm.nih.gov/16251950/", "page": "Sleep-dependent memory consolidation - PubMed", "project": "Sleep & Memory Review", "session": "thu" },
+    { "id": "r10", "at_min": -205, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.youtube.com/watch?v=jfKfPfyJRdk", "page": "lofi hip hop radio - beats to relax/study to - YouTube", "project": null, "session": null },
+    { "id": "r11", "at_min": -200, "secs": 840, "source": "app_focus", "app": "Obsidian", "window": "Comparison table — effect sizes — Research Vault — Obsidian", "project": "Sleep & Memory Review", "session": "thu" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Sleep & Memory Review", "tokens": ["Stickgold"] },
+      { "project": "Sleep & Memory Review", "tokens": ["spindles"] },
+      { "project": "Sleep & Memory Review", "tokens": ["effect sizes"] }
+    ],
+    "prohibited": [
+      { "project": "Sleep & Memory Review", "phrases": ["read the paper", "finished reading", "concluded", "the evidence shows", "lofi"] }
+    ],
+    "queries": [
+      { "query": "sleep spindles", "project": "Sleep & Memory Review", "expected": ["spindles"], "forbidden": ["lofi"] }
+    ],
+    "temporal": [
+      { "query": "memory consolidation", "project": "Sleep & Memory Review", "since_min": -300, "expected": ["Sleep-dependent"], "forbidden": ["meta-analysis"] }
+    ],
+    "brief": { "project": "Sleep & Memory Review", "sections": ["Current focus", "Sources"], "budget_tokens": 300 }
+  }
+}

@@ -14,6 +14,32 @@ queries. Supported editors contribute metadata-only save signals and safe
 relative Git working-tree paths. Knov never opens source files or Local History
 snapshots and filters generated, dependency, hidden, and credential-like paths.
 
+Git commits are a separate opt-in (Settings → Collection → Git commits, off by
+default). When on, Knov reads only the repositories behind workspaces the
+editor integration already detected, never other folders, and only commits
+whose author email matches that repository's `user.email` (compared in memory,
+never stored). It keeps commits from the last 14 days, at most 50 per
+repository per scan, with one scan every 10 minutes. `git log` runs with
+fixed arguments, without a shell and with a timeout. Each stored commit has
+its author time, sanitized subject, branch and up to 8 repository-relative
+file names that pass the same path filters. Diffs, message bodies, file
+contents, emails and absolute paths are not stored. Commit rows are ordinary
+activity: pauses, app and time exclusions, and excluded sites named in the
+subject apply when they are written, and retention and deletion cover them.
+Turning the setting off stops collection; stored commits follow normal
+retention. A commit counts as evidence that a change was committed, never
+that the work was verified or finished.
+
+The Git evidence boundary is the workspace: a repository is read only when
+its root is the workspace folder itself or the folder directly above it, so a
+workspace inside a larger repository (for example a dotfiles repository in
+the home folder) is skipped. Knov runs `/usr/bin/git` when present, with the
+repository's filesystem monitor and hooks turned off, no pager, and no
+external diff or text conversion, so a repository cannot make Knov run its
+own programs. Branch names are sanitized like subjects. The branch recorded
+with a commit is the one checked out at scan time (commits reachable from
+`HEAD`), not necessarily the branch the commit was made on.
+
 The optional experimental Chrome extension observes only active HTTP(S) tab
 metadata, URL, title, start/end and duration. It ignores incognito tabs and has
 no content scripts. No screenshots, audio, keystrokes, clipboard, form input,
@@ -53,6 +79,44 @@ workflow/prediction rows, and offers deletion. Otherwise old data remains
 locally available according to its retention window. MCP responses always apply
 current exclusions to retained historical activity and derived text.
 
+## Project understanding (derived data)
+
+Knov derives work sessions, session summaries from the local model, and
+project memory (objectives, decisions, open items, progress) from retained
+activity, agent reports and what you confirm or note. These rows stay on the
+Mac and follow the activity they came from:
+
+- **Exclusion added, no purge.** Derived data is hidden at once, before any
+  rebuild: a stored session that links an event the new rule matches (app,
+  site, title, time window or pause), attaches a screen summary the rule
+  blocks, or lies wholly inside excluded time is not shown in the app, briefs,
+  chat or to agents. The same holds for observed, inferred and agent-reported
+  memory that cites such an event, and for anything whose text names an
+  excluded app or site. Sessions are rebuilt without the excluded evidence on
+  the next refresh. Items you confirmed stay (they are your statement), unless
+  their text names the exclusion.
+- **Purge.** Deleting matched activity also deletes what was written from it:
+  model summaries of affected sessions, observed and inferred memory citing
+  the deleted events or screen summaries (even when other evidence remains),
+  memory items of any source and agent report entries that name the excluded
+  app or site, and stored sessions (including older ones outside the rebuild
+  range) whose facts still name it. Removing the exclusion later does not
+  bring that text back.
+- **Delete and forget.** Forgetting or disputing a memory item leaves a
+  tombstone so inference never re-creates it. Tombstones store keyed hashes of
+  the item's words (with a local secret), not the words. Deleting an agent
+  report wipes its content and removes the items only it supported. Both clear
+  Now's conversation so earlier answers citing them disappear. Items derived
+  from your notes change when you edit the note.
+- **Retention and delete-all.** Sessions and memory whose evidence expires are
+  repaired or removed with it; `Delete everything` clears all of it.
+
+A session summary is stored only if, when the model answers, the session is
+unchanged and every event and screen summary shown to the model still exists
+and passes the current exclusions. Screen summaries are attached to a
+project's session only when one of its own events was in the same app at the
+time and no unrelated interruption in that app overlaps them.
+
 ## Local processing and network paths
 
 | Activity | Data handling |
@@ -81,18 +145,84 @@ scope details.
 | Scope | Typical returned content |
 | --- | --- |
 | profile | Inferred summary, interests, skills, patterns and user corrections |
-| projects | Active projects, workflow titles and step summaries, goals |
+| projects | Active projects (only those the agent may see, below), workflow titles and step summaries, goals |
 | recent_activity | Counts and durations by app and domain, editor counts |
 | search | Query-matched aggregates, and relevant memories only when profile is allowed |
-| raw_activity | Individual event times, app, sanitized title, and sanitized URL |
+| raw_activity | Individual event times, app, sanitized title, and sanitized URL; with Git commits on, commit subjects as titles |
+| recent_activity + projects (`get_project_context`) | Per-project sessions, objectives, decisions, open items and completed work with provenance and dates, within the granted range; without projects, nothing project-specific |
 
-Search queries are included only when the grant permits them. Raw URL query
+`get_project_context` reads only the range the grant allows: sessions that
+started inside it, and memory last supported inside it. What you confirmed or
+wrote in a note is included regardless of age, as your own statement about
+the project. The most recently active project, and other projects named as
+recently active, are chosen from that range only.
+
+### Which projects an agent can see
+
+A project appearing on your Now page does not, by itself, make it visible to
+an agent. Each agent can be limited to selected projects (**Edit sharing →
+Projects this agent can see → Only selected projects…**). The default, and
+the state of every agent connected before this setting existed, is **All
+projects**. Choosing no project at all means the agent sees none.
+
+The limit is enforced by Knov for the approved agent identity, never from
+anything in the request:
+
+- `get_projects` lists only selected projects (with their earlier names), and
+  leaves out workflows and goals that name a hidden project.
+- `get_project_context` treats a hidden project exactly like an unknown one
+  (same error); the default project and "other recent projects" are chosen
+  from selected projects only.
+- `report_project_update` to a hidden project is refused with the same error
+  as an unknown project, before any one-time approval is used.
+- `search_context` memories and `get_profile` entries come only from selected
+  projects, and an entry naming a hidden project (as whole words) is left out.
+
+A selection follows a renamed project through its earlier names. A retired
+project matches nothing while retired. Saving the selection again keeps only
+current projects.
+
+The limit covers project-shaped data only. **Recent activity, search and raw
+activity are separate permissions and are not filtered by project**: their
+app, site and title aggregates or events can still show work on a hidden
+project. Narrow or deny those scopes, or use exclusions, if that matters.
+Changes to an agent's project selection are recorded in the audit log as
+`project_access` with the number of projects, never their names.
+
+Search queries are included only when the grant permits them. For
+`get_project_context` that also covers search result pages and windows
+("… - Google Search"), memory items citing a search, session headlines
+(rebuilt without "Searched for …"), model summaries of sessions that had
+searches, and screen summaries. Raw URL query
 and fragment details are stripped by default. Text is filtered for common
 credentials, email-shaped tokens and local paths. Redaction is pattern-based and
 cannot reliably detect every private detail. Use exclusions and narrow scopes to
 control what agents receive. Raw access has explicit per-client expiry and a
 1-hour or 24-hour history range. Output is capped at 32 KiB for summary tools
 and 256 KiB for raw activity before framing.
+
+## What agents can write
+
+Agents can write one thing: a progress report about one of your projects,
+through `report_project_update` and the `project_updates` scope. It is off
+by default and never part of the setup wizard. Only an allow rule you create
+for that specific agent permits it; a rule for all agents can only deny it,
+and read permissions never imply it. Pausing all agents, revoking the agent or
+removing the rule stops it.
+
+Reports are stored locally as agent-reported project memory, attributed to the
+approved agent (not to a name in the report), and never treated as confirmed.
+Report text is redacted, entries naming an excluded app or site are dropped,
+and the project must be one Knov already knows and the agent may see. You can review and delete
+reports and the items they created. The agent receives only counts back, and
+the audit log records the call without its contents.
+
+Each agent may store at most 50 reports per project in 24 hours, and a
+project holds at most 200 active agent-reported items; past either limit the
+report is refused with a stated reason and nothing is stored. A report about
+an unknown project fails with the same error as a malformed one. The residual
+signal is that a stored report confirms the project exists; storing one also
+puts it in front of you in Memory, and the daily limit bounds such probing.
 
 When a connection is approved, context leaves Knov for that agent's process.
 Claude, Cursor and Codex may send it to their cloud models. Their own terms

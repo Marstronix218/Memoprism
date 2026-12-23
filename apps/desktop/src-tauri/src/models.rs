@@ -24,6 +24,9 @@ pub enum ActivitySource {
     ChromeHistory,
     ChromeExtension,
     EditorHistory,
+    /// A commit from a repository the editor integration already found
+    /// (opt-in, `Settings::git_context_enabled`).
+    GitCommit,
 }
 
 impl ActivitySource {
@@ -33,6 +36,7 @@ impl ActivitySource {
             Self::ChromeHistory => "chrome_history",
             Self::ChromeExtension => "chrome_extension",
             Self::EditorHistory => "editor_history",
+            Self::GitCommit => "git_commit",
         }
     }
 }
@@ -45,6 +49,7 @@ impl TryFrom<&str> for ActivitySource {
             "chrome_history" => Ok(Self::ChromeHistory),
             "chrome_extension" => Ok(Self::ChromeExtension),
             "editor_history" => Ok(Self::EditorHistory),
+            "git_commit" => Ok(Self::GitCommit),
             _ => Err(format!("unknown activity source: {value}")),
         }
     }
@@ -231,6 +236,10 @@ pub struct Settings {
     /// Prototype, needs `screen_context_enabled`: also read the window each
     /// other display shows, marked as visible but not focused. Off by default.
     pub screen_context_all_displays: bool,
+    /// Independently permissioned extension of editor metadata: read commit
+    /// subjects, branch and changed file names (your own commits only) from
+    /// Git repositories the editor integration already found. Off by default.
+    pub git_context_enabled: bool,
 }
 
 impl Default for Settings {
@@ -261,6 +270,7 @@ impl Default for Settings {
             legacy_keys_purged: false,
             screen_context_enabled: false,
             screen_context_all_displays: false,
+            git_context_enabled: false,
         }
     }
 }

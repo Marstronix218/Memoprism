@@ -29,6 +29,55 @@ pub(crate) fn strip_absolute_local_paths(value: &str) -> String {
         .join(" ")
 }
 
+/// Display text with each absolute local path (`/Users/…`, `~/…`, `file://…`,
+/// `C:\…`) shortened to its last segment ("…/ledger-api"), so window titles
+/// stay readable without exposing where files live.
+pub(crate) fn shorten_local_paths(value: &str) -> String {
+    let redacted = strip_absolute_local_paths(value);
+    if redacted == value.split_whitespace().collect::<Vec<_>>().join(" ") {
+        return value.to_string();
+    }
+    value
+        .split_whitespace()
+        .zip(redacted.split_whitespace())
+        .map(|(original, stripped)| {
+            if !stripped.contains("[local-path-redacted]") {
+                return original.to_string();
+            }
+            let last = original
+                .trim_matches(|character: char| {
+                    matches!(
+                        character,
+                        '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';'
+                    )
+                })
+                .split(['/', '\\'])
+                .rfind(|segment| !segment.is_empty() && *segment != "~")
+                .unwrap_or_default();
+            let short = if last.is_empty() || last.contains(':') {
+                "…".to_string()
+            } else {
+                format!("…/{last}")
+            };
+            // Keep surrounding punctuation of the original token.
+            let leading = original
+                .chars()
+                .take_while(|character| matches!(character, '"' | '\'' | '(' | '['))
+                .collect::<String>();
+            let trailing = original
+                .chars()
+                .rev()
+                .take_while(|character| matches!(character, '"' | '\'' | ')' | ']' | ',' | ';'))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>();
+            format!("{leading}{short}{trailing}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Conservative text filtering for external context. Detect secrets before truncation.
 pub(crate) fn external_text(value: &str, limit: usize) -> String {
     let lowered = value.to_ascii_lowercase();

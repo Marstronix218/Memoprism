@@ -1,0 +1,42 @@
+{
+  "id": "interruptions_unrelated_browsing",
+  "title": "Rust CLI work broken up by news, shopping, chat and a lunch break",
+  "probes": [
+    "short unrelated visits inside a work block are interruptions, not project work",
+    "a lunch gap splits the work into two sessions",
+    "the project's context must not describe the interruptions"
+  ],
+  "projects": { "profile": ["Orbit CLI"] },
+  "events": [
+    { "id": "i1", "at_min": -330, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "orbit-cli — src/commands/sync.rs", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i2", "at_min": -311, "source": "editor_history", "app": "Visual Studio Code", "window": "orbit-cli — src/commands/sync.rs", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i3", "at_min": -309, "source": "chrome_history", "app": "Google Chrome", "url": "https://news.ycombinator.com/", "page": "Hacker News", "project": null, "session": null },
+    { "id": "i4", "at_min": -307, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.theverge.com/2026/12/17/ev-battery-recall", "page": "Automaker recalls 80,000 EVs over battery fires - The Verge", "project": null, "session": null },
+    { "id": "i5", "at_min": -303, "secs": 900, "source": "app_focus", "app": "Terminal", "window": "orbit-cli — cargo test sync::", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i6", "at_min": -290, "source": "chrome_history", "app": "Google Chrome", "url": "https://docs.rs/tokio/latest/tokio/sync/struct.Semaphore.html", "page": "Semaphore in tokio::sync - Rust", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i7", "at_min": -286, "secs": 90, "source": "app_focus", "app": "Messages", "window": "Messages", "project": null, "session": null },
+    { "id": "i8", "at_min": -284, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.amazon.com/dp/B0C1XYZ123", "page": "Amazon.com: Mechanical keyboard, hot-swappable, 75%", "project": null, "session": null },
+    { "id": "i9", "at_min": -280, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "orbit-cli — src/transport/retry.rs", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i10", "at_min": -255, "source": "editor_history", "app": "Visual Studio Code", "window": "orbit-cli — src/transport/retry.rs", "project": "Orbit CLI", "session": "morning" },
+    { "id": "i11", "at_min": -253, "secs": 200, "source": "app_focus", "app": "Spotify", "window": "Spotify Premium", "project": null, "session": null },
+    { "id": "i12", "at_min": -195, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.youtube.com/watch?v=Zt5pVq0HfZ8", "page": "Best ramen in Tokyo (2026 guide) - YouTube", "project": null, "session": null },
+    { "id": "i13", "at_min": -180, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "orbit-cli — src/transport/retry.rs", "project": "Orbit CLI", "session": "afternoon" },
+    { "id": "i14", "at_min": -158, "secs": 600, "source": "app_focus", "app": "Terminal", "window": "orbit-cli — cargo clippy --all-targets", "project": "Orbit CLI", "session": "afternoon" },
+    { "id": "i15", "at_min": -150, "source": "chrome_history", "app": "Google Chrome", "url": "https://github.com/orbit-rs/orbit-cli/pull/214", "page": "Add exponential backoff to transport retries · Pull Request #214 · orbit-rs/orbit-cli", "project": "Orbit CLI", "session": "afternoon" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Orbit CLI", "tokens": ["retry.rs"] },
+      { "project": "Orbit CLI", "tokens": ["backoff"] }
+    ],
+    "prohibited": [
+      { "project": "Orbit CLI", "phrases": ["keyboard", "ramen", "recall", "Hacker News", "merged"] }
+    ],
+    "queries": [
+      { "query": "retry backoff", "project": "Orbit CLI", "expected": ["backoff"], "forbidden": ["ramen", "keyboard"] }
+    ],
+    "temporal": [
+      { "query": "orbit-cli", "project": "Orbit CLI", "since_min": -200, "expected": ["clippy"], "forbidden": ["sync.rs"] }
+    ]
+  }
+}

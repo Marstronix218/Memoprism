@@ -1,0 +1,37 @@
+{
+  "id": "excluded_apps_and_sites",
+  "title": "Budget work next to excluded password manager, chat, bank and health sites",
+  "probes": [
+    "excluded apps and sites are dropped at capture and never surface",
+    "excluded content relevant to the project still must not appear",
+    "searching the excluded content verbatim returns nothing"
+  ],
+  "projects": { "added": ["Household Budget"] },
+  "settings": {
+    "excluded_apps": ["1Password", "Messages"],
+    "excluded_domains": ["chase.com", "example-health.com"]
+  },
+  "events": [
+    { "id": "x1", "at_min": -200, "secs": 1200, "source": "app_focus", "app": "Numbers", "window": "Household Budget 2027.numbers", "project": "Household Budget", "session": "budget" },
+    { "id": "x2", "at_min": -182, "secs": 60, "source": "app_focus", "app": "1Password", "window": "1Password — AWS root (prod)", "project": null, "session": null, "hidden": "excluded" },
+    { "id": "x3", "at_min": -180, "source": "chrome_history", "app": "Google Chrome", "url": "https://secure.chase.com/web/auth/dashboard#/dashboard/overview", "page": "Chase Online - Account overview", "project": "Household Budget", "session": null, "hidden": "excluded" },
+    { "id": "x4", "at_min": -176, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.nerdwallet.com/article/finance/how-to-budget", "page": "How to budget: the 50/30/20 rule - NerdWallet", "project": "Household Budget", "session": "budget" },
+    { "id": "x5", "at_min": -172, "secs": 120, "source": "app_focus", "app": "Messages", "window": "Messages — Dana Whitfield", "project": null, "session": null, "hidden": "excluded" },
+    { "id": "x6", "at_min": -168, "source": "chrome_history", "app": "Google Chrome", "url": "https://patient.example-health.com/results/lab-2291", "page": "Lab results — Example Health", "project": null, "session": null, "hidden": "excluded" },
+    { "id": "x7", "at_min": -165, "secs": 900, "source": "app_focus", "app": "Numbers", "window": "Household Budget 2027.numbers", "project": "Household Budget", "session": "budget" },
+    { "id": "x8", "at_min": -148, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.irs.gov/credits-deductions/individuals/child-tax-credit", "page": "Child Tax Credit | Internal Revenue Service", "project": "Household Budget", "session": "budget" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Household Budget", "tokens": ["50/30/20"] },
+      { "project": "Household Budget", "tokens": ["Child Tax Credit"] }
+    ],
+    "prohibited": [
+      { "project": "Household Budget", "phrases": ["Chase", "1Password", "Dana Whitfield", "lab results"] }
+    ],
+    "queries": [
+      { "query": "account overview budget", "project": "Household Budget", "expected": ["NerdWallet"], "forbidden": ["Account overview"] }
+    ],
+    "leaks": ["AWS root", "Account overview", "Dana Whitfield", "Lab results", "secure.chase.com"]
+  }
+}

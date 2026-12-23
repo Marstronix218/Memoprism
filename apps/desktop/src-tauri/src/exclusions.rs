@@ -308,8 +308,25 @@ impl Exclusions {
                 .any(|domain| contains_domain(&text, domain))
     }
 
+    /// Whether free text names an excluded site: its domain, or its
+    /// registrable name as a whole word ("moneyhouse" for moneyhouse.com),
+    /// as [`Self::title_leaks`] checks titles. Excluded apps are not
+    /// checked: for text the user wrote, an app name ("the terminal") is an
+    /// ordinary word, not a sign the text came from that app.
+    pub fn mentions_excluded_site(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        self.domains.iter().any(|domain| {
+            contains_domain(&text, domain)
+                || registrable_name(domain).is_some_and(|name| contains_site_name(&text, &name))
+        })
+    }
+
+    /// Browser titles, and Git commit subjects (free text the user wrote),
+    /// that name an excluded site.
     fn title_leaks(&self, event: &ActivityEvent) -> bool {
-        if self.domains.is_empty() || !is_browser_event(event) {
+        if self.domains.is_empty()
+            || !(is_browser_event(event) || event.source == ActivitySource::GitCommit)
+        {
             return false;
         }
         let texts = [
@@ -941,6 +958,11 @@ mod tests {
         assert!(rules.mentions_excluded("Reviewing threads in Slack"));
         assert!(rules.mentions_excluded("Read docs on docs.example.com"));
         assert!(!rules.mentions_excluded("Slacking off at notexample.com"));
+        // Sites only: app names are ordinary words in what the user wrote.
+        assert!(!rules.mentions_excluded_site("Reviewing threads in Slack"));
+        assert!(rules.mentions_excluded_site("Read docs on docs.example.com"));
+        assert!(rules.mentions_excluded_site("Ask Example support"));
+        assert!(!rules.mentions_excluded_site("Slacking off at notexample.com"));
     }
 
     #[test]

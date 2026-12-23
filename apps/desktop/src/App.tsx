@@ -59,6 +59,7 @@ import {
 } from "./components/ui";
 import { clearResourceCache, useResource } from "./hooks/useResource";
 import { LocalModelCard, ModelSetupStep } from "./components/LocalModel";
+import { DayPicker } from "./components/DayPicker";
 import { api, isDesktopRuntime } from "./lib/api";
 import { percent } from "./lib/agentFormat";
 import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./lib/format";
@@ -66,6 +67,7 @@ import {
   collapseRepeatedEvents,
   mergeScreenSegments,
   rangeStartSeconds,
+  dayKey,
   segmentMatches,
   takeActivityRows,
   type TimelineEntry,
@@ -77,7 +79,8 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { NowPage, requestAskFocus } from "./pages/NowPage";
 import { ActivityLogo } from "./components/ActivityLogo";
 import { formatPredictionTime } from "./components/PredictionSection";
-import { editorFilePath, makeThreadContext } from "./lib/activityDetails";
+import { ProjectMemorySection, ThreadRecapLine } from "./components/ProjectMemory";
+import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
 import type {
@@ -89,6 +92,7 @@ import type {
   ProfileItem,
   ProfileSection,
   RangeKey,
+  ActivityRange,
   ScreenSegment,
   Recommendation,
   SettingsData,
@@ -689,7 +693,7 @@ function ThreadsPage() {
                   <>
                     <div className="eyebrow">Thread evidence</div>
                     <h2>{selected.title}</h2>
-                    <p>{selected.summary}</p>
+                    <ThreadRecapLine thread={selected} />
                     {selected.status === "discovered"
                       ? <ThreadReview key={selected.id} thread={selected} onChanged={changed} />
                       : <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>}
@@ -707,12 +711,17 @@ function ThreadsPage() {
 }
 
 function ActivityPage() {
-  const [range, setRange] = useState<RangeKey>("today");
+  // The timeline shows one local day at a time; only Attention sums over longer spans.
+  const [range, setRange] = useState<ActivityRange>("today");
+  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
+  const todayKey = dayKey(new Date());
+  const selectedDay = range === "today" ? todayKey : range.slice(4);
+  const pickDay = (day: string) => setRange(day === todayKey ? "today" : `day:${day}`);
   const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
   const resource = useResource(() => api.activity(range, query), [range]);
-  const summary = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
+  const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
@@ -734,7 +743,7 @@ function ActivityPage() {
         eyebrow="Observed activity"
         title="Your local timeline"
         description="Exactly what Knov recorded—no hidden content, no reconstructed stories."
-        actions={<RangePicker value={range} onChange={setRange} />}
+        actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
       <div className="activity-tabs">
         <Segmented
@@ -825,10 +834,10 @@ function ActivityRow({ entry, events }: { entry: TimelineEntry; events: Activity
           <strong>{editorFilePath(event) || event.pageTitle || event.windowTitle || event.appName}</strong>
           <span title={appContext?.title}>{event.appName}{appContext ? ` · ${appContext.label}` : ""}</span>
         </div>
-        <p>{event.source === "editor" ? `${event.topic || "Editor history"} · File save metadata` : domainFromUrl(event.url) || event.topic || "Application focus"}</p>
+        <p>{activitySubtitle(event)}</p>
       </div>
       <span className={`source-tag ${event.source}`}>
-        {event.source === "editor" ? "file save" : event.source}
+        {event.source === "editor" ? "file save" : event.source === "commit" ? "Commit" : event.source}
         {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
       </span>
       <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
@@ -902,7 +911,23 @@ function codeFileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path;
 }
 
+function activitySubtitle(event: ActivityEvent): string {
+  if (event.source === "editor") return `${event.topic || "Editor history"} · File save metadata`;
+  if (event.source === "commit") {
+    const branch = commitDetails(event)?.branch;
+    return `${event.topic || "Git"} · Commit${branch ? ` on ${branch}` : ""} · subject and file names only`;
+  }
+  return domainFromUrl(event.url) || event.topic || "Application focus";
+}
+
 function codeActivityContext(event: ActivityEvent, events: ActivityEvent[]): CodeActivityContext | undefined {
+  const commit = commitDetails(event);
+  if (commit) {
+    if (!commit.files.length) return undefined;
+    const names = commit.files.slice(0, 2).map(codeFileName).join(", ");
+    const overflow = commit.files.length > 2 ? ` +${commit.files.length - 2} more` : "";
+    return { label: `Changed ${names}${overflow}`, title: `Committed changes to ${commit.files.join(", ")}` };
+  }
   const editorName = normalizedEditorName(event.appName);
   if (!editorName && event.source !== "editor") return undefined;
 
@@ -990,6 +1015,7 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
 }
 
 function activityMeasure(event: ActivityEvent): string {
+  if (event.source === "commit") return "committed";
   return event.source === "editor" ? "saved" : formatDuration(event.durationSeconds);
 }
 
@@ -1084,7 +1110,7 @@ function ProfilePage() {
                 <ProjectSection key={section.id} section={section} onSaved={resource.setData} />
               ) : (
                 <section className="panel profile-section" key={section.id}>
-                  <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
+                  <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
                   <div className="profile-items">
                     {section.items.map((item) => (
                       <article key={item.id}>
@@ -1114,6 +1140,7 @@ function ProfilePage() {
           </div>
         )}
       </ResourceState>
+      <ProjectMemorySection />
       {showForm && (
         <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
@@ -1199,7 +1226,7 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
 
   return (
     <section className="panel profile-section">
-      <PanelHeader title={section.title} subtitle={`${section.items.length} items`} />
+      <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
       <div className="profile-items">
         {section.items.map((item) => (
           <article key={item.id}>
@@ -1335,6 +1362,7 @@ function SettingsPage() {
               <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
               <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
               <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
+              <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
               <div className="permission-row">
                 <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>

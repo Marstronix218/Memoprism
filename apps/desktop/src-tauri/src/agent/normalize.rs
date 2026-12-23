@@ -165,6 +165,8 @@ fn step_for(
         ActivitySource::EditorHistory => {
             Some(app_step(app, "code", thread, started_at, started_at, 0))
         }
+        // The same editor's saves already stand for that work.
+        ActivitySource::GitCommit => None,
     }
 }
 

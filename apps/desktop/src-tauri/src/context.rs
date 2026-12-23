@@ -126,14 +126,48 @@ pub fn build_optimized_context(
     .text
 }
 
+#[cfg(test)]
 pub fn build_optimized_context_package(
     memories: &[MemoryRecord],
     activity_facts: &[QueryActivityFacts],
     thread_context: Option<&ThreadContext>,
     budget_tokens: i64,
 ) -> ContextPackage {
+    build_scoped_context_package(
+        memories,
+        activity_facts,
+        thread_context,
+        None,
+        budget_tokens,
+    )
+}
+
+/// [`build_optimized_context_package`] with what Knov understands about the
+/// project the question is scoped to (`project`: name and understanding
+/// text), sent ahead of everything else.
+pub fn build_scoped_context_package(
+    memories: &[MemoryRecord],
+    activity_facts: &[QueryActivityFacts],
+    thread_context: Option<&ThreadContext>,
+    project: Option<(&str, &str)>,
+    budget_tokens: i64,
+) -> ContextPackage {
     let budget_tokens = budget_tokens.clamp(MIN_CONTEXT_TOKEN_BUDGET, MAX_CONTEXT_TOKEN_BUDGET);
     let mut units = context_units(memories, activity_facts, thread_context);
+    if let Some((name, text)) = project.filter(|(_, text)| !text.trim().is_empty()) {
+        let sequence = units.len();
+        units.push(ContextUnit {
+            priority: 1_100,
+            sequence,
+            detail: false,
+            recent_item: false,
+            text: format!(
+                "- [project-understanding | project={} | lines without a label were observed; (inferred), (confirmed) and (reported by …) mark the rest] text={}",
+                quoted(&safe_or_redacted(name, 160)),
+                quoted(&strip_absolute_local_paths(&strip_embedded_url_queries(text))),
+            ),
+        });
+    }
     units.sort_by(|left, right| {
         right
             .priority
@@ -322,6 +356,7 @@ pub(crate) fn recent_item_source(source: &str) -> &'static str {
         "chrome_extension" => "chrome",
         "chrome_history" => "history",
         "editor_history" => "editor",
+        "git_commit" => "commit",
         _ => "unknown",
     }
 }
@@ -521,6 +556,7 @@ fn safe_source(value: &str) -> &'static str {
         "chrome" => "chrome",
         "history" => "history",
         "editor" => "editor",
+        "commit" => "commit",
         "firefox" => "firefox",
         "safari" => "safari",
         _ => "unknown",

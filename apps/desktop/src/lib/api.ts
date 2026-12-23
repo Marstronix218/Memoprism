@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearResourceCache } from "../hooks/useResource";
+import { FORGET_MEMORY_EVENT } from "./privacyEvents";
 import type {
   GraphRevision,
   ScreenContextData,
@@ -29,11 +30,19 @@ import type {
   PauseRequest,
   ProjectCorrectionKind,
   PurgeCounts,
-  RangeKey,
+  ActivityRange,
   SettingsData,
   ThreadContext,
   Workflow,
   WorkSearchResult,
+  AgentProjectReport,
+  BriefSectionId,
+  MemoryKind,
+  ProjectBrief,
+  ProjectMemory,
+  ProjectMemoryAction,
+  ProjectMemoryItem,
+  ProjectUnderstanding,
 } from "../types";
 import {
   mockActivity,
@@ -47,6 +56,10 @@ import {
   mockPredictions,
   mockSettings,
   mockSearchWork,
+  mockAgentReports,
+  mockProjectBrief,
+  mockProjectMemory,
+  mockProjectUnderstanding,
 } from "./mockData";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -74,7 +87,7 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$)/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -124,9 +137,9 @@ export const api = {
     call<ActivityPreview>("get_activity_preview", { url }, browserPreview(url)),
   activityIcon: (appName: string, url?: string) =>
     call<string | null>("get_activity_icon", { appName, url }, null),
-  dashboard: (range: RangeKey) =>
+  dashboard: (range: ActivityRange) =>
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
-  activity: (range: RangeKey, query = "") =>
+  activity: (range: ActivityRange, query = "") =>
     call<ActivityEvent[]>("get_activity_history", { range, query }, mockActivity),
   profile: () => call<ProfileData>("get_profile", undefined, mockProfile),
   settings: () => call<SettingsData>("get_settings", undefined, mockSettings),
@@ -152,11 +165,36 @@ export const api = {
     call<SettingsData>("set_collection_enabled", { enabled }, { ...mockSettings, collectionStatus: { ...mockSettings.collectionStatus, enabled } }),
   requestAccessibility: () => call<boolean>("request_accessibility_permission", undefined, false),
   /** With a range, every summary overlapping it; without, the 100 most recent. */
-  screenContext: (range?: RangeKey) =>
+  screenContext: (range?: ActivityRange) =>
     call<ScreenContextData>("get_screen_context", range ? { range } : undefined, { enabled: false, accessibilityTrusted: false, modelReady: false, pendingSnapshots: 0, nextSummaryAt: null, segments: [] }),
-  /** Local, model-free search over activity, screen summaries and Memory; respects exclusions. */
-  searchWork: (query: string) =>
-    call<WorkSearchResult>("search_work", { query }, mockSearchWork(query)),
+  /**
+   * Local, model-free search over activity, screen summaries and Memory; respects exclusions.
+   * With `project` (thread id, name or alias) only that project's memory, sessions and evidence are searched.
+   */
+  searchWork: (query: string, project?: string) =>
+    call<WorkSearchResult>("search_work", { query, project }, mockSearchWork(query, project)),
+  /** What Knov understands about a project (thread id, name or alias); null for an unknown project. */
+  projectUnderstanding: (project: string) =>
+    call<ProjectUnderstanding | null>("get_project_understanding", { project }, mockProjectUnderstanding(project)),
+  /** Markdown brief for a fresh AI session; sections default to all available ones. */
+  projectBrief: (project: string, sections?: BriefSectionId[], budgetTokens?: number) =>
+    call<ProjectBrief | null>("get_project_brief", { project, sections, budgetTokens }, mockProjectBrief(project, sections, budgetTokens)),
+  /** Confirm, edit (with text), dispute, forget, resolve or reopen a memory item; null once forgotten. */
+  projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string) => {
+    const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text }, previewMemoryAction(itemId, action, text));
+    // Answers already shown may cite what was just forgotten or disputed.
+    if (action === "forget" || action === "dispute") clearResourceCache(FORGET_MEMORY_EVENT);
+    return item;
+  },
+  addProjectMemory: (project: string, kind: MemoryKind, text: string) =>
+    call<ProjectMemoryItem>("add_project_memory", { project, kind, text }, previewAddedMemory(project, kind, text)),
+  /** Project memory including history, for one project or all. */
+  projectMemory: (project?: string) =>
+    call<ProjectMemory[]>("list_project_memory", { project }, project
+      ? mockProjectMemory.filter((entry) => [entry.project.id, entry.project.name.toLowerCase()].includes(project.trim().toLowerCase()))
+      : mockProjectMemory),
+  agentReports: () => call<AgentProjectReport[]>("list_agent_reports", undefined, mockAgentReports),
+  deleteAgentReport: (id: string) => call<boolean>("delete_agent_report", { id }, true),
   summarizeScreenContextNow: () => call<number>("summarize_screen_context_now", undefined, 0),
   setBrowserProfiles: (profileIds: string[]) =>
     call<void>("set_browser_profiles", { profileIds }, undefined),
@@ -215,10 +253,11 @@ export const api = {
   openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),
-  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext) =>
+  /** With `project` (thread id, name or alias) the answer is scoped to that project. */
+  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string) =>
     call<ChatRunResult>(
       "chat",
-      { messages, mode, threadContext },
+      { messages, mode, threadContext, project },
       {
         message: {
           id: crypto.randomUUID(),
@@ -249,7 +288,7 @@ export const api = {
   reviewWorkflow: (workflowId: string, status: Workflow["status"], title?: string) =>
     call<Workflow>("review_workflow", { workflowId, status, title }, previewWorkflowReview(workflowId, status, title)),
 
-  mcpOverview: () => call<McpOverview>("get_mcp_overview", undefined, { clients: [], pending: [], sharingPaused: false, serverRunning: false }),
+  mcpOverview: () => call<McpOverview>("get_mcp_overview", undefined, { clients: [], pending: [], projects: [], sharingPaused: false, serverRunning: false }),
   createMcpClient: async (kind: McpClientKind, label: string, grants: McpGrantInput[], clientId?: string) => {
     if (!isTauri()) throw new Error("Connect agents in the Knov desktop app.");
     return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
@@ -261,6 +300,8 @@ export const api = {
   revokeMcpClient: (clientId: string) => call<void>("revoke_mcp_client", { clientId }, undefined),
   removeMcpClient: (clientId: string) => call<void>("remove_mcp_client", { clientId }, undefined),
   setMcpGrant: (clientId: string | undefined, input: McpGrantInput) => call<void>("set_mcp_grant", { clientId, input }, undefined),
+  /** `null` = every project; `[]` = none; otherwise project keys. */
+  setMcpProjectAllowlist: (clientId: string, projects: string[] | null) => call<void>("set_mcp_project_allowlist", { clientId, projects }, undefined),
   revokeMcpGrant: (grantId: string) => call<void>("revoke_mcp_grant", { grantId }, undefined),
   decideMcpRequest: (requestId: string, decision: McpDecision) => call<void>("decide_mcp_request", { requestId, decision }, undefined),
   mcpAudit: (filter: McpAuditFilter) => call<McpAuditEntry[]>("get_mcp_audit", { filter }, []),
@@ -291,4 +332,26 @@ function previewGoalReview(goalId: string, status: string, title?: string): Cont
 function previewWorkflowReview(workflowId: string, status: Workflow["status"], title?: string): Workflow {
   const workflow = structuredClone(mockWorkflows.find((item) => item.id === workflowId) ?? mockWorkflows[0]);
   return { ...workflow, status, title: title?.trim() || workflow.title };
+}
+
+function previewMemoryAction(itemId: string, action: ProjectMemoryAction, text?: string): ProjectMemoryItem | null {
+  const found = mockProjectMemory.flatMap((entry) => entry.items).find((item) => item.id === itemId);
+  if (!found || action === "forget") return null;
+  const item = structuredClone(found);
+  if (action === "dispute") return { ...item, status: "disputed" };
+  const confirmed = { ...item, provenance: "user_confirmed" as const, certainty: "high" as const, sourceAgent: null, sourceAgentName: null };
+  if (action === "edit") return { ...confirmed, text: text?.trim() || item.text, userEdited: true };
+  if (action === "resolve") return { ...confirmed, status: "resolved", resolvedBy: null };
+  if (action === "reopen") return { ...confirmed, status: item.kind === "blocker" || item.kind === "open_question" ? "open" : "current" };
+  return confirmed;
+}
+
+function previewAddedMemory(project: string, kind: MemoryKind, text: string): ProjectMemoryItem {
+  const at = Math.floor(Date.now() / 1000);
+  const status = kind === "blocker" || kind === "open_question" ? "open" : ["completed", "finding", "fact"].includes(kind) ? "recorded" : "current";
+  return {
+    id: `preview-${at}`, projectKey: project.trim().toLowerCase(), kind, text: text.trim(), provenance: "user_confirmed", status, certainty: "high",
+    reasoning: null, sourceAgent: null, sourceAgentName: null, supersededBy: null, resolvedBy: null, conflictsWith: null,
+    createdAt: at, lastSupportedAt: at, updatedAt: at, userEdited: false, evidence: [],
+  };
 }

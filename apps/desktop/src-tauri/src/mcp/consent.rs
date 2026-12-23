@@ -28,6 +28,9 @@ pub struct ClientView {
     pub last_seen_at: Option<i64>,
     #[serde(default)]
     pub grants: Vec<GrantView>,
+    /// Project keys this agent may see; `None` = every project.
+    #[serde(default)]
+    pub project_allowlist: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,8 +221,12 @@ pub fn evaluate(
     }) {
         return deny(Reason::RecentlyDenied);
     }
+    // Writes need a rule the user made for this agent: rules for all agents
+    // and setup-wizard defaults never authorize them (deny rules still win).
+    let write = ask.scope == Some(Scope::ProjectUpdates);
     let best = matching
         .into_iter()
+        .filter(|grant| !write || (grant.client_id.is_some() && grant.source != "wizard"))
         .max_by_key(|grant| (grant.client_id.is_some(), grant.created_at));
     let fits = |grant: &GrantView| {
         ask.range
@@ -294,6 +301,7 @@ mod tests {
             revoked_at: None,
             last_seen_at: None,
             grants: vec![],
+            project_allowlist: None,
         }
     }
     fn ask(scope: Scope, range: Option<Range>) -> CallAsk {
@@ -304,6 +312,7 @@ mod tests {
                 Scope::RecentActivity => ToolName::GetRecentActivity,
                 Scope::Search => ToolName::SearchContext,
                 Scope::RawActivity => ToolName::GetRawActivity,
+                Scope::ProjectUpdates => ToolName::ReportProjectUpdate,
             },
             scope: Some(scope),
             range,
@@ -582,6 +591,93 @@ mod tests {
         assert_eq!(run(&ask, &[forever], &[]), pending);
         grant.expires_at = Some(NOW + 86_400);
         assert_eq!(run(&ask, &[grant], &[]), pending);
+    }
+    #[test]
+    fn project_updates_need_a_client_rule_the_user_made() {
+        let ask = ask(Scope::ProjectUpdates, None);
+        let rangeless = |scope, mode: &str, client: Option<&str>, source: &str| {
+            let mut grant = grant(scope, mode, client);
+            grant.max_range = None;
+            grant.source = source.into();
+            grant
+        };
+        let not_granted = Verdict::Pending {
+            kind: RequestKind::Scope,
+            reason: Reason::NotGranted,
+        };
+        assert_eq!(run(&ask, &[], &[]), not_granted);
+        // Rules for all agents, wizard defaults and read scopes never allow writes.
+        assert_eq!(
+            run(
+                &ask,
+                &[rangeless(Scope::ProjectUpdates, "allow", None, "user")],
+                &[]
+            ),
+            not_granted
+        );
+        assert_eq!(
+            run(
+                &ask,
+                &[rangeless(
+                    Scope::ProjectUpdates,
+                    "allow",
+                    Some("c"),
+                    "wizard"
+                )],
+                &[]
+            ),
+            not_granted
+        );
+        let reads = Scope::ALL
+            .into_iter()
+            .filter(|scope| *scope != Scope::ProjectUpdates)
+            .map(|scope| rangeless(scope, "allow", Some("c"), "user"))
+            .collect::<Vec<_>>();
+        assert_eq!(run(&ask, &reads, &[]), not_granted);
+        let client_rule = rangeless(Scope::ProjectUpdates, "allow", Some("c"), "approval");
+        assert!(allowed(run(&ask, std::slice::from_ref(&client_rule), &[])));
+        // A deny rule, for this agent or for all, wins.
+        assert_eq!(
+            run(
+                &ask,
+                &[
+                    client_rule.clone(),
+                    rangeless(Scope::ProjectUpdates, "deny", None, "user")
+                ],
+                &[]
+            ),
+            Verdict::Deny {
+                reason: Reason::DeniedByUser
+            }
+        );
+        assert_eq!(
+            evaluate(
+                Some(&client("approved")),
+                "Codex",
+                &ask,
+                std::slice::from_ref(&client_rule),
+                &[],
+                true,
+                NOW
+            ),
+            Verdict::Deny {
+                reason: Reason::SharingPaused
+            }
+        );
+        assert_eq!(
+            evaluate(
+                Some(&client("revoked")),
+                "Codex",
+                &ask,
+                &[client_rule],
+                &[],
+                false,
+                NOW
+            ),
+            Verdict::Deny {
+                reason: Reason::Revoked
+            }
+        );
     }
     #[test]
     fn non_approved_identity_never_allows_for_every_tool_and_grant_mode() {

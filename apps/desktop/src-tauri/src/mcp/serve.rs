@@ -46,7 +46,14 @@ fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
     let safe = external_text(value, limit);
     (!safe.is_empty()).then_some(safe)
 }
-fn profile(db: &Database, settings: &Settings, rules: &Exclusions) -> AppResult<ProfileDocument> {
+/// The profile as shared with this client: its projects are the ones the
+/// client may see, and an entry naming a project hidden from it is left out.
+fn profile(
+    db: &Database,
+    settings: &Settings,
+    rules: &Exclusions,
+    view: &ProjectView,
+) -> AppResult<ProfileDocument> {
     let mut profile = db.profile()?;
     let section = |name: &str, values: Vec<String>| {
         values
@@ -55,36 +62,66 @@ fn profile(db: &Database, settings: &Settings, rules: &Exclusions) -> AppResult<
                 !settings
                     .suppressed_profile_items
                     .contains(&stable_profile_id(name, value))
+                    && !view.names_hidden(value)
             })
             .filter_map(|value| text(rules, &value, 300))
             .take(20)
             .collect::<Vec<_>>()
     };
-    profile.summary = text(rules, &profile.summary, 300).unwrap_or_default();
+    profile.summary = Some(&profile.summary)
+        .filter(|summary| !view.names_hidden(summary))
+        .and_then(|summary| text(rules, summary, 300))
+        .unwrap_or_default();
     profile.interests = section("interests", profile.interests);
     profile.skills = section("skills", profile.skills);
     profile.patterns = section("patterns", profile.patterns);
-    profile.active_projects = projects(db, settings, rules)?
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    profile.active_projects = view.shared.iter().map(|(name, _)| name.clone()).collect();
     Ok(profile)
 }
 
-/// Effective project names with their earlier names, as shared with agents.
+/// The user's projects as one client may see them.
+struct ProjectView {
+    /// Effective projects inside the client's allowlist, as (name, earlier
+    /// names), redacted for agents.
+    shared: Vec<(String, Vec<String>)>,
+    /// Keys of every name of the effective projects outside the allowlist.
+    hidden: Vec<String>,
+}
+
+impl ProjectView {
+    /// Whether `value` names a project hidden from this client (whole
+    /// words, case and punctuation ignored).
+    fn names_hidden(&self, value: &str) -> bool {
+        if self.hidden.is_empty() {
+            return false;
+        }
+        let words = format!(" {} ", crate::projects::project_key(value));
+        self.hidden
+            .iter()
+            .any(|key| words.contains(&format!(" {key} ")))
+    }
+}
+
+/// Effective project names with their earlier names, as shared with
+/// `client`: only projects its allowlist covers (all without one).
 fn projects(
     db: &Database,
     settings: &Settings,
     rules: &Exclusions,
-) -> AppResult<Vec<(String, Vec<String>)>> {
+    client: &ClientView,
+) -> AppResult<ProjectView> {
     let resolved = crate::projects::effective_projects(
         &db.profile()?.active_projects,
         &db.corrections()?,
         &settings.suppressed_profile_items,
         rules,
     );
-    Ok(resolved
+    let allowlist = client.project_allowlist.as_deref();
+    let (allowed, hidden): (Vec<_>, Vec<_>) = resolved
         .active
+        .into_iter()
+        .partition(|project| crate::projects::allowlist_covers(allowlist, project));
+    let shared = allowed
         .into_iter()
         .filter_map(|project| {
             let name = text(rules, &project.name, 300)?;
@@ -96,7 +133,14 @@ fn projects(
             Some((name, aliases))
         })
         .take(20)
-        .collect())
+        .collect();
+    let hidden = hidden
+        .iter()
+        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
+        .map(|name| crate::projects::project_key(name))
+        .filter(|key| !key.is_empty())
+        .collect();
+    Ok(ProjectView { shared, hidden })
 }
 
 fn ranked<T>(
@@ -243,14 +287,118 @@ fn shrink(data: &mut Value) -> bool {
     false
 }
 
+/// `project` focuses `get_project_context` on one project; other tools ignore it.
 pub fn serve(
+    db: &Database,
+    ask: &CallAsk,
+    project: Option<&str>,
+    search_queries: bool,
+    client: &ClientView,
+    grants: &[GrantView],
+) -> AppResult<ServedPayload> {
+    serve_project_at(
+        db,
+        ask,
+        project,
+        search_queries,
+        client,
+        grants,
+        Utc::now().timestamp(),
+    )
+}
+
+/// [`serve`] at a given time (deterministic evaluation).
+#[allow(dead_code)] // Used by the evaluation harness.
+pub fn serve_at(
     db: &Database,
     ask: &CallAsk,
     search_queries: bool,
     client: &ClientView,
     grants: &[GrantView],
+    now: i64,
 ) -> AppResult<ServedPayload> {
-    let now = Utc::now().timestamp();
+    serve_project_at(db, ask, None, search_queries, client, grants, now)
+}
+
+/// Whether `client` may read `scope` itself right now, without a range and
+/// without using up a one-time approval.
+fn scope_allowed(
+    db: &Database,
+    settings: &Settings,
+    client: &ClientView,
+    grants: &[GrantView],
+    tool: ToolName,
+    now: i64,
+) -> AppResult<bool> {
+    let ask = CallAsk {
+        tool,
+        scope: tool.scope(),
+        range: None,
+        query: None,
+        limit: 0,
+    };
+    Ok(matches!(
+        evaluate(
+            Some(client),
+            client.approved_name.as_deref().unwrap_or(""),
+            &ask,
+            grants,
+            &db.mcp_requests()?,
+            settings.agent_sharing_paused,
+            now
+        ),
+        Verdict::Allow { once: None, .. }
+    ))
+}
+
+/// Applies current exclusions and redaction to every string of `value`. An
+/// object with a string naming an excluded app or site is dropped whole, so
+/// no item survives with only its sensitive field removed.
+#[cfg(test)]
+fn scrub(value: Value, rules: &Exclusions) -> Option<Value> {
+    scrub_with(value, rules, &|_| false)
+}
+
+/// [`scrub`], also dropping every string `reject` matches, and the whole item
+/// (object) holding it.
+fn scrub_with(value: Value, rules: &Exclusions, reject: &dyn Fn(&str) -> bool) -> Option<Value> {
+    match value {
+        Value::String(s) if s.is_empty() => Some(Value::String(s)),
+        Value::String(s) if reject(&s) => None,
+        Value::String(s) => text(rules, &s, 2_000).map(Value::String),
+        Value::Array(list) => Some(Value::Array(
+            list.into_iter()
+                .filter_map(|v| scrub_with(v, rules, reject))
+                .collect(),
+        )),
+        Value::Object(map) => {
+            let mut clean = serde_json::Map::new();
+            for (key, value) in map {
+                let leaf = value.is_string();
+                match scrub_with(value, rules, reject) {
+                    Some(value) => {
+                        clean.insert(key, value);
+                    }
+                    None if leaf => return None,
+                    None => {}
+                }
+            }
+            Some(Value::Object(clean))
+        }
+        other => Some(other),
+    }
+}
+
+/// [`serve_at`] with the `get_project_context` project.
+pub fn serve_project_at(
+    db: &Database,
+    ask: &CallAsk,
+    project: Option<&str>,
+    search_queries: bool,
+    client: &ClientView,
+    grants: &[GrantView],
+    now: i64,
+) -> AppResult<ServedPayload> {
     let settings = db.settings()?;
     let rules = Exclusions::from_settings(&settings);
     let start = ask.range.map(|r| now - r.seconds());
@@ -258,13 +406,7 @@ pub fn serve(
     let data = match ask.tool {
         ToolName::GetCapabilities => {
             let mut scopes = BTreeMap::new();
-            for scope in [
-                Scope::Profile,
-                Scope::Projects,
-                Scope::RecentActivity,
-                Scope::Search,
-                Scope::RawActivity,
-            ] {
+            for scope in Scope::ALL {
                 let active = grants
                     .iter()
                     .filter(|g| {
@@ -292,20 +434,24 @@ pub fn serve(
             json!({"clientStatus":client.status,"scopes":scopes,"tools":tools,"requestMore":"Call the tool with the scope or range you need. Knov will ask the user for approval."})
         }
         ToolName::GetProfile => {
-            let profile = profile(db, &settings, &rules)?;
+            let view = projects(db, &settings, &rules, client)?;
+            let profile = profile(db, &settings, &rules, &view)?;
             // Project corrections reach agents through get_projects.
             let preferences = db
                 .corrections()?
                 .iter()
                 .filter(|c| c.kind == crate::models::CorrectionKind::Note)
+                .filter(|c| !view.names_hidden(&format!("{} {}", c.subject, c.value)))
                 .filter_map(|c| text(&rules, &format!("{} — {}", c.subject, c.value), 300))
                 .take(20)
                 .collect::<Vec<_>>();
             json!({"summary":profile.summary,"interests":profile.interests,"skills":profile.skills,"patterns":profile.patterns,"preferences":preferences})
         }
         ToolName::GetProjects => {
-            let projects = projects(db, &settings, &rules)?;
+            let view = projects(db, &settings, &rules, client)?;
             let workflows = agent::workflows(db)?.into_iter().filter(|w|w.status!="dismissed").filter_map(|w| {
+                // A workflow naming a project hidden from this client is left out.
+                if view.names_hidden(&w.title) || w.stats.thread.as_deref().is_some_and(|t|view.names_hidden(t)) || w.steps.iter().any(|s|view.names_hidden(&s.label)||view.names_hidden(&s.title)) {return None;}
                 let title = text(&rules,&w.title,300)?;
                 if w.steps.iter().any(|s|rules.mentions_excluded(&s.label)||rules.mentions_excluded(&s.title)||s.resource.as_deref().is_some_and(|r|rules.excludes_url(r))) {return None;}
                 if w.evidence.iter().any(|e|rules.excludes_interval(e.started_at,e.ended_at)) {return None;}
@@ -315,20 +461,65 @@ pub fn serve(
             let goals = agent::work_state(db, &settings, now)?
                 .goals
                 .into_iter()
+                .filter(|g| !view.names_hidden(&g.title))
                 .filter_map(|g| text(&rules, &g.title, 200))
                 .take(10)
                 .collect::<Vec<_>>();
             // `activeProjects` stays a list of names; earlier names are additive.
-            let aliases = projects
+            let aliases = view
+                .shared
                 .iter()
                 .filter(|(_, aliases)| !aliases.is_empty())
                 .map(|(name, aliases)| (name.clone(), json!(aliases)))
                 .collect::<serde_json::Map<_, _>>();
-            let names = projects
+            let names = view
+                .shared
                 .into_iter()
                 .map(|(name, _)| name)
                 .collect::<Vec<_>>();
             json!({"activeProjects":names,"projectAliases":aliases,"workflows":workflows,"goals":goals})
+        }
+        ToolName::GetProjectContext => {
+            // Checked as recent activity with its range; project content
+            // also needs the projects scope, like search memories need profile.
+            if scope_allowed(db, &settings, client, grants, ToolName::GetProjects, now)? {
+                let context = crate::intelligence::understanding::agent_context_for(
+                    db,
+                    &rules,
+                    client.project_allowlist.as_deref(),
+                    project,
+                    ask.query.as_deref(),
+                    start.unwrap_or(now),
+                    search_queries,
+                    now,
+                    32 * 1024,
+                )?;
+                // Text in an allowed project's context that names a hidden
+                // project is dropped too, like profile entries and memories.
+                // A hidden name that is part of a shared project's own name
+                // ("Knov" vs "Knov app") cannot be told apart, so it is kept.
+                let mut view = projects(db, &settings, &rules, client)?;
+                let shared_keys = view
+                    .shared
+                    .iter()
+                    .flat_map(|(name, aliases)| std::iter::once(name).chain(aliases))
+                    .map(|name| format!(" {} ", crate::projects::project_key(name)))
+                    .collect::<Vec<_>>();
+                view.hidden.retain(|key| {
+                    !shared_keys
+                        .iter()
+                        .any(|shared| shared.contains(&format!(" {key} ")))
+                });
+                scrub_with(context, &rules, &|value| view.names_hidden(value))
+                    .unwrap_or_else(|| json!({}))
+            } else {
+                json!({"omitted":["projects"]})
+            }
+        }
+        ToolName::ReportProjectUpdate => {
+            return Err(crate::error::AppError::InvalidInput(
+                "Reports are stored, not served.".into(),
+            ))
         }
         ToolName::GetRecentActivity | ToolName::SearchContext | ToolName::GetRawActivity => {
             let rows = db.mcp_events(start.unwrap_or(now), now, 50_001)?;
@@ -431,16 +622,21 @@ pub fn serve(
                         ),
                         Verdict::Allow { once: None, .. }
                     ) {
-                        let profile = profile(db, &settings, &rules)?;
+                        // Only projects this client may see, and no entry
+                        // naming one hidden from it.
+                        let view = projects(db, &settings, &rules, client)?;
+                        let profile = profile(db, &settings, &rules, &view)?;
                         // Notes only; projects come from the resolver via `profile`.
                         let corrections = crate::projects::notes(db.corrections()?)
                             .into_iter()
                             .filter(|c| {
-                                !rules.mentions_excluded(&format!("{} {}", c.subject, c.value))
+                                let note = format!("{} {}", c.subject, c.value);
+                                !rules.mentions_excluded(&note) && !view.names_hidden(&note)
                             })
                             .collect::<Vec<_>>();
                         let memories = safe_local_search(&profile, &corrections, query, 5)
                             .iter()
+                            .filter(|m| !view.names_hidden(&m.text))
                             .filter_map(|m| text(&rules, &m.text, 300))
                             .collect::<Vec<_>>();
                         data["memories"] = json!(memories);
@@ -503,6 +699,7 @@ mod tests {
             revoked_at: None,
             last_seen_at: None,
             grants: vec![],
+            project_allowlist: None,
         }
     }
     fn ask(tool: ToolName, range: Option<Range>) -> CallAsk {
@@ -652,6 +849,7 @@ mod tests {
         let raw = serve(
             &db,
             &ask(ToolName::GetRawActivity, Some(Range::H1)),
+            None,
             false,
             &client(),
             &[],
@@ -676,6 +874,7 @@ mod tests {
         let grant_query = serve(
             &db,
             &ask(ToolName::GetRecentActivity, Some(Range::H24)),
+            None,
             true,
             &client(),
             &[],
@@ -688,6 +887,7 @@ mod tests {
         let no_query = serve(
             &db,
             &ask(ToolName::GetRecentActivity, Some(Range::H24)),
+            None,
             false,
             &client(),
             &[],
@@ -729,6 +929,7 @@ mod tests {
         let result = serve(
             &db,
             &ask(ToolName::GetRawActivity, Some(Range::H1)),
+            None,
             false,
             &client(),
             &[],
@@ -753,11 +954,19 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let profile = serve(&db, &ask(ToolName::GetProfile, None), false, &client(), &[]).unwrap();
+        let profile = serve(
+            &db,
+            &ask(ToolName::GetProfile, None),
+            None,
+            false,
+            &client(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(profile.content["data"]["interests"], json!(["Rust"]));
         let mut query = ask(ToolName::SearchContext, Some(Range::D7));
         query.query = Some("Rust".into());
-        let result = serve(&db, &query, false, &client(), &[]).unwrap();
+        let result = serve(&db, &query, None, false, &client(), &[]).unwrap();
         assert_eq!(result.content["data"]["omitted"], json!(["profile"]));
         assert!(result.content["data"].get("memories").is_none());
     }
@@ -797,7 +1006,7 @@ mod tests {
             expires_at: None,
             revoked_at: None,
         }];
-        let result = serve(&db, &query, false, &client(), &grants).unwrap();
+        let result = serve(&db, &query, None, false, &client(), &grants).unwrap();
         let memories = result.content["data"]["memories"].as_array().unwrap();
         let texts = memories
             .iter()
@@ -810,6 +1019,77 @@ mod tests {
                 .all(|text| !text.contains("Payroll") && !text.contains("Atlas")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn a_project_allowlist_limits_profile_projects_and_search_memories() {
+        let db = Database::in_memory().unwrap();
+        let profile = ProfileDocument {
+            summary: "Builds Payroll tooling".into(),
+            interests: vec!["Payroll automation".into(), "Rust tooling".into()],
+            active_projects: vec!["Atlas".into(), "Payroll".into()],
+            ..Default::default()
+        };
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        let grants = [grant(Scope::Profile, None)];
+        let mut query = ask(ToolName::SearchContext, Some(Range::D7));
+        query.query = Some("Payroll Atlas Rust tooling".into());
+        let mut limited = client();
+        limited.project_allowlist = Some(vec!["atlas".into()]);
+        let body = |client: &ClientView, ask: &CallAsk| {
+            serve(&db, ask, None, false, client, &grants)
+                .unwrap()
+                .content["data"]
+                .to_string()
+        };
+        // Without an allowlist the hidden project is visible, as before.
+        assert!(body(&client(), &query).contains("Payroll"));
+        let memories = body(&limited, &query);
+        assert!(!memories.contains("Payroll"), "{memories}");
+        assert!(memories.contains("Atlas"), "{memories}");
+        let profile = body(&limited, &ask(ToolName::GetProfile, None));
+        assert!(!profile.contains("Payroll"), "{profile}");
+        assert!(profile.contains("Rust tooling"), "{profile}");
+        let projects = serve(
+            &db,
+            &ask(ToolName::GetProjects, None),
+            None,
+            false,
+            &limited,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(projects.content["data"]["activeProjects"], json!(["Atlas"]));
+        // A key no current project has (retired, renamed away, unknown)
+        // matches nothing.
+        limited.project_allowlist = Some(vec!["orion".into()]);
+        let projects = serve(
+            &db,
+            &ask(ToolName::GetProjects, None),
+            None,
+            false,
+            &limited,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(projects.content["data"]["activeProjects"], json!([]));
+    }
+
+    #[test]
+    fn hidden_project_names_match_whole_words_only() {
+        let view = ProjectView {
+            shared: vec![],
+            hidden: vec!["pay roll".into(), "atlas".into()],
+        };
+        assert!(view.names_hidden("Fixed the Pay-Roll export"));
+        assert!(view.names_hidden("ATLAS: release"));
+        assert!(!view.names_hidden("Atlassian docs"));
+        assert!(!view.names_hidden("payroll"));
+        let open = ProjectView {
+            shared: vec![],
+            hidden: vec![],
+        };
+        assert!(!open.names_hidden("Atlas"));
     }
 
     #[test]
@@ -839,6 +1119,7 @@ mod tests {
         let result = serve(
             &db,
             &ask(ToolName::GetProjects, None),
+            None,
             false,
             &client(),
             &[],
@@ -852,5 +1133,286 @@ mod tests {
             result.content["data"]["projectAliases"],
             json!({"Knov": ["Knov alpha"]})
         );
+    }
+
+    // ------------------------------------------------- get_project_context
+
+    fn grant(scope: Scope, range: Option<Range>) -> GrantView {
+        GrantView {
+            id: format!("g-{}", scope.as_str()),
+            client_id: Some("c".into()),
+            scope,
+            mode: "allow".into(),
+            max_range: range,
+            include_search_queries: false,
+            source: "user".into(),
+            created_at: 1,
+            expires_at: None,
+            revoked_at: None,
+        }
+    }
+    /// Knov and Payroll with one agent report each; Knov's mentions a site
+    /// excluded afterwards.
+    fn seeded_projects(now: i64) -> Database {
+        use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
+        let db = Database::in_memory().unwrap();
+        let profile = ProfileDocument {
+            active_projects: vec!["Knov".into(), "Payroll".into()],
+            ..Default::default()
+        };
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        let agent = AgentIdentity {
+            client_id: "c".into(),
+            client_name: "Agent".into(),
+        };
+        let report = |entries: &[&str]| AgentReport {
+            completed: entries.iter().map(|v| v.to_string()).collect(),
+            ..Default::default()
+        };
+        apply_agent_report(
+            &db,
+            &agent,
+            "Knov",
+            &report(&[
+                "Wrote consent migration tests",
+                "Compared statements on bank.example portal",
+            ]),
+            "r1",
+            now - 3_600,
+        )
+        .unwrap();
+        apply_agent_report(
+            &db,
+            &agent,
+            "Payroll",
+            &report(&["Filed quarterly payroll export"]),
+            "r2",
+            now - 3_600,
+        )
+        .unwrap();
+        db.update_settings(|s| {
+            s.excluded_domains = vec!["bank.example".into()];
+            Ok(())
+        })
+        .unwrap();
+        db
+    }
+    #[test]
+    fn project_context_without_projects_scope_omits_all_project_content() {
+        let now = 1_800_000_000;
+        let db = seeded_projects(now);
+        let served = serve_project_at(
+            &db,
+            &ask(ToolName::GetProjectContext, Some(Range::D7)),
+            Some("Knov"),
+            false,
+            &client(),
+            &[grant(Scope::RecentActivity, Some(Range::D30))],
+            now,
+        )
+        .unwrap();
+        assert_eq!(served.content["data"], json!({"omitted":["projects"]}));
+        assert_eq!(served.items, 0);
+        let body = served.content.to_string();
+        for private in ["Knov", "Payroll", "consent migration"] {
+            assert!(!body.contains(private), "{body}");
+        }
+    }
+    #[test]
+    fn project_context_drops_exclusions_and_other_projects() {
+        let now = 1_800_000_000;
+        let db = seeded_projects(now);
+        let grants = [
+            grant(Scope::RecentActivity, Some(Range::D30)),
+            grant(Scope::Projects, None),
+        ];
+        let served = serve_project_at(
+            &db,
+            &ask(ToolName::GetProjectContext, Some(Range::D7)),
+            Some("Knov"),
+            false,
+            &client(),
+            &grants,
+            now,
+        )
+        .unwrap();
+        let body = served.content.to_string();
+        assert!(body.contains("Wrote consent migration tests"), "{body}");
+        for private in ["bank.example", "statements", "payroll export"] {
+            assert!(!body.contains(private), "{body}");
+        }
+        assert_eq!(served.content["range"]["start"], now - Range::D7.seconds());
+    }
+    #[test]
+    fn project_context_drops_mentions_of_projects_hidden_from_the_agent() {
+        use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
+        let now = 1_800_000_000;
+        let db = seeded_projects(now);
+        apply_agent_report(
+            &db,
+            &AgentIdentity {
+                client_id: "c".into(),
+                client_name: "Agent".into(),
+            },
+            "Knov",
+            &AgentReport {
+                completed: vec![
+                    "Moved the Payroll importer behind a flag".into(),
+                    "Shipped the consent screen copy".into(),
+                ],
+                ..Default::default()
+            },
+            "r-mention",
+            now - 1_800,
+        )
+        .unwrap();
+        let grants = [
+            grant(Scope::RecentActivity, Some(Range::D30)),
+            grant(Scope::Projects, None),
+        ];
+        let body = |client: &ClientView| {
+            serve_project_at(
+                &db,
+                &ask(ToolName::GetProjectContext, Some(Range::D7)),
+                Some("Knov"),
+                false,
+                client,
+                &grants,
+                now,
+            )
+            .unwrap()
+            .content
+            .to_string()
+        };
+        // Without an allowlist the mention is shared, as before.
+        assert!(body(&client()).contains("Payroll importer"));
+        let mut limited = client();
+        limited.project_allowlist = Some(vec!["knov".into()]);
+        let limited = body(&limited);
+        assert!(!limited.contains("Payroll"), "{limited}");
+        assert!(
+            limited.contains("Shipped the consent screen copy"),
+            "{limited}"
+        );
+    }
+    #[test]
+    fn project_context_reads_only_the_asked_range() {
+        use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
+        let now = 1_800_000_000;
+        let db = seeded_projects(now);
+        apply_agent_report(
+            &db,
+            &AgentIdentity {
+                client_id: "c".into(),
+                client_name: "Agent".into(),
+            },
+            "Knov",
+            &AgentReport {
+                completed: vec!["Rotated the staging signing keys".into()],
+                ..Default::default()
+            },
+            "r-old",
+            now - 3 * 86_400,
+        )
+        .unwrap();
+        let grants = [
+            grant(Scope::RecentActivity, Some(Range::D30)),
+            grant(Scope::Projects, None),
+        ];
+        let body = |range: Range| {
+            serve_project_at(
+                &db,
+                &ask(ToolName::GetProjectContext, Some(range)),
+                Some("Knov"),
+                false,
+                &client(),
+                &grants,
+                now,
+            )
+            .unwrap()
+            .content
+            .to_string()
+        };
+        let day = body(Range::H24);
+        assert!(day.contains("Wrote consent migration tests"), "{day}");
+        assert!(!day.contains("staging signing keys"), "{day}");
+        assert!(body(Range::D7).contains("staging signing keys"));
+    }
+    #[test]
+    fn project_context_scrub_drops_whole_items_and_redacts() {
+        let rules = Exclusions::from_settings(&Settings {
+            excluded_domains: vec!["bank.example".into()],
+            excluded_apps: vec!["Slack".into()],
+            ..Default::default()
+        });
+        let value = json!({
+            "project": "Knov",
+            "items": [
+                {"text": "Checked bank.example", "provenance": "observed"},
+                {"text": "Mail alice@example.com about /Users/me/notes", "provenance": "inferred"},
+                {"text": "", "evidence": [{"label": "Slack thread"}, {"label": "Editor"}]}
+            ],
+            "count": 3
+        });
+        let clean = scrub(value, &rules).unwrap();
+        let items = clean["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let body = clean.to_string();
+        assert!(!body.contains("bank.example") && !body.contains("Slack"));
+        assert!(!body.contains("alice@example.com") && !body.contains("/Users/me"));
+        assert_eq!(items[1]["evidence"], json!([{"label": "Editor"}]));
+        assert_eq!(clean["count"], 3);
+        assert!(scrub(json!({"project": "bank.example work"}), &rules).is_none());
+    }
+    #[test]
+    fn project_context_payload_stays_within_the_cap() {
+        use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
+        let now = 1_800_000_000;
+        let db = seeded_projects(now);
+        let agent = AgentIdentity {
+            client_id: "c".into(),
+            client_name: "Agent".into(),
+        };
+        for report in 0..40 {
+            let entries = (0..10)
+                .map(|entry| {
+                    format!(
+                        "Report {report} entry {entry} {} {}",
+                        ["alpha", "beta", "gamma", "delta", "omega"][entry % 5],
+                        "detail ".repeat(25)
+                    )
+                })
+                .collect::<Vec<_>>();
+            apply_agent_report(
+                &db,
+                &agent,
+                "Knov",
+                &AgentReport {
+                    completed: entries.clone(),
+                    decisions: entries,
+                    ..Default::default()
+                },
+                &format!("bulk-{report}"),
+                now - 600,
+            )
+            .unwrap();
+        }
+        let grants = [
+            grant(Scope::RecentActivity, Some(Range::D30)),
+            grant(Scope::Projects, None),
+        ];
+        for project in [Some("Knov"), None] {
+            let served = serve_project_at(
+                &db,
+                &ask(ToolName::GetProjectContext, Some(Range::D30)),
+                project,
+                false,
+                &client(),
+                &grants,
+                now,
+            )
+            .unwrap();
+            assert!(serde_json::to_vec(&served.content).unwrap().len() <= 32 * 1024);
+        }
     }
 }

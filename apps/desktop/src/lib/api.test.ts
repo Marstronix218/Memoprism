@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
+import { onResourceCacheClear } from "../hooks/useResource";
 
 describe("browser preview API", () => {
   beforeEach(() => {
     delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   });
-
   it("returns dashboard preview data for the requested range", async () => {
     const dashboard = await api.dashboard("30d");
 
@@ -64,5 +64,52 @@ describe("browser preview API", () => {
       content: expect.stringContaining("browser preview mode"),
     });
     expect(response.retrievedMemories).not.toHaveLength(0);
+  });
+
+  it("scopes preview work search to a known project", async () => {
+    const scoped = await api.searchWork("collector", "knov-implementation");
+    expect(scoped.project).toBe("Knov implementation");
+    const unknown = await api.searchWork("collector", "Nope");
+    expect(unknown.hits).toHaveLength(0);
+    expect((await api.searchWork("collector")).project).toBeUndefined();
+  });
+
+  it("returns a labelled project understanding and brief in preview", async () => {
+    const understanding = await api.projectUnderstanding("Knov implementation");
+    expect(understanding?.project.id).toBe("knov-implementation");
+    expect(understanding?.decisions[0].provenance).toBe("agent_reported");
+    expect(await api.projectUnderstanding("Unknown project")).toBeNull();
+
+    const brief = await api.projectBrief("knov-implementation", ["project", "outstanding"]);
+    expect(brief?.markdown).toContain("## Open items");
+    expect(brief?.markdown).not.toContain("## Decisions");
+    expect(brief?.sections.find((section) => section.id === "decisions")).toMatchObject({ available: true, included: false });
+    expect(brief?.markdown).not.toMatch(/\/Users\/|\?\w+=/);
+  });
+
+  it("clears cached answers after forgetting or disputing memory, not after confirming", async () => {
+    const reasons: (string | undefined)[] = [];
+    const stop = onResourceCacheClear((command) => reasons.push(command));
+    await api.projectMemoryAction("mem-blocker", "confirm");
+    expect(reasons).not.toContain("forget_project_memory");
+    await api.projectMemoryAction("mem-blocker", "forget");
+    expect(reasons).toContain("forget_project_memory");
+    reasons.length = 0;
+    await api.projectMemoryAction("mem-decision", "dispute");
+    expect(reasons).toContain("forget_project_memory");
+    stop();
+  });
+
+  it("previews memory actions, memory lists and agent reports", async () => {
+    const confirmed = await api.projectMemoryAction("mem-blocker", "confirm");
+    expect(confirmed).toMatchObject({ provenance: "user_confirmed", status: "open" });
+    expect(await api.projectMemoryAction("mem-blocker", "forget")).toBeNull();
+    const added = await api.addProjectMemory("Knov implementation", "decision", "Keep collection local");
+    expect(added).toMatchObject({ kind: "decision", status: "current", provenance: "user_confirmed" });
+    const memory = await api.projectMemory("knov-implementation");
+    expect(memory).toHaveLength(1);
+    expect(memory[0].items.some((item) => item.status === "superseded")).toBe(true);
+    expect((await api.agentReports())[0].clientName).toBe("Claude Code");
+    await expect(api.deleteAgentReport("report-preview-1")).resolves.toBe(true);
   });
 });

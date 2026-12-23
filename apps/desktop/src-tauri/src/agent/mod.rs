@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 mod goals;
 mod models;
 mod naming;
-mod normalize;
+pub(crate) mod normalize;
 mod store;
 mod workflows;
 use crate::{

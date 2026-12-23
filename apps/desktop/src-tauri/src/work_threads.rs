@@ -331,37 +331,15 @@ pub fn build_threads(
             }
         }
     } else {
-        // A project matches by its current name or any earlier one, since old
-        // window titles still say the old name.
-        let matchers = projects
-            .iter()
-            .map(|project| {
-                std::iter::once(&project.name)
-                    .chain(&project.aliases)
-                    .map(|name| ProjectMatcher::new(name))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
         groups = projects
             .iter()
             .map(|project| (project.name.clone(), ThreadOrigin::Project, Vec::new()))
             .collect();
-        let chrome = SiteChrome::learn(events);
-        for (index, event) in events.iter().enumerate() {
-            let text = Text::for_event(event, topic(index).matchable.as_deref(), &chrome);
-            let mut best: Option<(usize, usize)> = None;
-            for (project, names) in matchers.iter().enumerate() {
-                let score = names
-                    .iter()
-                    .map(|matcher| matcher.score(&text))
-                    .max()
-                    .unwrap_or_default();
-                // Strictly greater: ties keep the earlier (higher-ranked) project.
-                if score > 0 && best.is_none_or(|(_, top)| score > top) {
-                    best = Some((project, score));
-                }
-            }
-            if let Some((project, _)) = best {
+        for (index, project) in attribute_events(events, topics, projects)
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(project) = project {
                 groups[project].2.push(index);
             }
         }
@@ -446,6 +424,93 @@ pub fn build_threads(
     threads
 }
 
+/// The project (index into `projects`) each event matches, if any. An event
+/// matches at most one project: the best-scoring one, ties going to the earlier
+/// (higher-ranked) project. Threads and work sessions share this matching.
+pub(crate) fn attribute_events(
+    events: &[ActivityEvent],
+    topics: &[EventTopics],
+    projects: &[Project],
+) -> Vec<Option<usize>> {
+    // A project matches by its current name or any earlier one, since old
+    // window titles still say the old name.
+    let matchers = projects
+        .iter()
+        .map(|project| {
+            std::iter::once(&project.name)
+                .chain(&project.aliases)
+                .map(|name| ProjectMatcher::new(name))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let chrome = SiteChrome::learn(events);
+    events
+        .iter()
+        .enumerate()
+        .map(|(index, event)| {
+            let topic = topics
+                .get(index)
+                .and_then(|topic| topic.matchable.as_deref());
+            let text = Text::for_event(event, topic, &chrome);
+            let mut best: Option<(usize, usize)> = None;
+            for (project, names) in matchers.iter().enumerate() {
+                let score = names
+                    .iter()
+                    .map(|matcher| matcher.score(&text))
+                    .max()
+                    .unwrap_or_default();
+                // Strictly greater: ties keep the earlier (higher-ranked) project.
+                if score > 0 && best.is_none_or(|(_, top)| score > top) {
+                    best = Some((project, score));
+                }
+            }
+            best.map(|(project, _)| project)
+        })
+        .collect()
+}
+
+/// Each event's page or window title without email-account segments and, on
+/// browser pages, without the host's learned site chrome. `None` for mail and
+/// calendar navigation views and for empty titles.
+pub(crate) fn clean_titles(events: &[ActivityEvent]) -> Vec<Option<String>> {
+    let chrome = SiteChrome::learn(events);
+    events
+        .iter()
+        .map(|event| {
+            let title = [event.page_title.as_deref(), event.window_title.as_deref()]
+                .into_iter()
+                .flatten()
+                .find(|title| !title.trim().is_empty())?;
+            let host = event_host(event);
+            let segments = title_segments(title);
+            if is_navigation_view(&segments, host.as_deref()) {
+                return None;
+            }
+            let mut kept = &segments[..without_account(&segments)];
+            if let Some(host) = host.as_deref() {
+                kept = &kept[..chrome.kept(host, kept)];
+            }
+            Some(kept.join(" - ")).filter(|title| !title.is_empty())
+        })
+        .collect()
+}
+
+/// Whether the event is a mail or calendar navigation view (inbox, label,
+/// date range) that names no work.
+pub(crate) fn is_navigation_event(event: &ActivityEvent) -> bool {
+    let host = event_host(event);
+    [event.window_title.as_deref(), event.page_title.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|title| is_navigation_view(&title_segments(title), host.as_deref()))
+}
+
+/// Distinctive words of `value` (lowercase, at least three letters, generic
+/// project words left out), as the project matcher sees them.
+pub(crate) fn distinctive_words(value: &str) -> Vec<String> {
+    significant_words(value)
+}
+
 fn qualifies(events: &[ActivityEvent], members: &[usize]) -> bool {
     !members.is_empty()
         && (members.len() >= MIN_THREAD_EVENTS
@@ -521,6 +586,8 @@ fn evidence_text(
         .map(str::trim)
         .find(|value| !value.is_empty())
         .unwrap_or(event.app_name.as_str());
+    // Terminal titles carry absolute paths; the last segment is enough.
+    let target = crate::redaction::shorten_local_paths(target);
     (summary, format!("Return to {target}."))
 }
 
@@ -603,20 +670,25 @@ fn significant_words(value: &str) -> Vec<String> {
 
 /// A title split at [`TITLE_SEPARATORS`]; empty segments are dropped.
 fn title_segments(title: &str) -> Vec<&str> {
+    // One left-to-right scan: every separator starts with a space, and none
+    // is a prefix of another, so the first one found is the earliest.
     let mut segments = Vec::new();
-    let mut rest = title;
-    loop {
-        let next = TITLE_SEPARATORS
+    let (mut start, mut at) = (0, 0);
+    while let Some(offset) = title[at..].find(' ') {
+        at += offset;
+        match TITLE_SEPARATORS
             .iter()
-            .filter_map(|separator| rest.find(separator).map(|at| (at, separator.len())))
-            .min();
-        let Some((at, len)) = next else {
-            segments.push(rest.trim());
-            break;
-        };
-        segments.push(rest[..at].trim());
-        rest = &rest[at + len..];
+            .find(|separator| title[at..].starts_with(*separator))
+        {
+            Some(separator) => {
+                segments.push(title[start..at].trim());
+                at += separator.len();
+                start = at;
+            }
+            None => at += 1,
+        }
     }
+    segments.push(title[start..].trim());
     segments.retain(|segment| !segment.is_empty());
     segments
 }
@@ -665,18 +737,23 @@ fn is_navigation_view(segments: &[&str], host: Option<&str>) -> bool {
     };
     // A label list shows its unread count after the label name.
     let mail_view = MAIL_VIEWS.contains(&view) || (mail_account && count);
-    let calendar = segments.iter().any(|segment| {
-        matches!(
-            segment.to_lowercase().as_str(),
-            "calendar" | "google calendar"
-        )
-    });
-    let date_view = segments.iter().any(|segment| {
-        words(segment)
-            .first()
-            .is_some_and(|word| CALENDAR_DATE_WORDS.contains(&word.as_str()))
-    });
-    (mail_view && (mail_account || mail_site)) || (calendar && date_view)
+    // Evaluated lazily: most titles are neither calendar nor date views.
+    let calendar = || {
+        segments.iter().any(|segment| {
+            matches!(
+                segment.to_lowercase().as_str(),
+                "calendar" | "google calendar"
+            )
+        })
+    };
+    let date_view = || {
+        segments.iter().any(|segment| {
+            words(segment)
+                .first()
+                .is_some_and(|word| CALENDAR_DATE_WORDS.contains(&word.as_str()))
+        })
+    };
+    (mail_view && (mail_account || mail_site)) || (calendar() && date_view())
 }
 
 /// Per-host site chrome learned from the titles at hand: a trailing chain of up
@@ -841,6 +918,9 @@ impl Text {
 
 struct ProjectMatcher {
     phrase: String,
+    /// The name's words written together ("Atlas Mobile" → "atlasmobile"), as
+    /// in a workspace or repository named `AtlasMobile`; `None` for one-word names.
+    compact: Option<String>,
     tokens: Vec<String>,
     required: usize,
 }
@@ -851,8 +931,12 @@ impl ProjectMatcher {
         // One or two distinctive words: any one identifies the project; longer
         // names need two so a single common word cannot claim the event.
         let required = if tokens.len() <= 2 { 1 } else { 2 };
+        let name_words = words(name);
+        let compact = (name_words.len() >= 2 && !name_words.iter().any(|word| is_cjk(word)))
+            .then(|| name_words.concat());
         Self {
             phrase: normalized_words(name),
+            compact,
             tokens,
             required,
         }
@@ -870,7 +954,11 @@ impl ProjectMatcher {
             .tokens
             .iter()
             .any(|token| text.tool_words.contains(token));
-        if text.contains_phrase(&self.phrase) {
+        let compact = self
+            .compact
+            .as_ref()
+            .is_some_and(|compact| text.words.contains(compact));
+        if compact || text.contains_phrase(&self.phrase) {
             let about_work = self
                 .tokens
                 .iter()
@@ -1058,6 +1146,26 @@ mod tests {
 
         let notion = vec![focus(1, NOW - 60, "Notion", "Notion — Home", 900)];
         assert!(build(&notion, &["Notion"])[0].events.is_empty());
+    }
+
+    #[test]
+    fn names_written_together_match_the_project() {
+        let events = vec![
+            focus(
+                1,
+                NOW - 60,
+                "Xcode",
+                "AtlasMobile — PushRegistration.swift",
+                900,
+            ),
+            focus(2, NOW - 120, "Terminal", "atlas-mobile — swift test", 600),
+            focus(3, NOW - 180, "Xcode", "Atlas — Mobile.swift", 600),
+            focus(4, NOW - 240, "Safari", "Atlasmobiles for sale", 600),
+        ];
+        let threads = build(&events, &["Atlas Mobile"]);
+        // A separated name still matches by its words ("Atlas"); a word that
+        // only starts with the compact name does not.
+        assert_eq!(members(&threads, "Atlas Mobile"), [0, 1, 2]);
     }
 
     #[test]

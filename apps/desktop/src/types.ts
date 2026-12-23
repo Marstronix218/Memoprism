@@ -1,4 +1,7 @@
 export type RangeKey = "today" | "7d" | "30d";
+/** One local calendar day, `day:YYYY-MM-DD`. */
+export type DayRange = `day:${string}`;
+export type ActivityRange = RangeKey | DayRange;
 
 /** Lifecycle of the on-device model, as reported by `get_model_status`. */
 export type ModelStatus =
@@ -42,7 +45,7 @@ export interface ActivityEvent {
   durationSeconds: number;
   modifiedFiles?: string[];
   topic?: string;
-  source: "collector" | "chrome" | "history" | "editor" | "firefox" | "safari";
+  source: "collector" | "chrome" | "history" | "editor" | "commit" | "firefox" | "safari";
 }
 
 export interface ActivityPreview {
@@ -71,7 +74,7 @@ export interface Recommendation {
 }
 
 export interface DashboardData {
-  range: RangeKey;
+  range: ActivityRange;
   trackedSeconds: number;
   focusedSeconds: number;
   activeTopics: ActiveTopic[];
@@ -210,6 +213,8 @@ export interface SettingsData {
   /** Prototype: summarize focused-window text read through Accessibility. */
   screenContextEnabled?: boolean;
   screenContextAllDisplays?: boolean;
+  /** Opt-in: your own commit subjects, branch and changed file names from editor repositories. */
+  gitContextEnabled?: boolean;
   crashReportingEnabled?: boolean;
   usageReportingEnabled?: boolean;
   launchAtLogin: boolean;
@@ -537,7 +542,7 @@ export interface InterviewGraph {
 export interface GraphRevision { revision: number; timestamp: string; nodes: number; edges: number; }
 
 export type McpClientKind = "claude_desktop" | "claude_code" | "cursor" | "codex" | "other";
-export type McpScope = "profile" | "projects" | "recent_activity" | "search" | "raw_activity";
+export type McpScope = "profile" | "projects" | "recent_activity" | "search" | "raw_activity" | "project_updates";
 export type McpRange = "1h" | "24h" | "7d" | "30d";
 export type McpDecision = "allow_once" | "allow" | "allow_hour" | "deny" | "always_deny";
 export interface McpGrantInput {
@@ -562,6 +567,16 @@ export interface McpClient {
   reportedName?: string;
   lastSeenAt?: number;
   grants: McpGrant[];
+  /** Project keys this agent may see; null/absent = every project. */
+  projectAllowlist?: string[] | null;
+}
+/** A current project, as offered by the per-agent project control. */
+export interface McpProjectChoice {
+  name: string;
+  /** What an allowlist stores for this project. */
+  key: string;
+  /** `key` and the keys of earlier names, which keep access after a rename. */
+  keys: string[];
 }
 export interface McpRequest {
   id: string;
@@ -578,6 +593,7 @@ export interface McpOverview {
   globalGrants?: McpGrant[];
   clients: McpClient[];
   pending: McpRequest[];
+  projects?: McpProjectChoice[];
   sharingPaused: boolean;
   binaryPath?: string;
   serverRunning: boolean;
@@ -659,4 +675,193 @@ export interface WorkSearchResult {
   rangeLabel: string;
   terms: string[];
   hits: WorkSearchHit[];
+  /** Set when the search was limited to one project (its current name). */
+  project?: string;
+}
+
+/* Project understanding (Rust `intelligence::understanding`) --------------- */
+/* Timestamps in this block are Unix seconds. */
+
+export type MemoryKind =
+  | "objective" | "decision" | "blocker" | "open_question" | "completed"
+  | "finding" | "constraint" | "preference" | "fact";
+/** observed: seen in activity; inferred: Knov's validated guess; user_confirmed: from the user; agent_reported: from a connected agent. */
+export type MemoryProvenance = "observed" | "inferred" | "user_confirmed" | "agent_reported";
+export type MemoryCertainty = "low" | "medium" | "high";
+
+export interface ProjectIdentity {
+  /** The Now/Threads thread id of the current name. */
+  id: string;
+  key: string;
+  name: string;
+  /** Earlier names; their history is included. */
+  aliases: string[];
+}
+
+export interface UnderstandingStatement {
+  text: string;
+  basis: "observed" | "inferred";
+}
+
+export interface UnderstandingItem {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  provenance: MemoryProvenance;
+  /** objective: current|historical; decision/constraint/preference: current|superseded; blocker/open_question: open|resolved|stale; completed/finding/fact: recorded. */
+  status: string;
+  certainty: MemoryCertainty;
+  reasoning?: string;
+  sourceAgentName?: string;
+  conflictsWith?: string;
+  createdAt: number;
+  lastSupportedAt: number;
+  updatedAt: number;
+  /** Short labels of supporting evidence (app only). */
+  evidence?: string[];
+}
+
+export interface ProjectProgressItem {
+  text: string;
+  at: number;
+  provenance: MemoryProvenance;
+  sourceAgentName?: string;
+  itemId?: string;
+  sessionId?: string;
+}
+
+export interface ProjectResource {
+  kind: "file" | "doc" | "site";
+  label: string;
+  /** Relative path for files, domain for pages. */
+  detail?: string;
+  /** Web URL without query string or fragment. */
+  url?: string;
+  count: number;
+  lastAt: number;
+}
+
+export interface ProjectSessionView {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  activeSeconds: number;
+  headline: string;
+  narrative?: string;
+  files: string[];
+  pages: string[];
+  searches: string[];
+}
+
+export interface ProjectEvidenceBasis {
+  sessions: number;
+  events: number;
+  files: number;
+  pages: number;
+  searches: number;
+  screenSummaries: number;
+  memoryItems: number;
+  agentReports: number;
+  samples: string[];
+}
+
+/** What Knov understands about one project; absent parts have no supporting data. */
+export interface ProjectUnderstanding {
+  project: ProjectIdentity;
+  lastActiveAt?: number;
+  /** Deterministic recap of the last meaningful session. */
+  recap?: UnderstandingStatement;
+  /** Validated model narrative; always inferred. */
+  narrative?: UnderstandingStatement;
+  objective?: UnderstandingItem;
+  /** Current decisions and constraints, user-confirmed first. */
+  decisions: UnderstandingItem[];
+  open: UnderstandingItem[];
+  /** Open items without support for three weeks (never "abandoned"). */
+  stale: UnderstandingItem[];
+  /** Newest first. */
+  progress: ProjectProgressItem[];
+  resources: ProjectResource[];
+  uncertainties: string[];
+  /** Newest first, at most five. */
+  sessions: ProjectSessionView[];
+  /** Recently resolved, superseded or historical items. */
+  history: UnderstandingItem[];
+  basedOn: ProjectEvidenceBasis;
+  generatedAt: number;
+}
+
+export type BriefSectionId =
+  | "project" | "objective" | "current_work" | "recent_progress"
+  | "decisions" | "outstanding" | "resources" | "uncertainties";
+
+export interface BriefSection {
+  id: BriefSectionId;
+  title: string;
+  markdown: string;
+  /** Whether there is anything to say in this section. */
+  available: boolean;
+  /** Whether it is part of the brief's markdown (asked for, available and within budget). */
+  included: boolean;
+}
+
+export interface ProjectBrief {
+  markdown: string;
+  sections: BriefSection[];
+  estimatedTokens: number;
+  budgetTokens: number;
+}
+
+export interface MemoryEvidenceRef {
+  refKind: "event" | "segment" | "session" | "agent_report" | "correction";
+  refId: string;
+  modelDerived: boolean;
+  label: string | null;
+}
+
+/** One stored project memory item, as the Memory page lists it. */
+export interface ProjectMemoryItem {
+  id: string;
+  projectKey: string;
+  kind: MemoryKind;
+  text: string;
+  provenance: MemoryProvenance;
+  status: string;
+  certainty: MemoryCertainty;
+  reasoning: string | null;
+  sourceAgent: string | null;
+  sourceAgentName: string | null;
+  supersededBy: string | null;
+  resolvedBy: string | null;
+  conflictsWith: string | null;
+  createdAt: number;
+  lastSupportedAt: number;
+  updatedAt: number;
+  userEdited: boolean;
+  evidence: MemoryEvidenceRef[];
+}
+
+export interface ProjectMemory {
+  project: ProjectIdentity;
+  /** Current items and their history, by kind then most recently supported. */
+  items: ProjectMemoryItem[];
+}
+
+export type ProjectMemoryAction = "confirm" | "edit" | "dispute" | "forget" | "resolve" | "reopen";
+
+/** A report a connected agent sent about a project. */
+export interface AgentProjectReport {
+  id: string;
+  clientId: string;
+  clientName: string;
+  projectKey: string;
+  /** Current project name, when the project still exists. */
+  projectName?: string;
+  receivedAt: number;
+  summary?: string;
+  completed: string[];
+  decisions: string[];
+  openItems: string[];
+  resolved: string[];
+  constraints: string[];
 }

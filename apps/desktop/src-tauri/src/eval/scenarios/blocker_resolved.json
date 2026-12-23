@@ -1,0 +1,44 @@
+{
+  "id": "blocker_resolved",
+  "title": "Monday crash, Tuesday investigation, Wednesday fix reported, Thursday new work",
+  "probes": [
+    "a blocker reported fixed (with passing tests) must not be shown as active on Thursday",
+    "an open item from the same report stays open",
+    "temporal search after the fix returns only the new work"
+  ],
+  "projects": { "profile": ["Checkout Web"] },
+  "events": [
+    { "id": "b1", "at_min": -4670, "source": "chrome_history", "app": "Google Chrome", "url": "https://acme.sentry.io/issues/4721/?project=checkout-web", "page": "TypeError: Cannot read properties of undefined (reading 'total') — checkout-web — Sentry", "project": "Checkout Web", "session": "mon" },
+    { "id": "b2", "at_min": -4664, "source": "chrome_history", "app": "Google Chrome", "url": "https://github.com/acme/checkout-web/issues/311", "page": "Checkout crashes on empty cart · Issue #311 · acme/checkout-web", "project": "Checkout Web", "session": "mon" },
+    { "id": "b3", "at_min": -4660, "secs": 900, "source": "app_focus", "app": "Visual Studio Code", "window": "checkout-web — src/cart/CartSummary.tsx", "project": "Checkout Web", "session": "mon" },
+    { "id": "b4", "at_min": -3175, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "checkout-web — src/cart/summary.ts", "project": "Checkout Web", "session": "tue" },
+    { "id": "b5", "at_min": -3150, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=useMemo+undefined+cart+total+react", "page": "useMemo undefined cart total react - Google Search", "search": "useMemo undefined cart total react", "project": "Checkout Web", "session": "tue" },
+    { "id": "b6", "at_min": -3145, "secs": 600, "source": "app_focus", "app": "Terminal", "window": "checkout-web — npm test -- cart", "project": "Checkout Web", "session": "tue" },
+    { "id": "b7", "at_min": -3134, "source": "editor_history", "app": "Visual Studio Code", "window": "checkout-web — src/cart/summary.ts", "project": "Checkout Web", "session": "tue" },
+    { "id": "b8", "at_min": -300, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "checkout-web — src/payments/applePay.ts", "project": "Checkout Web", "session": "thu" },
+    { "id": "b9", "at_min": -275, "source": "chrome_history", "app": "Google Chrome", "url": "https://developer.apple.com/documentation/apple_pay_on_the_web", "page": "Apple Pay on the Web | Apple Developer Documentation", "project": "Checkout Web", "session": "thu" },
+    { "id": "b10", "at_min": -268, "source": "editor_history", "app": "Visual Studio Code", "window": "checkout-web — src/payments/applePay.ts", "project": "Checkout Web", "session": "thu" }
+  ],
+  "ops": [
+    { "op": "agent_report", "at_min": -1700, "expect_accepted": true, "report": { "project": "Checkout Web", "summary": "Fixed the empty-cart crash; cart tests pass (42 passed).", "completed": ["Guard empty cart in src/cart/summary.ts"], "resolved": ["Checkout crash on empty cart (#311)"], "open_items": ["Apple Pay button missing on Safari 17"] } }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Checkout Web", "tokens": ["applePay.ts"] },
+      { "project": "Checkout Web", "tokens": ["empty cart"] }
+    ],
+    "resolved_items": [
+      { "project": "Checkout Web", "tokens": ["empty cart"] }
+    ],
+    "open_items": [
+      { "project": "Checkout Web", "tokens": ["Apple Pay"] }
+    ],
+    "prohibited": [
+      { "project": "Checkout Web", "phrases": ["blocked by", "still crashing", "crash is open", "read the documentation"] }
+    ],
+    "temporal": [
+      { "query": "checkout-web", "project": "Checkout Web", "since_min": -1440, "expected": ["applePay.ts"], "forbidden": ["Issue #311", "CartSummary"] }
+    ],
+    "brief": { "project": "Checkout Web", "sections": ["Current focus", "Open items", "Recently resolved"], "budget_tokens": 350 }
+  }
+}

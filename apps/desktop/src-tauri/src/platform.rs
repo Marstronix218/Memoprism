@@ -33,6 +33,8 @@ use crate::{
     screen_context,
 };
 
+pub(crate) mod git_commits;
+
 const CHROME_APP_NAME: &str = "Google Chrome";
 
 /// The Knov companion's add-on ID in Firefox, fixed by its manifest's
@@ -44,6 +46,7 @@ const CONTINUOUS_HISTORY_LOOKBACK_DAYS: i64 = 2;
 const EDITOR_HISTORY_LOOKBACK_DAYS: i64 = 7;
 const LOCAL_CONTEXT_POLL_SECONDS: u64 = 30;
 const MAX_EDITOR_EVENTS_PER_SCAN: usize = 500;
+const MAX_ACTIVE_EDITOR_WORKSPACES: usize = 5;
 pub(crate) const MAX_HISTORY_SNAPSHOT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Default)]
@@ -722,6 +725,7 @@ fn selected_history_signatures(db: &Database) -> AppResult<HashMap<String, Histo
 fn start_editor_history_collector(db: Arc<Database>) {
     thread::spawn(move || {
         let mut observed_indexes = HashMap::new();
+        let mut last_git_scan: Option<std::time::Instant> = None;
         loop {
             let settings = db.settings().unwrap_or_default();
             if capture::capture_allowed(&settings, Utc::now().timestamp()) {
@@ -732,6 +736,17 @@ fn start_editor_history_collector(db: Arc<Database>) {
                 ) {
                     eprintln!("local editor activity import failed: {error}");
                 }
+                if settings.git_context_enabled
+                    && last_git_scan.is_none_or(|at| at.elapsed() >= git_commits::SCAN_INTERVAL)
+                {
+                    last_git_scan = Some(std::time::Instant::now());
+                    if let Err(error) = git_commits::import(&db, &settings) {
+                        eprintln!("git commit metadata import failed: {error}");
+                    }
+                }
+            }
+            if !settings.git_context_enabled {
+                last_git_scan = None;
             }
             thread::sleep(Duration::from_secs(LOCAL_CONTEXT_POLL_SECONDS));
         }
@@ -911,8 +926,23 @@ pub fn recent_editor_workspace(
     let installation = editor_installations()
         .into_iter()
         .find(|installation| exclusions::same_app(app_name, installation.app_name))?;
-    let workspace_storage = installation.user_data.join("workspaceStorage");
-    let entries = fs::read_dir(workspace_storage).ok()?;
+    active_editor_workspaces(&installation.user_data, since, &rules)
+        .into_iter()
+        .find_map(|workspace| {
+            let name = workspace.file_name()?.to_string_lossy().into_owned();
+            let changes = git_workspace_changes(&workspace, since, limit, &rules);
+            (!changes.is_empty()).then_some((name, changes))
+        })
+}
+
+/// Local folders of the editor's workspaces active since `since` outside
+/// excluded times, most recently active first, at most
+/// [`MAX_ACTIVE_EDITOR_WORKSPACES`]. The only repositories Knov reads Git
+/// metadata from.
+fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(user_data.join("workspaceStorage")) else {
+        return Vec::new();
+    };
     let since_nanos = (since.max(0) as u128).saturating_mul(1_000_000_000);
     let mut workspaces = entries
         .flatten()
@@ -933,12 +963,11 @@ pub fn recent_editor_workspace(
         })
         .collect::<Vec<_>>();
     workspaces.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
-
-    workspaces.into_iter().take(5).find_map(|(_, workspace)| {
-        let name = workspace.file_name()?.to_string_lossy().into_owned();
-        let changes = git_workspace_changes(&workspace, since, limit, &rules);
-        (!changes.is_empty()).then_some((name, changes))
-    })
+    workspaces
+        .into_iter()
+        .take(MAX_ACTIVE_EDITOR_WORKSPACES)
+        .map(|(_, path)| path)
+        .collect()
 }
 
 /// Knov's own windows (bundled app or dev binary). Looking at Knov is not

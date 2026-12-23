@@ -158,8 +158,12 @@ ranges prompt for approval in Knov.
 | `get_recent_activity` | recent_activity | 24h, 7d, 30d |
 | `search_context` | search | 24h, 7d, 30d |
 | `get_raw_activity` | raw_activity | 1h, 24h |
+| `get_project_context` | recent_activity (project content also needs projects) | 24h, 7d (default), 30d |
+| `report_project_update` | project_updates (write) | — |
 
-Raw activity requires explicit time-boxed approval. Search queries are excluded
+Raw activity requires explicit time-boxed approval. Project updates are off
+until you allow them for one agent; reports are stored as agent-reported, never
+as confirmed. Search queries are excluded
 unless specifically allowed. In **Agents**, edit or revoke sharing rules,
 rotate tokens, pause all agents, or filter and export access audit records.
 Capture pause and agent sharing pause are independent.

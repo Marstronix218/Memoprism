@@ -12,6 +12,13 @@ import type {
   WorkPrediction,
   WorkThread,
   WorkSearchResult,
+  AgentProjectReport,
+  BriefSectionId,
+  ProjectBrief,
+  ProjectIdentity,
+  ProjectMemory,
+  ProjectMemoryItem,
+  ProjectUnderstanding,
 } from "../types";
 
 const now = Date.now();
@@ -590,7 +597,7 @@ export const mockContextOverview: ContextOverview = {
 };
 
 /** Browser-preview stand-in for `search_work`: the same word matching over the sample activity. */
-export function mockSearchWork(query: string): WorkSearchResult {
+export function mockSearchWork(query: string, project?: string): WorkSearchResult {
   const terms = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4))];
   const seen = new Set<string>();
   const hits = mockDashboard.recentActivity
@@ -614,5 +621,147 @@ export function mockSearchWork(query: string): WorkSearchResult {
       lastSeenAt: event.startedAt,
       occurrences: 1,
     }));
+  if (project) {
+    const identity = mockProjectIdentity(project);
+    return { query, rangeLabel: `${identity?.name ?? project}, the last 60 days`, terms, hits: identity ? hits : [], project: identity?.name };
+  }
   return { query, rangeLabel: "the last 30 days", terms, hits };
 }
+
+/* Project understanding (browser preview) --------------------------------- */
+
+const unixMinutesAgo = (minutes: number) => Math.floor((now - minutes * 60_000) / 1000);
+const projectId = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+export function mockProjectIdentity(project: string): ProjectIdentity | undefined {
+  const wanted = project.trim().toLowerCase();
+  const thread = mockDashboard.threads.find((item) => item.origin === "project" && (item.id === wanted || item.title.toLowerCase() === wanted || projectId(item.title) === wanted));
+  if (!thread) return undefined;
+  const name = thread.title;
+  return { id: projectId(name), key: name.toLowerCase(), name, aliases: name === "Knov implementation" ? ["Knov"] : [] };
+}
+
+const mockMemoryItems: ProjectMemoryItem[] = [
+  {
+    id: "mem-objective", projectKey: "knov implementation", kind: "objective", text: "Ship the Knov desktop alpha with local-only collection",
+    provenance: "user_confirmed", status: "current", certainty: "high", reasoning: null, sourceAgent: null, sourceAgentName: null,
+    supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(4_320), lastSupportedAt: unixMinutesAgo(60), updatedAt: unixMinutesAgo(60), userEdited: false, evidence: [],
+  },
+  {
+    id: "mem-decision", projectKey: "knov implementation", kind: "decision", text: "Use Tauri capabilities instead of a custom permission bridge",
+    provenance: "agent_reported", status: "current", certainty: "medium", reasoning: "Capabilities are enforced by the runtime", sourceAgent: "preview-claude-code", sourceAgentName: "Claude Code",
+    supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(180), lastSupportedAt: unixMinutesAgo(180), updatedAt: unixMinutesAgo(180), userEdited: false,
+    evidence: [{ refKind: "agent_report", refId: "report-preview-1", modelDerived: false, label: "Reported by Claude Code" }],
+  },
+  {
+    id: "mem-blocker", projectKey: "knov implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
+    provenance: "inferred", status: "open", certainty: "medium", reasoning: null, sourceAgent: null, sourceAgentName: null,
+    supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(240), lastSupportedAt: unixMinutesAgo(90), updatedAt: unixMinutesAgo(90), userEdited: false,
+    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: KnovPermissions.swift" }],
+  },
+  {
+    id: "mem-done", projectKey: "knov", kind: "completed", text: "Resolved: collector skips Knov's own windows",
+    provenance: "agent_reported", status: "recorded", certainty: "medium", reasoning: null, sourceAgent: "preview-claude-code", sourceAgentName: "Claude Code",
+    supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(1_500), lastSupportedAt: unixMinutesAgo(1_500), updatedAt: unixMinutesAgo(1_500), userEdited: false,
+    evidence: [{ refKind: "agent_report", refId: "report-preview-0", modelDerived: false, label: "Reported by Claude Code" }],
+  },
+  {
+    id: "mem-old-decision", projectKey: "knov", kind: "decision", text: "Use Electron for the desktop shell",
+    provenance: "inferred", status: "superseded", certainty: "low", reasoning: null, sourceAgent: null, sourceAgentName: null,
+    supersededBy: "mem-decision", resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(20_000), lastSupportedAt: unixMinutesAgo(20_000), updatedAt: unixMinutesAgo(180), userEdited: false, evidence: [],
+  },
+];
+
+const item = (memory: ProjectMemoryItem) => ({
+  id: memory.id, kind: memory.kind, text: memory.text, provenance: memory.provenance, status: memory.status, certainty: memory.certainty,
+  ...(memory.reasoning ? { reasoning: memory.reasoning } : {}),
+  ...(memory.sourceAgentName ? { sourceAgentName: memory.sourceAgentName } : {}),
+  createdAt: memory.createdAt, lastSupportedAt: memory.lastSupportedAt, updatedAt: memory.updatedAt,
+  evidence: memory.evidence.flatMap((ref) => (ref.label ? [ref.label] : [])),
+});
+
+const emptyBasis = { sessions: 0, events: 0, files: 0, pages: 0, searches: 0, screenSummaries: 0, memoryItems: 0, agentReports: 0, samples: [] };
+
+export function mockProjectUnderstanding(project: string): ProjectUnderstanding | null {
+  const identity = mockProjectIdentity(project);
+  if (!identity) return null;
+  const generatedAt = unixMinutesAgo(0);
+  if (identity.name !== "Knov implementation") {
+    return { project: identity, decisions: [], open: [], stale: [], progress: [], resources: [], uncertainties: [], sessions: [], history: [], basedOn: emptyBasis, generatedAt };
+  }
+  const byId = (id: string) => item(mockMemoryItems.find((memory) => memory.id === id)!);
+  return {
+    project: identity,
+    lastActiveAt: unixMinutesAgo(12),
+    recap: { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.", basis: "observed" },
+    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred" },
+    objective: byId("mem-objective"),
+    decisions: [byId("mem-decision")],
+    open: [byId("mem-blocker")],
+    stale: [],
+    progress: [
+      { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", at: unixMinutesAgo(12), provenance: "observed", sessionId: "session-preview-1" },
+      { text: "Resolved: collector skips Knov's own windows", at: unixMinutesAgo(1_500), provenance: "agent_reported", sourceAgentName: "Claude Code", itemId: "mem-done" },
+    ],
+    resources: [
+      { kind: "file", label: "collector.rs", detail: "src-tauri/src/collector.rs", count: 6, lastAt: unixMinutesAgo(14) },
+      { kind: "file", label: "permissions.rs", detail: "src-tauri/src/permissions.rs", count: 3, lastAt: unixMinutesAgo(20) },
+      { kind: "doc", label: "Capabilities | Tauri", detail: "v2.tauri.app", url: "https://v2.tauri.app/security/capabilities/", count: 4, lastAt: unixMinutesAgo(25) },
+      { kind: "site", label: "tauri-apps/tauri issues", detail: "github.com", url: "https://github.com/tauri-apps/tauri/issues", count: 2, lastAt: unixMinutesAgo(40) },
+    ],
+    uncertainties: ["The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run."],
+    sessions: [
+      { id: "session-preview-1", startedAt: unixMinutesAgo(75), endedAt: unixMinutesAgo(12), activeSeconds: 3_120, headline: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", narrative: "Worked on the macOS permission bridge for the native collector.", files: ["collector.rs", "permissions.rs"], pages: ["Capabilities | Tauri"], searches: ["tauri capabilities macos"] },
+      { id: "session-preview-0", startedAt: unixMinutesAgo(1_560), endedAt: unixMinutesAgo(1_500), activeSeconds: 2_400, headline: "Edited lib.rs and capture.rs in knov.", files: ["lib.rs", "capture.rs"], pages: [], searches: [] },
+    ],
+    history: [byId("mem-old-decision")],
+    basedOn: { sessions: 3, events: 48, files: 5, pages: 6, searches: 2, screenSummaries: 1, memoryItems: 5, agentReports: 2, samples: ["Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", "Edited lib.rs and capture.rs in knov."] },
+    generatedAt,
+  };
+}
+
+const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string }[] = [
+  { id: "project", title: "Project: Knov implementation", markdown: "# Project: Knov implementation\n\nPrepared by Knov from my local activity (browser preview). Unmarked lines were observed; (inferred) is Knov's guess, (confirmed) came from me, (reported by …) came from a coding agent.\nAlso called: Knov." },
+  { id: "objective", title: "Objective", markdown: "## Objective\n- Ship the Knov desktop alpha with local-only collection (confirmed)" },
+  { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.\n- Worked on the macOS permission bridge for the native collector. (inferred)" },
+  { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- Resolved: collector skips Knov's own windows (reported by Claude Code)" },
+  { id: "decisions", title: "Decisions and constraints", markdown: "## Decisions and constraints\n- Use Tauri capabilities instead of a custom permission bridge (reported by Claude Code) — because Capabilities are enforced by the runtime" },
+  { id: "outstanding", title: "Open items", markdown: "## Open items\n- Blocker: Accessibility permission prompt fails after reinstall (inferred)" },
+  { id: "resources", title: "Files and sources", markdown: "## Files and sources\n- src-tauri/src/collector.rs\n- src-tauri/src/permissions.rs\n- Capabilities | Tauri — https://v2.tauri.app/security/capabilities/" },
+  { id: "uncertainties", title: "Uncertain or unconfirmed", markdown: "## Uncertain or unconfirmed\n- The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run." },
+];
+
+export function mockProjectBrief(project: string, sections?: BriefSectionId[], budgetTokens = 1_500): ProjectBrief | null {
+  const identity = mockProjectIdentity(project);
+  if (!identity) return null;
+  const rich = identity.name === "Knov implementation";
+  const all = MOCK_BRIEF_SECTIONS.map((section) => section.id === "project"
+    ? { ...section, title: `Project: ${identity.name}`, markdown: section.markdown.replace("Knov implementation", identity.name) }
+    : section);
+  const result = all.map((section) => {
+    const available = rich || section.id === "project";
+    const included = available && (!sections?.length || sections.includes(section.id));
+    return { ...section, available, included };
+  });
+  const markdown = [...result.filter((section) => section.included).map((section) => section.markdown), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
+  return { markdown, sections: result, estimatedTokens: Math.ceil(markdown.length / 4), budgetTokens };
+}
+
+export const mockProjectMemory: ProjectMemory[] = mockDashboard.threads
+  .filter((thread) => thread.origin === "project")
+  .map((thread) => {
+    const project = mockProjectIdentity(thread.title)!;
+    return { project, items: project.name === "Knov implementation" ? mockMemoryItems : [] };
+  });
+
+export const mockAgentReports: AgentProjectReport[] = [
+  {
+    id: "report-preview-1", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "knov implementation", projectName: "Knov implementation",
+    receivedAt: unixMinutesAgo(180), summary: "Moved permission checks to Tauri capabilities.",
+    completed: [], decisions: ["Use Tauri capabilities instead of a custom permission bridge"], openItems: [], resolved: [], constraints: [],
+  },
+  {
+    id: "report-preview-0", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "knov", projectName: "Knov implementation",
+    receivedAt: unixMinutesAgo(1_500), completed: [], decisions: [], openItems: [], resolved: ["collector skips Knov's own windows"], constraints: [],
+  },
+];

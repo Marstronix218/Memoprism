@@ -79,7 +79,7 @@ fn optional_decode<T: DeserializeOwned>(
         })
         .transpose()
 }
-const CLIENT_COLUMNS: &str = "id,label,kind,status,token_hint,reported_name,reported_version,approved_name,created_at,approved_at,revoked_at,last_seen_at";
+const CLIENT_COLUMNS: &str = "id,label,kind,status,token_hint,reported_name,reported_version,approved_name,created_at,approved_at,revoked_at,last_seen_at,project_allowlist";
 fn client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientView> {
     Ok(ClientView {
         id: row.get(0)?,
@@ -95,6 +95,10 @@ fn client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientView> {
         revoked_at: row.get(10)?,
         last_seen_at: row.get(11)?,
         grants: vec![],
+        // An unreadable allowlist fails closed: no projects.
+        project_allowlist: row
+            .get::<_, Option<String>>(12)?
+            .map(|json| serde_json::from_str(&json).unwrap_or_default()),
     })
 }
 fn grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantView> {
@@ -296,6 +300,59 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
+    /// Sets which projects an agent may see: `None` = every project (the
+    /// default), an empty list = none. Each entry must name a current
+    /// effective project; it is stored as that project's key. The change is
+    /// recorded in the audit log as metadata (mode and count, no names).
+    pub fn mcp_set_project_allowlist(
+        &self,
+        id: &str,
+        projects: Option<&[String]>,
+        now: i64,
+    ) -> AppResult<Option<Vec<String>>> {
+        let keys = match projects {
+            None => None,
+            Some(projects) => {
+                let current = crate::projects::resolved(self)?
+                    .active
+                    .iter()
+                    .map(|project| crate::projects::project_key(&project.name))
+                    .filter(|key| !key.is_empty())
+                    .collect::<Vec<_>>();
+                let mut keys: Vec<String> = Vec::new();
+                for project in projects {
+                    let key = crate::projects::project_key(project);
+                    if !current.contains(&key) {
+                        return Err(invalid("Choose projects from your current project list."));
+                    }
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
+                }
+                Some(keys)
+            }
+        };
+        let json = keys.as_ref().map(serde_json::to_string).transpose()?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let client = tx
+            .query_row(
+                &format!(
+                    "SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE id=?1 AND status<>'revoked'"
+                ),
+                [id],
+                client_row,
+            )
+            .optional()?
+            .ok_or_else(|| invalid("Agent is unavailable."))?;
+        tx.execute(
+            "UPDATE mcp_clients SET project_allowlist=?2 WHERE id=?1",
+            params![id, json],
+        )?;
+        tx.execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,decision,reason,item_count) VALUES(?1,?2,?3,?4,'project_access','projects','allowed',?5,?6)",params![now,client.id,crate::redaction::external_text(&client.label,80),client.reported_name.as_deref().map(|name|crate::redaction::external_text(name,120)),if keys.is_some() {"user_selected_projects"} else {"user_allowed_all_projects"},keys.as_ref().map_or(0,Vec::len) as i64])?;
+        tx.commit()?;
+        Ok(keys)
+    }
     pub fn mcp_remove_client(&self, id: &str) -> AppResult<()> {
         self.conn()
             .execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
@@ -422,6 +479,16 @@ fn put_grant(
     }
     if source == "wizard" && input.scope == Scope::RawActivity {
         return Err(invalid("Raw activity is approved only when requested."));
+    }
+    if input.scope == Scope::ProjectUpdates {
+        if input.max_range.is_some() {
+            return Err(invalid("Project updates have no time range."));
+        }
+        if input.mode != "deny" && (client_id.is_none() || source == "wizard") {
+            return Err(invalid(
+                "Project updates are allowed only for one agent, after you choose to.",
+            ));
+        }
     }
     if matches!(input.scope, Scope::RecentActivity | Scope::Search)
         && input.mode != "deny"

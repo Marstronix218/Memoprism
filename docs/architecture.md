@@ -12,6 +12,7 @@ hosted backend.
 | `db.rs`, `exclusions.rs`, `capture.rs` | Rust core | SQLite, backups, shared exclusion and pause rules, preview and purge |
 | `model/` | Rust core | Pinned model manifest, resumable download, verified model, local inference tasks, llama-server supervision |
 | `agent/` | Rust core | Semantic normalization, workflow mining and goal inference |
+| `intelligence/` | Rust core | Evidence loading, work sessions, validated session summaries, project memory lifecycle, project understanding, scoped search, briefs and agent context |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
 | `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
 | `bin/knov-mcp.rs` | Separate binary | MCP stdio server, forwarding to Knov on its protected Unix socket |
@@ -45,6 +46,71 @@ image can be read into memory. WAL changes participate in backfill detection. Ed
 paths and timestamps. Current exclusions and pause spans apply to every
 collector and the SQLite activity write path.
 
+## Context intelligence
+
+`intelligence/` is the single owner of project understanding. React, chat,
+briefs and MCP all read the same Rust representation with purpose-specific
+filtering; no project understanding is computed in TypeScript (the old
+`workRecap.ts` recap remains only as a fallback for topic threads and the
+browser preview).
+
+```text
+activity_events + screen_segments
+  → evidence::load        read-side exclusions, Knov's own windows dropped,
+                          titles cleaned, URLs without query, no absolute paths
+  → sessions::reconstruct deterministic; project attribution via the
+                          work_threads matcher, contextual joins (shared
+                          distinctive words, same site, within 10 min of the
+                          project's own evidence), interruptions, 30-min gaps,
+                          per-project so parallel work stays separate
+  → work_sessions (+ work_session_events)   incremental refresh every
+                          scheduler tick; full rebuild only on first run or
+                          when exclusions/projects change
+  → summary               deterministic SessionFacts + headline; optional
+                          local-model claims (summarize_session), validated
+                          against cited evidence before persisting
+  → memory_store          project_memory_items with provenance (observed,
+                          inferred, user_confirmed, agent_reported) and
+                          per-kind lifecycle (current/superseded/historical,
+                          open/resolved/stale, recorded, disputed)
+  → understanding         ProjectUnderstanding, project-scoped search,
+                          brief rendering, agent_context
+  → Now / Memory / Threads | get_project_brief | chat(project) | MCP get_project_context
+```
+
+Refresh cost (release, `cargo test --release refresh_benchmark -- --ignored --nocapture`, 14 days, 4 projects + browsing): ≈10.5k events → active tick 2.5 ms, idle tick 0.3 ms, first full refresh 0.19 s; ≈20k → 4.8 ms / 0.6 ms / 0.39 s; ≈20k with the open session spanning the whole day → 20 ms (rebuild covers that day).
+
+Rules enforced in code and tests:
+
+- A claim needs at least one directly observed evidence line; screen
+  summaries (model output) never support a model claim alone. `decision`,
+  `completed` and `blocker` need explicit markers in observed, non-search
+  evidence; file saves and commits never count as verified completion.
+- Weaker sources never overwrite user-confirmed items; conflicts are kept and
+  shown as uncertainties. Disputed and forgotten claims are tombstoned (hashed
+  words) so inference does not recreate them.
+- Open items unsupported for 21 days become `stale`, never "abandoned".
+- Deletion, retention and exclusion purges call `intelligence::reconcile` /
+  `purge_derived`, which repair or drop sessions and drop derived items whose
+  supporting evidence is gone. Exclusions added without a purge hide derived
+  text at read time.
+- Model work runs in the 60 s scheduler, at most two closed sessions per tick,
+  idempotent by input hash, with backoff. Without a model everything except
+  inferred claims and narratives keeps working.
+
+Opt-in Git evidence (`platform/git_commits.rs`, setting `git_context_enabled`,
+off by default) reads commit subjects, branch and changed file names only
+from repositories the editor integration already discovered, and stores them
+as `git_commit` activity so retention, exclusions and purges apply unchanged.
+
+Agents read the same understanding through `get_project_context` (range from
+`recent_activity`, project content only with `projects`, search queries only
+with the grant's flag) and may report progress through
+`report_project_update` with a separate, client-specific `project_updates`
+grant. Reports are stored as agent-reported, never promoted to confirmed, and
+reviewable/deletable in Memory. See [evaluation](evaluation.md) for measured
+quality.
+
 ## Local inference
 
 `ModelProvider` isolates inference tasks from runtime implementation. The only
@@ -57,7 +123,8 @@ work while the model is absent. The child process exits on app shutdown.
 
 ## Storage and migration
 
-SQLite holds raw event metadata, retained profiles and corrections, workflows
+SQLite holds raw event metadata, work sessions, project memory (items,
+evidence links, tombstones), agent project reports, retained profiles and corrections, workflows
 and goal reviews, prediction/Discovery state, configuration, agent client
 hashes/grants/requests/audit and optional local usage events. App-data schema
 changes have a protected consistent backup before migration or repair.

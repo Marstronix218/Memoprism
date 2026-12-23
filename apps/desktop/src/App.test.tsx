@@ -55,6 +55,9 @@ function stubApi() {
   vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
   vi.spyOn(api, "refreshProfile").mockResolvedValue(clone(mockProfile));
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
+  // These tests cover Now's local recap; NowPage.test.tsx covers Knov's project understanding.
+  vi.spyOn(api, "projectUnderstanding").mockResolvedValue(null);
+  vi.spyOn(api, "projectBrief").mockResolvedValue(null);
 }
 
 async function renderRoute(hash: string) {
@@ -487,13 +490,45 @@ describe("dashboard", () => {
   });
 
 
-  it("requests a new attention summary when the Activity range changes", async () => {
+  it("keeps the range picker on Attention only and requests a new summary when it changes", async () => {
     const dashboardSpy = vi.mocked(api.dashboard);
     await renderRoute("#/activity");
 
+    await screen.findByRole("button", { name: "Next day" });
+    expect(screen.queryByRole("radio", { name: "7 days" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Attention" }));
+    expect(screen.queryByRole("button", { name: "Next day" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
 
     await waitFor(() => expect(dashboardSpy).toHaveBeenCalledWith("7d"));
+  });
+
+  it("jumps the Activity timeline to one calendar day", async () => {
+    const activitySpy = vi.mocked(api.activity);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const key = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    const now = new Date();
+    const yesterday = key(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    const twoDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2);
+    await renderRoute("#/activity");
+
+    expect(await screen.findByRole("button", { name: "Next day" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${yesterday}`, ""));
+    expect(screen.getByRole("button", { name: /Choose a date/ })).not.toHaveTextContent("Today");
+
+    fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
+    const calendar = screen.getByRole("dialog", { name: "Choose a date" });
+    const cellName = twoDaysAgo.toLocaleDateString(undefined, { dateStyle: "full" });
+    if (!within(calendar).queryByRole("gridcell", { name: cellName })) fireEvent.click(within(calendar).getByRole("button", { name: "Previous month" }));
+    fireEvent.click(within(calendar).getByRole("gridcell", { name: cellName }));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${key(twoDaysAgo)}`, ""));
+    expect(screen.queryByRole("dialog", { name: "Choose a date" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Choose a date" })).getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled());
+    expect(activitySpy).toHaveBeenLastCalledWith("today", "");
   });
 
   it("shows saved files in the thread recap with where they live", async () => {

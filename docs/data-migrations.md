@@ -35,3 +35,16 @@ table):
 4. Start Knov. It will migrate the restored database again (taking a new backup first).
 
 Restoring loses any data recorded after the backup was taken.
+
+## Context intelligence migrations
+
+- **v14** (`MIGRATION_CONTEXT_INTELLIGENCE`) adds `work_sessions`,
+  `work_session_events`, `project_memory_items`, `project_memory_evidence`,
+  `project_memory_tombstones`, `agent_project_reports` and
+  `intelligence_state`. Existing rows are untouched; sessions are backfilled
+  from retained activity on the first scheduler tick.
+- **v15** (`MIGRATION_MCP_PROJECT_UPDATES`) rebuilds `mcp_grants` so its scope
+  check admits `project_updates` (rangeless, client-specific allow only, never
+  from the setup wizard). All existing grant rows are copied unchanged.
+- Git commit evidence uses a new `activity_events.source` value
+  (`git_commit`); `source` has no CHECK constraint, so no migration is needed.
