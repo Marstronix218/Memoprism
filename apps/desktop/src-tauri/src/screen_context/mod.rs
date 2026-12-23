@@ -554,6 +554,15 @@ impl Sampler {
             if reading.unaddressed_pages || (reading.url.is_none() && is_browser(&identity)) {
                 continue;
             }
+            // Private Firefox windows are known only by their title.
+            if is_browser(&identity)
+                && reading
+                    .window_title
+                    .as_deref()
+                    .is_some_and(crate::private_browsing::is_firefox_private_title)
+            {
+                continue;
+            }
             let Some((hash, text)) = visible_snapshot(window, &reading, focused_event, &exclusions)
             else {
                 continue;

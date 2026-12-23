@@ -19,6 +19,7 @@ mod memory;
 pub mod model;
 mod models;
 mod platform;
+mod private_browsing;
 mod prediction;
 mod projects;
 mod redaction;

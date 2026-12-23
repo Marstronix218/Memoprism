@@ -30,6 +30,7 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::{self, Exclusions},
     models::{ActivityEvent, ActivitySource, ChromeProfile, CollectionStatus, Settings},
+    private_browsing::{self, WindowPrivacy},
     screen_context,
 };
 
@@ -1242,7 +1243,7 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                 }
             }
             match active_window() {
-                Ok(sample) => {
+                Ok(mut sample) => {
                     if let Ok(mut state) = runtime.write() {
                         state.accessibility_available = sample.title.is_some();
                         state.accessibility_message = if sample.title.is_none() {
@@ -1252,6 +1253,20 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         };
                     }
                     let browser_is_covered = extension_covers(&sample.app_name, now);
+                    // A covered browser is not recorded at all, so it is not asked.
+                    let privacy = if browser_is_covered {
+                        WindowPrivacy::Normal
+                    } else {
+                        private_browsing::front_window_privacy(
+                            sample.bundle_id.as_deref(),
+                            sample.title.as_deref(),
+                        )
+                    };
+                    // A browser that cannot say whether its window is private
+                    // keeps its time but not the window's title or text.
+                    if privacy == WindowPrivacy::Unknown {
+                        sample.title = None;
+                    }
                     let pid = sample.pid;
                     foreground_tick(
                         &db,
@@ -1259,15 +1274,19 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         &mut current,
                         now,
                         sample,
-                        browser_is_covered,
+                        browser_is_covered || privacy == WindowPrivacy::Private,
                     );
                     // Only an app this tick recorded is read: excluded apps,
-                    // excluded sites and extension-covered browsers leave
-                    // `current` empty.
+                    // excluded sites, private windows and extension-covered
+                    // browsers leave `current` empty.
                     if let Some(active) = current.as_ref() {
-                        screen.observe(&db, &settings, active, pid, now);
+                        if privacy == WindowPrivacy::Normal {
+                            screen.observe(&db, &settings, active, pid, now);
+                        }
                         screen.observe_visible(&db, &settings, active, pid, now, |app| {
-                            is_memoprism_app(app, None) || extension_covers(app, now)
+                            is_memoprism_app(app, None)
+                                || extension_covers(app, now)
+                                || private_browsing::may_have_private_window(app)
                         });
                     }
                 }
@@ -1331,7 +1350,7 @@ pub(crate) fn foreground_tick(
     current: &mut Option<ActivityEvent>,
     now: i64,
     sample: ForegroundSample,
-    chrome_is_covered: bool,
+    skip_window: bool,
 ) {
     let exclusions = Exclusions::from_settings(settings);
     // A pause or excluded window may begin and end between samples. Close the
@@ -1371,7 +1390,7 @@ pub(crate) fn foreground_tick(
             .bundle_id
             .as_deref()
             .is_some_and(|bundle_id| exclusions.excludes_app(bundle_id));
-    if excluded || chrome_is_covered {
+    if excluded || skip_window {
         close_open_event(db, current, now);
         return;
     }

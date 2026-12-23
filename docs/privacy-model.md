@@ -14,6 +14,15 @@ queries. Supported editors contribute metadata-only save signals and safe
 relative Git working-tree paths. Memoprism never opens source files or Local History
 snapshots and filters generated, dependency, hidden, and credential-like paths.
 
+Private browser windows are not recorded. When Chrome, Brave, Edge or Chromium
+is in front, Memoprism asks it through Apple Events whether the window is
+incognito, and skips the window's title, time and screen text if it is. If the
+browser does not answer, for example because Automation permission was refused,
+Memoprism keeps the browser's time but not the window's title or text. Firefox
+private windows are recognized by their "Private Browsing" title suffix. Safari,
+Arc, Vivaldi and Opera do not reveal private windows, so their private windows
+are recorded like normal ones; exclude those apps if that matters to you.
+
 Git commits are a separate opt-in (Settings → Collection → Git commits, off by
 default). When on, Memoprism reads only the repositories behind workspaces the
 editor integration already detected, never other folders, and only commits
@@ -47,7 +56,8 @@ with a commit is the one checked out at scan time (commits reachable from
 
 The optional experimental Chrome extension observes only active HTTP(S) tab
 metadata, URL, title, start/end and duration. It ignores incognito tabs and has
-no content scripts. No screenshots, audio, keystrokes, clipboard, form input,
+no content scripts. (The foreground collector skips private windows separately,
+as described above.) No screenshots, audio, keystrokes, clipboard, form input,
 DOM, or page bodies are captured.
 
 Titles, URLs and search terms can contain private information. Treat the local
