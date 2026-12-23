@@ -33,7 +33,10 @@ Requirements:
 - Google Chrome for optional selected-profile browser history
 - Approximately 2.5 GB for the default model, plus application/build space
 
-Upgrading from Hushprism or Knov? Transfer your local data ([Hushprism](docs/data-migrations.md#upgrading-from-hushprism), [Knov](docs/data-migrations.md#upgrading-from-knov)) before first launch.
+**Hushprism is now Memoprism.** To keep your history and settings, follow the
+migration guide for [Hushprism](docs/data-migrations.md#upgrading-from-hushprism)
+or [Knov](docs/data-migrations.md#upgrading-from-knov) before launching Memoprism
+for the first time.
 
 ```sh
 git clone https://github.com/Marstronix218/Memoprism.git
