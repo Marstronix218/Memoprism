@@ -317,7 +317,7 @@ const css = /* css */ `
 
   --h: 36px;
   --px: 12px;
-  --fs: 13.5px;
+  --fs: 15px;
   --radius: var(--aui-radius, 10px);
 
   display: flex;
@@ -325,13 +325,13 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-tf-ink);
   -webkit-font-smoothing: antialiased;
 }
-.ui-tf[data-size="sm"] { --h: 32px; --px: 10px; --fs: 13px; --radius: calc(var(--aui-radius, 10px) - 1px); }
-.ui-tf[data-size="lg"] { --h: 40px; --px: 14px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) + 2px); }
+.ui-tf[data-size="sm"] { --h: 32px; --px: 10px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) - 1px); }
+.ui-tf[data-size="lg"] { --h: 40px; --px: 14px; --fs: 16px; --radius: calc(var(--aui-radius, 10px) + 2px); }
 /* Touch screens: a comfortable tap height, and 16px text so iOS doesn't zoom in on focus */
 @media (pointer: coarse) {
   .ui-tf { --fs: 16px; }
@@ -341,8 +341,8 @@ const css = /* css */ `
 }
 
 .ui-tf__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0 2px; }
-.ui-tf__label { min-width: 0; font-size: 13px; font-weight: 500; color: var(--ui-tf-ink); overflow-wrap: anywhere; cursor: default; }
-.ui-tf__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-tf-muted); }
+.ui-tf__label { min-width: 0; font-size: 14px; font-weight: 500; color: var(--ui-tf-ink); overflow-wrap: anywhere; cursor: default; }
+.ui-tf__optional { flex: none; font-size: 13px; line-height: 16px; color: var(--ui-tf-muted); }
 
 /* The box: white with a 1px gray edge; hover and focus only darken that edge */
 .ui-tf__box {
@@ -460,14 +460,14 @@ const css = /* css */ `
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 17px;
   color: var(--ui-tf-muted);
   overflow-wrap: anywhere;
   animation: ui-tf-message 260ms var(--ui-tf-ease);
 }
 .ui-tf[data-invalid] .ui-tf__message { color: var(--ui-tf-danger); }
-.ui-tf__count { flex: none; margin-left: auto; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; color: var(--ui-tf-faint); transition: color 140ms ease; }
+.ui-tf__count { flex: none; margin-left: auto; font-size: 13px; line-height: 17px; font-variant-numeric: tabular-nums; color: var(--ui-tf-faint); transition: color 140ms ease; }
 .ui-tf__count[data-over] { color: var(--ui-tf-danger); }
 .ui-tf__sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .ui-tf__count[data-full] { color: var(--ui-tf-text); }

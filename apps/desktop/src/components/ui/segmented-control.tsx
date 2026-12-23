@@ -520,13 +520,13 @@ const css = /* css */ `
   padding: 0 5px;
   border-radius: 9px;
   background: var(--ui-seg-count);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--ui-seg-text);
   animation: ui-seg-in 260ms var(--ui-seg-ease) both;
 }
-.ui-seg[data-size="sm"] .ui-seg__count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10.5px; }
+.ui-seg[data-size="sm"] .ui-seg__count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 11.5px; }
 .ui-seg__badge {
   display: inline-flex;
   align-items: center;
@@ -534,7 +534,7 @@ const css = /* css */ `
   padding: 0 6px;
   border-radius: calc(var(--aui-radius-sm, 7px) - 1px);
   background: var(--ui-seg-accent-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--ui-seg-accent);
 }

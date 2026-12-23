@@ -868,6 +868,7 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
     let Ok(entries) = fs::read_dir(workspace_storage) else {
         return Vec::new();
     };
+    let home = dirs::home_dir();
     let mut workspaces = entries
         .flatten()
         .filter_map(|entry| fs::read(entry.path().join("workspace.json")).ok())
@@ -875,7 +876,7 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
         .filter_map(|index| index.folder)
         .filter_map(|value| Url::parse(&value).ok())
         .filter_map(|url| url.to_file_path().ok())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.is_dir() && is_project_root(path, home.as_deref()))
         .filter_map(|path| {
             let name = path.file_name()?.to_string_lossy().trim().to_string();
             (!name.is_empty()).then_some(EditorWorkspace { name, path })
@@ -890,6 +891,13 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
     });
     workspaces.dedup_by(|left, right| left.path == right.path);
     workspaces
+}
+
+/// Whether an editor workspace folder can stand for a project. The home folder
+/// and its ancestors cannot: opened as a workspace, they would turn every file
+/// under them, editor settings and app data included, into project work.
+fn is_project_root(path: &Path, home: Option<&Path>) -> bool {
+    path.parent().is_some() && !home.is_some_and(|home| home.starts_with(path))
 }
 
 /// Returns recent Git working-tree paths from the editor's most recently active
@@ -943,6 +951,7 @@ fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) ->
     let Ok(entries) = fs::read_dir(user_data.join("workspaceStorage")) else {
         return Vec::new();
     };
+    let home = dirs::home_dir();
     let since_nanos = (since.max(0) as u128).saturating_mul(1_000_000_000);
     let mut workspaces = entries
         .flatten()
@@ -959,7 +968,7 @@ fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) ->
                 .ok()?
                 .folder?;
             let path = Url::parse(&folder).ok()?.to_file_path().ok()?;
-            path.is_dir().then_some((activity, path))
+            (path.is_dir() && is_project_root(&path, home.as_deref())).then_some((activity, path))
         })
         .collect::<Vec<_>>();
     workspaces.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
@@ -2239,6 +2248,20 @@ mod tests {
         assert_eq!(events[0].duration_seconds, 0);
         assert!(events[0].url.is_none());
         assert!(events[0].search_query.is_none());
+    }
+
+    #[test]
+    fn home_folder_and_its_ancestors_are_not_project_roots() {
+        let home = Path::new("/Users/someone");
+        assert!(is_project_root(
+            Path::new("/Users/someone/Desktop/app"),
+            Some(home)
+        ));
+        assert!(is_project_root(Path::new("/Users/other"), Some(home)));
+        assert!(!is_project_root(home, Some(home)));
+        assert!(!is_project_root(Path::new("/Users"), Some(home)));
+        assert!(!is_project_root(Path::new("/"), Some(home)));
+        assert!(!is_project_root(Path::new("/"), None));
     }
 
     #[test]

@@ -282,7 +282,7 @@ const css = /* css */ `
   --ui-ta-focus: var(--focus-ring);
   --ui-ta-ease: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --fs: 13.5px;
+  --fs: 15px;
   --lh: 21px;
 
   display: flex;
@@ -290,7 +290,7 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-ta-ink);
   -webkit-font-smoothing: antialiased;
@@ -301,8 +301,8 @@ const css = /* css */ `
 }
 
 .ui-ta__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0 2px; }
-.ui-ta__label { min-width: 0; font-size: 13px; font-weight: 500; color: var(--ui-ta-title); overflow-wrap: anywhere; cursor: default; }
-.ui-ta__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-ta-subtle); }
+.ui-ta__label { min-width: 0; font-size: 14px; font-weight: 500; color: var(--ui-ta-title); overflow-wrap: anywhere; cursor: default; }
+.ui-ta__optional { flex: none; font-size: 13px; line-height: 16px; color: var(--ui-ta-subtle); }
 
 /* The box: white with a 1px gray edge; hover and focus only darken that edge */
 .ui-ta__box {
@@ -387,14 +387,14 @@ const css = /* css */ `
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 17px;
   color: var(--ui-ta-subtle);
   overflow-wrap: anywhere;
   animation: ui-ta-message 260ms var(--ui-ta-ease);
 }
 .ui-ta[data-invalid] .ui-ta__message { color: var(--ui-ta-danger); }
-.ui-ta__count { flex: none; margin-left: auto; font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--ui-ta-faint); transition: color 140ms ease; }
+.ui-ta__count { flex: none; margin-left: auto; font-size: 13px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--ui-ta-faint); transition: color 140ms ease; }
 .ui-ta__count[data-full] { color: var(--ui-ta-text); }
 .ui-ta__count[data-over] { color: var(--ui-ta-danger); }
 

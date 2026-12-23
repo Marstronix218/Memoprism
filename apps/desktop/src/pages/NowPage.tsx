@@ -466,8 +466,8 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
       </form>
       {!modelReady && !model.loading && (
         <p className="now-ask-note" role="status">
-          {model.status?.state === "downloading" ? `On-device answers are downloading (${Math.floor(model.status.detail.progress * 100)}%).` : "On-device answers aren't set up."}
-          {" "}Search still works. <a className="now-link" href="#/settings">Model settings</a>
+          {model.status?.state === "downloading" ? `On-device answers are downloading (${Math.floor(model.status.detail.progress * 100)}%).` : "On-device answers aren't ready yet."}
+          {" "}Search still works. <a className="now-link" href="#/settings">Model status</a>
         </p>
       )}
       {!chatting && (

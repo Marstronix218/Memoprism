@@ -58,7 +58,7 @@ import {
   Toggle,
 } from "./components/ui";
 import { clearResourceCache, useResource } from "./hooks/useResource";
-import { LocalModelCard, ModelSetupStep } from "./components/LocalModel";
+import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { DayPicker } from "./components/DayPicker";
 import { api, isDesktopRuntime } from "./lib/api";
 import { percent } from "./lib/agentFormat";
@@ -342,6 +342,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <div className="setup-icon"><ShieldCheck size={30} /></div>
           <h1>Your context, on your terms.</h1>
           <p>Memoprism never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
+          <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
           <p>Accessibility permission lets Memoprism read the title of the focused window. App tracking works without this permission.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
@@ -1348,7 +1349,7 @@ function SettingsPage() {
       <ResourceState {...resource}>
         {(settings) => (
           <div className="settings-grid">
-            <LocalModelCard />
+            <ModelStatusPanel />
             <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 
             <section className="panel settings-card">

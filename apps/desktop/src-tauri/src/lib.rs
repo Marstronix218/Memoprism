@@ -128,7 +128,7 @@ pub fn run() {
             local_model.set_status_listener(move |status| {
                 let _ = events.emit("model-status", status);
             });
-            local_model.start_if_installed();
+            local_model.ensure_installed();
             let mcp = Arc::new(mcp::hub::ConsentHub::new(
                 db.clone(),
                 Arc::new(McpNotifier(app.handle().clone())),
@@ -222,8 +222,6 @@ pub fn run() {
             commands::get_model_status,
             commands::get_model_info,
             commands::download_model,
-            commands::cancel_model_download,
-            commands::delete_model,
             commands::save_settings,
             commands::dismiss_recommendation,
             commands::record_product_event,

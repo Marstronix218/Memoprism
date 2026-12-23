@@ -141,7 +141,7 @@ time and no unrelated interruption in that app overlaps them.
 
 | Activity | Data handling |
 | --- | --- |
-| Model setup | HTTPS download from the pinned model repository and allowed CDN redirects. File size and SHA-256 are verified. No activity is included. |
+| Model setup | Starts automatically at launch whenever the model is missing or incomplete, and is disclosed on the first setup screen. HTTPS download from the pinned model repository and allowed CDN redirects. File size and SHA-256 are verified. No activity is included. |
 | Profiles, chat, prediction and discovery | The bundled llama.cpp server receives locally selected context over a Unix socket. No remote inference provider is contacted. |
 | Chrome companion | Authenticated local Native Messaging/Unix socket, or development-only loopback HTTP when explicitly enabled. |
 | Connecting an agent | Local stdio MCP helper forwards requests over the app's owner-only Unix socket. No MCP HTTP listener, tunnel or relay. |
@@ -295,8 +295,9 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 permissions and audits, clears crash records and legacy drafts, resets settings,
 rotates the extension pairing token and removes its Native Messaging manifest.
 It also attempts to remove old provider credentials. The action does not clear
-Chrome extension storage or model downloads. The model can be removed separately
-in Settings.
+Chrome extension storage or the model file. The model is part of the app and
+has no separate removal control; it lives in the `models/` folder of Memoprism's
+data directory, which uninstalling the app does not delete on its own.
 
 Logical deletion does not promise forensic erasure. SQLite/WAL pages, APFS
 snapshots, backups, exported files, and agent-held copies may persist. Database

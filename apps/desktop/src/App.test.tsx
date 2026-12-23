@@ -170,7 +170,7 @@ describe("onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(await screen.findByRole("heading", { name: /Download the local model/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(screen.getByRole("heading", { name: "Connect an AI agent." })).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
@@ -984,7 +984,7 @@ describe("settings privacy disclosures", () => {
     await renderRoute("#/settings");
 
     expect(await screen.findByText("Profiles, chat, and workflow interviews run on this Mac.")).toBeInTheDocument();
-    expect(await screen.findByText("Status: Not installed")).toBeInTheDocument();
+    expect(await screen.findByText("Status: Waiting to download")).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
     expect(screen.queryByText(/OpenAI|Anthropic|Bedrock/)).not.toBeInTheDocument();
   });

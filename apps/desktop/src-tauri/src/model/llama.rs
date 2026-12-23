@@ -831,6 +831,28 @@ impl LlamaServerModel {
         });
     }
 
+    /// At launch: the model is part of Memoprism, so start it when it is on
+    /// disk and otherwise start (or resume) the download without waiting for
+    /// the user. A build without the bundled runtime only reports the status,
+    /// so development builds never fetch 2.5 GB they cannot run.
+    pub fn ensure_installed(&self) {
+        if !self.runtime_available() {
+            self.start_if_installed();
+            return;
+        }
+        if let Err(error) = self.download() {
+            self.inner.status.set(ModelStatus::Error(error.to_string()));
+        }
+    }
+
+    fn runtime_available(&self) -> bool {
+        self.inner
+            .paths
+            .server_binary
+            .as_deref()
+            .is_some_and(Path::exists)
+    }
+
     /// Starts or resumes the download. When the model is already installed
     /// this restarts the server instead, which is what "Retry" means after a
     /// runtime error.
@@ -899,34 +921,10 @@ impl LlamaServerModel {
         Ok(())
     }
 
-    /// Stops an active download; the partial file is kept for resuming.
+    /// Stops an active download (on shutdown); the partial file is kept so the
+    /// next launch resumes it.
     pub fn cancel_download(&self) {
         self.inner.cancel_download.store(true, Ordering::SeqCst);
-    }
-
-    /// Stops the server and removes the model, its partial download and its
-    /// verification record.
-    pub fn delete(&self) -> AppResult<()> {
-        self.inner.claim_runtime()?;
-        self.cancel_download();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while self.inner.downloading.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        self.inner.stop_server();
-        for path in [
-            self.inner.model_path(),
-            self.inner.marker_path(),
-            download::partial_path(&self.inner.paths.models_dir, self.inner.manifest.file_name),
-        ] {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        self.inner.status.set(ModelStatus::NotInstalled);
-        Ok(())
     }
 
     /// Stops the server; called when the app exits.
@@ -948,12 +946,7 @@ impl LlamaServerModel {
                 manifest.file_name,
             ),
             installed: self.inner.is_verified(),
-            runtime_available: self
-                .inner
-                .paths
-                .server_binary
-                .as_deref()
-                .is_some_and(Path::exists),
+            runtime_available: self.runtime_available(),
             status: self.inner.status.get(),
         }
     }
@@ -1328,7 +1321,6 @@ mod tests {
             model.complete(request(None), ModelAccess::new()),
             Err(AppError::ModelUnavailable(_))
         ));
-        model.delete().unwrap();
     }
 
     /// Opt-in end-to-end check: `MEMOPRISM_TEST_MODEL_PATH=/path/to/model.gguf

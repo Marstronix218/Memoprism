@@ -1,4 +1,4 @@
-import { Brain, Download, Trash2 } from "lucide-react";
+import { Brain, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useEffect, useState } from "react";
@@ -6,7 +6,7 @@ import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import type { ModelInfo, ModelStatus } from "../types";
-import { errorMessage, Modal, SettingsHeading } from "./ui";
+import { errorMessage, SettingsHeading } from "./ui";
 
 export function formatBytes(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
@@ -17,7 +17,7 @@ export function formatBytes(bytes: number): string {
 export function modelStatusLabel(status: ModelStatus): string {
   switch (status.state) {
     case "notInstalled":
-      return "Not installed";
+      return "Waiting to download";
     case "downloading":
       return `Downloading (${Math.floor(status.detail.progress * 100)}%)`;
     case "verifying":
@@ -72,115 +72,76 @@ function approximateSize(info?: ModelInfo): string {
   return info ? ` (≈${(info.sizeBytes / 1e9).toFixed(1)} GB)` : "";
 }
 
-/** The Settings card: status, download and progress, facts, and removal. */
-export function LocalModelCard() {
-  const { status, error } = useModelStatus();
-  const info = useModelInfo(status);
+/** Starts or retries the download; resolves to an error message, if any. */
+function useRetry(setData: (info: ModelInfo) => void) {
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const model = info.data;
-
-  const act = async (work: () => Promise<ModelInfo>) => {
+  const [error, setError] = useState("");
+  const retry = async () => {
     setBusy(true);
-    setActionError("");
+    setError("");
     try {
-      info.setData(await work());
-      setConfirmDelete(false);
+      setData(await api.downloadModel());
     } catch (cause) {
-      setActionError(errorMessage(cause));
+      setError(errorMessage(cause));
     } finally {
       setBusy(false);
     }
   };
+  return { busy, error, retry };
+}
 
-  const state = status?.state;
-  const downloading = state === "downloading" || state === "verifying";
-  const partial = model?.partialBytes ?? 0;
+/**
+ * Settings: the model is built in and downloads on its own, so this appears
+ * only while it isn't ready, with progress or a way to retry.
+ */
+export function ModelStatusPanel() {
+  const { status } = useModelStatus();
+  const info = useModelInfo(status);
+  const { busy, error, retry } = useRetry(info.setData);
+  const model = info.data;
+
+  if (!status || status.state === "ready") return null;
+  const canRetry = (status.state === "error" || status.state === "notInstalled") && model?.runtimeAvailable !== false;
 
   return (
     <section className="panel settings-card">
       <SettingsHeading icon={<Brain />} title="Local model" detail="Profiles, chat, and workflow interviews run on this Mac." />
-      <p className="status-detail" role="status">Status: {status ? modelStatusLabel(status) : error ?? "Checking…"}</p>
-      {status?.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
-      {model && (
-        <dl className="model-facts">
-          <div><dt>Model</dt><dd>{model.name}</dd></div>
-          <div><dt>Size</dt><dd>{formatBytes(model.sizeBytes)}</dd></div>
-          <div><dt>License</dt><dd>{model.license}</dd></div>
-          <div><dt>Location</dt><dd>{model.directory}</dd></div>
-        </dl>
-      )}
+      <p className="status-detail" role="status">Status: {modelStatusLabel(status)}</p>
+      {status.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
       {model && !model.runtimeAvailable && <p className="status-detail">This build of Memoprism doesn’t include the model runtime.</p>}
-      <div className="inline-actions">
-        {downloading && (
-          <Button variant="secondary" disabled={busy || state === "verifying"} onClick={() => void act(() => api.cancelModelDownload())}>Cancel download</Button>
-        )}
-        {state === "notInstalled" && (
-          <Button variant="primary" disabled={busy} icon={<Download size={14} />} onClick={() => void act(() => api.downloadModel())}>
-            {partial > 0 ? `Resume download (${formatBytes(partial)} of ${formatBytes(model?.sizeBytes ?? 0)})` : `Download model${approximateSize(model)}`}
-          </Button>
-        )}
-        {state === "error" && (
-          <Button variant="primary" disabled={busy} onClick={() => void act(() => api.downloadModel())}>Retry</Button>
-        )}
-        {!downloading && (model?.installed || partial > 0) && (
-          <Button variant="destructive" disabled={busy} icon={<Trash2 size={14} />} onClick={() => setConfirmDelete(true)}>Delete model</Button>
-        )}
-      </div>
-      <p className="status-detail">The model is downloaded once from Hugging Face and checked against a pinned SHA-256 fingerprint. The download carries no personal data, and an interrupted download resumes where it stopped.</p>
-      {actionError && <p className="error-message" role="alert">{actionError}</p>}
-      {confirmDelete && (
-        <Modal title="Delete the local model?" onClose={() => setConfirmDelete(false)}>
-          <p className="modal-copy">This frees {formatBytes(model?.sizeBytes ?? 0)}. Your profile and activity stay. Profiles, chat, and interviews pause until you download the model again.</p>
-          <div className="modal-actions">
-            <Button variant="secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>Keep model</Button>
-            <Button variant="destructive" disabled={busy} loading={busy} onClick={() => void act(() => api.deleteModel())}>Delete model</Button>
-          </div>
-        </Modal>
+      {canRetry && (
+        <div className="inline-actions">
+          <Button variant="primary" disabled={busy} loading={busy} icon={<Download size={14} />} onClick={() => void retry()}>Retry download</Button>
+        </div>
       )}
+      <p className="status-detail">Memoprism downloads its model{approximateSize(model)} once from Hugging Face and checks it against a pinned SHA-256 fingerprint. The download carries no personal data and resumes where it stopped.</p>
+      {error && <p className="error-message" role="alert">{error}</p>}
     </section>
   );
 }
 
-/** The onboarding step: start the download and keep going. */
+/** The onboarding step: the download is already running; show it and keep going. */
 export function ModelSetupStep() {
   const { status } = useModelStatus();
   const info = useModelInfo(status);
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState("");
-
-  const start = async () => {
-    setBusy(true);
-    setActionError("");
-    try {
-      info.setData(await api.downloadModel());
-    } catch (cause) {
-      setActionError(errorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { busy, error, retry } = useRetry(info.setData);
 
   const state = status?.state;
   return (
     <div className="setup-content narrow">
       <div className="setup-icon"><Download size={30} /></div>
       <div className="eyebrow">On-device model</div>
-      <h1>Download the local model{approximateSize(info.data)}.</h1>
+      <h1>{state === "ready" ? "The local model is ready." : `Downloading the local model${approximateSize(info.data)}.`}</h1>
       <p>Memoprism builds your profile and answers questions with a model that runs on this Mac. The download is only the model file: none of your data is sent, and the file is checked against a pinned fingerprint before Memoprism uses it.</p>
       {status?.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
       {state === "verifying" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Verifying the download…</p>}
       {state === "starting" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Starting the local model…</p>}
-      {state === "ready" && <p className="success-message" role="status">The local model is ready.</p>}
       {status?.state === "error" && <p className="error-message" role="alert">{status.detail}</p>}
-      {(state === "notInstalled" || state === "error") && (
-        <Button variant="primary" className="setup-action" disabled={busy} loading={busy} icon={<Download size={15} />} onClick={() => void start()}>
-          {state === "error" ? "Try again" : "Download the model"}
-        </Button>
+      {(state === "notInstalled" || state === "error") && info.data?.runtimeAvailable !== false && (
+        <Button variant="primary" className="setup-action" disabled={busy} loading={busy} icon={<Download size={15} />} onClick={() => void retry()}>Try again</Button>
       )}
-      {actionError && <p className="error-message" role="alert">{actionError}</p>}
-      <span className="setup-skip">You can continue setup while it downloads, or download it later in Settings.</span>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      {state !== "ready" && <span className="setup-skip">You can continue setup while it downloads.</span>}
     </div>
   );
 }

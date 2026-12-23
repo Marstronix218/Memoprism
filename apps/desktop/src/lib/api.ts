@@ -221,8 +221,6 @@ export const api = {
   modelStatus: () => call<ModelStatus>("get_model_status", undefined, { state: "notInstalled" }),
   modelInfo: () => call<ModelInfo>("get_model_info", undefined, mockModelInfo),
   downloadModel: () => call<ModelInfo>("download_model", undefined, mockModelInfo),
-  cancelModelDownload: () => call<ModelInfo>("cancel_model_download", undefined, mockModelInfo),
-  deleteModel: () => call<ModelInfo>("delete_model", undefined, mockModelInfo),
   /** Subscribes to live `model-status` events; resolves to an unsubscribe function. */
   onModelStatus: async (handler: (status: ModelStatus) => void): Promise<() => void> => {
     if (!isTauri()) return () => undefined;

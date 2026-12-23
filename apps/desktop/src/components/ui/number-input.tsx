@@ -416,7 +416,7 @@ const css = /* css */ `
 
   --h: 36px;
   --px: 12px;
-  --fs: 13.5px;
+  --fs: 15px;
   --radius: var(--aui-radius, 10px);
 
   display: flex;
@@ -424,13 +424,13 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-nmi-ink);
   -webkit-font-smoothing: antialiased;
 }
-.ui-nmi[data-size="sm"] { --h: 32px; --px: 10px; --fs: 13px; --radius: calc(var(--aui-radius, 10px) - 1px); }
-.ui-nmi[data-size="lg"] { --h: 40px; --px: 14px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) + 2px); }
+.ui-nmi[data-size="sm"] { --h: 32px; --px: 10px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) - 1px); }
+.ui-nmi[data-size="lg"] { --h: 40px; --px: 14px; --fs: 16px; --radius: calc(var(--aui-radius, 10px) + 2px); }
 /* Touch screens: a comfortable tap height, and 16px text so iOS doesn't zoom in on focus */
 @media (pointer: coarse) {
   .ui-nmi { --fs: 16px; }
@@ -440,8 +440,8 @@ const css = /* css */ `
 }
 
 .ui-nmi__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0 2px; }
-.ui-nmi__label { min-width: 0; font-size: 13px; font-weight: 500; color: var(--ui-nmi-title); overflow-wrap: anywhere; cursor: default; }
-.ui-nmi__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-nmi-subtle); }
+.ui-nmi__label { min-width: 0; font-size: 14px; font-weight: 500; color: var(--ui-nmi-title); overflow-wrap: anywhere; cursor: default; }
+.ui-nmi__optional { flex: none; font-size: 13px; line-height: 16px; color: var(--ui-nmi-subtle); }
 
 /* The box: white with a 1px gray edge; hover and focus only darken that edge – no ring */
 .ui-nmi__box {
@@ -545,7 +545,7 @@ const css = /* css */ `
 .ui-nmi__message {
   margin: 0;
   padding: 0 2px;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 17px;
   color: var(--ui-nmi-subtle);
   overflow-wrap: anywhere;

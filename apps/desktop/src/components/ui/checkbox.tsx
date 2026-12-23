@@ -126,7 +126,7 @@ const css = /* css */ `
   gap: 4px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-chk-ink);
   -webkit-font-smoothing: antialiased;
@@ -166,8 +166,8 @@ const css = /* css */ `
 
 .ui-chk__text { display: grid; min-width: 0; }
 .ui-chk__label { color: var(--ui-chk-ink); overflow-wrap: anywhere; }
-.ui-chk__desc { font-size: 12.5px; line-height: 17px; color: var(--ui-chk-subtle); overflow-wrap: anywhere; }
-.ui-chk__error { margin: 0 0 0 26px; font-size: 12px; line-height: 16px; color: var(--ui-chk-danger); overflow-wrap: anywhere; animation: ui-chk-message 260ms var(--ui-chk-ease); }
+.ui-chk__desc { font-size: 14px; line-height: 17px; color: var(--ui-chk-subtle); overflow-wrap: anywhere; }
+.ui-chk__error { margin: 0 0 0 26px; font-size: 13px; line-height: 16px; color: var(--ui-chk-danger); overflow-wrap: anywhere; animation: ui-chk-message 260ms var(--ui-chk-ease); }
 
 /* Card: a bordered row, clickable as a whole – a soft shadow on hover; checked, it takes a faint gray fill (no dark edge) */
 .ui-chk[data-variant="card"] .ui-chk__row {

@@ -29,7 +29,7 @@ it("honors collection consent and preserves the choice after a setup failure", a
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   await screen.findByText("Excluded apps, sites and times are never recorded.");
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-  await screen.findByRole("heading", { name: /Download the local model/ });
+  await screen.findByRole("heading", { name: /Downloading the local model/ });
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   expect(screen.getByText(/No past browser history will be imported/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", { name: /Start collecting app activity/ }));

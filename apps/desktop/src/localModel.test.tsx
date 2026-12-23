@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
-import { LocalModelCard, ModelSetupStep } from "./components/LocalModel";
+import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { api } from "./lib/api";
 import { mockBrowsers, mockDashboard, mockModelInfo, mockProfile, mockSettings } from "./lib/mockData";
 import type { ModelInfo, ModelStatus } from "./types";
@@ -36,21 +36,16 @@ beforeEach(() => {
   vi.spyOn(api, "modelInfo").mockResolvedValue(info());
 });
 
-describe("local model settings card", () => {
-  it("starts the download and follows live progress events", async () => {
+describe("local model status in Settings", () => {
+  it("follows live download progress and disappears once the model is ready", async () => {
+    vi.mocked(api.modelStatus).mockResolvedValue(downloading(100_000_000));
     const events = captureModelEvents();
-    const download = vi.spyOn(api, "downloadModel").mockResolvedValue(info());
-    render(<LocalModelCard />);
+    render(<ModelStatusPanel />);
 
-    expect(await screen.findByText("Status: Not installed")).toBeInTheDocument();
-    expect(screen.getByText("Qwen3 4B Instruct 2507 (Q4_K_M)")).toBeInTheDocument();
-    expect(screen.getByText("Apache-2.0")).toBeInTheDocument();
-    expect(screen.getByText("2.5 GB")).toBeInTheDocument();
-    expect(screen.getByText(mockModelInfo.directory)).toBeInTheDocument();
+    expect(await screen.findByText("Status: Downloading (4%)")).toBeInTheDocument();
     expect(screen.getByText(/carries no personal data/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Download model \(≈2\.5 GB\)/ }));
-    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Cancel|Delete/ })).not.toBeInTheDocument();
 
     events.emit(downloading(1_200_000_000));
     expect(screen.getByText("Status: Downloading (48%)")).toBeInTheDocument();
@@ -62,66 +57,46 @@ describe("local model settings card", () => {
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
 
     events.emit({ state: "ready" });
-    expect(screen.getByText("Status: Ready")).toBeInTheDocument();
+    expect(screen.queryByText(/Status:/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Local model")).not.toBeInTheDocument();
   });
 
-  it("cancels an active download", async () => {
-    vi.mocked(api.modelStatus).mockResolvedValue(downloading(500_000_000));
-    captureModelEvents();
-    const cancel = vi.spyOn(api, "cancelModelDownload").mockResolvedValue(info({ partialBytes: 500_000_000 }));
-    render(<LocalModelCard />);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel download" }));
-    await waitFor(() => expect(cancel).toHaveBeenCalledOnce());
-    expect(screen.queryByRole("button", { name: /Delete model/ })).not.toBeInTheDocument();
-  });
-
-  it("offers to resume a partial download and to delete it", async () => {
-    vi.mocked(api.modelInfo).mockResolvedValue(info({ partialBytes: 1_000_000_000 }));
-    captureModelEvents();
-    const download = vi.spyOn(api, "downloadModel").mockResolvedValue(info({ partialBytes: 1_000_000_000 }));
-    render(<LocalModelCard />);
-
-    fireEvent.click(await screen.findByRole("button", { name: "Resume download (1.0 GB of 2.5 GB)" }));
-    await waitFor(() => expect(download).toHaveBeenCalledOnce());
-    expect(screen.getByRole("button", { name: /Delete model/ })).toBeInTheDocument();
-  });
-
-  it("deletes an installed model after confirmation", async () => {
+  it("renders nothing when the model is ready", async () => {
     vi.mocked(api.modelStatus).mockResolvedValue({ state: "ready" });
-    vi.mocked(api.modelInfo).mockResolvedValue(info({ installed: true, status: { state: "ready" } }));
-    const events = captureModelEvents();
-    const remove = vi.spyOn(api, "deleteModel").mockResolvedValue(info());
-    render(<LocalModelCard />);
+    captureModelEvents();
+    const { container } = render(<ModelStatusPanel />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Delete model/ }));
-    const dialog = screen.getByRole("dialog", { name: "Delete the local model?" });
-    expect(dialog).toHaveTextContent("Your profile and activity stay.");
-    fireEvent.click(within(dialog).getByRole("button", { name: /Delete model/ }));
-    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
-    events.emit({ state: "notInstalled" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /Download model/ })).toBeInTheDocument();
+    await waitFor(() => expect(api.modelStatus).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("offers a retry after an error", async () => {
     vi.mocked(api.modelStatus).mockResolvedValue({ state: "error", detail: "Not enough free disk space." });
     captureModelEvents();
     const retry = vi.spyOn(api, "downloadModel").mockResolvedValue(info());
-    render(<LocalModelCard />);
+    render(<ModelStatusPanel />);
 
     expect(await screen.findByText("Status: Error: Not enough free disk space.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry download" }));
     await waitFor(() => expect(retry).toHaveBeenCalledOnce());
+  });
+
+  it("does not offer a download in a build without the model runtime", async () => {
+    vi.mocked(api.modelInfo).mockResolvedValue(info({ runtimeAvailable: false }));
+    captureModelEvents();
+    render(<ModelStatusPanel />);
+
+    expect(await screen.findByText(/doesn’t include the model runtime/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
   });
 
   it("falls back to polling when no event arrives and unsubscribes on unmount", async () => {
     vi.useFakeTimers();
     try {
       const events = captureModelEvents();
-      const { unmount } = render(<LocalModelCard />);
+      const { unmount } = render(<ModelStatusPanel />);
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      expect(screen.getByText("Status: Not installed")).toBeInTheDocument();
+      expect(screen.getByText("Status: Waiting to download")).toBeInTheDocument();
 
       vi.mocked(api.modelStatus).mockResolvedValue({ state: "starting" });
       await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
@@ -136,23 +111,32 @@ describe("local model settings card", () => {
 });
 
 describe("model onboarding step", () => {
-  it("explains the download and shows progress while setup continues", async () => {
+  it("shows the download that is already running, without a download button", async () => {
+    vi.mocked(api.modelStatus).mockResolvedValue(downloading(250_000_000));
     const events = captureModelEvents();
-    const download = vi.spyOn(api, "downloadModel").mockResolvedValue(info());
+    const download = vi.spyOn(api, "downloadModel");
     render(<ModelSetupStep />);
 
-    expect(await screen.findByRole("heading", { name: "Download the local model (≈2.5 GB)." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Downloading the local model (≈2.5 GB)." })).toBeInTheDocument();
     expect(screen.getByText(/none of your data is sent/)).toBeInTheDocument();
     expect(screen.getByText(/continue setup while it downloads/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Download the model/ }));
-    await waitFor(() => expect(download).toHaveBeenCalledOnce());
-    events.emit(downloading(250_000_000));
     expect(screen.getByRole("progressbar", { name: "Model download" })).toHaveAttribute("aria-valuenow", "10");
-    expect(screen.queryByRole("button", { name: /Download the model/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
 
     events.emit({ state: "ready" });
-    expect(screen.getByText("The local model is ready.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "The local model is ready." })).toBeInTheDocument();
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("offers to try again when the download failed", async () => {
+    vi.mocked(api.modelStatus).mockResolvedValue({ state: "error", detail: "The network connection was lost." });
+    captureModelEvents();
+    const retry = vi.spyOn(api, "downloadModel").mockResolvedValue(info());
+    render(<ModelSetupStep />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The network connection was lost.");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(retry).toHaveBeenCalledOnce());
   });
 
   it("is part of the setup wizard and does not block finishing", async () => {
@@ -170,11 +154,12 @@ describe("model onboarding step", () => {
     const download = vi.spyOn(api, "downloadModel");
     render(<App />);
 
+    expect(await screen.findByText(/downloading its on-device model/)).toBeInTheDocument();
     fireEvent.click((await screen.findAllByRole("checkbox"))[0]);
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(await screen.findByRole("heading", { name: /Download the local model/ })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
 
@@ -226,11 +211,11 @@ describe("features that need the model", () => {
     expect(chat).not.toHaveBeenCalled();
   });
 
-  it("says the model is not set up when it was never installed", async () => {
+  it("says the model is not ready yet before its download starts", async () => {
     await renderNowWithModel({ state: "notInstalled" });
 
-    expect(await screen.findByText(/On-device answers aren't set up\./)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Model settings" })).toHaveAttribute("href", "#/settings");
+    expect(await screen.findByText(/On-device answers aren't ready yet\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Model status" })).toHaveAttribute("href", "#/settings");
   });
 
   it("calls chat once the model is ready", async () => {

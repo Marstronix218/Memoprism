@@ -1276,23 +1276,6 @@ pub fn download_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
     Ok(state.local_model.info())
 }
 
-/// Stops the download and keeps the partial file so it can resume later.
-#[tauri::command]
-pub fn cancel_model_download(state: State<'_, AppState>) -> ModelInfo {
-    state.local_model.cancel_download();
-    state.local_model.info()
-}
-
-#[tauri::command]
-pub async fn delete_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
-    let model = state.local_model.clone();
-    blocking(move || {
-        model.delete()?;
-        Ok(model.info())
-    })
-    .await
-}
-
 #[tauri::command]
 pub fn save_settings(
     settings: Value,

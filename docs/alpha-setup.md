@@ -55,7 +55,7 @@ the active development process.
 
 ## Local model and agent setup
 
-Download the pinned Qwen3 4B model from the setup wizard or Settings. Memoprism verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
+Memoprism downloads the pinned Qwen3 4B model on first launch. Memoprism verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
 
 ## Optional Chrome extension setup
 

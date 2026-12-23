@@ -103,7 +103,7 @@ const css = /* css */ `
   border-radius: calc(var(--aui-radius, 12px) + 4px);
   background: var(--ui-est-frame);
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 14px;
+  font-size: 16px;
   line-height: 21px;
   letter-spacing: -0.01em;
   text-align: center;
@@ -152,7 +152,7 @@ const css = /* css */ `
 .ui-est__text {
   max-width: 430px;
   margin: 4px 0 0;
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-est-text);
   text-wrap: balance;

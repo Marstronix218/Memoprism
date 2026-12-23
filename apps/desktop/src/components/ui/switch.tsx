@@ -88,7 +88,7 @@ const css = /* css */ `
 
   min-width: 0;
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-sw-ink);
   -webkit-font-smoothing: antialiased;
@@ -135,7 +135,7 @@ const css = /* css */ `
 
 .ui-sw__text { display: grid; flex: 1; min-width: 0; }
 .ui-sw__label { color: var(--ui-sw-ink); overflow-wrap: anywhere; }
-.ui-sw__desc { font-size: 12.5px; line-height: 17px; color: var(--ui-sw-subtle); overflow-wrap: anywhere; }
+.ui-sw__desc { font-size: 14px; line-height: 17px; color: var(--ui-sw-subtle); overflow-wrap: anywhere; }
 
 /* Touch screens: a bigger switch and 15px text */
 @media (pointer: coarse) {

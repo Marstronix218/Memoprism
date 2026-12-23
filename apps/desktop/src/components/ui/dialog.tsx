@@ -562,7 +562,7 @@ const css = /* css */ `
   overscroll-behavior: contain;
   container: ui-dlg / size;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   font-weight: 400;
   letter-spacing: -0.006em;
@@ -622,7 +622,7 @@ const css = /* css */ `
 .ui-dlg__head:last-child { padding-bottom: 20px; }
 .ui-dlg__panel[data-alert] .ui-dlg__head { padding-top: 20px; }
 .ui-dlg__heading { display: grid; flex: 1; gap: 4px; min-width: 0; }
-.ui-dlg__title { margin: 0; font-size: 15px; line-height: 22px; font-weight: 500; letter-spacing: -0.01em; color: var(--ui-dlg-strong); overflow-wrap: anywhere; }
+.ui-dlg__title { margin: 0; font-size: 17px; line-height: 24px; font-weight: 500; letter-spacing: -0.01em; color: var(--ui-dlg-strong); overflow-wrap: anywhere; }
 .ui-dlg__desc { margin: 0; color: var(--ui-dlg-text); overflow-wrap: anywhere; }
 
 .ui-dlg__close {
@@ -693,7 +693,7 @@ const css = /* css */ `
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   color: var(--ui-dlg-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;

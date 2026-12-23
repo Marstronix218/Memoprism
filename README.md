@@ -80,8 +80,10 @@ The bundled inference engine is llama.cpp `llama-server` b13545 using Metal.
 The default model is Qwen3 4B Instruct 2507 Q4_K_M (Apache-2.0, approximately
 2.5 GB). Its exact revision and SHA-256 are pinned in
 [`model/manifest.rs`](apps/desktop/src-tauri/src/model/manifest.rs). Downloads
-resume after interruption and are verified before use. You can download, check
-status, retry, or remove the model under **Settings → Local model**.
+resume after interruption and are verified before use. The model is built in:
+Memoprism downloads it on first launch without asking, and resumes or repairs it
+on later launches. **Settings** shows its status and a retry button only while it
+isn't ready.
 
 Memoprism sends inference requests to the bundled model over a Unix socket. The
 model is stopped when Memoprism exits. Collection, exclusions, context sharing, and

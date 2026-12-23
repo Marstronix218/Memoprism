@@ -207,7 +207,7 @@ const css = /* css */ `
   --h: 40px;
   --px: 16px;
   --gap: 8px;
-  --fs: 14px;
+  --fs: 15px;
   --icon: 18px;
   --radius: var(--aui-radius, 12px);
 
@@ -247,7 +247,7 @@ const css = /* css */ `
   --h: 32px;
   --px: 12px;
   --gap: 6px;
-  --fs: 13px;
+  --fs: 14px;
   --icon: 16px;
   --radius: calc(var(--aui-radius, 12px) - 2px);
 }
@@ -255,7 +255,7 @@ const css = /* css */ `
   --h: 48px;
   --px: 20px;
   --gap: 10px;
-  --fs: 15px;
+  --fs: 16px;
   --icon: 20px;
   --radius: calc(var(--aui-radius, 12px) + 2px);
 }

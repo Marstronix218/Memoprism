@@ -14,14 +14,14 @@
      native-feeling desktop app; no bundled or CDN fonts. */
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --text-xs: 12px;
-  --text-sm: 13px;
-  --text-md: 14px;
-  --text-lg: 16px;
-  --text-xl: 20px;
-  --text-2xl: 24px;
-  --text-3xl: 28px;
-  --text-4xl: 36px;
+  --text-xs: 13px;
+  --text-sm: 15px;
+  --text-md: 16px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 26px;
+  --text-3xl: 30px;
+  --text-4xl: 40px;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -445,7 +445,7 @@ svg { flex-shrink: 0; }
 @media (max-width: 899px) { .browser-group-profiles { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .browser-group-chevron { transition: none; } }
 .profile-label { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.profile-avatar { flex: none; width: 24px; height: 24px; border-radius: 50%; object-fit: cover; display: inline-grid; place-items: center; font-size: 12px; font-weight: 600; line-height: 1; background: var(--accent-tint); color: var(--accent); box-shadow: 0 0 0 1px var(--accent-border); }
+.profile-avatar { flex: none; width: 24px; height: 24px; border-radius: 50%; object-fit: cover; display: inline-grid; place-items: center; font-size: 13px; font-weight: 600; line-height: 1; background: var(--accent-tint); color: var(--accent); box-shadow: 0 0 0 1px var(--accent-border); }
 .profile-id { display: block; margin-top: var(--space-1); color: var(--text-3); font-size: var(--text-xs); }
 .missing-profiles { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--orange-border); border-radius: var(--radius-md); color: var(--warn-text); background: var(--orange-tint); font-size: var(--text-sm); line-height: 1.5; }
 .danger-card { display: flex; align-items: center; justify-content: space-between; border-color: var(--danger-border); }
@@ -1273,18 +1273,18 @@ fieldset:disabled { color: var(--text-disabled); }
 .day-picker button:disabled { color: var(--text-disabled); cursor: default; }
 .day-picker button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .day-picker-step { width: 26px; height: 26px; }
-.day-picker-trigger { gap: var(--space-1-5); height: 26px; padding: 0 var(--space-2); font-size: 12.5px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-picker-trigger { gap: var(--space-1-5); height: 26px; padding: 0 var(--space-2); font-size: 14px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .day-picker .day-picker-trigger.active { color: var(--text); }
 .day-picker-popover { position: absolute; top: calc(100% + 6px); right: 0; z-index: 50; width: 264px; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-overlay); }
 .day-picker-popover header { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-2); }
-.day-picker-popover header strong { font-size: 13px; font-weight: 600; color: var(--text); }
+.day-picker-popover header strong { font-size: 14px; font-weight: 600; color: var(--text); }
 .day-picker-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
-.day-picker-weekday { display: grid; place-items: center; height: 24px; font-size: 11px; color: var(--text-3); }
-.day-picker .day-picker-day { height: 32px; font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.day-picker-weekday { display: grid; place-items: center; height: 24px; font-size: 12px; color: var(--text-3); }
+.day-picker .day-picker-day { height: 32px; font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; }
 .day-picker .day-picker-day.outside { color: var(--text-3); }
 .day-picker .day-picker-day.today { box-shadow: inset 0 0 0 1px var(--accent-border); }
 .day-picker .day-picker-day.selected, .day-picker .day-picker-day.selected:hover { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .day-picker .day-picker-day:disabled { color: var(--text-disabled); opacity: 0.55; }
 .day-picker-popover footer { display: flex; align-items: center; justify-content: space-between; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
-.day-picker-popover footer small { font-size: 11.5px; color: var(--text-3); }
-.day-picker .day-picker-today { height: 26px; padding: 0 var(--space-2); font-size: 12.5px; color: var(--accent); }
+.day-picker-popover footer small { font-size: 12.5px; color: var(--text-3); }
+.day-picker .day-picker-today { height: 26px; padding: 0 var(--space-2); font-size: 14px; color: var(--accent); }
