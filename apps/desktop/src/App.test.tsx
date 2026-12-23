@@ -514,7 +514,7 @@ describe("dashboard", () => {
 
     expect(await screen.findByRole("button", { name: "Next day" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
-    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${yesterday}`, ""));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${yesterday}`));
     expect(screen.getByRole("button", { name: /Choose a date/ })).not.toHaveTextContent("Today");
 
     fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
@@ -522,13 +522,13 @@ describe("dashboard", () => {
     const cellName = twoDaysAgo.toLocaleDateString(undefined, { dateStyle: "full" });
     if (!within(calendar).queryByRole("gridcell", { name: cellName })) fireEvent.click(within(calendar).getByRole("button", { name: "Previous month" }));
     fireEvent.click(within(calendar).getByRole("gridcell", { name: cellName }));
-    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${key(twoDaysAgo)}`, ""));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${key(twoDaysAgo)}`));
     expect(screen.queryByRole("dialog", { name: "Choose a date" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Choose a date" })).getByRole("button", { name: "Today" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled());
-    expect(activitySpy).toHaveBeenLastCalledWith("today", "");
+    expect(activitySpy).toHaveBeenLastCalledWith("today");
   });
 
   it("shows saved files in the thread recap with where they live", async () => {
@@ -701,6 +701,33 @@ describe("prediction experiment", () => {
 
 describe("editor file changes", () => {
   beforeEach(stubApi);
+
+  it("keeps the timeline filter on screen only, so clearing it after a day change restores every row", async () => {
+    const event = (id: string, windowTitle: string): ActivityEvent => ({
+      id,
+      appName: "Terminal",
+      windowTitle,
+      startedAt: new Date(1_700_000_000_000).toISOString(),
+      durationSeconds: 5,
+      source: "collector",
+    });
+    const activitySpy = vi.mocked(api.activity);
+    // Like the backend, narrow the result when a query is sent.
+    const all = [event("a", "Alpha build"), event("b", "Beta deploy")];
+    activitySpy.mockImplementation(async (_range, query = "") => all.filter((item) => item.windowTitle?.toLowerCase().includes(query.toLowerCase())));
+    await renderRoute("#/activity");
+    expect(await screen.findByText("Alpha build")).toBeInTheDocument();
+
+    const filter = screen.getByRole("textbox", { name: "Filter activity" });
+    fireEvent.change(filter, { target: { value: "alpha" } });
+    expect(screen.queryByText("Beta deploy")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(activitySpy).toHaveBeenLastCalledWith(expect.stringMatching(/^day:/)));
+
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(await screen.findByText("Beta deploy")).toBeInTheDocument();
+    expect(screen.getByText("Alpha build")).toBeInTheDocument();
+  });
 
   it("renders a large timeline incrementally without discarding stored events", async () => {
     const events = Array.from({ length: 150 }, (_, index): ActivityEvent => ({

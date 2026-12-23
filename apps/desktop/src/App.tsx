@@ -58,6 +58,7 @@ import {
   Toggle,
 } from "./components/ui";
 import { clearResourceCache, useResource } from "./hooks/useResource";
+import { useAutoRefresh } from "./hooks/useAutoRefresh";
 import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { DayPicker } from "./components/DayPicker";
 import { api, isDesktopRuntime } from "./lib/api";
@@ -121,6 +122,7 @@ function visibleNavigation(labs: boolean) {
 }
 
 const ACTIVITY_PAGE_SIZE = 100;
+const TIMELINE_REFRESH_MS = 30_000;
 
 function App() {
   const [setupComplete, setSetupComplete] = useState(
@@ -721,13 +723,18 @@ function ActivityPage() {
   const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
-  const resource = useResource(() => api.activity(range, query), [range]);
+  const resource = useResource(() => api.activity(range), [range]);
   const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
     () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [resource.data, query],
   );
   const screen = useResource(() => api.screenContext(range), [range]);
+  // The collectors keep writing in the background; keep the open timeline current.
+  useAutoRefresh(() => {
+    void resource.reload();
+    void screen.reload();
+  }, TIMELINE_REFRESH_MS, tab === "timeline");
   const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
   const items = useMemo(() => {
     const since = rangeStartSeconds(range);
