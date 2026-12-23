@@ -10,11 +10,11 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
-## Screenshots
+## Memoprism screenshots
 
-These screenshots use sample data from Memoprism’s browser preview.
+Both views show sample data from the browser preview.
 
-![Memoprism’s Now view shows an ask/search input, where you left off on the current project, and a context brief for your AI](docs/screenshots/now.png)
+![Memoprism’s Now view shows the current project, recent decisions, and open questions](docs/screenshots/now.png)
 
 <details>
 <summary>View the Activity timeline</summary>
