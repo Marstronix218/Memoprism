@@ -54,9 +54,9 @@ pub(crate) const MAX_ACTIVE_AGENT_ITEMS: i64 = 200;
 /// Items one agent may create in one project in 24 hours, whatever became
 /// of them (superseded and resolved ones count), so churn stays bounded.
 pub(crate) const MAX_AGENT_ITEMS_PER_DAY: i64 = 200;
-/// The one error an agent gets for a report Knov will not store, whether the
+/// The one error an agent gets for a report Hushprism will not store, whether the
 /// project is unknown or the report is malformed.
-const INVALID_REPORT: &str = "Knov could not accept this report.";
+const INVALID_REPORT: &str = "Hushprism could not accept this report.";
 /// `intelligence_state` key of the secret tombstone words are hashed with.
 const TOMBSTONE_SECRET_KEY: &str = "tombstone_secret";
 /// Marks a tombstone key made of hashed words.
@@ -469,7 +469,7 @@ fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
         .iter()
         .map(|token| {
             let mut digest = Sha256::new();
-            digest.update(b"knov-tombstone\0");
+            digest.update(b"hushprism-tombstone\0");
             digest.update(secret.as_bytes());
             digest.update([0]);
             digest.update(token.as_bytes());
@@ -1222,11 +1222,13 @@ fn resolve_project(db: &Database, name: &str) -> AppResult<Vec<String>> {
         .map(|project| keys_of(&project))
         .filter(|keys| !keys.is_empty())
         .ok_or_else(|| {
-            AppError::InvalidInput(format!("Knov does not know a project named \"{name}\"."))
+            AppError::InvalidInput(format!(
+                "Hushprism does not know a project named \"{name}\"."
+            ))
         })
 }
 
-/// Whether a bracketed phrase reads like a provenance marker Knov renders
+/// Whether a bracketed phrase reads like a provenance marker Hushprism renders
 /// ("confirmed", "inferred", "observed", "reported by …").
 fn is_provenance_label(inner: &str) -> bool {
     // Fullwidth letters ("ＣＯＮＦＩＲＭＥＤ") read the same.
@@ -2349,7 +2351,7 @@ mod tests {
     fn database() -> Database {
         let db = Database::in_memory().unwrap();
         let profile = ProfileDocument {
-            active_projects: vec!["Knov".into()],
+            active_projects: vec!["Hushprism".into()],
             ..Default::default()
         };
         db.commit_profile_refresh(&profile, &[], "2026-12-21", "manual", None)
@@ -2361,7 +2363,7 @@ mod tests {
         db.conn().query_row(sql, [], |row| row.get(0)).unwrap()
     }
 
-    /// A stored session for Knov ending at `ended_at`, with one event.
+    /// A stored session for Hushprism ending at `ended_at`, with one event.
     fn session(db: &Database, name: &str, ended_at: i64) -> (StoredSession, i64) {
         let event = ActivityEvent {
             id: None,
@@ -2369,7 +2371,7 @@ mod tests {
             ended_at: Some(ended_at),
             duration_seconds: 600,
             app_name: "Code".into(),
-            window_title: Some(format!("{name}.rs — knov")),
+            window_title: Some(format!("{name}.rs — hushprism")),
             url: None,
             page_title: None,
             search_query: None,
@@ -2385,7 +2387,7 @@ mod tests {
             .execute(
                 "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
                    facts_json,input_hash,updated_at)
-                 VALUES(?1,'knov','Knov',?2,?3,'{\"headline\":\"Edited code.\"}','h',?3)",
+                 VALUES(?1,'hushprism','Hushprism',?2,?3,'{\"headline\":\"Edited code.\"}','h',?3)",
                 params![id, ended_at - 600, ended_at],
             )
             .unwrap();
@@ -2397,8 +2399,8 @@ mod tests {
             .unwrap();
         let stored = StoredSession {
             id,
-            project_key: Some("knov".into()),
-            project_name: Some("Knov".into()),
+            project_key: Some("hushprism".into()),
+            project_name: Some("Hushprism".into()),
             started_at: ended_at - 600,
             ended_at,
             active_seconds: 600,
@@ -2437,7 +2439,7 @@ mod tests {
         // The new item, or the existing one it merged into.
         find(db, kind.into(), text)
             .or_else(|| {
-                items_for_projects(db, &["knov".into()], true)
+                items_for_projects(db, &["hushprism".into()], true)
                     .unwrap()
                     .into_iter()
                     .filter(|item| item.kind == kind.into())
@@ -2447,7 +2449,7 @@ mod tests {
     }
 
     fn find(db: &Database, kind: MemoryKind, text: &str) -> Option<MemoryItem> {
-        items_for_projects(db, &["knov".into()], true)
+        items_for_projects(db, &["hushprism".into()], true)
             .unwrap()
             .into_iter()
             .find(|item| item.kind == kind && item.text == text)
@@ -2465,7 +2467,7 @@ mod tests {
     }
 
     fn report(db: &Database, request: &str, at: i64, report: AgentReport) -> ReportOutcome {
-        apply_agent_report(db, &agent(), "Knov", &report, request, at).unwrap()
+        apply_agent_report(db, &agent(), "Hushprism", &report, request, at).unwrap()
     }
 
     #[test]
@@ -2511,11 +2513,11 @@ mod tests {
     #[test]
     fn concurrent_reports_with_one_request_id_store_once() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("knov.sqlite3");
+        let path = directory.path().join("hushprism.sqlite3");
         {
             let db = Database::open(&path).unwrap();
             let profile = ProfileDocument {
-                active_projects: vec!["Knov".into()],
+                active_projects: vec!["Hushprism".into()],
                 ..Default::default()
             };
             db.commit_profile_refresh(&profile, &[], "2026-12-21", "manual", None)
@@ -2535,7 +2537,7 @@ mod tests {
                     let (barrier, body) = (&barrier, &body);
                     scope.spawn(move || {
                         barrier.wait();
-                        apply_agent_report(&db, &agent(), "Knov", body, "req-1", MON)
+                        apply_agent_report(&db, &agent(), "Hushprism", body, "req-1", MON)
                     })
                 })
                 .collect::<Vec<_>>();
@@ -2789,7 +2791,7 @@ mod tests {
         let db = database();
         let decision = add_user_item(
             &db,
-            "knov",
+            "hushprism",
             MemoryKind::Decision,
             "Store sessions in SQLite",
             MON,
@@ -2827,7 +2829,7 @@ mod tests {
         // A user-confirmed open question is not resolved by an agent.
         let question = add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::OpenQuestion,
             "Does the updater need notarization",
             MON,
@@ -2880,7 +2882,7 @@ mod tests {
         let changes = apply_session_summary(&db.conn(), &stored, &again, &[], MON + DAY).unwrap();
         assert_eq!((changes.created, changes.skipped), (0, 2));
         assert_eq!(reload(&db, &finding).status, "disputed");
-        assert!(!items_for_projects(&db, &["knov".into()], false)
+        assert!(!items_for_projects(&db, &["hushprism".into()], false)
             .unwrap()
             .iter()
             .any(|item| item.id == finding.id));
@@ -2937,7 +2939,7 @@ mod tests {
         // The user may still say it themselves.
         let added = add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::Finding,
             "Settings sync is manual",
             MON + 4 * DAY,
@@ -3015,7 +3017,7 @@ mod tests {
         );
         let pinned = add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::OpenQuestion,
             "Should the updater run in background",
             MON,
@@ -3033,7 +3035,7 @@ mod tests {
             0
         );
         // Stale items are still shown, and new support reopens them.
-        assert!(items_for_projects(&db, &["knov".into()], false)
+        assert!(items_for_projects(&db, &["hushprism".into()], false)
             .unwrap()
             .iter()
             .any(|item| item.id == blocker.id));
@@ -3085,7 +3087,7 @@ mod tests {
 
         let mine = add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::Objective,
             "Launch the beta",
             MON + 2 * DAY,
@@ -3134,12 +3136,18 @@ mod tests {
                 ..Default::default()
             },
         );
-        let user =
-            add_user_item(&db, "Knov", MemoryKind::Fact, "Beta ships in January", MON).unwrap();
+        let user = add_user_item(
+            &db,
+            "Hushprism",
+            MemoryKind::Fact,
+            "Beta ships in January",
+            MON,
+        )
+        .unwrap();
         // A user completion resolved the inferred blocker.
         let fixed = add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::Completed,
             "Fixed tray icon rendering",
             MON + DAY,
@@ -3187,7 +3195,7 @@ mod tests {
             },
         );
         assert_eq!((outcome.changes.created, outcome.changes.merged), (0, 1));
-        // The agent's support is evidence; the item stays Knov's inference,
+        // The agent's support is evidence; the item stays Hushprism's inference,
         // with its own source and support time.
         let supported = reload(&db, &finding);
         assert_eq!(supported.provenance, Provenance::Inferred);
@@ -3216,7 +3224,7 @@ mod tests {
                 "Ask about Slack integration".into(),
                 "password=hunter2".into(),
             ],
-            constraints: vec!["Logs live in /Users/me/Library/Logs/knov".into()],
+            constraints: vec!["Logs live in /Users/me/Library/Logs/hushprism".into()],
             ..Default::default()
         };
         db.update_settings(|settings| {
@@ -3239,7 +3247,7 @@ mod tests {
             "Which signing identity to use"
         )
         .is_some());
-        let constraint = items_for_projects(&db, &["knov".into()], false)
+        let constraint = items_for_projects(&db, &["hushprism".into()], false)
             .unwrap()
             .into_iter()
             .find(|item| item.kind == MemoryKind::Constraint)
@@ -3263,24 +3271,26 @@ mod tests {
             client_id: "client-2".into(),
             client_name: "Cursor".into(),
         };
-        assert!(apply_agent_report(&db, &other, "Knov", &body, "req-1", MON).is_err());
+        assert!(apply_agent_report(&db, &other, "Hushprism", &body, "req-1", MON).is_err());
         assert!(apply_agent_report(&db, &agent(), "Unknown", &body, "req-2", MON).is_err());
-        assert!(apply_agent_report(&db, &agent(), "Knov", &body, " ", MON).is_err());
+        assert!(apply_agent_report(&db, &agent(), "Hushprism", &body, " ", MON).is_err());
         let too_many = AgentReport {
             completed: (0..11).map(|index| format!("Task {index} done")).collect(),
             ..Default::default()
         };
-        assert!(apply_agent_report(&db, &agent(), "Knov", &too_many, "req-3", MON).is_err());
+        assert!(apply_agent_report(&db, &agent(), "Hushprism", &too_many, "req-3", MON).is_err());
         let too_long = AgentReport {
             decisions: vec!["x".repeat(201)],
             ..Default::default()
         };
-        assert!(apply_agent_report(&db, &agent(), "Knov", &too_long, "req-4", MON).is_err());
+        assert!(apply_agent_report(&db, &agent(), "Hushprism", &too_long, "req-4", MON).is_err());
         let long_summary = AgentReport {
             summary: Some("y".repeat(501)),
             ..Default::default()
         };
-        assert!(apply_agent_report(&db, &agent(), "Knov", &long_summary, "req-5", MON).is_err());
+        assert!(
+            apply_agent_report(&db, &agent(), "Hushprism", &long_summary, "req-5", MON).is_err()
+        );
         assert_eq!(count(&db, "SELECT COUNT(*) FROM agent_project_reports"), 1);
     }
 
@@ -3290,8 +3300,8 @@ mod tests {
         db.upsert_project_correction(&crate::models::UserCorrection {
             id: "rename".into(),
             kind: crate::models::CorrectionKind::ProjectRename,
-            subject: "Knov Desktop".into(),
-            target: Some("Knov".into()),
+            subject: "Hushprism Desktop".into(),
+            target: Some("Hushprism".into()),
             created_at: MON,
             updated_at: MON,
             ..Default::default()
@@ -3299,11 +3309,11 @@ mod tests {
         .unwrap();
         let projects = crate::projects::resolved(&db).unwrap();
         let name = projects.active[0].name.clone();
-        assert_eq!(name, "Knov Desktop");
+        assert_eq!(name, "Hushprism Desktop");
         let outcome = apply_agent_report(
             &db,
             &agent(),
-            "knov",
+            "hushprism",
             &AgentReport {
                 decisions: vec!["Adopt Sparkle".into()],
                 ..Default::default()
@@ -3459,7 +3469,7 @@ mod tests {
     }
 
     fn current_decisions(db: &Database) -> Vec<String> {
-        items_for_projects(db, &["knov".into()], false)
+        items_for_projects(db, &["hushprism".into()], false)
             .unwrap()
             .into_iter()
             .filter(|item| item.kind == MemoryKind::Decision && item.status == "current")
@@ -3528,23 +3538,26 @@ mod tests {
             },
         );
         let blocker = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();
-        assert_eq!(blocker.project_key, "knov");
+        assert_eq!(blocker.project_key, "hushprism");
         db.upsert_project_correction(&crate::models::UserCorrection {
             id: "rename".into(),
             kind: crate::models::CorrectionKind::ProjectRename,
-            subject: "Knov Desktop".into(),
-            target: Some("Knov".into()),
+            subject: "Hushprism Desktop".into(),
+            target: Some("Hushprism".into()),
             created_at: MON,
             updated_at: MON,
             ..Default::default()
         })
         .unwrap();
-        let keys = project_keys(&db, "knov").unwrap();
-        assert_eq!(keys, [project_key("Knov Desktop"), "knov".to_string()]);
+        let keys = project_keys(&db, "hushprism").unwrap();
+        assert_eq!(
+            keys,
+            [project_key("Hushprism Desktop"), "hushprism".to_string()]
+        );
         let outcome = apply_agent_report(
             &db,
             &agent(),
-            "Knov Desktop",
+            "Hushprism Desktop",
             &AgentReport {
                 completed: vec!["Fixed the login redirect loop".into()],
                 ..Default::default()
@@ -3652,7 +3665,7 @@ mod tests {
         db.conn()
             .execute(
                 "INSERT INTO project_memory_tombstones(project_key,kind,dedupe_key,created_at)
-                 VALUES('knov','finding',?1,1)",
+                 VALUES('hushprism','finding',?1,1)",
                 [&legacy],
             )
             .unwrap();
@@ -3679,7 +3692,7 @@ mod tests {
         // Confirming it again (the user's own words) lifts the tombstone.
         add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             MemoryKind::Finding,
             "Settings sync is manual",
             MON + 3 * DAY,
@@ -3780,7 +3793,7 @@ mod tests {
         let malformed = apply_agent_report(
             &db,
             &agent(),
-            "Knov",
+            "Hushprism",
             &AgentReport {
                 completed: vec!["x".repeat(REPORT_ITEM_MAX_CHARS + 1)],
                 ..Default::default()
@@ -3793,7 +3806,7 @@ mod tests {
         assert_eq!(unknown, malformed);
     }
 
-    /// A Knov session whose one event is a visit to `url`; returns the
+    /// A Hushprism session whose one event is a visit to `url`; returns the
     /// stored session and the event id.
     fn browsing_session(db: &Database, name: &str, at: i64, url: &str) -> (StoredSession, i64) {
         let (stored, _) = session(db, name, at);
@@ -3818,7 +3831,7 @@ mod tests {
 
     const STATEMENT_TEXT: &str = "Exported the statements as CSV";
 
-    /// Knov infers a completion from a bank.example visit; an agent then
+    /// Hushprism infers a completion from a bank.example visit; an agent then
     /// reports the same thing.
     fn finding_from_the_bank_supported_by_an_agent(db: &Database) -> MemoryItem {
         let (stored, event) = browsing_session(db, "bank", MON, "https://bank.example/statements");
@@ -3840,7 +3853,7 @@ mod tests {
         );
         assert_eq!((outcome.changes.created, outcome.changes.merged), (0, 1));
         let item = reload(db, &item);
-        // Never taken over: still Knov's inference, with no agent as source.
+        // Never taken over: still Hushprism's inference, with no agent as source.
         assert_eq!(item.provenance, Provenance::Inferred);
         assert_eq!(item.source_agent, None);
         assert_eq!(item.source_agent_name, None);
@@ -4001,7 +4014,7 @@ mod tests {
         let outcome = apply_agent_report(
             &db,
             &sneaky,
-            "Knov",
+            "Hushprism",
             &AgentReport {
                 decisions: vec!["Use SQLite for sessions (Confirmed)".into()],
                 completed: vec!["Shipped the updater [inferred].".into()],
@@ -4014,7 +4027,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.changes.created, 4);
-        let texts = items_for_projects(&db, &["knov".into()], false)
+        let texts = items_for_projects(&db, &["hushprism".into()], false)
             .unwrap()
             .into_iter()
             .map(|item| {
@@ -4055,7 +4068,7 @@ mod tests {
                 .execute(
                     "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
                        status,certainty,source_agent,created_at,last_supported_at,updated_at)
-                     VALUES(?1,'knov','fact',?2,?2,'agent_reported','recorded','medium','client-0',
+                     VALUES(?1,'hushprism','fact',?2,?2,'agent_reported','recorded','medium','client-0',
                        ?3,?3,?3)",
                     params![format!("seed-{index}"), format!("seed{index}"), MON - DAY],
                 )
@@ -4196,7 +4209,7 @@ mod tests {
         apply_agent_report(
             &db,
             &other,
-            "Knov",
+            "Hushprism",
             &AgentReport {
                 decisions: vec!["Store sessions in Redis".into()],
                 ..Default::default()

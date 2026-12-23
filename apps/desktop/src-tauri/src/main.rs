@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    knov_desktop_lib::run()
+    hushprism_desktop_lib::run()
 }

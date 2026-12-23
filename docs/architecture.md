@@ -1,6 +1,6 @@
 # Architecture
 
-Knov is a single-user, local-first macOS application. React renders the UI,
+Hushprism is a single-user, local-first macOS application. React renders the UI,
 Rust owns native and privacy-sensitive operations, and SQLite stores local
 context. The optional Chrome companion adds active-tab timing. The app has no
 hosted backend.
@@ -15,11 +15,11 @@ hosted backend.
 | `intelligence/` | Rust core | Evidence loading, work sessions, validated session summaries, project memory lifecycle, project understanding, scoped search, briefs and agent context |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
 | `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
-| `bin/knov-mcp.rs` | Separate binary | MCP stdio server, forwarding to Knov on its protected Unix socket |
+| `bin/hushprism-mcp.rs` | Separate binary | MCP stdio server, forwarding to Hushprism on its protected Unix socket |
 | `diagnostics.rs` | Rust core | Opt-in local crash counts, aggregate usage and mail draft creation |
 | `discovery/`, `prediction/` | Rust core | Optional Labs workflow interviews and prediction evaluation |
 | `apps/extension` | Optional Chrome extension | Active-tab timing and desktop policy synchronization |
-| `bin/knov-native-host.rs` | Optional helper | Chrome Native Messaging framing and local socket forwarding |
+| `bin/hushprism-native-host.rs` | Optional helper | Chrome Native Messaging framing and local socket forwarding |
 
 ## Data flow
 
@@ -34,7 +34,7 @@ optional Chrome extension ┘                                             │
                                                                                 │
                                                                    protected Unix socket
                                                                                 │
-                                                                knov-mcp / stdio / agent
+                                                                hushprism-mcp / stdio / agent
 ```
 
 The frontend uses typed Tauri commands. It does not open SQLite or contact
@@ -56,7 +56,7 @@ browser preview).
 
 ```text
 activity_events + screen_segments
-  → evidence::load        read-side exclusions, Knov's own windows dropped,
+  → evidence::load        read-side exclusions, Hushprism's own windows dropped,
                           titles cleaned, URLs without query, no absolute paths
   → sessions::reconstruct deterministic; project attribution via the
                           work_threads matcher, contextual joins (shared

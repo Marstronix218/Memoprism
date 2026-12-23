@@ -38,7 +38,7 @@ impl Database {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// Every project name or key Knov has stored: work sessions, project
+    /// Every project name or key Hushprism has stored: work sessions, project
     /// memory, agent reports and every saved profile's project list, so
     /// retired, renamed, hidden and model-dropped projects are included.
     fn mcp_known_project_names(&self) -> AppResult<Vec<String>> {
@@ -145,7 +145,7 @@ struct ProjectView {
     /// Project keys of every name of the shared projects (what work
     /// sessions store); `None` when the client has no allowlist.
     allowed: Option<HashSet<String>>,
-    /// Every project name Knov knows that the allowlist does not cover
+    /// Every project name Hushprism knows that the allowlist does not cover
     /// (current, retired, hidden, renamed-away, model-dropped), as
     /// [`fold_words`] joined by spaces. Empty without an allowlist.
     hidden: Vec<String>,
@@ -185,7 +185,7 @@ impl ProjectView {
     }
 
     /// For data scoped to the shared projects themselves: a hidden name that
-    /// is part of a shared project's own name ("Knov" vs "Knov app") cannot
+    /// is part of a shared project's own name ("Hushprism" vs "Hushprism app") cannot
     /// be told apart from it, so it is not treated as hidden.
     fn for_shared_data(mut self) -> Self {
         let shared = self
@@ -387,7 +387,7 @@ fn projects(
         .flat_map(|name| [fold_words(name, true), fold_words(name, false)])
         .map(|words| words.join(" "))
         .collect::<HashSet<_>>();
-    // Every name Knov knows for a project outside the allowlist.
+    // Every name Hushprism knows for a project outside the allowlist.
     let known = hidden
         .iter()
         .flat_map(|project| names(project).into_iter().chain(project.model_name.clone()))
@@ -537,7 +537,8 @@ fn raw_url(value: &str, allow_queries: bool) -> Option<String> {
             "authorization",
             "sk-ant-",
             "sk-proj-",
-            "knov_mcp_",
+            "hushprism_mcp_",
+            "knov_mcp_", // Credentials issued before the rename.
             "ghp_",
         ]
         .iter()
@@ -709,7 +710,7 @@ pub fn serve_project_at(
                 .into_iter()
                 .map(|t| (t.as_str(), t.scope().map(|s| s.as_str())))
                 .collect::<BTreeMap<_, _>>();
-            json!({"clientStatus":client.status,"scopes":scopes,"tools":tools,"requestMore":"Call the tool with the scope or range you need. Knov will ask the user for approval."})
+            json!({"clientStatus":client.status,"scopes":scopes,"tools":tools,"requestMore":"Call the tool with the scope or range you need. Hushprism will ask the user for approval."})
         }
         ToolName::GetProfile => {
             let view = projects(db, &settings, &rules, client)?;
@@ -780,7 +781,7 @@ pub fn serve_project_at(
                 // Text in an allowed project's context that names a hidden
                 // project is dropped too, like profile entries and memories.
                 // A hidden name that is part of a shared project's own name
-                // ("Knov" vs "Knov app") cannot be told apart, so it is kept.
+                // ("Hushprism" vs "Hushprism app") cannot be told apart, so it is kept.
                 let view = projects(db, &settings, &rules, client)?.for_shared_data();
                 scrub_with(context, &rules, &|value| view.names_hidden(value))
                     .unwrap_or_else(|| json!({}))
@@ -1516,14 +1517,14 @@ mod tests {
             &db,
             1,
             &ProfileDocument {
-                active_projects: vec!["Knov".into(), "Payroll".into()],
+                active_projects: vec!["Hushprism".into(), "Payroll".into()],
                 ..Default::default()
             },
         );
         let now = Utc::now().timestamp();
         let rows = [
-            // Knov's session, directly.
-            ("Code", "serve.rs — knov", None, now - 500),
+            // Hushprism's session, directly.
+            ("Code", "serve.rs — hushprism", None, now - 500),
             // Payroll's session.
             (
                 "Google Chrome",
@@ -1540,7 +1541,7 @@ mod tests {
                 Some("https://docs.rs/serde"),
                 now - 200,
             ),
-            // Knov's session, but its title names the hidden project.
+            // Hushprism's session, but its title names the hidden project.
             ("Numbers", "PayrollExport.csv", None, now - 100),
         ];
         for (index, (app, title, url, at)) in rows.iter().enumerate() {
@@ -1559,7 +1560,7 @@ mod tests {
         let sql = format!(
             "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
                    facts_json,input_hash,updated_at)
-                 VALUES('k','knov','Knov',{s},{e},'{{}}','h',1),
+                 VALUES('k','hushprism','Hushprism',{s},{e},'{{}}','h',1),
                        ('p','payroll','Payroll',{s},{e},'{{}}','h',1);
                  INSERT INTO work_session_events(session_id,event_id,attribution) VALUES
                    ('k',{code},'direct'),('p',{chrome},'direct'),
@@ -1582,7 +1583,7 @@ mod tests {
                 .to_string()
         };
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["knov".into()]);
+        limited.project_allowlist = Some(vec!["hushprism".into()]);
         for tool in [
             ToolName::GetRecentActivity,
             ToolName::GetRawActivity,
@@ -1772,7 +1773,7 @@ mod tests {
     fn get_projects_returns_effective_names_with_earlier_names() {
         let db = Database::in_memory().unwrap();
         let profile = ProfileDocument {
-            active_projects: vec!["Knov alpha".into(), "Payroll".into()],
+            active_projects: vec!["Hushprism alpha".into(), "Payroll".into()],
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
@@ -1786,7 +1787,7 @@ mod tests {
             };
         use crate::models::CorrectionKind::*;
         for correction in [
-            typed("n", ProjectRename, "Knov", Some("Knov alpha")),
+            typed("n", ProjectRename, "Hushprism", Some("Hushprism alpha")),
             typed("r", ProjectRetire, "Payroll", None),
             typed("a", ProjectAdd, "Orion", None),
         ] {
@@ -1803,11 +1804,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             result.content["data"]["activeProjects"],
-            json!(["Knov", "Orion"])
+            json!(["Hushprism", "Orion"])
         );
         assert_eq!(
             result.content["data"]["projectAliases"],
-            json!({"Knov": ["Knov alpha"]})
+            json!({"Hushprism": ["Hushprism alpha"]})
         );
     }
 
@@ -1827,13 +1828,13 @@ mod tests {
             revoked_at: None,
         }
     }
-    /// Knov and Payroll with one agent report each; Knov's mentions a site
+    /// Hushprism and Payroll with one agent report each; Hushprism's mentions a site
     /// excluded afterwards.
     fn seeded_projects(now: i64) -> Database {
         use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
         let db = Database::in_memory().unwrap();
         let profile = ProfileDocument {
-            active_projects: vec!["Knov".into(), "Payroll".into()],
+            active_projects: vec!["Hushprism".into(), "Payroll".into()],
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
@@ -1848,7 +1849,7 @@ mod tests {
         apply_agent_report(
             &db,
             &agent,
-            "Knov",
+            "Hushprism",
             &report(&[
                 "Wrote consent migration tests",
                 "Compared statements on bank.example portal",
@@ -1880,7 +1881,7 @@ mod tests {
         let served = serve_project_at(
             &db,
             &ask(ToolName::GetProjectContext, Some(Range::D7)),
-            Some("Knov"),
+            Some("Hushprism"),
             false,
             &client(),
             &[grant(Scope::RecentActivity, Some(Range::D30))],
@@ -1890,7 +1891,7 @@ mod tests {
         assert_eq!(served.content["data"], json!({"omitted":["projects"]}));
         assert_eq!(served.items, 0);
         let body = served.content.to_string();
-        for private in ["Knov", "Payroll", "consent migration"] {
+        for private in ["Hushprism", "Payroll", "consent migration"] {
             assert!(!body.contains(private), "{body}");
         }
     }
@@ -1905,7 +1906,7 @@ mod tests {
         let served = serve_project_at(
             &db,
             &ask(ToolName::GetProjectContext, Some(Range::D7)),
-            Some("Knov"),
+            Some("Hushprism"),
             false,
             &client(),
             &grants,
@@ -1930,7 +1931,7 @@ mod tests {
                 client_id: "c".into(),
                 client_name: "Agent".into(),
             },
-            "Knov",
+            "Hushprism",
             &AgentReport {
                 completed: vec![
                     "Moved the Payroll importer behind a flag".into(),
@@ -1960,7 +1961,7 @@ mod tests {
             serve_project_at(
                 &db,
                 &ask(ToolName::GetProjectContext, Some(Range::D7)),
-                Some("Knov"),
+                Some("Hushprism"),
                 false,
                 client,
                 &grants,
@@ -1973,7 +1974,7 @@ mod tests {
         // Without an allowlist the mention is shared, as before.
         assert!(body(&client()).contains("Payroll importer"));
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["knov".into()]);
+        limited.project_allowlist = Some(vec!["hushprism".into()]);
         let limited = body(&limited);
         assert!(!limited.contains("Payroll"), "{limited}");
         assert!(!limited.contains("Cafe menu"), "{limited}");
@@ -1993,7 +1994,7 @@ mod tests {
                 client_id: "c".into(),
                 client_name: "Agent".into(),
             },
-            "Knov",
+            "Hushprism",
             &AgentReport {
                 completed: vec!["Rotated the staging signing keys".into()],
                 ..Default::default()
@@ -2010,7 +2011,7 @@ mod tests {
             serve_project_at(
                 &db,
                 &ask(ToolName::GetProjectContext, Some(range)),
-                Some("Knov"),
+                Some("Hushprism"),
                 false,
                 &client(),
                 &grants,
@@ -2033,7 +2034,7 @@ mod tests {
             ..Default::default()
         });
         let value = json!({
-            "project": "Knov",
+            "project": "Hushprism",
             "items": [
                 {"text": "Checked bank.example", "provenance": "observed"},
                 {"text": "Mail alice@example.com about /Users/me/notes", "provenance": "inferred"},
@@ -2073,7 +2074,7 @@ mod tests {
             apply_agent_report(
                 &db,
                 &agent,
-                "Knov",
+                "Hushprism",
                 &AgentReport {
                     completed: entries.clone(),
                     decisions: entries,
@@ -2088,7 +2089,7 @@ mod tests {
             grant(Scope::RecentActivity, Some(Range::D30)),
             grant(Scope::Projects, None),
         ];
-        for project in [Some("Knov"), None] {
+        for project in [Some("Hushprism"), None] {
             let served = serve_project_at(
                 &db,
                 &ask(ToolName::GetProjectContext, Some(Range::D30)),

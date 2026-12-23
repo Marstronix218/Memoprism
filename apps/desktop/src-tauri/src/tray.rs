@@ -57,7 +57,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let resume = MenuItem::with_id(app, "resume", "Resume capture", false, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "Show Knov", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Show Hushprism", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -74,10 +74,10 @@ pub fn setup(app: &App) -> tauri::Result<()> {
             &quit,
         ],
     )?;
-    TrayIconBuilder::with_id("knov")
+    TrayIconBuilder::with_id("hushprism")
         .icon(tauri::include_image!("icons/tray-template.png"))
         .icon_as_template(true)
-        .tooltip("Knov")
+        .tooltip("Hushprism")
         .menu(&menu)
         .on_menu_event(|app, event| {
             let request = match event.id.as_ref() {

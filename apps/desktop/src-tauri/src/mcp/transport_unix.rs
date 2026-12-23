@@ -18,7 +18,7 @@ pub fn start(app_data: &Path, hub: Arc<ConsentHub>) -> io::Result<PathBuf> {
     fs::create_dir_all(app_data)?;
     let regular = app_data.join("mcp.sock");
     let path = if regular.as_os_str().len() > 100 {
-        let dir = std::env::temp_dir().join(format!("knov-{}", unsafe { libc::getuid() }));
+        let dir = std::env::temp_dir().join(format!("hushprism-{}", unsafe { libc::getuid() }));
         fs::create_dir_all(&dir)?;
         let metadata = fs::symlink_metadata(&dir)?;
         if !metadata.is_dir() || metadata.uid() != unsafe { libc::getuid() } {
@@ -48,7 +48,7 @@ pub fn start(app_data: &Path, hub: Arc<ConsentHub>) -> io::Result<PathBuf> {
         if UnixStream::connect(&path).is_ok() {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                "Knov MCP is already running",
+                "Hushprism MCP is already running",
             ));
         }
         fs::remove_file(&path)?;
@@ -85,7 +85,7 @@ pub fn start(app_data: &Path, hub: Arc<ConsentHub>) -> io::Result<PathBuf> {
                     id,
                     outcome: WireOutcome::Error {
                         code: WireErrorCode::Busy,
-                        message: "Knov is busy. Try again shortly.".into(),
+                        message: "Hushprism is busy. Try again shortly.".into(),
                     },
                 };
                 let _ = write_frame(&mut stream, &response, RESPONSE_CAP);

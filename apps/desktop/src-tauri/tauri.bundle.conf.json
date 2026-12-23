@@ -1,8 +1,8 @@
 {
   "bundle": {
     "externalBin": [
-      "binaries/knov-native-host",
-      "binaries/knov-mcp"
+      "binaries/hushprism-native-host",
+      "binaries/hushprism-mcp"
     ]
   }
 }

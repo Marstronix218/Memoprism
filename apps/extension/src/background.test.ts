@@ -47,7 +47,7 @@ it("drops the open session and queued activity on desktop pause and polls for au
   expect(sendEvents).not.toHaveBeenCalled();
   state.response = { ...state.response, collectionEnabled: true };
   const heartbeat = onAlarm.addListener.mock.calls[0]![0] as (alarm: { name: string }) => void;
-  heartbeat({ name: "knov-heartbeat" });
+  heartbeat({ name: "hushprism-heartbeat" });
   await vi.waitFor(() => expect(state.config.desktopCollectionAllowed).toBe(true));
   await vi.waitFor(() => expect(state.session).toBeDefined());
   expect(state.config.collectionEnabled).toBe(true);

@@ -23,16 +23,16 @@ describe("Memory: projects", () => {
   it("lists each project's items by kind, with where each came from in words", async () => {
     render(<ProjectMemorySection />);
 
-    await screen.findByRole("heading", { level: 3, name: "Knov implementation" });
-    const knov = project("Knov implementation");
-    const objective = within(knov).getByRole("heading", { name: "Current objective" }).parentElement!;
-    expect(objective).toHaveTextContent("Ship the Knov desktop alpha with local-only collection");
+    await screen.findByRole("heading", { level: 3, name: "Hushprism implementation" });
+    const hushprism = project("Hushprism implementation");
+    const objective = within(hushprism).getByRole("heading", { name: "Current objective" }).parentElement!;
+    expect(objective).toHaveTextContent("Ship the Hushprism desktop alpha with local-only collection");
     expect(objective).toHaveTextContent("You confirmed");
-    const decisions = within(knov).getByRole("heading", { name: "Decisions" }).parentElement!;
+    const decisions = within(hushprism).getByRole("heading", { name: "Decisions" }).parentElement!;
     expect(decisions).toHaveTextContent("Use Tauri capabilities instead of a custom permission bridge");
     expect(decisions).toHaveTextContent("Reported by Claude Code");
     expect(decisions).toHaveTextContent("Because Capabilities are enforced by the runtime");
-    const open = within(knov).getByRole("heading", { name: "Open items" }).parentElement!;
+    const open = within(hushprism).getByRole("heading", { name: "Open items" }).parentElement!;
     expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
     expect(open).toHaveTextContent("Inferred");
   });
@@ -79,13 +79,13 @@ describe("Memory: projects", () => {
   it("adds something the user states about a project", async () => {
     render(<ProjectMemorySection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Add to Knov website" }));
-    const form = screen.getByRole("form", { name: "Add to Knov website" });
-    fireEvent.change(within(form).getByRole("textbox", { name: "What should Knov keep?" }), { target: { value: "Launch page stays static" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Add to Hushprism website" }));
+    const form = screen.getByRole("form", { name: "Add to Hushprism website" });
+    fireEvent.change(within(form).getByRole("textbox", { name: "What should Hushprism keep?" }), { target: { value: "Launch page stays static" } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
 
-    await waitFor(() => expect(api.addProjectMemory).toHaveBeenCalledWith("knov-website", "decision", "Launch page stays static"));
-    await waitFor(() => expect(screen.queryByRole("form", { name: "Add to Knov website" })).not.toBeInTheDocument());
+    await waitFor(() => expect(api.addProjectMemory).toHaveBeenCalledWith("hushprism-website", "decision", "Launch page stays static"));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Add to Hushprism website" })).not.toBeInTheDocument());
   });
 
   it("lists agent reports as unverified and deletes one", async () => {

@@ -35,7 +35,7 @@ if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.sho
 }
 
 beforeEach(() => {
-  localStorage.setItem("knov.setup-complete", "true");
+  localStorage.setItem("hushprism.setup-complete", "true");
 });
 
 afterEach(() => {

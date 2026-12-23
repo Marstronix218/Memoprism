@@ -213,8 +213,8 @@ pub(crate) fn canonical_app_name(value: &str) -> &str {
 fn is_noise_app(app: &str) -> bool {
     matches!(
         app.to_ascii_lowercase().as_str(),
-        "" | "knov"
-            | "knov-desktop"
+        "" | "hushprism"
+            | "hushprism-desktop"
             | "appsdesktop"
             | "loginwindow"
             | "dock"
@@ -371,7 +371,7 @@ pub(crate) fn domain_category(domain: &str, path: &str) -> &'static str {
     }
 }
 
-/// Financial, health, government-identity, and credential sites. Knov never
+/// Financial, health, government-identity, and credential sites. Hushprism never
 /// prepares or automates steps on them.
 pub(crate) fn is_sensitive_domain(domain: &str) -> bool {
     [

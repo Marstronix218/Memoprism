@@ -3,7 +3,7 @@
 //! These views rescan up to two weeks of activity and spawn `git` for editor
 //! workspaces, so recomputing them on every page visit is what made "Loading
 //! local context…" linger. A cached view is reused only while the database is
-//! unchanged — any write through Knov's connection (captured activity,
+//! unchanged — any write through Hushprism's connection (captured activity,
 //! settings, exclusions, goal reviews, purges) or a commit from another
 //! connection invalidates it — and for at most [`VIEW_TTL`], which bounds
 //! staleness from the clock (the "today" range) and from the file system.
@@ -19,7 +19,7 @@ use crate::error::AppResult;
 pub(crate) const VIEW_TTL: Duration = Duration::from_secs(20);
 
 /// Identifies the database contents as this process sees them: writes made on
-/// Knov's own connection, and commits made by any other connection.
+/// Hushprism's own connection, and commits made by any other connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct DataFingerprint {
     local_changes: u64,
@@ -105,7 +105,7 @@ mod tests {
             ended_at: Some(at + 60),
             duration_seconds: 60,
             app_name: "Code".into(),
-            window_title: Some("knov".into()),
+            window_title: Some("hushprism".into()),
             url: None,
             page_title: None,
             search_query: None,

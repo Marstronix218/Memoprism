@@ -12,7 +12,7 @@
 //! the folders exist. Discovery reports such profiles as unavailable rather
 //! than failing. Reading another app's container can also make macOS ask the
 //! user for access, so discovery only looks in Safari's container once the
-//! default `History.db` has opened, which shows Knov already has Full Disk
+//! default `History.db` has opened, which shows Hushprism already has Full Disk
 //! Access.
 //!
 //! The databases are opened read-only and only filtered events are stored.
@@ -47,7 +47,7 @@ const SAFARI_EPOCH_OFFSET: i64 = 978_307_200;
 const HISTORY_FILE: &str = "History.db";
 const DEFAULT_PROFILE_DIRECTORY: &str = "Default";
 const FULL_DISK_ACCESS_NOTE: &str =
-    "Allow Knov in System Settings → Privacy & Security → Full Disk Access, then reopen Knov.";
+    "Allow Hushprism in System Settings → Privacy & Security → Full Disk Access, then reopen Hushprism.";
 
 /// What opening a file read-only showed.
 #[derive(Debug, PartialEq, Eq)]
@@ -150,7 +150,10 @@ pub fn discover_profiles(
                 Access::Denied => ("unavailable", Some(FULL_DISK_ACCESS_NOTE.to_string())),
                 _ => (
                     "unavailable",
-                    Some("Safari's history could not be read; Knov will try again later.".into()),
+                    Some(
+                        "Safari's history could not be read; Hushprism will try again later."
+                            .into(),
+                    ),
                 ),
             };
             ChromeProfile {
@@ -237,8 +240,8 @@ pub fn import_history(
         Access::Missing => return Ok(0),
         Access::Denied => {
             return Err(AppError::InvalidInput(
-                "Safari history needs Full Disk Access: allow Knov in System Settings → \
-                 Privacy & Security → Full Disk Access, then reopen Knov."
+                "Safari history needs Full Disk Access: allow Hushprism in System Settings → \
+                 Privacy & Security → Full Disk Access, then reopen Hushprism."
                     .into(),
             ))
         }
@@ -739,7 +742,7 @@ mod tests {
                     true,
                 ),
                 (
-                    "https://www.google.com/search?q=knov",
+                    "https://www.google.com/search?q=hushprism",
                     Some(""),
                     safari_time(recent),
                     true,
@@ -766,10 +769,10 @@ mod tests {
         assert_eq!(event.occurred_at, recent);
         assert_eq!(
             event.url.as_deref(),
-            Some("https://www.google.com/search?q=knov")
+            Some("https://www.google.com/search?q=hushprism")
         );
         assert_eq!(event.page_title, None);
-        assert_eq!(event.search_query.as_deref(), Some("knov"));
+        assert_eq!(event.search_query.as_deref(), Some("hushprism"));
         assert_eq!(event.browser_profile_id.as_deref(), Some("safari:Default"));
         assert_eq!(event.app_name, "Safari");
         assert_eq!(event.source, ActivitySource::ChromeHistory);

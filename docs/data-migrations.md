@@ -1,24 +1,53 @@
 # Data migrations
 
-Knov stores its data in `knov.sqlite3` inside the app data directory
+Hushprism stores its data in `hushprism.sqlite3` inside the app data directory
 (on macOS: `~/Library/Application Support/<bundle id>/`). The schema is
 versioned with SQLite's `PRAGMA user_version`; each entry in `MIGRATIONS`
 (`apps/desktop/src-tauri/src/db.rs`) moves the database up one version.
 
+## Upgrading from Knov
+
+Hushprism uses a new macOS bundle identifier. To keep your history and settings,
+quit both apps, disable the old login item, and run this before launching
+Hushprism for the first time. The copy leaves the original installation intact
+and stops if the destination database already exists.
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$HOME/Library/Application Support"
+  old=com.knov.desktop
+  new=com.hushprism.desktop
+  test -f "$old/knov.sqlite3"
+  mkdir -p "$new"
+  test ! -e "$new/hushprism.sqlite3"
+  sqlite3 -readonly "$old/knov.sqlite3" ".backup '$new/hushprism.sqlite3'"
+  if [ -d "$old/models" ] && [ ! -e "$new/models" ]; then
+    cp -R "$old/models" "$new/models"
+  fi
+)
+```
+
+Grant Hushprism macOS permissions when prompted. Rebuild and reload the
+browser companion and update your MCP clients with the new helper path and
+`HUSHPRISM_CLIENT_TOKEN` as shown in the [setup guide](../README.md).
+Existing backups remain in the old directory.
+
 ## Automatic backup
 
 Before any schema change to an existing database (one that already has
-tables), Knov writes a consistent copy with `VACUUM INTO`. A change means
+tables), Hushprism writes a consistent copy with `VACUUM INTO`. A change means
 pending migrations, or the schema repair that runs on every open (a
 database written by another build or a newer version that is missing a
 table):
 
 ```
-<app data>/backups/knov-v<old version>-<UTC timestamp>.sqlite3
+<app data>/backups/hushprism-v<old version>-<UTC timestamp>.sqlite3
 ```
 
 - The `backups` directory is created with mode `0700`, each backup with `0600`.
-- After a successful backup, Knov keeps the newest 3 plus the earliest backup
+- After a successful backup, Hushprism keeps the newest 3 plus the earliest backup
   for each schema version, so repeated failed starts never remove the only
   copy taken before a version's first migration. Empty files are ignored.
 - If the backup cannot be written, the migration is not applied and the app
@@ -27,12 +56,12 @@ table):
 
 ## Restoring a backup manually
 
-1. Quit Knov completely (including the menu bar/tray icon).
-2. In the app data directory, delete `knov.sqlite3-wal` and `knov.sqlite3-shm`
+1. Quit Hushprism completely (including the menu bar/tray icon).
+2. In the app data directory, delete `hushprism.sqlite3-wal` and `hushprism.sqlite3-shm`
    if present.
-3. Copy the chosen backup over `knov.sqlite3`, for example:
-   `cp backups/knov-v9-20261220T101500123Z.sqlite3 knov.sqlite3`
-4. Start Knov. It will migrate the restored database again (taking a new backup first).
+3. Copy the chosen backup over `hushprism.sqlite3`, for example:
+   `cp backups/hushprism-v9-20261220T101500123Z.sqlite3 hushprism.sqlite3`
+4. Start Hushprism. It will migrate the restored database again (taking a new backup first).
 
 Restoring loses any data recorded after the backup was taken.
 

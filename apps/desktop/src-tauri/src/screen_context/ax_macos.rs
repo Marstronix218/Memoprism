@@ -1,6 +1,6 @@
 //! Reads the visible text of one app's focused window through the macOS
 //! Accessibility API. No pixels are captured and Screen Recording permission
-//! is not needed: only the Accessibility permission Knov already asks for.
+//! is not needed: only the Accessibility permission Hushprism already asks for.
 //!
 //! The walk is bounded by node count, depth and wall-clock time, and every
 //! AX call has a short messaging timeout, so an unresponsive app can stall a

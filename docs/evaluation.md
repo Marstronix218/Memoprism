@@ -1,8 +1,8 @@
 # Context intelligence evaluation
 
-A deterministic, synthetic evaluation suite for Knov's project understanding:
+A deterministic, synthetic evaluation suite for Hushprism's project understanding:
 which project each piece of activity belongs to, how activity splits into work
-sessions, what Knov tells the user (Now) and agents about a project, and whether
+sessions, what Hushprism tells the user (Now) and agents about a project, and whether
 excluded, paused, deleted or unauthorized content ever leaks.
 
 It measures the **pre-milestone implementation (baseline)** and the new
@@ -163,7 +163,7 @@ Known fidelity gap: `dashboard_threads` reads wall-clock "today", so thread *sta
   "recorded, not attributed" in production (`event_count` excludes them), so they
   score as singletons.
 - **Project context:** `understanding::project_understanding(.., Purpose::Ui)`. Every
-  claim Knov states (recap, narrative, objective, decisions, open and stale items,
+  claim Hushprism states (recap, narrative, objective, decisions, open and stale items,
   history, progress, uncertainties) is a statement; session views, resources and
   samples are evidence; objective, decisions, open, stale, history and completed
   progress entries are items (kind + status).
@@ -429,7 +429,7 @@ Other observations (not scored):
 the downloaded model and the bundled `resources/llama/llama-server`:
 
 ```sh
-KNOV_TEST_MODEL_PATH="$HOME/Library/Application Support/com.knov.desktop/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf" \
+HUSHPRISM_TEST_MODEL_PATH="$HOME/Library/Application Support/com.hushprism.desktop/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf" \
   cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib eval_real_model_report -- --ignored --nocapture
 ```
 

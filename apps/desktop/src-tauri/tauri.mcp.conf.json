@@ -1,7 +1,7 @@
 {
   "bundle": {
     "externalBin": [
-      "binaries/knov-mcp"
+      "binaries/hushprism-mcp"
     ]
   }
 }

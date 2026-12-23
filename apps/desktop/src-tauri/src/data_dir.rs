@@ -1,24 +1,24 @@
-//! Where Knov keeps its database, sockets and models:
-//! `~/Library/Application Support/com.knov.desktop`.
+//! Where Hushprism keeps its database, sockets and models:
+//! `~/Library/Application Support/com.hushprism.desktop`.
 //!
-//! Debug builds honour `KNOV_DATA_DIR` (an absolute path) so a native smoke
+//! Debug builds honour `HUSHPRISM_DATA_DIR` (an absolute path) so a native smoke
 //! test can run against a throwaway directory. Release builds compile
 //! [`override_dir`] to `None` and never read the variable. Shared with the
-//! independently linked `knov-mcp` and `knov-native-host` binaries.
+//! independently linked `hushprism-mcp` and `hushprism-native-host` binaries.
 
 use std::{ffi::OsString, path::PathBuf};
 
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
-pub const OVERRIDE_ENV: &str = "KNOV_DATA_DIR";
-const IDENTIFIER: &str = "com.knov.desktop";
+pub const OVERRIDE_ENV: &str = "HUSHPRISM_DATA_DIR";
+const IDENTIFIER: &str = "com.hushprism.desktop";
 
-/// The debug-only override, when `KNOV_DATA_DIR` is set.
+/// The debug-only override, when `HUSHPRISM_DATA_DIR` is set.
 #[cfg(debug_assertions)]
 pub fn override_dir() -> Option<PathBuf> {
     parse_override(std::env::var_os(OVERRIDE_ENV))
 }
 
-/// Release builds never read `KNOV_DATA_DIR`.
+/// Release builds never read `HUSHPRISM_DATA_DIR`.
 #[cfg(not(debug_assertions))]
 pub fn override_dir() -> Option<PathBuf> {
     None
@@ -53,8 +53,8 @@ mod tests {
         assert_eq!(parse_override(Some("".into())), None);
         assert_eq!(parse_override(Some("relative/dir".into())), None);
         assert_eq!(
-            parse_override(Some("/private/tmp/knov-smoke".into())),
-            Some(PathBuf::from("/private/tmp/knov-smoke"))
+            parse_override(Some("/private/tmp/hushprism-smoke".into())),
+            Some(PathBuf::from("/private/tmp/hushprism-smoke"))
         );
     }
 
@@ -70,7 +70,7 @@ mod tests {
     #[cfg(not(debug_assertions))]
     #[test]
     fn release_builds_ignore_the_override() {
-        std::env::set_var(OVERRIDE_ENV, "/private/tmp/knov-smoke");
+        std::env::set_var(OVERRIDE_ENV, "/private/tmp/hushprism-smoke");
         assert_eq!(override_dir(), None);
         assert!(app_data_dir().is_some_and(|directory| directory.ends_with(IDENTIFIER)));
     }

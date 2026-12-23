@@ -136,7 +136,7 @@ fn token() -> AppResult<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|error| AppError::Io(std::io::Error::other(error.to_string())))?;
-    Ok(format!("knov_mcp_{}", URL_SAFE_NO_PAD.encode(bytes)))
+    Ok(format!("hushprism_mcp_{}", URL_SAFE_NO_PAD.encode(bytes)))
 }
 fn token_hash(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
@@ -596,7 +596,7 @@ mod tests {
     fn tokens_are_hashed_rotated_and_never_in_persistent_columns() {
         let db = Database::in_memory().unwrap();
         let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
-        assert!(token.starts_with("knov_mcp_"));
+        assert!(token.starts_with("hushprism_mcp_"));
         assert_eq!(db.mcp_lookup_token(&token).unwrap().unwrap().id, client.id);
         let stored: String = db
             .conn()

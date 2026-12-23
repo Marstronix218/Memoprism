@@ -1,6 +1,6 @@
 //! Opt-in Git commit metadata (`Settings::git_context_enabled`, off by default).
 //!
-//! Scope: only the repositories behind editor workspaces Knov already detects
+//! Scope: only the repositories behind editor workspaces Hushprism already detects
 //! (the roots `git_workspace_changes` reads), never a filesystem scan. Only
 //! commits whose author email equals the repository's own `user.email`
 //! (compared here, never stored), from the last 14 days, at most 50 per
@@ -351,7 +351,7 @@ fn git_text(directory: &Path, arguments: &[&str]) -> Option<String> {
 }
 
 /// Settings that would let a repository run its own programs or reach the
-/// network while Knov reads it: filesystem monitor and hooks off, no pager,
+/// network while Hushprism reads it: filesystem monitor and hooks off, no pager,
 /// no SSH command or credential helper, and no transport protocol at all
 /// (a partial clone would otherwise fetch missing objects).
 const HARDENING: &[&str] = &[
@@ -526,17 +526,21 @@ mod tests {
     #[test]
     fn commit_titles_round_trip() {
         let files = vec!["src/auth.rs".to_string(), "docs/auth.md".to_string()];
-        let title = commit_window_title("knov", "Fix login · retry", "feature/passkeys", &files);
+        let title =
+            commit_window_title("hushprism", "Fix login · retry", "feature/passkeys", &files);
         assert_eq!(
             title,
-            "knov — Fix login · retry · feature/passkeys · src/auth.rs, docs/auth.md"
+            "hushprism — Fix login · retry · feature/passkeys · src/auth.rs, docs/auth.md"
         );
         let parsed = parse_commit_title(&title, "Fix login · retry").unwrap();
-        assert_eq!(parsed.workspace, "knov");
+        assert_eq!(parsed.workspace, "hushprism");
         assert_eq!(parsed.branch, "feature/passkeys");
         assert_eq!(parsed.files, files);
-        let bare =
-            parse_commit_title(&commit_window_title("knov", "Init", "main", &[]), "Init").unwrap();
+        let bare = parse_commit_title(
+            &commit_window_title("hushprism", "Init", "main", &[]),
+            "Init",
+        )
+        .unwrap();
         assert_eq!(bare.branch, "main");
         assert!(bare.files.is_empty());
         assert_eq!(safe_branch("main two"), None);
@@ -686,14 +690,14 @@ mod tests {
             commit_event(
                 root,
                 "Code",
-                "knov",
+                "hushprism",
                 "main",
                 commit('a', now - 2 * 86_400 + 60, "While paused"),
             ),
             commit_event(
                 root,
                 "Code",
-                "knov",
+                "hushprism",
                 "main",
                 commit('b', now - 86_400, "After the pause"),
             ),
@@ -712,7 +716,7 @@ mod tests {
         let later = vec![commit_event(
             root,
             "Code",
-            "knov",
+            "hushprism",
             "main",
             commit('c', now - 3_600, "Before this pause"),
         )];
@@ -737,7 +741,7 @@ mod tests {
         .unwrap();
         let root = Path::new("/repo");
         let event = |id: char, at: i64, subject: &str| {
-            commit_event(root, "Code", "knov", "main", commit(id, at, subject))
+            commit_event(root, "Code", "hushprism", "main", commit(id, at, subject))
         };
         let events = vec![
             event('a', off - 3_600, "Before collection was off"),
@@ -827,22 +831,22 @@ mod tests {
         let at = local(10);
         let root = Path::new("/repo");
         let events = vec![
-            commit_event(root, "Cursor", "knov", "main", commit('a', at, "A")),
+            commit_event(root, "Cursor", "hushprism", "main", commit('a', at, "A")),
             commit_event(
                 root,
                 "Code",
-                "knov",
+                "hushprism",
                 "main",
                 commit('b', local(23), "In window"),
             ),
             commit_event(
                 root,
                 "Code",
-                "knov",
+                "hushprism",
                 "main",
                 commit('c', at, "Fix bank.example login"),
             ),
-            commit_event(root, "Code", "knov", "main", commit('d', at, "Kept")),
+            commit_event(root, "Code", "hushprism", "main", commit('d', at, "Kept")),
         ];
         assert_eq!(db.insert_events(&events).unwrap(), 1);
         // Same repository and commit: stored once.
@@ -853,7 +857,7 @@ mod tests {
         assert_eq!(kept[0].page_title.as_deref(), Some("Kept"));
         assert_eq!(
             kept[0].window_title.as_deref(),
-            Some("knov — Kept · main · src/auth.rs")
+            Some("hushprism — Kept · main · src/auth.rs")
         );
         assert_eq!(kept[0].url, None);
     }
@@ -903,13 +907,13 @@ mod tests {
             "Someone else",
         ]);
         let now = Utc::now().timestamp();
-        let events = repository_events(root, "Code", "knov", now - 86_400, now + 60);
+        let events = repository_events(root, "Code", "hushprism", now - 86_400, now + 60);
         assert_eq!(events.len(), 1, "{events:?}");
         let (event, fingerprint) = &events[0];
         assert_eq!(event.page_title.as_deref(), Some("Switch auth to passkeys"));
         assert_eq!(
             event.window_title.as_deref(),
-            Some("knov — Switch auth to passkeys · main · src/auth.rs")
+            Some("hushprism — Switch auth to passkeys · main · src/auth.rs")
         );
         let serialized = format!("{event:?}{fingerprint}");
         assert!(!serialized.contains(ME));

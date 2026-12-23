@@ -37,7 +37,7 @@ export function provenanceWords(provenance: MemoryProvenance, agentName?: string
  * none; only guesses and what agents reported are flagged.
  */
 export function claimMark(provenance: MemoryProvenance, agentName?: string | null): string | undefined {
-  if (provenance === "inferred") return "Knov's guess";
+  if (provenance === "inferred") return "Hushprism's guess";
   if (provenance === "agent_reported") return `reported by ${agentName || "an agent"}`;
   return undefined;
 }
@@ -161,7 +161,7 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
 
 /* Threads: the understanding's recap instead of raw counts ---------------- */
 
-/** One line for a thread: Knov's observed recap when it has one, else the thread's own summary. */
+/** One line for a thread: Hushprism's observed recap when it has one, else the thread's own summary. */
 export function ThreadRecapLine({ thread }: { thread: WorkThread }) {
   const project = thread.origin === "project" ? thread.id : undefined;
   const understanding = useResource(
@@ -210,7 +210,7 @@ function groupItems(items: ProjectMemoryItem[]): { groups: MemoryGroup[]; histor
   return { groups: groups.filter((group) => group.items.length), history: items.filter((item) => !shown.has(item.id)) };
 }
 
-/** Memory's "Projects": what Knov keeps about each project, with where every item came from. */
+/** Memory's "Projects": what Hushprism keeps about each project, with where every item came from. */
 export function ProjectMemorySection() {
   const memory = useResource(() => api.projectMemory(), [], "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
@@ -224,14 +224,14 @@ export function ProjectMemorySection() {
         <div className="panel-header">
           <div>
             <h2 id="project-memory-title">Projects</h2>
-            <p>Objectives, decisions and open items Knov keeps per project. Each says where it came from; correct anything that's wrong.</p>
+            <p>Objectives, decisions and open items Hushprism keeps per project. Each says where it came from; correct anything that's wrong.</p>
           </div>
         </div>
         {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Retry</Button></p>}
         {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
         {memory.data && (memory.data.length
           ? memory.data.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} />)
-          : <p className="field-hint">No projects yet. Name your projects above and Knov keeps their decisions and open items here.</p>)}
+          : <p className="field-hint">No projects yet. Name your projects above and Hushprism keeps their decisions and open items here.</p>)}
       </section>
       <AgentReports resource={reports} onChanged={refresh} />
     </div>
@@ -313,7 +313,7 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
   return (
     <form className="project-memory-add" aria-label={`Add to ${name}`} onSubmit={(event) => void submit(event)}>
       <Select size="sm" label="Kind" options={ADD_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }))} value={kind} onChange={(value) => setKind(value as MemoryKind)} />
-      <TextField size="sm" label="What should Knov keep?" required autoFocus maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
+      <TextField size="sm" label="What should Hushprism keep?" required autoFocus maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
       <div className="inline-actions">
         <Button variant="ghost" size="sm" onClick={() => void onDone(false)}>Cancel</Button>
         <Button type="submit" variant="primary" size="sm" disabled={busy || !text.trim()}>Save</Button>
@@ -356,7 +356,7 @@ function AgentReports({ resource, onChanged }: {
         <div>
           <h2 id="agent-reports-title">Agent reports</h2>
           <p>
-            Unverified. Connected agents you allowed to post project updates sent these; Knov hasn't checked them against your activity,
+            Unverified. Connected agents you allowed to post project updates sent these; Hushprism hasn't checked them against your activity,
             so what they say shows as “reported by” until you confirm it. Deleting a report also removes anything only it supported.
           </p>
         </div>

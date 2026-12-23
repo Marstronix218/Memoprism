@@ -27,7 +27,7 @@ function chatRun(message: ChatMessage): ChatRunResult {
 
 function stubApi() {
   sessionStorage.clear();
-  localStorage.removeItem("knov.selected-thread");
+  localStorage.removeItem("hushprism.selected-thread");
   vi.spyOn(api, "settings").mockResolvedValue(clone(mockSettings));
   vi.spyOn(api, "predictionsDashboard").mockResolvedValue(clone(mockPredictionDashboard));
   vi.spyOn(api, "predictionHistory").mockResolvedValue(clone(mockPredictionDashboard.predictions));
@@ -55,7 +55,7 @@ function stubApi() {
   vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
   vi.spyOn(api, "refreshProfile").mockResolvedValue(clone(mockProfile));
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
-  // These tests cover Now's local recap; NowPage.test.tsx covers Knov's project understanding.
+  // These tests cover Now's local recap; NowPage.test.tsx covers Hushprism's project understanding.
   vi.spyOn(api, "projectUnderstanding").mockResolvedValue(null);
   vi.spyOn(api, "projectBrief").mockResolvedValue(null);
 }
@@ -63,7 +63,7 @@ function stubApi() {
 async function renderRoute(hash: string) {
   window.location.hash = hash;
   render(<App />);
-  await screen.findByText("Knov");
+  await screen.findByText("Hushprism");
 }
 
 function dashboardWithPreviewEvents(events: ActivityEvent[]) {
@@ -96,9 +96,9 @@ function previewEvent(
 
 function editorActivity(): ActivityEvent[] {
   return [
-    { id: "editor-1", appName: "Visual Studio Code", pageTitle: "src/App.tsx", windowTitle: "Knov — src/App.tsx", startedAt: "2026-08-07T18:00:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
-    { id: "editor-2", appName: "Visual Studio Code", pageTitle: "src/App.tsx", windowTitle: "Knov — src/App.tsx", startedAt: "2026-08-07T17:45:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
-    { id: "editor-3", appName: "Visual Studio Code", pageTitle: "src/App.css", windowTitle: "Knov — src/App.css", startedAt: "2026-08-07T17:30:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
+    { id: "editor-1", appName: "Visual Studio Code", pageTitle: "src/App.tsx", windowTitle: "Hushprism — src/App.tsx", startedAt: "2026-08-07T18:00:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
+    { id: "editor-2", appName: "Visual Studio Code", pageTitle: "src/App.tsx", windowTitle: "Hushprism — src/App.tsx", startedAt: "2026-08-07T17:45:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
+    { id: "editor-3", appName: "Visual Studio Code", pageTitle: "src/App.css", windowTitle: "Hushprism — src/App.css", startedAt: "2026-08-07T17:30:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
   ];
 }
 
@@ -112,7 +112,7 @@ describe("application navigation", () => {
     expect(window.location.hash).toBe("#/dashboard");
   });
 
-  it("orders the sidebar from Now to what Knov knows, and keeps Knowledge and Ask out of it", async () => {
+  it("orders the sidebar from Now to what Hushprism knows, and keeps Knowledge and Ask out of it", async () => {
     await renderRoute("#/dashboard");
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
@@ -150,7 +150,7 @@ describe("application navigation", () => {
     fireEvent.click(screen.getByRole("link", { name: "Threads" }));
 
     expect(await screen.findByRole("heading", { name: "Your threads" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Knov implementation/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Hushprism implementation/ }));
     expect(screen.getByText("Thread evidence")).toBeInTheDocument();
   });
 });
@@ -177,7 +177,7 @@ describe("onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: /Finish setup/ }));
 
     expect(await screen.findByRole("heading", { level: 1, name: "Now" })).toBeInTheDocument();
-    expect(localStorage.getItem("knov.setup-complete")).toBe("true");
+    expect(localStorage.getItem("hushprism.setup-complete")).toBe("true");
     expect(vi.mocked(api.setCollectionEnabled).mock.invocationCallOrder[0]).toBeLessThan(bootstrap.mock.invocationCallOrder[0]);
   });
 });
@@ -188,7 +188,7 @@ describe("dashboard", () => {
   it("leads with the most recent thread and when it was last active", async () => {
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeInTheDocument();
     expect(screen.getByText(/Last active 12 minutes ago/)).toBeInTheDocument();
     expect(screen.getByText(/You saved/)).toHaveTextContent("You saved App.tsx and visited Tauri 2 — Security Capabilities.");
     expect(screen.getByText("Where you left off")).toBeInTheDocument();
@@ -243,7 +243,7 @@ describe("dashboard", () => {
       id: "local-file",
       appName: "Visual Studio Code",
       pageTitle: "src/App.tsx",
-      url: "file:///Users/nori/Desktop/Knov/apps/desktop/src/App.tsx",
+      url: "file:///Users/nori/Desktop/Hushprism/apps/desktop/src/App.tsx",
       startedAt: "2026-08-07T18:00:00.000Z",
       durationSeconds: 300,
       topic: "Classical music",
@@ -256,10 +256,10 @@ describe("dashboard", () => {
     expect(api.openResource).not.toHaveBeenCalled();
   });
 
-  it("says Knov has only seen apps when a thread has no files, pages or searches, and the brief still works", async () => {
+  it("says Hushprism has only seen apps when a thread has no files, pages or searches, and the brief still works", async () => {
     const noTarget = {
       ...previewEvent("no-target", "2026-08-07T18:00:00.000Z", undefined),
-      appName: "Knov",
+      appName: "Hushprism",
     };
     vi.mocked(api.dashboard).mockResolvedValue({
       ...clone(mockDashboard),
@@ -270,10 +270,10 @@ describe("dashboard", () => {
     });
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByText(/Knov has only seen which apps you used/)).toBeInTheDocument();
+    expect(await screen.findByText(/Hushprism has only seen which apps you used/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Review and copy brief" }));
     const brief = await screen.findByRole("textbox", { name: "Context brief" });
-    expect((brief as HTMLTextAreaElement).value).toContain("Knov has little detailed activity for this project yet");
+    expect((brief as HTMLTextAreaElement).value).toContain("Hushprism has little detailed activity for this project yet");
     expect(api.openResource).not.toHaveBeenCalled();
   });
 
@@ -281,7 +281,7 @@ describe("dashboard", () => {
     await renderRoute("#/dashboard");
 
     const switcher = await screen.findByRole("navigation", { name: "Recent work" });
-    expect(within(switcher).getByRole("button", { name: "Knov implementation" })).toHaveAttribute("aria-current", "true");
+    expect(within(switcher).getByRole("button", { name: "Hushprism implementation" })).toHaveAttribute("aria-current", "true");
     expect(within(switcher).getByRole("button", { name: "Product planning" })).toBeInTheDocument();
     expect(within(switcher).getByRole("button", { name: "Desktop development" })).toBeInTheDocument();
     expect(within(switcher).getByRole("link", { name: /All threads/ })).toHaveAttribute("href", "#/threads");
@@ -291,12 +291,12 @@ describe("dashboard", () => {
   it("keeps projects without recent evidence off Now and marks them for review on Threads", async () => {
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
-    expect(screen.queryByText("Knov website")).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeInTheDocument();
+    expect(screen.queryByText("Hushprism website")).not.toBeInTheDocument();
     expect(screen.queryByText("needs review")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("link", { name: "Threads" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Hushprism website/ }));
     expect(screen.getByText("needs review")).toBeInTheDocument();
     expect(screen.getByText("Why “needs review”?")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
@@ -310,11 +310,11 @@ describe("dashboard", () => {
     const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
     await renderRoute("#/threads");
 
-    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Hushprism website/ }));
     fireEvent.click(screen.getByRole("button", { name: "Retire project" }));
 
-    expect(retire).toHaveBeenCalledWith("project_retire", "Knov website");
-    expect(await screen.findByText("Retired Knov website.")).toBeInTheDocument();
+    expect(retire).toHaveBeenCalledWith("project_retire", "Hushprism website");
+    expect(await screen.findByText("Retired Hushprism website.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-1"));
   });
@@ -323,13 +323,13 @@ describe("dashboard", () => {
     const rename = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), savedCorrectionId: "rename-1" });
     await renderRoute("#/threads");
 
-    fireEvent.click(await screen.findByRole("button", { name: /Knov website/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Hushprism website/ }));
     fireEvent.click(screen.getByRole("button", { name: "Rename" }));
-    fireEvent.change(screen.getByLabelText(/New project name/), { target: { value: "knov-site" } });
+    fireEvent.change(screen.getByLabelText(/New project name/), { target: { value: "hushprism-site" } });
     fireEvent.click(screen.getByRole("button", { name: "Save name" }));
 
-    await waitFor(() => expect(rename).toHaveBeenCalledWith("project_rename", "knov-site", "Knov website"));
-    expect(await screen.findByText("Renamed Knov website to knov-site.")).toBeInTheDocument();
+    await waitFor(() => expect(rename).toHaveBeenCalledWith("project_rename", "hushprism-site", "Hushprism website"));
+    expect(await screen.findByText("Renamed Hushprism website to hushprism-site.")).toBeInTheDocument();
   });
 
   it("keeps the last-active time current while the page stays open", async () => {
@@ -373,19 +373,19 @@ describe("dashboard", () => {
 
 
   it("restores a stored thread selection that still exists", async () => {
-    localStorage.setItem("knov.selected-thread", "product-planning");
+    localStorage.setItem("hushprism.selected-thread", "product-planning");
     await renderRoute("#/dashboard");
 
     expect(await screen.findByRole("heading", { level: 2, name: "Product planning" })).toBeInTheDocument();
-    expect(localStorage.getItem("knov.selected-thread")).toBe("product-planning");
+    expect(localStorage.getItem("hushprism.selected-thread")).toBe("product-planning");
   });
 
   it("falls back to the first thread and clears a stale stored selection", async () => {
-    localStorage.setItem("knov.selected-thread", "finder");
+    localStorage.setItem("hushprism.selected-thread", "finder");
     await renderRoute("#/dashboard");
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
-    await waitFor(() => expect(localStorage.getItem("knov.selected-thread")).toBeNull());
+    expect(await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeInTheDocument();
+    await waitFor(() => expect(localStorage.getItem("hushprism.selected-thread")).toBeNull());
   });
 
   it("shows cross-app Snowflake activity as one subject thread", async () => {
@@ -468,7 +468,7 @@ describe("dashboard", () => {
     fireEvent.click(toggle);
 
     expect(screen.getByRole("button", { name: "Hide capture options" })).toHaveAttribute("aria-expanded", "true");
-    expect(localStorage.getItem("knov.sidebar.capture-expanded")).toBe("true");
+    expect(localStorage.getItem("hushprism.sidebar.capture-expanded")).toBe("true");
     expect(document.querySelector(".capture-options")).toBeInTheDocument();
   });
 
@@ -484,7 +484,7 @@ describe("dashboard", () => {
   it("keeps Now fixed to today without a range picker", async () => {
     await renderRoute("#/dashboard");
 
-    await screen.findByRole("heading", { level: 2, name: "Knov implementation" });
+    await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" });
     expect(api.dashboard).toHaveBeenCalledWith("today");
     expect(screen.queryByRole("radio", { name: "7 days" })).not.toBeInTheDocument();
   });
@@ -573,7 +573,7 @@ describe("suggestions in Activity", () => {
 
   it("keeps suggestions off Now", async () => {
     await renderRoute("#/dashboard");
-    await screen.findByRole("heading", { level: 2, name: "Knov implementation" });
+    await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" });
 
     expect(screen.queryByRole("region", { name: "Suggestions" })).not.toBeInTheDocument();
     expect(screen.queryByText("A short reset may help")).not.toBeInTheDocument();
@@ -633,7 +633,7 @@ describe("prediction experiment", () => {
 
     await renderRoute("#/dashboard");
 
-    const predictionHeading = await screen.findByRole("heading", { name: "Continue validating the Knov permission bridge" });
+    const predictionHeading = await screen.findByRole("heading", { name: "Continue validating the Hushprism permission bridge" });
     const section = predictionHeading.closest("section")!;
     expect(predictionHeading).toBeInTheDocument();
     expect(within(section).getByText("78% confidence")).toBeInTheDocument();
@@ -649,10 +649,10 @@ describe("prediction experiment", () => {
     });
 
     await renderRoute("#/dashboard");
-    await screen.findByRole("heading", { level: 2, name: "Knov implementation" });
+    await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" });
 
     await waitFor(() => expect(screen.queryByRole("region", { name: "Likely next" })).not.toBeInTheDocument());
-    expect(screen.queryByText("Continue validating the Knov permission bridge")).not.toBeInTheDocument();
+    expect(screen.queryByText("Continue validating the Hushprism permission bridge")).not.toBeInTheDocument();
   });
 
   it("records explicit prediction feedback locally", async () => {
@@ -662,7 +662,7 @@ describe("prediction experiment", () => {
     });
 
     await renderRoute("#/dashboard");
-    const predictionHeading = await screen.findByRole("heading", { name: "Continue validating the Knov permission bridge" });
+    const predictionHeading = await screen.findByRole("heading", { name: "Continue validating the Hushprism permission bridge" });
     const section = predictionHeading.closest("section")!;
     fireEvent.click(within(section).getByRole("button", { name: "Not what I’m doing" }));
 
@@ -678,7 +678,7 @@ describe("prediction experiment", () => {
     await renderRoute("#/dashboard");
 
     expect(await screen.findByText("Checking for a likely next step…")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Knov implementation" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Hushprism implementation" })).toBeInTheDocument();
   });
 
   it("shows a non-blocking error state", async () => {
@@ -687,7 +687,7 @@ describe("prediction experiment", () => {
     await renderRoute("#/dashboard");
 
     expect(await screen.findByText(/Likely next is unavailable/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Knov implementation" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Hushprism implementation" })).toBeInTheDocument();
   });
 
   it("shows the default-off disabled state in Settings", async () => {
@@ -771,7 +771,7 @@ describe("editor file changes", () => {
     const focusedEditorActivity: ActivityEvent = {
       id: "editor-focus",
       appName: "Visual Studio Code",
-      windowTitle: "Knov — App.tsx",
+      windowTitle: "Hushprism — App.tsx",
       startedAt: "2026-08-07T17:20:00.000Z",
       durationSeconds: 3_000,
       topic: "Software development",
@@ -793,7 +793,7 @@ describe("editor file changes", () => {
   });
 
   it("shows saved files inside Software Development thread evidence", async () => {
-    const events = editorActivity().map((event) => ({ ...event, topic: "Knov implementation" }));
+    const events = editorActivity().map((event) => ({ ...event, topic: "Hushprism implementation" }));
     vi.mocked(api.dashboard).mockResolvedValue({
       ...clone(mockDashboard),
       activeTopics: [{ name: "Software development", count: events.length }],
@@ -827,8 +827,8 @@ describe("memory projects", () => {
     expect(within(section).getByText("Renamed from Chrome companion")).toBeInTheDocument();
     expect(within(section).getByRole("button", { name: "Edit Native capture" })).toBeInTheDocument();
     expect(within(section).getByRole("button", { name: "Remove correction for Beta launch" })).toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Hide Knov" })).toBeInTheDocument();
-    expect(within(section).queryByRole("button", { name: "Edit Knov" })).not.toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Hide Hushprism" })).toBeInTheDocument();
+    expect(within(section).queryByRole("button", { name: "Edit Hushprism" })).not.toBeInTheDocument();
   });
 
   it("adds a project", async () => {
@@ -853,7 +853,7 @@ describe("memory projects", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Payroll export" } });
     fireEvent.click(screen.getByRole("button", { name: "Save project" }));
 
-    expect(await within(projectsSection()).findByText("Payroll export was retired, so Knov restored it.")).toBeInTheDocument();
+    expect(await within(projectsSection()).findByText("Payroll export was retired, so Hushprism restored it.")).toBeInTheDocument();
   });
 
   it("renames a project and edits an existing rename", async () => {
@@ -861,12 +861,12 @@ describe("memory projects", () => {
     await renderRoute("#/profile");
     await screen.findByRole("heading", { name: "Active projects" });
 
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Knov" }));
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Hushprism" }));
     const input = screen.getByRole("textbox", { name: "Project name" });
-    expect(input).toHaveValue("Knov");
-    fireEvent.change(input, { target: { value: "Knov core" } });
+    expect(input).toHaveValue("Hushprism");
+    fireEvent.change(input, { target: { value: "Hushprism core" } });
     fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Knov core", "Knov"));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Hushprism core", "Hushprism"));
 
     fireEvent.click(within(projectsSection()).getByRole("button", { name: "Edit Native capture" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Capture" } });
@@ -879,7 +879,7 @@ describe("memory projects", () => {
     await renderRoute("#/profile");
     await screen.findByRole("heading", { name: "Active projects" });
 
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Knov" }));
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Hushprism" }));
     fireEvent.click(screen.getByRole("button", { name: "Save project" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Choose a different name");
@@ -889,20 +889,20 @@ describe("memory projects", () => {
   it("retires a project with undo, and restores retired projects", async () => {
     const retired = clone(mockProfile);
     const projects = retired.sections.find((section) => section.id === "projects")!;
-    projects.items = projects.items.filter((item) => item.label !== "Knov");
-    projects.retired = [...(projects.retired ?? []), { id: "retire-knov", label: "Knov", provenance: "user", correctionId: "retire-knov", correctionKind: "project_retire" }];
-    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...retired, savedCorrectionId: "retire-knov" });
+    projects.items = projects.items.filter((item) => item.label !== "Hushprism");
+    projects.retired = [...(projects.retired ?? []), { id: "retire-hushprism", label: "Hushprism", provenance: "user", correctionId: "retire-hushprism", correctionKind: "project_retire" }];
+    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...retired, savedCorrectionId: "retire-hushprism" });
     const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
     await renderRoute("#/profile");
     await screen.findByRole("heading", { name: "Active projects" });
 
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Retire Knov" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_retire", "Knov"));
-    expect(await within(projectsSection()).findByText("Retired Knov.")).toBeInTheDocument();
+    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Retire Hushprism" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("project_retire", "Hushprism"));
+    expect(await within(projectsSection()).findByText("Retired Hushprism.")).toBeInTheDocument();
     expect(within(projectsSection()).getByText("Retired (2)")).toBeInTheDocument();
 
     fireEvent.click(within(projectsSection()).getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-knov"));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-hushprism"));
     expect(await within(projectsSection()).findByText("Restored.")).toBeInTheDocument();
     expect(within(projectsSection()).getByText("Retired (1)")).toBeInTheDocument();
 
@@ -940,7 +940,7 @@ describe("profile corrections", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add correction" }));
     const dialog = screen.getByRole("dialog", { name: "Add authoritative correction" });
-    fireEvent.change(within(dialog).getByLabelText("What should Knov know?"), {
+    fireEvent.change(within(dialog).getByLabelText("What should Hushprism know?"), {
       target: { value: "Project Atlas is complete" },
     });
     fireEvent.change(within(dialog).getByLabelText("Optional context"), {
@@ -968,12 +968,12 @@ describe("profile corrections", () => {
     };
     const removeCorrection = vi.spyOn(api, "removeCorrection").mockResolvedValue(updatedProfile);
     await renderRoute("#/profile");
-    await screen.findByText("Knov is local-first");
+    await screen.findByText("Hushprism is local-first");
 
     fireEvent.click(screen.getByRole("button", { name: "Remove correction" }));
 
     await waitFor(() => expect(removeCorrection).toHaveBeenCalledWith("truth-local"));
-    await waitFor(() => expect(screen.queryByText("Knov is local-first")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Hushprism is local-first")).not.toBeInTheDocument());
   });
 });
 
@@ -1059,7 +1059,7 @@ describe("settings privacy disclosures", () => {
     fireEvent.click(safari);
     const profile = screen.getByRole("checkbox", { name: /^Safari/ });
     expect(profile).toBeDisabled();
-    expect(screen.getByText(/Full Disk Access, then reopen Knov/)).toBeInTheDocument();
+    expect(screen.getByText(/Full Disk Access, then reopen Hushprism/)).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "Select all Safari profiles" })).toBeDisabled();
   });
 
@@ -1136,7 +1136,7 @@ describe("asking from Now", () => {
     vi.mocked(api.dashboard).mockResolvedValue(dashboard);
     await renderRoute("#/dashboard");
 
-    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Knov implementation" }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Hushprism implementation" }));
     await ask("Since when?");
 
     await waitFor(() => expect(chat).toHaveBeenCalledOnce());
@@ -1153,7 +1153,7 @@ describe("asking from Now", () => {
     const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
     await renderRoute("#/dashboard");
 
-    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Knov implementation" }));
+    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Hushprism implementation" }));
     await ask("What next?");
 
     await waitFor(() => expect(chat).toHaveBeenCalledOnce());
@@ -1161,7 +1161,7 @@ describe("asking from Now", () => {
     expect(sentMessages[sentMessages.length - 1]?.content).toBe("What next?");
     expect(chat.mock.calls[0][2]).toMatchObject({
       version: 1,
-      subject: "Knov implementation",
+      subject: "Hushprism implementation",
       signalCount: expect.any(Number),
       modifiedFiles: ["apps/desktop/src/App.tsx"],
     });

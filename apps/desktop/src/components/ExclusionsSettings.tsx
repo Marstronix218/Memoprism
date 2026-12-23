@@ -214,7 +214,7 @@ export function ExclusionsSettings({
           <p className={`field-hint${normalizedSite ? "" : " invalid"}`} aria-live="polite">
             {normalizedSite
               ? `Excludes ${normalizedSite} and all of its subdomains.`
-              : "Not a web address Knov can exclude."}
+              : "Not a web address Hushprism can exclude."}
           </p>
         )}
       </section>

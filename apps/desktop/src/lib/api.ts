@@ -173,7 +173,7 @@ export const api = {
    */
   searchWork: (query: string, project?: string) =>
     call<WorkSearchResult>("search_work", { query, project }, mockSearchWork(query, project)),
-  /** What Knov understands about a project (thread id, name or alias); null for an unknown project. */
+  /** What Hushprism understands about a project (thread id, name or alias); null for an unknown project. */
   projectUnderstanding: (project: string) =>
     call<ProjectUnderstanding | null>("get_project_understanding", { project }, mockProjectUnderstanding(project)),
   /** Markdown brief for a fresh AI session; sections default to all available ones. */
@@ -263,7 +263,7 @@ export const api = {
           id: crypto.randomUUID(),
           role: "assistant",
           content:
-            "I’m running in browser preview mode, so this is a sample Knov answer. The native app retrieves relevant profile memories and answers with the on-device model.",
+            "I’m running in browser preview mode, so this is a sample Hushprism answer. The native app retrieves relevant profile memories and answers with the on-device model.",
           createdAt: new Date().toISOString(),
         },
         retrievedMemories: [
@@ -290,11 +290,11 @@ export const api = {
 
   mcpOverview: () => call<McpOverview>("get_mcp_overview", undefined, { clients: [], pending: [], projects: [], sharingPaused: false, serverRunning: false }),
   createMcpClient: async (kind: McpClientKind, label: string, grants: McpGrantInput[], clientId?: string) => {
-    if (!isTauri()) throw new Error("Connect agents in the Knov desktop app.");
+    if (!isTauri()) throw new Error("Connect agents in the Hushprism desktop app.");
     return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
   },
   rotateMcpClientToken: async (clientId: string) => {
-    if (!isTauri()) throw new Error("Rotate agent tokens in the Knov desktop app.");
+    if (!isTauri()) throw new Error("Rotate agent tokens in the Hushprism desktop app.");
     return invoke<McpClientSetup>("rotate_mcp_client_token", { clientId });
   },
   revokeMcpClient: (clientId: string) => call<void>("revoke_mcp_client", { clientId }, undefined),

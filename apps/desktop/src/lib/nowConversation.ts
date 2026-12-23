@@ -2,7 +2,7 @@
  * Now's conversation. It lives in memory for the app session, like the
  * resource cache: it survives leaving Now (an answer that arrives meanwhile is
  * kept) but never reaches web storage, and it is dropped when a privacy change
- * alters what Knov may show. Kept apart from the page so tests can reset it
+ * alters what Hushprism may show. Kept apart from the page so tests can reset it
  * without loading the page.
  */
 import { useSyncExternalStore } from "react";
@@ -14,7 +14,7 @@ import { FORGET_MEMORY_EVENT } from "./privacyEvents";
 export interface BriefDraft {
   /** Sections of the local (fallback) brief. */
   sections: BriefSections;
-  /** Sections asked of Knov's project brief; all available ones when unset. */
+  /** Sections asked of Hushprism's project brief; all available ones when unset. */
   picked?: BriefSectionId[];
   edited?: string;
 }
@@ -40,7 +40,7 @@ export interface Exchange {
 
 let conversation: Exchange[] = [];
 const conversationListeners = new Set<() => void>();
-/** Commands that change what Knov may show: exclusions, purges, deletion, sources, forgotten or disputed memory and deleted agent reports. */
+/** Commands that change what Hushprism may show: exclusions, purges, deletion, sources, forgotten or disputed memory and deleted agent reports. */
 const PRIVACY_COMMANDS = new Set([
   "save_settings",
   "purge_excluded_data",

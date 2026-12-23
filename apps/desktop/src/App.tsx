@@ -102,14 +102,14 @@ import type {
 } from "./types";
 
 // Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
-// point, to what Knov knows (most refined → raw), to tools, Labs and settings.
+// point, to what Hushprism knows (most refined → raw), to tools, Labs and settings.
 const navigation = [
   { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
   { to: "/agents", label: "Agents", icon: Share2, group: "Home" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "What Knov knows" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Knov knows" },
-  { to: "/threads", label: "Threads", icon: Layers3, group: "What Knov knows" },
-  { to: "/activity", label: "Activity", icon: Activity, group: "What Knov knows" },
+  { to: "/profile", label: "Memory", icon: Brain, group: "What Hushprism knows" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Hushprism knows" },
+  { to: "/threads", label: "Threads", icon: Layers3, group: "What Hushprism knows" },
+  { to: "/activity", label: "Activity", icon: Activity, group: "What Hushprism knows" },
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
@@ -124,7 +124,7 @@ const ACTIVITY_PAGE_SIZE = 100;
 
 function App() {
   const [setupComplete, setSetupComplete] = useState(
-    () => localStorage.getItem("knov.setup-complete") === "true",
+    () => localStorage.getItem("hushprism.setup-complete") === "true",
   );
   const route = useHashRoute();
 
@@ -132,7 +132,7 @@ function App() {
     return (
       <AppStatusProvider><SetupWizard
         onComplete={() => {
-          localStorage.setItem("knov.setup-complete", "true");
+          localStorage.setItem("hushprism.setup-complete", "true");
           setSetupComplete(true);
         }}
       /></AppStatusProvider>
@@ -299,7 +299,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
       const granted = await api.requestAccessibility();
       setPermissionMessage(granted
         ? "Window title access is enabled."
-        : "Enable Knov in macOS System Settings to include window titles. You can also continue with app names only.");
+        : "Enable Hushprism in macOS System Settings to include window titles. You can also continue with app names only.");
     } catch (cause) {
       setPermissionMessage(`Could not request permission. ${errorMessage(cause)} You can continue and try again in Settings.`);
     } finally {
@@ -329,7 +329,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   return (
     <div className="setup-shell">
       <section className="setup-panel">
-        <div className="setup-brand"><LogoMark /><strong>Knov</strong><span className="beta-badge">Beta</span></div>
+        <div className="setup-brand"><LogoMark /><strong>Hushprism</strong><span className="beta-badge">Beta</span></div>
         <div className="setup-progress" aria-label="Setup progress">
           {steps.map((label, index) => (
             <div className={index <= step ? "active" : ""} key={label} aria-current={index === step ? "step" : undefined}>
@@ -341,9 +341,9 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         {step === 0 && <div className="setup-content">
           <div className="setup-icon"><ShieldCheck size={30} /></div>
           <h1>Your context, on your terms.</h1>
-          <p>Knov never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
+          <p>Hushprism never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Accessibility permission lets Knov read the title of the focused window. App tracking works without this permission.</p>
+          <p>Accessibility permission lets Hushprism read the title of the focused window. App tracking works without this permission.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
@@ -405,7 +405,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       <div className="brand-lockup">
         <LogoMark />
         <div>
-          <div className="brand-name">Knov <span className="beta-badge">Beta</span></div>
+          <div className="brand-name">Hushprism <span className="beta-badge">Beta</span></div>
           <div className="brand-caption">Your context, your rules.</div>
         </div>
       </div>
@@ -443,7 +443,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
 }
 
 function LogoMark() {
-  return <img className="brand-mark" src="/knov-icon.svg" alt="" aria-hidden="true" />;
+  return <img className="brand-mark" src="/hushprism-icon.svg" alt="" aria-hidden="true" />;
 }
 
 // Threads are grouped natively (projects after Memory corrections, else local topics).
@@ -451,7 +451,7 @@ function deriveThreads(data: DashboardData): WorkThread[] {
   return data.threads;
 }
 
-/** One place for everything Knov suggests: dismissible recommendations, then cautious patterns. */
+/** One place for everything Hushprism suggests: dismissible recommendations, then cautious patterns. */
 function SuggestionSection({ recommendations, insights }: { recommendations: Recommendation[]; insights: TopicInsight[] }) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [pendingId, setPendingId] = useState<string>();
@@ -488,7 +488,7 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
             </div>
             <h3>{recommendation.title}</h3>
             <p>{recommendation.body}</p>
-            <details><summary>Why Knov suggested this</summary><p>{recommendation.evidence}</p></details>
+            <details><summary>Why Hushprism suggested this</summary><p>{recommendation.evidence}</p></details>
             <button disabled={pendingId === recommendation.id} className="recommendation-feedback" onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</button>
           </article>
         ))}
@@ -499,7 +499,7 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
             </div>
             <h3>{insight.title}</h3>
             <p>{insight.description}</p>
-            <details><summary>Why Knov noticed this</summary><p>{insight.evidence}</p></details>
+            <details><summary>Why Hushprism noticed this</summary><p>{insight.evidence}</p></details>
           </article>
         ))}
       </div>
@@ -621,15 +621,15 @@ function ThreadReview({ thread, onChanged }: { thread: WorkThread; onChanged: (n
   }
 
   const seen = thread.lastActiveAt
-    ? `Knov last saw matching activity ${formatTime(thread.lastActiveAt)}, but not enough in the last 7 days to call it active.`
-    : "Knov found this project in your profile, but no activity matching its name.";
+    ? `Hushprism last saw matching activity ${formatTime(thread.lastActiveAt)}, but not enough in the last 7 days to call it active.`
+    : "Hushprism found this project in your profile, but no activity matching its name.";
   return (
     <div className="thread-review" aria-label="Why this needs review">
       <strong>Why “needs review”?</strong>
       <p>{seen} Pick whichever fits:</p>
       <ul>
-        <li><b>Still working on it?</b> Nothing to do. It becomes active as soon as Knov sees matching work.</li>
-        <li><b>Your windows and files call it something else?</b> Rename it so Knov can match the activity.</li>
+        <li><b>Still working on it?</b> Nothing to do. It becomes active as soon as Hushprism sees matching work.</li>
+        <li><b>Your windows and files call it something else?</b> Rename it so Hushprism can match the activity.</li>
         <li><b>Finished or not yours?</b> Retire it. You can restore it later in Memory.</li>
       </ul>
       {renaming ? (
@@ -672,7 +672,7 @@ function ThreadsPage() {
   };
   return (
     <div className="page threads-page">
-      <PageHeader eyebrow="Reconstructed work" title="Your threads" description="Knov groups related activity into provisional work streams. Review the evidence before treating an inference as intent." actions={<RangePicker value={range} onChange={setRange} />} />
+      <PageHeader eyebrow="Reconstructed work" title="Your threads" description="Hushprism groups related activity into provisional work streams. Review the evidence before treating an inference as intent." actions={<RangePicker value={range} onChange={setRange} />} />
       {notice && (
         <p className="refresh-status" role="status">
           {notice.text}
@@ -698,7 +698,7 @@ function ThreadsPage() {
                       ? <ThreadReview key={selected.id} thread={selected} onChanged={changed} />
                       : <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>}
                     <EvidenceRail events={selected.events} />
-                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("knov.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
+                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("hushprism.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
                   </>
                 ) : <EmptyState title="Choose a thread" detail="Select a thread to inspect the local evidence and suggested next move." />}
               </aside>
@@ -742,7 +742,7 @@ function ActivityPage() {
       <PageHeader
         eyebrow="Observed activity"
         title="Your local timeline"
-        description="Exactly what Knov recorded—no hidden content, no reconstructed stories."
+        description="Exactly what Hushprism recorded—no hidden content, no reconstructed stories."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
       <div className="activity-tabs">
@@ -1009,7 +1009,7 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
         ))}
       </div>
       {files.length > 6 && <small className="editor-file-overflow">+{files.length - 6} more file{files.length - 6 === 1 ? "" : "s"}</small>}
-      <p>File paths and save times only. Knov does not read code or compute line diffs.</p>
+      <p>File paths and save times only. Hushprism does not read code or compute line diffs.</p>
     </section>
   );
 }
@@ -1042,7 +1042,7 @@ function ProfilePage() {
   // Re-derives projects and the summary with the on-device model; corrections stay authoritative.
   const refresh = async () => {
     setRefreshing(true);
-    setRefreshMessage("Updating what Knov understands…");
+    setRefreshMessage("Updating what Hushprism understands…");
     try {
       await api.refreshProfile();
       await resource.reload();
@@ -1083,7 +1083,7 @@ function ProfilePage() {
     <div className="page">
       <PageHeader
         eyebrow="Reviewable memory"
-        title="What Knov remembers"
+        title="What Hushprism remembers"
         description="Profile facts and authoritative corrections are stored and retrieved locally. Raw activity stays on this Mac."
         actions={(
           <div className="inline-actions">
@@ -1144,7 +1144,7 @@ function ProfilePage() {
       {showForm && (
         <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <TextField label="What should Knov know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
+            <TextField label="What should Hushprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
             <TextArea label="Optional context" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
             {formError && <p className="error-message" role="alert">{formError}</p>}
             <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save as truth</Button></div>
@@ -1215,7 +1215,7 @@ function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved
             ? await api.saveProjectCorrection("project_rename", name, form.item.renamedFrom, form.item.correctionId)
             : await api.saveProjectCorrection("project_add", name, undefined, form.item.correctionId);
       onSaved(profile);
-      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Knov restored it.` } : undefined);
+      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Hushprism restored it.` } : undefined);
       setForm(undefined);
     } catch (cause) {
       setFormError(errorMessage(cause));
@@ -1318,7 +1318,7 @@ function SettingsPage() {
     setDeleteError("");
     try {
       await api.deleteAllData();
-      localStorage.removeItem("knov.setup-complete");
+      localStorage.removeItem("hushprism.setup-complete");
       window.location.hash = "";
       window.location.reload();
     } catch (cause) {
@@ -1369,7 +1369,7 @@ function SettingsPage() {
                 {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
               {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
-              <p className="status-detail">While collection is active, Knov backfills new visits from selected browser profiles and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
+              <p className="status-detail">While collection is active, Hushprism backfills new visits from selected browser profiles and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
               {settings.collectionStatus.dataPath && <p className="status-detail">Local database: {settings.collectionStatus.dataPath}</p>}
             </section>
 
@@ -1424,7 +1424,7 @@ function SettingsPage() {
             </section>
 
             <section className="panel settings-card full-width danger-card">
-              <SettingsHeading icon={<Trash2 />} title="Delete local Knov data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
+              <SettingsHeading icon={<Trash2 />} title="Delete local Hushprism data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
               <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
             </section>
             {settingsError && <p className="notice error full-width" role="alert">{settingsError}</p>}
@@ -1433,7 +1433,7 @@ function SettingsPage() {
       </ResourceState>
       {confirmDelete && (
         <Modal title="Delete everything?" onClose={() => setConfirmDelete(false)}>
-          <p className="modal-copy">This cannot be undone from within Knov. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
+          <p className="modal-copy">This cannot be undone from within Hushprism. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
           {deleteError && <p className="error-message" role="alert">{deleteError}</p>}
           <div className="modal-actions"><Button variant="secondary" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={deleting} loading={deleting} icon={deleting ? <Trash2 size={14} /> : undefined} onClick={() => void deleteEverything()}>Delete permanently</Button></div>
         </Modal>
@@ -1479,7 +1479,7 @@ function PredictionSettings({
       <SettingsHeading icon={<Sparkles />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
       <Toggle
         label="Prediction experiment"
-        detail="Creates predictions at a limited cadence while collection is active. Model-based candidates use the on-device model when it is ready. Knov never acts automatically."
+        detail="Creates predictions at a limited cadence while collection is active. Model-based candidates use the on-device model when it is ready. Hushprism never acts automatically."
         checked={enabled}
         onChange={(next) => void onToggle(next)}
       />
@@ -1619,7 +1619,7 @@ function BrowserProfileList({
       next.filter((id) => available.has(id)),
       changed.checked
         ? `Added ${subject}. New visits are imported within a minute while collection is on; choose Re-import to load ${plural ? "their" : "its"} last 30 days.`
-        : `Removed ${subject}. Knov stops importing ${plural ? "their" : "its"} history; visits already imported expire with the rest of your activity.`,
+        : `Removed ${subject}. Hushprism stops importing ${plural ? "their" : "its"} history; visits already imported expire with the rest of your activity.`,
     );
   };
 
@@ -1637,7 +1637,7 @@ function BrowserProfileList({
       </div>
       {missing.length > 0 && (
         <div className="missing-profiles" role="note">
-          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser ({missing.join(", ")}). Knov skips {missing.length === 1 ? "it" : "them"}.</span>
+          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser ({missing.join(", ")}). Hushprism skips {missing.length === 1 ? "it" : "them"}.</span>
           {selected.length > 0 && (
             <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in their browser.")}>Clear missing</Button>
           )}

@@ -153,7 +153,7 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     let thread_history = paged_history(db, thread_start, end_at, THREAD_HISTORY_CEILING)?
         .into_iter()
         .filter(|event| {
-            !rules.matches_event(event) && !crate::platform::is_knov_app(&event.app_name, None)
+            !rules.matches_event(event) && !crate::platform::is_hushprism_app(&event.app_name, None)
         })
         .collect::<Vec<_>>();
     // One workspace scan serves both today's activity and the longer thread window.
@@ -230,7 +230,7 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
             "title":"Active web resources",
             "description":"Distinct web pages were active in recorded browser sessions.",
             "metric":format!("{distinct_pages} pages"),
-            "evidence":"Observed distinct URLs only; Knov does not claim they were read, watched, or completed."
+            "evidence":"Observed distinct URLs only; Hushprism does not claim they were read, watched, or completed."
         }));
     }
     let topics = ranked_topics(&history, &semantic_topics);
@@ -780,7 +780,7 @@ fn native_application_icon(app_name: &str) -> Option<String> {
     }
 
     let digest = format!("{:x}", Sha256::digest(app_path.as_bytes()));
-    let cache_dir = std::env::temp_dir().join("knov-app-icons");
+    let cache_dir = std::env::temp_dir().join("hushprism-app-icons");
     fs::create_dir_all(&cache_dir).ok()?;
     let png = cache_dir.join(format!("{digest}.png"));
     if !png.is_file() && !convert_icon_to_png(&source, &png) {
@@ -1025,7 +1025,7 @@ pub async fn start_bootstrap(state: State<'_, AppState>) -> AppResult<Value> {
                 "phase":"complete",
                 "importedEvents":imported,
                 "progress":100,
-                "message":"Local context is ready. Knov builds your first profile automatically once the local model is ready."
+                "message":"Local context is ready. Hushprism builds your first profile automatically once the local model is ready."
             });
             db.set_setting("bootstrap_status", &value)?;
             Ok(value)
@@ -1126,7 +1126,7 @@ pub async fn save_profile_correction(
     let mut profile = profile_to_ui(&state.db)?;
     profile["memorySync"] = json!({
         "status":"local-only",
-        "message":"Saved locally and available to Knov's on-device memory retrieval."
+        "message":"Saved locally and available to Hushprism's on-device memory retrieval."
     });
     Ok(profile)
 }
@@ -1790,7 +1790,7 @@ pub async fn export_mcp_audit(format: String, state: State<'_, AppState>) -> App
         }
         let directory = dirs::download_dir()
             .ok_or_else(|| AppError::InvalidInput("Downloads folder unavailable".into()))?;
-        let stem = format!("knov-agent-audit-{}", Local::now().format("%Y%m%d"));
+        let stem = format!("hushprism-agent-audit-{}", Local::now().format("%Y%m%d"));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1900,7 +1900,7 @@ pub async fn chat(
     let mode = mode.unwrap_or_else(|| "optimized".into());
     if mode != "optimized" {
         return Err(AppError::InvalidInput(
-            "Knov answers with compact, query-complete context; Full Context is comparison-only."
+            "Hushprism answers with compact, query-complete context; Full Context is comparison-only."
                 .into(),
         ));
     }
@@ -2175,7 +2175,9 @@ pub(crate) fn search_work_project(
     let rules = Exclusions::from_settings(&db.settings()?);
     let search =
         understanding::search_project(db, &rules, project, query, now)?.ok_or_else(|| {
-            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+            AppError::InvalidInput(format!(
+                "Hushprism does not know a project named \"{project}\"."
+            ))
         })?;
     let hits = search
         .hits
@@ -2292,7 +2294,7 @@ const DEFAULT_BRIEF_BUDGET_TOKENS: usize = 1_500;
 const MIN_BRIEF_BUDGET_TOKENS: usize = 150;
 const MAX_BRIEF_BUDGET_TOKENS: usize = 8_000;
 
-/// What Knov understands about one project (thread id, name or alias);
+/// What Hushprism understands about one project (thread id, name or alias);
 /// `None` when it names no current project.
 #[tauri::command]
 pub async fn get_project_understanding(
@@ -2396,7 +2398,9 @@ pub async fn add_project_memory(
     blocking(move || {
         let rules = Exclusions::from_settings(&db.settings()?);
         let resolved = understanding::resolve_project(&db, &rules, &project)?.ok_or_else(|| {
-            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+            AppError::InvalidInput(format!(
+                "Hushprism does not know a project named \"{project}\"."
+            ))
         })?;
         memory_store::add_user_item(&db, &resolved.name, kind, &text, Utc::now().timestamp())
     })
@@ -2616,7 +2620,7 @@ fn memory_hits(
 #[tauri::command]
 pub fn get_pairing_info(state: State<'_, AppState>) -> AppResult<Value> {
     Ok(json!({
-        "nativeHost":"com.knov.companion",
+        "nativeHost":"com.hushprism.companion",
         "pairingToken":ensure_pairing_token(&state.db)?,
         "localhostEndpoint":"http://127.0.0.1:48321",
         "protocolVersion":1
@@ -2639,8 +2643,8 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
         .parent()
         .ok_or_else(|| AppError::InvalidInput("Application bundle path is unavailable.".into()))?;
     let candidates = [
-        directory.join("knov-native-host"),
-        directory.join("../Resources/knov-native-host"),
+        directory.join("hushprism-native-host"),
+        directory.join("../Resources/hushprism-native-host"),
     ];
     let host = candidates
         .into_iter()
@@ -2655,8 +2659,8 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
     // Chromium browsers name allowed extensions by origin, Firefox by ID.
     let manifest_for = |browser: &crate::platform::Browser| -> AppResult<Vec<u8>> {
         let mut manifest = json!({
-            "name":"com.knov.companion",
-            "description":"Knov local activity bridge",
+            "name":"com.hushprism.companion",
+            "description":"Hushprism local activity bridge",
             "path":host_path,
             "type":"stdio",
         });
@@ -2676,7 +2680,7 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
     let write =
         |browser: &crate::platform::Browser, manifest_dir: &std::path::Path| -> AppResult<String> {
             std::fs::create_dir_all(manifest_dir)?;
-            let manifest_path = manifest_dir.join("com.knov.companion.json");
+            let manifest_path = manifest_dir.join("com.hushprism.companion.json");
             std::fs::write(&manifest_path, manifest_for(browser)?)?;
             Ok(manifest_path.to_string_lossy().into_owned())
         };
@@ -2721,7 +2725,7 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
             })?;
         }
         for (_, manifest_dir) in crate::platform::native_messaging_host_dirs() {
-            let manifest = manifest_dir.join("com.knov.companion.json");
+            let manifest = manifest_dir.join("com.hushprism.companion.json");
             if manifest.exists() {
                 std::fs::remove_file(manifest)?;
             }
@@ -2733,7 +2737,7 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
         Ok(())
     } else {
         Err(AppError::InvalidInput(
-            "Local data was deleted, but API keys saved by an earlier Knov version could not be removed from the Keychain. Delete the “com.knov.desktop.llm” items in Keychain Access."
+            "Local data was deleted, but API keys saved by an earlier Hushprism version could not be removed from the Keychain. Delete the “com.knov.desktop.llm” items in Keychain Access."
                 .into(),
         ))
     }
@@ -3427,7 +3431,9 @@ fn chat_project_scope(
     project_understanding(db, rules, project, now, Purpose::Agent)?
         .map(Some)
         .ok_or_else(|| {
-            AppError::InvalidInput(format!("Knov does not know a project named \"{project}\"."))
+            AppError::InvalidInput(format!(
+                "Hushprism does not know a project named \"{project}\"."
+            ))
         })
 }
 
@@ -4069,7 +4075,7 @@ mod tests {
         }
     }
 
-    const PROFILE_REPLY: &str = r#"{"profile":{"summary":"Builds Knov","interests":[],"skills":[],"activeProjects":["Knov"],"patterns":[]},"recommendations":[]}"#;
+    const PROFILE_REPLY: &str = r#"{"profile":{"summary":"Builds Hushprism","interests":[],"skills":[],"activeProjects":["Hushprism"],"patterns":[]},"recommendations":[]}"#;
 
     #[test]
     fn profile_work_waits_for_setup_and_the_model_then_backs_off() {
@@ -4176,13 +4182,13 @@ mod tests {
         finder.0.duration_seconds = now - finder_start;
         finder.0.ended_at = Some(now);
         db.insert_events(&[
-            focus_event("a", now - 3 * 86_400, "Terminal", "Knov — cargo test"),
+            focus_event("a", now - 3 * 86_400, "Terminal", "Hushprism — cargo test"),
             focus_event("b", now - 10 * 86_400, "Notion", "Atlas roadmap"),
             finder,
-            focus_event("d", now - 2 * 86_400, "Knov", "Knov — Now"),
+            focus_event("d", now - 2 * 86_400, "Hushprism", "Hushprism — Now"),
         ])
         .unwrap();
-        save_projects(&db, &["Knov", "Atlas", "Hidden"]);
+        save_projects(&db, &["Hushprism", "Atlas", "Hidden"]);
         db.update_settings(|settings| {
             settings.suppressed_profile_items = vec![stable_profile_id("projects", "Hidden")];
             Ok(())
@@ -4190,12 +4196,12 @@ mod tests {
         .unwrap();
 
         let ui = dashboard_to_ui(&db, "today".into()).unwrap();
-        // Knov was worked on three days ago (Knov's own window does not count);
+        // Hushprism was worked on three days ago (Hushprism's own window does not count);
         // Atlas only before the 7-day lookback; the hidden project and the Finder
         // event never become threads.
         assert_eq!(
             thread_summary(&ui),
-            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 0)])
+            owned(&[("hushprism", "cooling", 1), ("atlas", "discovered", 0)])
         );
         assert_eq!(ui["threads"][0]["events"][0]["appName"], "Terminal");
         // Today's attention stats are unaffected by the thread lookback.
@@ -4205,7 +4211,7 @@ mod tests {
         let ui = dashboard_to_ui(&db, "30d".into()).unwrap();
         assert_eq!(
             thread_summary(&ui),
-            owned(&[("knov", "cooling", 1), ("atlas", "discovered", 1)])
+            owned(&[("hushprism", "cooling", 1), ("atlas", "discovered", 1)])
         );
     }
 
@@ -4223,18 +4229,18 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        // The oldest event in the week is the only Knov evidence.
+        // The oldest event in the week is the only Hushprism evidence.
         events.push(focus_event(
             "k",
             now - 5 * 86_400,
             "Terminal",
-            "Knov — cargo test",
+            "Hushprism — cargo test",
         ));
         db.insert_events(&events).unwrap();
-        save_projects(&db, &["Knov"]);
+        save_projects(&db, &["Hushprism"]);
 
         let ui = dashboard_to_ui(&db, "today".into()).unwrap();
-        assert_eq!(thread_summary(&ui), owned(&[("knov", "cooling", 1)]));
+        assert_eq!(thread_summary(&ui), owned(&[("hushprism", "cooling", 1)]));
     }
 
     #[test]
@@ -4261,7 +4267,10 @@ mod tests {
     fn workspace_changes_attach_only_to_events_naming_the_workspace() {
         let changes = HashMap::from([(
             "code".to_string(),
-            ("knov".to_string(), vec![(100, "src/main.rs".to_string())]),
+            (
+                "hushprism".to_string(),
+                vec![(100, "src/main.rs".to_string())],
+            ),
         )]);
         let editor = |title: &str| ActivityEvent {
             app_name: "Code".into(),
@@ -4269,14 +4278,14 @@ mod tests {
             ..focus_event("x", 0, "Code", "").0
         };
         assert_eq!(
-            event_modified_files(&editor("App.tsx — knov"), &changes, 0),
+            event_modified_files(&editor("App.tsx — hushprism"), &changes, 0),
             ["src/main.rs"]
         );
         assert!(event_modified_files(&editor("payroll — export.py"), &changes, 0).is_empty());
         assert!(event_modified_files(
             &ActivityEvent {
                 app_name: "Terminal".into(),
-                ..editor("knov")
+                ..editor("hushprism")
             },
             &changes,
             0
@@ -4290,7 +4299,7 @@ mod tests {
         let changes = HashMap::from([(
             "code".to_string(),
             (
-                "knov".to_string(),
+                "hushprism".to_string(),
                 vec![
                     (today + 60, "src/today.rs".to_string()),
                     (today - 3 * 86_400, "src/monday.rs".to_string()),
@@ -4299,7 +4308,7 @@ mod tests {
         )]);
         let event = ActivityEvent {
             app_name: "Code".into(),
-            window_title: Some("today.rs — knov".into()),
+            window_title: Some("today.rs — hushprism".into()),
             ..focus_event("x", today + 120, "Code", "").0
         };
         // Today's activity (Now and Activity) sees only today's files…
@@ -4315,13 +4324,23 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_topic_threads_ignore_knov_windows() {
+    fn dashboard_topic_threads_ignore_hushprism_windows() {
         let db = Database::in_memory().unwrap();
         let now = Utc::now().timestamp();
         let today_start = range_bounds("today").unwrap().0;
         db.insert_events(&[
-            focus_event("a", today_start.max(now - 120), "Knov", "Knov — Threads"),
-            focus_event("b", today_start.max(now - 60), "Knov", "Knov — Now"),
+            focus_event(
+                "a",
+                today_start.max(now - 120),
+                "Hushprism",
+                "Hushprism — Threads",
+            ),
+            focus_event(
+                "b",
+                today_start.max(now - 60),
+                "Hushprism",
+                "Hushprism — Now",
+            ),
         ])
         .unwrap();
 
@@ -4345,16 +4364,16 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let now = Utc::now().timestamp();
         db.insert_events(&[
-            focus_event("a", now - 3_600, "Terminal", "Knov alpha — cargo test"),
-            focus_event("b", now - 7_200, "Terminal", "Knov site — deploy"),
+            focus_event("a", now - 3_600, "Terminal", "Hushprism alpha — cargo test"),
+            focus_event("b", now - 7_200, "Terminal", "Hushprism site — deploy"),
             focus_event("c", now - 1_800, "Terminal", "Orion — plan"),
             focus_event("d", now - 900, "Terminal", "Payroll — export"),
         ])
         .unwrap();
-        save_projects(&db, &["Knov alpha", "Knov site", "Payroll"]);
+        save_projects(&db, &["Hushprism alpha", "Hushprism site", "Payroll"]);
         db.upsert_correction(&UserCorrection {
             id: "note".into(),
-            subject: "Knov ships on Friday".into(),
+            subject: "Hushprism ships on Friday".into(),
             ..Default::default()
         })
         .unwrap();
@@ -4362,8 +4381,8 @@ mod tests {
         let saved = |kind: &str, name: &str, target: Option<&str>| {
             save_project_correction_in(&db, kind, name, target, None).unwrap()
         };
-        saved("project_rename", "Knov", Some("Knov alpha"));
-        saved("project_rename", "Knov", Some("Knov site"));
+        saved("project_rename", "Hushprism", Some("Hushprism alpha"));
+        saved("project_rename", "Hushprism", Some("Hushprism site"));
         saved("project_add", "Orion", None);
         let retired = saved("project_retire", "Payroll", None);
         let retire_id = retired["savedCorrectionId"].as_str().unwrap().to_string();
@@ -4374,12 +4393,15 @@ mod tests {
             .iter()
             .map(|item| item["label"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["Knov", "Orion"]);
+        assert_eq!(labels, ["Hushprism", "Orion"]);
         assert_eq!(items[0]["provenance"], "user");
         assert_eq!(items[0]["correctionKind"], "project_rename");
-        assert_eq!(items[0]["renamedFrom"], "Knov alpha");
-        assert_eq!(items[0]["description"], "Renamed from Knov alpha");
-        assert_eq!(items[0]["aliases"], json!(["Knov alpha", "Knov site"]));
+        assert_eq!(items[0]["renamedFrom"], "Hushprism alpha");
+        assert_eq!(items[0]["description"], "Renamed from Hushprism alpha");
+        assert_eq!(
+            items[0]["aliases"],
+            json!(["Hushprism alpha", "Hushprism site"])
+        );
         assert_eq!(items[1]["correctionKind"], "project_add");
         assert_eq!(section["retired"][0]["label"], "Payroll");
         assert_eq!(section["retired"][0]["correctionId"], retire_id.as_str());
@@ -4387,14 +4409,14 @@ mod tests {
         let ui = profile_to_ui(&db).unwrap();
         let notes = ui["sections"][4]["items"].as_array().unwrap();
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0]["label"], "Knov ships on Friday");
+        assert_eq!(notes[0]["label"], "Hushprism ships on Friday");
 
         // Merged and renamed projects keep their evidence as one thread; the added
         // project collects evidence; the retired one disappears.
         let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
         assert_eq!(
             threads,
-            owned(&[("orion", "active", 1), ("knov", "active", 2)])
+            owned(&[("orion", "active", 1), ("hushprism", "active", 2)])
         );
 
         // Removing the retirement restores the project.
@@ -4458,11 +4480,11 @@ mod tests {
         let db = Database::in_memory().unwrap();
         for (kind, name, target) in [
             ("project_add", "  ", None),
-            ("project_rename", "Knov", None),
-            ("project_rename", "Knov", Some("knov")),
-            ("project_retire", "Knov", Some("Atlas")),
-            ("note", "Knov", None),
-            ("project_merge", "Knov", None),
+            ("project_rename", "Hushprism", None),
+            ("project_rename", "Hushprism", Some("hushprism")),
+            ("project_retire", "Hushprism", Some("Atlas")),
+            ("note", "Hushprism", None),
+            ("project_merge", "Hushprism", None),
         ] {
             assert!(
                 save_project_correction_in(&db, kind, name, target, None).is_err(),
@@ -4486,8 +4508,11 @@ mod tests {
     #[test]
     fn memory_keeps_projects_that_corrections_only_mention() {
         let db = Database::in_memory().unwrap();
-        save_projects(&db, &["Knov", "Payroll"]);
-        for subject in ["My main project is Knov", "I stopped working on Payroll"] {
+        save_projects(&db, &["Hushprism", "Payroll"]);
+        for subject in [
+            "My main project is Hushprism",
+            "I stopped working on Payroll",
+        ] {
             db.upsert_correction(&UserCorrection {
                 id: subject.into(),
                 subject: subject.into(),
@@ -4510,7 +4535,7 @@ mod tests {
             .iter()
             .map(|item| item["label"].as_str().unwrap().to_string())
             .collect::<Vec<_>>();
-        assert_eq!(projects, ["Knov"]);
+        assert_eq!(projects, ["Hushprism"]);
     }
 
     #[test]
@@ -4518,7 +4543,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         db.upsert_correction(&UserCorrection {
             id: "main".into(),
-            subject: "My main project is Knov".into(),
+            subject: "My main project is Hushprism".into(),
             value: String::new(),
             created_at: 0,
             updated_at: 0,
@@ -4527,7 +4552,7 @@ mod tests {
         .unwrap();
         let model = FakeModel::new(Some(PROFILE_REPLY));
         tasks::refresh_profile(&model, &db, "manual").unwrap();
-        assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
+        assert_eq!(db.profile().unwrap().active_projects, ["Hushprism"]);
     }
 
     #[test]
@@ -4558,7 +4583,7 @@ mod tests {
         let recorded = settings.last_profile_refresh_day.unwrap();
         // Either side of a local midnight passing mid-test.
         assert!(recorded == day || recorded == local_day(), "{recorded}");
-        assert_eq!(db.profile().unwrap().active_projects, ["Knov"]);
+        assert_eq!(db.profile().unwrap().active_projects, ["Hushprism"]);
         assert_eq!(
             db.get_setting::<Value>("bootstrap_status")
                 .unwrap()
@@ -4959,7 +4984,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         db.commit_profile_refresh(
             &crate::models::ProfileDocument {
-                active_projects: vec!["Knov".into()],
+                active_projects: vec!["Hushprism".into()],
                 ..Default::default()
             },
             &[],
@@ -4976,7 +5001,7 @@ mod tests {
             ended_at: Some(at),
             duration_seconds: 0,
             app_name: "Code".into(),
-            window_title: Some("knov — src/collector.rs".into()),
+            window_title: Some("hushprism — src/collector.rs".into()),
             url: None,
             page_title: Some("src/collector.rs".into()),
             search_query: None,
@@ -4994,7 +5019,7 @@ mod tests {
         assert!(chat_project_scope(&db, &rules, None, now)
             .unwrap()
             .is_none());
-        let scoped = chat_project_scope(&db, &rules, Some("Knov"), now)
+        let scoped = chat_project_scope(&db, &rules, Some("Hushprism"), now)
             .unwrap()
             .expect("named project");
         // Its sessions cover three days ago…
@@ -5018,7 +5043,7 @@ mod tests {
         );
         // An unsessioned event that names the project is still in scope.
         let named = crate::models::ActivityEvent {
-            window_title: Some("Knov roadmap — Notes".into()),
+            window_title: Some("Hushprism roadmap — Notes".into()),
             source: ActivitySource::AppFocus,
             app_name: "Notes".into(),
             duration_seconds: 120,

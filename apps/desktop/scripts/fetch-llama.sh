@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetches the pinned llama.cpp `llama-server` build that Knov ships inside the
+# Fetches the pinned llama.cpp `llama-server` build that Hushprism ships inside the
 # app bundle. The archive is verified against a pinned SHA-256 before anything
 # is extracted; only `llama-server` and the dylibs it loads (transitively) are
 # kept, and every staged file is recorded in SHA256SUMS.
@@ -93,7 +93,7 @@ while [[ -n "${pending}" ]]; do
 done
 
 # llama-server loads its libraries through @rpath. They sit next to it, so the
-# rpath must resolve relative to the binary itself, both here and in Knov.app.
+# rpath must resolve relative to the binary itself, both here and in Hushprism.app.
 if ! otool -l "${STAGE}/llama-server" | grep -A2 LC_RPATH | grep -qE "path @(loader|executable)_path "; then
   install_name_tool -add_rpath @executable_path "${STAGE}/llama-server"
   codesign --force --sign - "${STAGE}/llama-server"

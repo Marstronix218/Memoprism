@@ -30,7 +30,7 @@ export const mockModelInfo: ModelInfo = {
   fileName: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
   sizeBytes: 2_497_281_120,
   license: "Apache-2.0",
-  directory: "~/Library/Application Support/com.knov.desktop/models",
+  directory: "~/Library/Application Support/com.hushprism.desktop/models",
   partialBytes: 0,
   installed: false,
   runtimeAvailable: true,
@@ -47,32 +47,32 @@ export const mockActivity: ActivityEvent[] = [
     browserProfile: "Work",
     startedAt: minutesAgo(12),
     durationSeconds: 1_440,
-    topic: "Knov implementation",
+    topic: "Hushprism implementation",
     source: "chrome",
   },
   {
     id: "event-2-save",
     appName: "Visual Studio Code",
-    windowTitle: "Knov — apps/desktop/src/App.tsx",
+    windowTitle: "Hushprism — apps/desktop/src/App.tsx",
     pageTitle: "apps/desktop/src/App.tsx",
     startedAt: minutesAgo(28),
     durationSeconds: 0,
-    topic: "Knov implementation",
+    topic: "Hushprism implementation",
     source: "editor",
   },
   {
     id: "event-2",
     appName: "Visual Studio Code",
-    windowTitle: "Knov — App.tsx",
+    windowTitle: "Hushprism — App.tsx",
     startedAt: minutesAgo(42),
     durationSeconds: 1_680,
-    topic: "Knov implementation",
+    topic: "Hushprism implementation",
     source: "collector",
   },
   {
     id: "event-3",
     appName: "Notion",
-    pageTitle: "Knov launch notes",
+    pageTitle: "Hushprism launch notes",
     url: "https://notion.so/example",
     browserProfile: "Work",
     startedAt: minutesAgo(78),
@@ -103,7 +103,7 @@ export function mockThread(title: string, events: ActivityEvent[], overrides: Pa
     title,
     summary: sorted.length
       ? `${sorted.length} recent signal${sorted.length === 1 ? "" : "s"} across ${apps.slice(0, 3).join(", ")}.`
-      : "Knov inferred this project from your profile, but no matching activity was observed recently.",
+      : "Hushprism inferred this project from your profile, but no matching activity was observed recently.",
     nextMove: latest
       ? `Return to ${latest.pageTitle || latest.windowTitle || latest.appName}.`
       : "Review this project in Memory and confirm whether it is still active.",
@@ -174,14 +174,14 @@ export const mockDashboard: DashboardData = {
     },
   ],
   threads: [
-    mockThread("Knov implementation", mockActivity.slice(0, 3), {
+    mockThread("Hushprism implementation", mockActivity.slice(0, 3), {
       origin: "project",
       summary: continuityRecommendation.body,
       nextMove: continuityRecommendation.title,
     }),
     mockThread("Product planning", [mockActivity[3]]),
     mockThread("Desktop development", [mockActivity[4]]),
-    mockThread("Knov website", [], { origin: "project" }),
+    mockThread("Hushprism website", [], { origin: "project" }),
   ],
   recommendations: [
     {
@@ -189,7 +189,7 @@ export const mockDashboard: DashboardData = {
       kind: "continuity",
       title: "Continue the native collector",
       body: "Your recent work moved from product requirements into Tauri security research. The next coherent step is validating the macOS permission bridge.",
-      evidence: "Tauri documentation, Xcode, and the Knov repository were your strongest recent cluster.",
+      evidence: "Tauri documentation, Xcode, and the Hushprism repository were your strongest recent cluster.",
       createdAt: minutesAgo(5),
     },
     {
@@ -205,15 +205,15 @@ export const mockDashboard: DashboardData = {
 
 export const mockProfile: ProfileData = {
   summary:
-    "You are building Knov, a memory-efficient personal AI agent. Your recent work is concentrated on local-first architecture, selective memory retrieval, and measurable context reduction.",
+    "You are building Hushprism, a memory-efficient personal AI agent. Your recent work is concentrated on local-first architecture, selective memory retrieval, and measurable context reduction.",
   sections: [
     {
       id: "projects",
       title: "Active projects",
       items: [
         {
-          id: "project-knov",
-          label: "Knov",
+          id: "project-hushprism",
+          label: "Hushprism",
           description: "Apple Silicon macOS alpha using Tauri, React, Rust, SQLite, and local browser-history import.",
           confidence: 0.99,
           provenance: "inferred",
@@ -262,7 +262,7 @@ export const mockProfile: ProfileData = {
       items: [
         {
           id: "truth-local",
-          label: "Knov is local-first",
+          label: "Hushprism is local-first",
           description: "Raw behavioral history must stay on this Mac.",
           provenance: "user",
         },
@@ -320,7 +320,7 @@ export const mockBrowsers: BrowserProfile[] = [
     path: "~/Library/Safari",
     selected: false,
     support: "unavailable",
-    note: "Allow Knov in System Settings → Privacy & Security → Full Disk Access, then reopen Knov.",
+    note: "Allow Hushprism in System Settings → Privacy & Security → Full Disk Access, then reopen Hushprism.",
   },
 ];
 
@@ -350,17 +350,17 @@ export const mockPredictions: WorkPrediction[] = [
     id: "prediction-provider-1",
     createdAt: secondsAgo(4),
     source: "provider",
-    intent: "Continue validating the Knov permission bridge",
+    intent: "Continue validating the Hushprism permission bridge",
     nextAction: "Review the Tauri capability settings and continue the desktop implementation.",
     nextResource: {
       type: "url",
       label: "Tauri security capabilities",
       safeLocator: "https://v2.tauri.app/security/capabilities/",
     },
-    threadId: "knov-implementation",
+    threadId: "hushprism-implementation",
     confidence: 0.78,
     horizonMinutes: 20,
-    reasoningSummary: "Your recent work stayed in the Knov implementation thread and moved between code and Tauri security guidance.",
+    reasoningSummary: "Your recent work stayed in the Hushprism implementation thread and moved between code and Tauri security guidance.",
     evidence: [
       "28 min in Visual Studio Code",
       "Recent Tauri security reference",
@@ -373,9 +373,9 @@ export const mockPredictions: WorkPrediction[] = [
     id: "prediction-baseline-1",
     createdAt: secondsAgo(4),
     source: "heuristic",
-    intent: "Return to Knov implementation",
+    intent: "Return to Hushprism implementation",
     nextAction: "Resume the most recently active work thread.",
-    threadId: "knov-implementation",
+    threadId: "hushprism-implementation",
     confidence: 0.61,
     horizonMinutes: 20,
     reasoningSummary: "This was the most recently active thread.",
@@ -416,7 +416,7 @@ const githubStep: WorkflowStep = {
   category: "code-hosting",
   label: "github.com",
   title: "Review on github.com",
-  resource: "https://github.com/Marstronix218/knov/issues",
+  resource: "https://github.com/Marstronix218/Hushprism/issues",
   averageSeconds: 260,
 };
 const editorStep: WorkflowStep = {
@@ -442,7 +442,7 @@ export const mockWorkflows: Workflow[] = [
   {
     id: "wf-build-test",
     title: "Fix and test desktop issues",
-    generatedTitle: "Build and test · Knov desktop",
+    generatedTitle: "Build and test · Hushprism desktop",
     titleSource: "model",
     summary: "Picks up a GitHub issue, edits the desktop code, then runs the tests.",
     status: "confirmed",
@@ -455,12 +455,12 @@ export const mockWorkflows: Workflow[] = [
       averageDurationSeconds: 2_460,
       completionRate: 0.79,
       typicalHour: 10,
-      thread: "Knov desktop",
+      thread: "Hushprism desktop",
     },
     evidence: [
-      { startedAt: secondsAgo(26 * 60), endedAt: secondsAgo(25 * 60), thread: "Knov desktop", details: ["github.com/Marstronix218/knov/issues/43", "Visual Studio Code", "Terminal", "github.com/Marstronix218/knov/pull/44"] },
-      { startedAt: secondsAgo(50 * 60), endedAt: secondsAgo(49 * 60), thread: "Knov desktop", details: ["github.com/Marstronix218/knov/issues/41", "Visual Studio Code", "Terminal", "github.com/Marstronix218/knov/issues/41"] },
-      { startedAt: secondsAgo(74 * 60), endedAt: secondsAgo(73 * 60), thread: "Knov desktop", details: ["github.com/Marstronix218/knov/issues/38", "Visual Studio Code", "Terminal", "github.com/Marstronix218/knov/pull/39"] },
+      { startedAt: secondsAgo(26 * 60), endedAt: secondsAgo(25 * 60), thread: "Hushprism desktop", details: ["github.com/Marstronix218/Hushprism/issues/43", "Visual Studio Code", "Terminal", "github.com/Marstronix218/Hushprism/pull/44"] },
+      { startedAt: secondsAgo(50 * 60), endedAt: secondsAgo(49 * 60), thread: "Hushprism desktop", details: ["github.com/Marstronix218/Hushprism/issues/41", "Visual Studio Code", "Terminal", "github.com/Marstronix218/Hushprism/issues/41"] },
+      { startedAt: secondsAgo(74 * 60), endedAt: secondsAgo(73 * 60), thread: "Hushprism desktop", details: ["github.com/Marstronix218/Hushprism/issues/38", "Visual Studio Code", "Terminal", "github.com/Marstronix218/Hushprism/pull/39"] },
     ],
     firstSeenAt: secondsAgo(26 * 24 * 60),
     lastSeenAt: secondsAgo(25 * 60),
@@ -534,11 +534,11 @@ export const mockContextOverview: ContextOverview = {
   workflowCount: 4,
   state: {
     generatedAt: secondsAgo(0),
-    activeThread: "Knov desktop",
+    activeThread: "Hushprism desktop",
     goal: {
-      id: "goal-knov-desktop",
-      title: "Ship the Knov desktop alpha",
-      topic: "Knov desktop",
+      id: "goal-hushprism-desktop",
+      title: "Ship the Hushprism desktop alpha",
+      topic: "Hushprism desktop",
       status: "inferred",
       confidence: 0.83,
       evidence: [
@@ -552,9 +552,9 @@ export const mockContextOverview: ContextOverview = {
     },
     goals: [
       {
-        id: "goal-knov-desktop",
-        title: "Ship the Knov desktop alpha",
-        topic: "Knov desktop",
+        id: "goal-hushprism-desktop",
+        title: "Ship the Hushprism desktop alpha",
+        topic: "Hushprism desktop",
         status: "inferred",
         confidence: 0.83,
         evidence: ["Active on 9 of the last 14 days"],
@@ -579,19 +579,19 @@ export const mockContextOverview: ContextOverview = {
       { label: "Visual Studio Code", title: "Edit code in Visual Studio Code", category: "code", at: secondsAgo(28), seconds: 1_500 },
     ],
     openResources: [
-      { label: "github.com/Marstronix218/knov/issues/43", kind: "web", locator: "https://github.com/Marstronix218/knov/issues/43", at: secondsAgo(40) },
+      { label: "github.com/Marstronix218/Hushprism/issues/43", kind: "web", locator: "https://github.com/Marstronix218/Hushprism/issues/43", at: secondsAgo(40) },
       { label: "Visual Studio Code", kind: "app", at: secondsAgo(28) },
     ],
     workflowProgress: {
       workflowId: "wf-build-test",
-      title: "Build and test · Knov desktop",
+      title: "Build and test · Hushprism desktop",
       matchedSteps: 2,
       totalSteps: 4,
       nextStep: terminalStep,
       confidence: 0.82,
     },
     unresolved: [
-      { kind: "workflow_in_progress", title: "Unfinished: Build and test · Knov desktop", detail: "Step 2 of 4 done; next is “Run commands in Terminal”.", at: secondsAgo(0) },
+      { kind: "workflow_in_progress", title: "Unfinished: Build and test · Hushprism desktop", detail: "Step 2 of 4 done; next is “Run commands in Terminal”.", at: secondsAgo(0) },
     ],
   },
 };
@@ -638,35 +638,35 @@ export function mockProjectIdentity(project: string): ProjectIdentity | undefine
   const thread = mockDashboard.threads.find((item) => item.origin === "project" && (item.id === wanted || item.title.toLowerCase() === wanted || projectId(item.title) === wanted));
   if (!thread) return undefined;
   const name = thread.title;
-  return { id: projectId(name), key: name.toLowerCase(), name, aliases: name === "Knov implementation" ? ["Knov"] : [] };
+  return { id: projectId(name), key: name.toLowerCase(), name, aliases: name === "Hushprism implementation" ? ["Hushprism"] : [] };
 }
 
 const mockMemoryItems: ProjectMemoryItem[] = [
   {
-    id: "mem-objective", projectKey: "knov implementation", kind: "objective", text: "Ship the Knov desktop alpha with local-only collection",
+    id: "mem-objective", projectKey: "hushprism implementation", kind: "objective", text: "Ship the Hushprism desktop alpha with local-only collection",
     provenance: "user_confirmed", status: "current", certainty: "high", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(4_320), lastSupportedAt: unixMinutesAgo(60), updatedAt: unixMinutesAgo(60), userEdited: false, evidence: [],
   },
   {
-    id: "mem-decision", projectKey: "knov implementation", kind: "decision", text: "Use Tauri capabilities instead of a custom permission bridge",
+    id: "mem-decision", projectKey: "hushprism implementation", kind: "decision", text: "Use Tauri capabilities instead of a custom permission bridge",
     provenance: "agent_reported", status: "current", certainty: "medium", reasoning: "Capabilities are enforced by the runtime", sourceAgent: "preview-claude-code", sourceAgentName: "Claude Code",
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(180), lastSupportedAt: unixMinutesAgo(180), updatedAt: unixMinutesAgo(180), userEdited: false,
     evidence: [{ refKind: "agent_report", refId: "report-preview-1", modelDerived: false, label: "Reported by Claude Code" }],
   },
   {
-    id: "mem-blocker", projectKey: "knov implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
+    id: "mem-blocker", projectKey: "hushprism implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
     provenance: "inferred", status: "open", certainty: "medium", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(240), lastSupportedAt: unixMinutesAgo(90), updatedAt: unixMinutesAgo(90), userEdited: false,
-    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: KnovPermissions.swift" }],
+    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: HushprismPermissions.swift" }],
   },
   {
-    id: "mem-done", projectKey: "knov", kind: "completed", text: "Resolved: collector skips Knov's own windows",
+    id: "mem-done", projectKey: "hushprism", kind: "completed", text: "Resolved: collector skips Hushprism's own windows",
     provenance: "agent_reported", status: "recorded", certainty: "medium", reasoning: null, sourceAgent: "preview-claude-code", sourceAgentName: "Claude Code",
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(1_500), lastSupportedAt: unixMinutesAgo(1_500), updatedAt: unixMinutesAgo(1_500), userEdited: false,
     evidence: [{ refKind: "agent_report", refId: "report-preview-0", modelDerived: false, label: "Reported by Claude Code" }],
   },
   {
-    id: "mem-old-decision", projectKey: "knov", kind: "decision", text: "Use Electron for the desktop shell",
+    id: "mem-old-decision", projectKey: "hushprism", kind: "decision", text: "Use Electron for the desktop shell",
     provenance: "inferred", status: "superseded", certainty: "low", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: "mem-decision", resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(20_000), lastSupportedAt: unixMinutesAgo(20_000), updatedAt: unixMinutesAgo(180), userEdited: false, evidence: [],
   },
@@ -686,7 +686,7 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
   const identity = mockProjectIdentity(project);
   if (!identity) return null;
   const generatedAt = unixMinutesAgo(0);
-  if (identity.name !== "Knov implementation") {
+  if (identity.name !== "Hushprism implementation") {
     return { project: identity, decisions: [], open: [], stale: [], progress: [], resources: [], uncertainties: [], sessions: [], history: [], basedOn: emptyBasis, generatedAt };
   }
   const byId = (id: string) => item(mockMemoryItems.find((memory) => memory.id === id)!);
@@ -701,7 +701,7 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
     stale: [],
     progress: [
       { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", at: unixMinutesAgo(12), provenance: "observed", sessionId: "session-preview-1" },
-      { text: "Resolved: collector skips Knov's own windows", at: unixMinutesAgo(1_500), provenance: "agent_reported", sourceAgentName: "Claude Code", itemId: "mem-done" },
+      { text: "Resolved: collector skips Hushprism's own windows", at: unixMinutesAgo(1_500), provenance: "agent_reported", sourceAgentName: "Claude Code", itemId: "mem-done" },
     ],
     resources: [
       { kind: "file", label: "collector.rs", detail: "src-tauri/src/collector.rs", count: 6, lastAt: unixMinutesAgo(14) },
@@ -712,19 +712,19 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
     uncertainties: ["The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run."],
     sessions: [
       { id: "session-preview-1", startedAt: unixMinutesAgo(75), endedAt: unixMinutesAgo(12), activeSeconds: 3_120, headline: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", narrative: "Worked on the macOS permission bridge for the native collector.", files: ["collector.rs", "permissions.rs"], pages: ["Capabilities | Tauri"], searches: ["tauri capabilities macos"] },
-      { id: "session-preview-0", startedAt: unixMinutesAgo(1_560), endedAt: unixMinutesAgo(1_500), activeSeconds: 2_400, headline: "Edited lib.rs and capture.rs in knov.", files: ["lib.rs", "capture.rs"], pages: [], searches: [] },
+      { id: "session-preview-0", startedAt: unixMinutesAgo(1_560), endedAt: unixMinutesAgo(1_500), activeSeconds: 2_400, headline: "Edited lib.rs and capture.rs in hushprism.", files: ["lib.rs", "capture.rs"], pages: [], searches: [] },
     ],
     history: [byId("mem-old-decision")],
-    basedOn: { sessions: 3, events: 48, files: 5, pages: 6, searches: 2, screenSummaries: 1, memoryItems: 5, agentReports: 2, samples: ["Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", "Edited lib.rs and capture.rs in knov."] },
+    basedOn: { sessions: 3, events: 48, files: 5, pages: 6, searches: 2, screenSummaries: 1, memoryItems: 5, agentReports: 2, samples: ["Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", "Edited lib.rs and capture.rs in hushprism."] },
     generatedAt,
   };
 }
 
 const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string }[] = [
-  { id: "project", title: "Project: Knov implementation", markdown: "# Project: Knov implementation\n\nPrepared by Knov from my local activity (browser preview). Unmarked lines were observed; lines starting [inferred] are Knov's guess, [confirmed] came from me, [reported by …] came from a coding agent.\nAlso called: Knov." },
-  { id: "objective", title: "Objective", markdown: "## Objective\n- [confirmed] Ship the Knov desktop alpha with local-only collection" },
+  { id: "project", title: "Project: Hushprism implementation", markdown: "# Project: Hushprism implementation\n\nPrepared by Hushprism from my local activity (browser preview). Unmarked lines were observed; lines starting [inferred] are Hushprism's guess, [confirmed] came from me, [reported by …] came from a coding agent.\nAlso called: Hushprism." },
+  { id: "objective", title: "Objective", markdown: "## Objective\n- [confirmed] Ship the Hushprism desktop alpha with local-only collection" },
   { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.\n- [inferred] Worked on the macOS permission bridge for the native collector." },
-  { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- [reported by Claude Code] Resolved: collector skips Knov's own windows" },
+  { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- [reported by Claude Code] Resolved: collector skips Hushprism's own windows" },
   { id: "decisions", title: "Decisions and constraints", markdown: "## Decisions and constraints\n- [reported by Claude Code] Use Tauri capabilities instead of a custom permission bridge — because Capabilities are enforced by the runtime" },
   { id: "outstanding", title: "Open items", markdown: "## Open items\n- [inferred] Blocker: Accessibility permission prompt fails after reinstall" },
   { id: "resources", title: "Files and sources", markdown: "## Files and sources\n- src-tauri/src/collector.rs\n- src-tauri/src/permissions.rs\n- Capabilities | Tauri — https://v2.tauri.app/security/capabilities/" },
@@ -734,9 +734,9 @@ const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string
 export function mockProjectBrief(project: string, sections?: BriefSectionId[], budgetTokens = 1_500): ProjectBrief | null {
   const identity = mockProjectIdentity(project);
   if (!identity) return null;
-  const rich = identity.name === "Knov implementation";
+  const rich = identity.name === "Hushprism implementation";
   const all = MOCK_BRIEF_SECTIONS.map((section) => section.id === "project"
-    ? { ...section, title: `Project: ${identity.name}`, markdown: section.markdown.replace("Knov implementation", identity.name) }
+    ? { ...section, title: `Project: ${identity.name}`, markdown: section.markdown.replace("Hushprism implementation", identity.name) }
     : section);
   const result = all.map((section) => {
     const available = rich || section.id === "project";
@@ -751,17 +751,17 @@ export const mockProjectMemory: ProjectMemory[] = mockDashboard.threads
   .filter((thread) => thread.origin === "project")
   .map((thread) => {
     const project = mockProjectIdentity(thread.title)!;
-    return { project, items: project.name === "Knov implementation" ? mockMemoryItems : [] };
+    return { project, items: project.name === "Hushprism implementation" ? mockMemoryItems : [] };
   });
 
 export const mockAgentReports: AgentProjectReport[] = [
   {
-    id: "report-preview-1", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "knov implementation", projectName: "Knov implementation",
+    id: "report-preview-1", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "hushprism implementation", projectName: "Hushprism implementation",
     receivedAt: unixMinutesAgo(180), summary: "Moved permission checks to Tauri capabilities.",
     completed: [], decisions: ["Use Tauri capabilities instead of a custom permission bridge"], openItems: [], resolved: [], constraints: [],
   },
   {
-    id: "report-preview-0", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "knov", projectName: "Knov implementation",
-    receivedAt: unixMinutesAgo(1_500), completed: [], decisions: [], openItems: [], resolved: ["collector skips Knov's own windows"], constraints: [],
+    id: "report-preview-0", clientId: "preview-claude-code", clientName: "Claude Code", projectKey: "hushprism", projectName: "Hushprism implementation",
+    receivedAt: unixMinutesAgo(1_500), completed: [], decisions: [], openItems: [], resolved: ["collector skips Hushprism's own windows"], constraints: [],
   },
 ];

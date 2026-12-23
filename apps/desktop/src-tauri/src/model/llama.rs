@@ -1,6 +1,6 @@
 //! The on-device model: a supervised `llama-server` child process.
 //!
-//! The server binary ships inside Knov.app; the model file is downloaded on
+//! The server binary ships inside Hushprism.app; the model file is downloaded on
 //! first run (see [`super::download`]).
 //!
 //! Transport: the server listens only on a Unix domain socket inside a 0700
@@ -155,7 +155,7 @@ fn private_owned_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// The socket goes in the 0700 models directory, or, when that path is too
-/// long for `sun_path`, in a 0700 `knov-<uid>` directory under `fallback_root`.
+/// long for `sun_path`, in a 0700 `hushprism-<uid>` directory under `fallback_root`.
 pub fn socket_path(models_dir: &Path, fallback_root: &Path) -> io::Result<PathBuf> {
     let preferred = models_dir.join(SOCKET_NAME);
     if preferred.as_os_str().len() <= MAX_SOCKET_PATH_BYTES {
@@ -163,7 +163,7 @@ pub fn socket_path(models_dir: &Path, fallback_root: &Path) -> io::Result<PathBu
         return Ok(preferred);
     }
     // SAFETY: getuid has no preconditions and cannot fail.
-    let dir = fallback_root.join(format!("knov-{}", unsafe { libc::getuid() }));
+    let dir = fallback_root.join(format!("hushprism-{}", unsafe { libc::getuid() }));
     let fallback = dir.join(SOCKET_NAME);
     if fallback.as_os_str().len() > MAX_SOCKET_PATH_BYTES {
         return Err(io::Error::new(
@@ -200,7 +200,7 @@ pub fn chat_request_body(model_id: &str, req: &CompletionRequest) -> Value {
     if let Some(schema) = &req.json_schema {
         body["response_format"] = json!({
             "type": "json_schema",
-            "json_schema": {"name": "knov", "strict": true, "schema": schema}
+            "json_schema": {"name": "hushprism", "strict": true, "schema": schema}
         });
     }
     body
@@ -520,18 +520,18 @@ impl Inner {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(self.paths.models_dir.join("llama-server.lock"))?;
-        // The lock is released even if Knov is abruptly stopped. Only its
+        // The lock is released even if Hushprism is abruptly stopped. Only its
         // holder may recover a previous runtime or bind the model socket.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(AppError::ModelUnavailable(
-                "Another Knov instance is using the local model.".into(),
+                "Another Hushprism instance is using the local model.".into(),
             ));
         }
         *held = Some(lock);
         Ok(())
     }
 
-    /// A server left behind by a crashed Knov would keep gigabytes of memory;
+    /// A server left behind by a crashed Hushprism would keep gigabytes of memory;
     /// stop it, but only if the recorded process is still that exact server.
     fn kill_stale_server(&self, binary: &Path) -> AppResult<()> {
         let record = fs::read(self.pid_path())
@@ -681,7 +681,7 @@ impl Inner {
     fn supervise(self: Arc<Self>, generation: u64) {
         let Some(binary) = self.paths.server_binary.clone() else {
             self.status.set(ModelStatus::Error(
-                "This build of Knov does not include the model runtime.".into(),
+                "This build of Hushprism does not include the model runtime.".into(),
             ));
             return;
         };
@@ -749,7 +749,7 @@ impl Inner {
             failures += 1;
             if failures > MAX_RESTARTS {
                 self.status.set(ModelStatus::Error(
-                    "The local model stopped repeatedly. Use Retry in Settings; the log is in Knov's logs folder."
+                    "The local model stopped repeatedly. Use Retry in Settings; the log is in Hushprism's logs folder."
                         .into(),
                 ));
                 return;
@@ -1077,7 +1077,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with("knov-"));
+            .starts_with("hushprism-"));
         assert_eq!(
             fs::metadata(dir).unwrap().permissions().mode() & 0o777,
             0o700
@@ -1228,7 +1228,7 @@ mod tests {
         let body = chat_request_body("m", &request(Some(schema.clone())));
         assert_eq!(
             body["response_format"],
-            json!({"type":"json_schema","json_schema":{"name":"knov","strict":true,"schema":schema}})
+            json!({"type":"json_schema","json_schema":{"name":"hushprism","strict":true,"schema":schema}})
         );
         assert_eq!(body["temperature"], json!(JSON_TEMPERATURE));
         assert_eq!(body["max_tokens"], json!(64));
@@ -1331,14 +1331,15 @@ mod tests {
         model.delete().unwrap();
     }
 
-    /// Opt-in end-to-end check: `KNOV_TEST_MODEL_PATH=/path/to/model.gguf
+    /// Opt-in end-to-end check: `HUSHPRISM_TEST_MODEL_PATH=/path/to/model.gguf
     /// cargo test -- --ignored llama_server_answers_with_schema_constrained_json`.
     /// Needs `scripts/fetch-llama.sh` to have run.
     #[test]
     #[ignore = "starts the bundled llama-server against a locally downloaded model"]
     fn llama_server_answers_with_schema_constrained_json() {
-        let Some(model_path) = std::env::var_os("KNOV_TEST_MODEL_PATH").map(PathBuf::from) else {
-            eprintln!("KNOV_TEST_MODEL_PATH is not set; skipping");
+        let Some(model_path) = std::env::var_os("HUSHPRISM_TEST_MODEL_PATH").map(PathBuf::from)
+        else {
+            eprintln!("HUSHPRISM_TEST_MODEL_PATH is not set; skipping");
             return;
         };
         let manifest = super::super::manifest::default_manifest();

@@ -135,7 +135,7 @@ const RETIREMENT_TRAIL_FILLER: &[&str] = &[
     "completely",
 ];
 /// After a name retired by leading wording, only these may follow in the clause,
-/// so "Completed the Knov onboarding milestone" does not retire Knov.
+/// so "Completed the Hushprism onboarding milestone" does not retire Hushprism.
 const RETIREMENT_TAIL_WORDS: &[&str] = &[
     "anymore",
     "now",
@@ -556,7 +556,7 @@ fn evidence_text(
 ) -> (String, String) {
     let Some(&latest) = members.first() else {
         return (
-            "Knov inferred this project from your profile, but no matching activity was observed recently.".into(),
+            "Hushprism inferred this project from your profile, but no matching activity was observed recently.".into(),
             "Review this project in Memory and confirm whether it is still active.".into(),
         );
     };
@@ -604,8 +604,8 @@ fn unique_id(title: &str, used: &mut HashSet<String>) -> String {
     id
 }
 
-/// Hiragana, katakana, han and hangul runs are words of their own, so "Knovの開発"
-/// splits into "knov", "の", "開発".
+/// Hiragana, katakana, han and hangul runs are words of their own, so "Hushprismの開発"
+/// splits into "hushprism", "の", "開発".
 fn script(character: char) -> u8 {
     match character as u32 {
         0x3040..=0x309F => 1,
@@ -1070,19 +1070,19 @@ mod tests {
     #[test]
     fn matches_events_to_projects_case_insensitively_across_fields() {
         let mut web = focus(1, NOW - 60, "Google Chrome", "Pull request", 400);
-        web.url = Some("https://github.com/acme/knov/pull/7".into());
+        web.url = Some("https://github.com/acme/hushprism/pull/7".into());
         web.source = ActivitySource::ChromeExtension;
-        let editor = save(2, NOW - 120, "KNOV — src/App.tsx");
+        let editor = save(2, NOW - 120, "HUSHPRISM — src/App.tsx");
         let mut topical = focus(3, NOW - 180, "Notion", "Weekly notes", 400);
         topical.page_title = Some("Launch plan".into());
         let unrelated = focus(4, NOW - 240, "Finder", "Downloads", 900);
         let events = vec![web, editor, topical, unrelated];
         let mut topics = no_topics(4);
-        topics[2].matchable = Some("Knov".into());
+        topics[2].matchable = Some("Hushprism".into());
 
-        let threads = build_threads(&events, &topics, &projects(&["Knov"]), &[], CLOCK);
+        let threads = build_threads(&events, &topics, &projects(&["Hushprism"]), &[], CLOCK);
 
-        assert_eq!(titles(&threads), ["Knov"]);
+        assert_eq!(titles(&threads), ["Hushprism"]);
         assert_eq!(threads[0].events, [0, 1, 2]);
         assert_eq!(threads[0].origin, ThreadOrigin::Project);
     }
@@ -1107,15 +1107,15 @@ mod tests {
     #[test]
     fn an_event_matches_only_its_best_project_with_a_deterministic_tie_break() {
         let events = vec![
-            focus(1, NOW - 60, "Code", "Knov desktop — main.rs", 600),
-            focus(2, NOW - 120, "Code", "Knov — notes.md", 600),
+            focus(1, NOW - 60, "Code", "Hushprism desktop — main.rs", 600),
+            focus(2, NOW - 120, "Code", "Hushprism — notes.md", 600),
         ];
-        let threads = build(&events, &["Knov", "Knov desktop", "Notes"]);
+        let threads = build(&events, &["Hushprism", "Hushprism desktop", "Notes"]);
         // More distinctive words in a full-name match win.
-        assert_eq!(members(&threads, "Knov desktop"), [0]);
-        // "Knov" and "Notes" tie on one word each: the earlier project wins,
+        assert_eq!(members(&threads, "Hushprism desktop"), [0]);
+        // "Hushprism" and "Notes" tie on one word each: the earlier project wins,
         // whatever the byte length.
-        assert_eq!(members(&threads, "Knov"), [1]);
+        assert_eq!(members(&threads, "Hushprism"), [1]);
         assert!(members(&threads, "Notes").is_empty());
         let total = threads
             .iter()
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn names_without_a_distinctive_word_never_match() {
-        let events = vec![save(1, NOW - 60, "Knov — App.tsx")];
+        let events = vec![save(1, NOW - 60, "Hushprism — App.tsx")];
         let threads = build(&events, &["App"]);
         assert!(threads[0].events.is_empty());
     }
@@ -1179,29 +1179,29 @@ mod tests {
     #[test]
     fn cjk_names_match_at_script_boundaries_only() {
         let events = vec![
-            focus(1, NOW - 60, "Notes", "Knovの開発メモ", 900),
+            focus(1, NOW - 60, "Notes", "Hushprismの開発メモ", 900),
             focus(2, NOW - 120, "Safari", "インドネシア旅行", 900),
             focus(3, NOW - 180, "Safari", "ナレッジベース設計", 900),
         ];
-        let threads = build(&events, &["Knov", "インド", "ナレッジベース"]);
-        assert_eq!(members(&threads, "Knov"), [0]);
+        let threads = build(&events, &["Hushprism", "インド", "ナレッジベース"]);
+        assert_eq!(members(&threads, "Hushprism"), [0]);
         assert!(members(&threads, "インド").is_empty());
         assert_eq!(members(&threads, "ナレッジベース"), [2]);
     }
 
     #[test]
     fn minimum_evidence_thresholds() {
-        let status = |events: Vec<ActivityEvent>| build(&events, &["Knov"])[0].status;
+        let status = |events: Vec<ActivityEvent>| build(&events, &["Hushprism"])[0].status;
         // A single short event is not a thread.
         assert_eq!(
-            status(vec![focus(1, NOW - 60, "Code", "Knov", 3)]),
+            status(vec![focus(1, NOW - 60, "Code", "Hushprism", 3)]),
             ThreadStatus::Discovered
         );
         // Three events qualify.
         assert_eq!(
             status(
                 (1..=3)
-                    .map(|id| focus(id, NOW - id * 60, "Code", "Knov", 3))
+                    .map(|id| focus(id, NOW - id * 60, "Code", "Hushprism", 3))
                     .collect()
             ),
             ThreadStatus::Active
@@ -1212,18 +1212,18 @@ mod tests {
                 1,
                 NOW - 60,
                 "Code",
-                "Knov",
+                "Hushprism",
                 MIN_THREAD_FOREGROUND_SECONDS
             )]),
             ThreadStatus::Active
         );
         // Browser-history duration is not foreground time.
-        let mut history = focus(1, NOW - 60, "Google Chrome", "Knov", 3_600);
+        let mut history = focus(1, NOW - 60, "Google Chrome", "Hushprism", 3_600);
         history.source = ActivitySource::ChromeHistory;
         assert_eq!(status(vec![history]), ThreadStatus::Discovered);
         // One editor save qualifies.
         assert_eq!(
-            status(vec![save(1, NOW - 60, "Knov — a.rs")]),
+            status(vec![save(1, NOW - 60, "Hushprism — a.rs")]),
             ThreadStatus::Active
         );
     }
@@ -1231,11 +1231,11 @@ mod tests {
     #[test]
     fn status_reflects_recency_and_projects_without_evidence_need_review() {
         let events = vec![
-            focus(1, NOW - 30 * 60, "Code", "Knov — main.rs", 600),
+            focus(1, NOW - 30 * 60, "Code", "Hushprism — main.rs", 600),
             focus(2, TODAY - 2 * 86_400, "Notion", "Atlas roadmap", 600),
         ];
-        let threads = build(&events, &["Payroll", "Atlas", "Knov"]);
-        assert_eq!(titles(&threads), ["Knov", "Atlas", "Payroll"]);
+        let threads = build(&events, &["Payroll", "Atlas", "Hushprism"]);
+        assert_eq!(titles(&threads), ["Hushprism", "Atlas", "Payroll"]);
         let statuses = threads
             .iter()
             .map(|thread| thread.status)
@@ -1250,20 +1250,20 @@ mod tests {
         );
 
         // Just after midnight, the last two hours still count as active.
-        let late = vec![focus(1, NOW - 90 * 60, "Code", "Knov", 600)];
+        let late = vec![focus(1, NOW - 90 * 60, "Code", "Hushprism", 600)];
         let clock = ThreadClock {
             today_start: NOW - 60,
             ..CLOCK
         };
-        let threads = build_threads(&late, &no_topics(1), &projects(&["Knov"]), &[], clock);
+        let threads = build_threads(&late, &no_topics(1), &projects(&["Hushprism"]), &[], clock);
         assert_eq!(threads[0].status, ThreadStatus::Active);
     }
 
     #[test]
     fn evidence_older_than_the_lookback_needs_review_in_wider_ranges() {
         let old = NOW - 20 * 86_400;
-        let events = vec![focus(1, old, "Code", "Knov — main.rs", 900)];
-        let threads = build(&events, &["Knov"]);
+        let events = vec![focus(1, old, "Code", "Hushprism — main.rs", 900)];
+        let threads = build(&events, &["Hushprism"]);
         assert_eq!(threads[0].status, ThreadStatus::Discovered);
         assert_eq!(threads[0].events, [0]);
 
@@ -1279,7 +1279,7 @@ mod tests {
             focus(1, NOW - 60, "Finder", "Downloads", 900),
             focus(2, NOW - 120, "Slack", "general", 900),
             focus(3, NOW - 180, "Google Chrome", "Snowflake docs", 600),
-            save(4, NOW - 240, "Knov — a.rs"),
+            save(4, NOW - 240, "Hushprism — a.rs"),
         ];
         let mut topics = no_topics(4);
         topics[2].display = Some("Snowflake".into());
@@ -1301,13 +1301,13 @@ mod tests {
     #[test]
     fn editor_events_matching_a_project_are_not_also_counted_as_software_development() {
         let events = vec![
-            save(1, NOW - 60, "Knov — a.rs"),
+            save(1, NOW - 60, "Hushprism — a.rs"),
             focus(2, NOW - 120, "Code", "main.rs", 600),
         ];
         let topics = vec![
             EventTopics {
-                display: Some("Knov".into()),
-                matchable: Some("Knov".into()),
+                display: Some("Hushprism".into()),
+                matchable: Some("Hushprism".into()),
             },
             EventTopics {
                 display: Some("Software development".into()),
@@ -1317,11 +1317,11 @@ mod tests {
         let threads = build_threads(
             &events,
             &topics,
-            &projects(&["Knov", "Software development"]),
+            &projects(&["Hushprism", "Software development"]),
             &[],
             CLOCK,
         );
-        assert_eq!(members(&threads, "Knov"), [0]);
+        assert_eq!(members(&threads, "Hushprism"), [0]);
         assert!(members(&threads, "Software development").is_empty());
     }
 
@@ -1329,7 +1329,7 @@ mod tests {
     fn continuity_attaches_only_to_the_thread_it_mentions() {
         let events = vec![
             focus(1, NOW - 60, "Code", "Payroll export", 600),
-            focus(2, NOW - 120, "Code", "Knov — capture.rs", 600),
+            focus(2, NOW - 120, "Code", "Hushprism — capture.rs", 600),
             focus(3, NOW - 180, "Code", "Capital Launchers India deck", 600),
         ];
         let continuity = vec![
@@ -1338,24 +1338,27 @@ mod tests {
                 body: "Visa paperwork for India is still open.".into(),
             },
             Continuity {
-                title: "Validate the Knov permission bridge".into(),
-                body: "Knov capture work paused at the permission bridge.".into(),
+                title: "Validate the Hushprism permission bridge".into(),
+                body: "Hushprism capture work paused at the permission bridge.".into(),
             },
         ];
         let threads = build_threads(
             &events,
             &no_topics(3),
-            &projects(&["Payroll", "Knov", "Capital Launchers India"]),
+            &projects(&["Payroll", "Hushprism", "Capital Launchers India"]),
             &continuity,
             CLOCK,
         );
         assert_eq!(
             titles(&threads),
-            ["Payroll", "Knov", "Capital Launchers India"]
+            ["Payroll", "Hushprism", "Capital Launchers India"]
         );
         assert_eq!(threads[0].next_move, "Return to Payroll export.");
         assert_eq!(threads[0].summary, "1 recent signal across Code.");
-        assert_eq!(threads[1].next_move, "Validate the Knov permission bridge");
+        assert_eq!(
+            threads[1].next_move,
+            "Validate the Hushprism permission bridge"
+        );
         // One shared word is not enough for a three-word name.
         assert_eq!(
             threads[2].next_move,
@@ -1366,15 +1369,15 @@ mod tests {
     #[test]
     fn thread_ids_match_prediction_ids_and_never_collide() {
         let events = vec![
-            focus(1, NOW - 60, "Code", "Knov", 600),
+            focus(1, NOW - 60, "Code", "Hushprism", 600),
             focus(2, NOW - 120, "Notes", "ナレッジ", 600),
         ];
         let threads = build(
             &events,
             &[
-                "Knov implementation!",
+                "Hushprism implementation!",
                 "ナレッジ",
-                "Knov  Implementation",
+                "Hushprism  Implementation",
                 "???",
             ],
         );
@@ -1387,14 +1390,17 @@ mod tests {
                 .as_str()
         };
         assert_eq!(
-            id("Knov implementation!"),
-            crate::prediction::stable_thread_id("Knov implementation")
+            id("Hushprism implementation!"),
+            crate::prediction::stable_thread_id("Hushprism implementation")
         );
         assert_eq!(
             id("ナレッジ"),
             crate::prediction::stable_thread_id("ナレッジ")
         );
-        assert_eq!(id("Knov  Implementation"), "knov-implementation-2");
+        assert_eq!(
+            id("Hushprism  Implementation"),
+            "hushprism-implementation-2"
+        );
         assert_eq!(id("???"), "untitled");
     }
 
@@ -1410,43 +1416,51 @@ mod tests {
         };
         let corrections = vec![
             correction("I stopped working on Payroll"),
-            correction("My main project is Knov"),
+            correction("My main project is Hushprism"),
             correction("She said hi"),
         ];
         let suppressed = vec![crate::commands::stable_profile_id("projects", "Atlas")];
         let rules = crate::exclusions::Exclusions::new(&["Slack".into()], &[], &[]);
         let kept = crate::projects::effective_projects(
-            &["Knov", "Payroll", "Atlas", "Slack bot", " knov ", "AI"].map(String::from),
+            &[
+                "Hushprism",
+                "Payroll",
+                "Atlas",
+                "Slack bot",
+                " hushprism ",
+                "AI",
+            ]
+            .map(String::from),
             &corrections,
             &suppressed,
             &rules,
         );
-        assert_eq!(kept.names(), ["Knov", "AI"]);
+        assert_eq!(kept.names(), ["Hushprism", "AI"]);
     }
 
     #[test]
     fn renamed_and_merged_projects_match_their_earlier_names() {
         let events = vec![
-            focus(1, NOW - 60, "Code", "Knov alpha — main.rs", 600),
-            focus(2, NOW - 120, "Safari", "Knov site launch", 600),
-            focus(3, NOW - 180, "Code", "Knov — capture.rs", 600),
+            focus(1, NOW - 60, "Code", "Hushprism alpha — main.rs", 600),
+            focus(2, NOW - 120, "Safari", "Hushprism site launch", 600),
+            focus(3, NOW - 180, "Code", "Hushprism — capture.rs", 600),
         ];
         let merged = vec![Project {
-            name: "Knov".into(),
-            aliases: vec!["Knov alpha".into(), "Knov site".into()],
+            name: "Hushprism".into(),
+            aliases: vec!["Hushprism alpha".into(), "Hushprism site".into()],
             added_by: None,
             renamed: None,
             model_name: None,
         }];
         let threads = build_threads(&events, &no_topics(3), &merged, &[], CLOCK);
-        assert_eq!(titles(&threads), ["Knov"]);
-        assert_eq!(threads[0].id, "knov");
+        assert_eq!(titles(&threads), ["Hushprism"]);
+        assert_eq!(threads[0].id, "hushprism");
         assert_eq!(threads[0].events, [0, 1, 2]);
 
         // Without the alias, the old window title belongs to no project.
         let renamed = vec![Project {
             name: "Orion".into(),
-            aliases: vec!["Knov alpha".into()],
+            aliases: vec!["Hushprism alpha".into()],
             added_by: None,
             renamed: None,
             model_name: None,
@@ -1474,12 +1488,12 @@ mod tests {
             )
         };
         for kept in [
-            "Knov is my main project; I stopped using Slack",
-            "Completed the Knov onboarding milestone",
-            "My main project is Knov",
-            "Knov is great but I stopped using Slack",
+            "Hushprism is my main project; I stopped using Slack",
+            "Completed the Hushprism onboarding milestone",
+            "My main project is Hushprism",
+            "Hushprism is great but I stopped using Slack",
         ] {
-            assert!(!retires("Knov", kept), "{kept}");
+            assert!(!retires("Hushprism", kept), "{kept}");
         }
         for retired in [
             "I don't work on Payroll anymore",
@@ -1499,7 +1513,7 @@ mod tests {
             &[UserCorrection {
                 id: "c".into(),
                 subject: "Work update".into(),
-                value: "Knov ships Friday. Payroll is finished".into(),
+                value: "Hushprism ships Friday. Payroll is finished".into(),
                 created_at: 0,
                 updated_at: 0,
                 ..Default::default()
@@ -1601,11 +1615,11 @@ mod tests {
     #[test]
     fn editor_workspace_suffixes_are_kept() {
         let events = vec![
-            focus(1, NOW - 60, "Code", "App.tsx — knov", 600),
-            focus(2, NOW - 120, "Code", "main.rs — knov", 600),
-            focus(3, NOW - 180, "Code", "lib.rs — knov", 600),
+            focus(1, NOW - 60, "Code", "App.tsx — hushprism", 600),
+            focus(2, NOW - 120, "Code", "main.rs — hushprism", 600),
+            focus(3, NOW - 180, "Code", "lib.rs — hushprism", 600),
         ];
-        assert_eq!(build(&events, &["Knov"])[0].events, [0, 1, 2]);
+        assert_eq!(build(&events, &["Hushprism"])[0].events, [0, 1, 2]);
     }
 
     #[test]
@@ -1643,12 +1657,15 @@ mod tests {
         assert!(!has_email("@handle"));
         assert!(!has_email("a@b"));
         assert!(!is_navigation_view(&["Inbox zero talk", "YouTube"], None));
-        assert!(!is_navigation_view(&["Calendar sync bug", "knov"], None));
+        assert!(!is_navigation_view(
+            &["Calendar sync bug", "hushprism"],
+            None
+        ));
     }
 
     #[test]
     fn mentions_phrase_matches_whole_words() {
-        assert!(mentions_phrase("App.tsx — knov", "Knov"));
-        assert!(!mentions_phrase("App.tsx — knovel", "Knov"));
+        assert!(mentions_phrase("App.tsx — hushprism", "Hushprism"));
+        assert!(!mentions_phrase("App.tsx — hushprisms", "Hushprism"));
     }
 }

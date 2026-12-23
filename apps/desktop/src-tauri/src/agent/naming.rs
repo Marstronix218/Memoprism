@@ -220,7 +220,11 @@ mod tests {
         for day in 0..4 {
             let base = now - (4 - day) * 86_400;
             let events: Vec<ActivityEvent> = vec![
-                visit(0, base, "https://github.com/acme/knov/issues/12?token=abc"),
+                visit(
+                    0,
+                    base,
+                    "https://github.com/acme/hushprism/issues/12?token=abc",
+                ),
                 focus(0, base + 120, "Code", 900),
                 focus(0, base + 1_100, "Terminal", 240),
             ];

@@ -1,6 +1,6 @@
-//! Removes API keys that earlier Knov versions stored in the macOS Keychain.
+//! Removes API keys that earlier Hushprism versions stored in the macOS Keychain.
 //!
-//! Knov no longer uses cloud models, so these items are dead credentials. They
+//! Hushprism no longer uses cloud models, so these items are dead credentials. They
 //! are deleted with the system `security` tool rather than a Keychain crate.
 
 use std::process::{Command, Stdio};

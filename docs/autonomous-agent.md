@@ -1,6 +1,6 @@
 # Agent context sharing (MCP)
 
-Knov's earlier local execution system has been retired. Workflow mining and
+Hushprism's earlier local execution system has been retired. Workflow mining and
 goal inference remain local context sources. There are no Skills, action
 executors, workspace test runners, or draft-generating tools in the current
 agent interface.
@@ -8,7 +8,7 @@ agent interface.
 ## Architecture
 
 ```text
-MCP client ── stdio ── knov-mcp ── framed JSON / owner-only Unix socket ── Knov
+MCP client ── stdio ── hushprism-mcp ── framed JSON / owner-only Unix socket ── Hushprism
                                                                         │
                                                          consent + minimized output
                                                                         │
@@ -16,7 +16,7 @@ MCP client ── stdio ── knov-mcp ── framed JSON / owner-only Unix soc
 ```
 
 The bridge is separately linked and can list tools while the app is closed.
-Only Knov evaluates identity, permission and ranges. The binary is packaged as a
+Only Hushprism evaluates identity, permission and ranges. The binary is packaged as a
 sidecar and the app finds it beside the desktop executable (or in Resources).
 See the [README](../README.md#connect-an-ai-agent) for client snippets.
 
@@ -40,7 +40,7 @@ execution tables.
 6. The app waits for approval briefly, or tells the agent to retry later.
    Approvals can be one-time, durable, or time-boxed. Raw access requires a
    client-specific, expiring rule.
-7. Before delivering a payload, Knov checks current policy and identity again.
+7. Before delivering a payload, Hushprism checks current policy and identity again.
    Revocation, token rotation, rule changes and sharing pause synchronize with
    the final socket write. Audit records contain metadata and sizes only.
 
@@ -88,7 +88,7 @@ again. Pruning only removes keys that grant nothing, so it is not audited.
 The Agents page shows any stale key it still receives as "no longer a
 project" instead of counting it.
 
-"Hidden" below means every project name Knov knows that the allowlist does
+"Hidden" below means every project name Hushprism knows that the allowlist does
 not cover: hidden, retired, suppressed and renamed-away projects, names in
 typed project corrections, and names stored in work sessions, project memory,
 agent reports and every saved profile version (so a project the model dropped
@@ -97,7 +97,7 @@ full-width forms removed, lowercase, split at punctuation, camelCase and
 letter–digit boundaries ("PayrollExport", "Payroll2026"), with a trailing
 "s"/"es" allowed ("Payrolls"); CJK names match anywhere in the text. Data
 scoped to a shared project (its context and its activity) keeps a hidden name
-that is part of the shared project's own name ("Knov" inside "Knov app"),
+that is part of the shared project's own name ("Hushprism" inside "Hushprism app"),
 because the two cannot be told apart.
 
 | Tool | Effect of an allowlist |

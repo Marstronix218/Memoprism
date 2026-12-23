@@ -21,7 +21,7 @@ The optional real-model test exercises schema-constrained JSON over the bundled
 llama-server's Unix socket. Supply a verified GGUF file:
 
 ```sh
-KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+HUSHPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   cargo test --manifest-path "$M" --lib llama_server_answers -- --ignored
 ```
 
@@ -34,7 +34,7 @@ pipeline against the pre-milestone baseline with identical scoring. See
 ```sh
 cargo test --manifest-path "$M" eval_ -- --nocapture
 # optional, real on-device model over the same synthetic scenarios:
-KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+HUSHPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   cargo test --manifest-path "$M" --lib eval_real_model_report -- --ignored --nocapture
 ```
 
@@ -59,31 +59,31 @@ KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 
 ## Isolated native smoke test
 
-Debug builds (and the debug `knov-mcp` and `knov-native-host`) read their data
-directory from `KNOV_DATA_DIR` (an absolute path) instead of
-`~/Library/Application Support/com.knov.desktop`. Release builds ignore the
+Debug builds (and the debug `hushprism-mcp` and `hushprism-native-host`) read their data
+directory from `HUSHPRISM_DATA_DIR` (an absolute path) instead of
+`~/Library/Application Support/com.hushprism.desktop`. Release builds ignore the
 variable. With it set, the app also leaves launch-at-login and the Keychain
 alone. Seed synthetic databases (eval scenarios, capture paused, one approved
-agent with token `knov_mcp_smoke-test-token` and client name `smoke-client`).
+agent with token `hushprism_mcp_smoke-test-token` and client name `smoke-client`).
 `upgrade/` is at schema v13, so opening it runs the later migrations and backup:
 
 ```sh
-S=/tmp/knov-smoke   # must not contain fresh/ or upgrade/ yet
-KNOV_SMOKE_SEED_DIR=$S cargo test --manifest-path "$M" --lib smoke_seed_databases -- --ignored
+S=/tmp/hushprism-smoke   # must not contain fresh/ or upgrade/ yet
+HUSHPRISM_SMOKE_SEED_DIR=$S cargo test --manifest-path "$M" --lib smoke_seed_databases -- --ignored
 # a separate target dir keeps this build apart from a running `tauri dev`
 (cd apps/desktop && CARGO_TARGET_DIR=$S/target npx tauri build --debug --no-bundle \
   --config '{"build":{"beforeBuildCommand":"npm run build"}}')
-KNOV_DATA_DIR=$S/upgrade $S/target/debug/knov-desktop
+HUSHPRISM_DATA_DIR=$S/upgrade $S/target/debug/hushprism-desktop
 ```
 
 `--no-bundle` binaries serve the built `dist`, so no dev server is needed.
 With the override, the webview also gets its own WebKit data store, so its
 localStorage (for example the setup-wizard flag) is separate from normal debug
-runs. WKWebView cannot keep a store inside `KNOV_DATA_DIR`. WebKit keeps it in
-`~/Library/WebKit/knov-desktop/WebsiteDataStore/<id>`, where the id is derived
+runs. WKWebView cannot keep a store inside `HUSHPRISM_DATA_DIR`. WebKit keeps it in
+`~/Library/WebKit/hushprism-desktop/WebsiteDataStore/<id>`, where the id is derived
 from the override path. Each folder therefore gets one store, reused across
 launches. A new folder starts with empty storage and the wizard showing.
-Deleting `KNOV_DATA_DIR` does not delete the store. This needs macOS 14 or
+Deleting `HUSHPRISM_DATA_DIR` does not delete the store. This needs macOS 14 or
 later; older systems use the shared store. Finishing the wizard turns
 collection on and selects this Mac's browser profiles, so don't click through
 it in a smoke run.
@@ -100,7 +100,7 @@ fully isolated onboarding test when needed.
 3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** on Memory.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
    and let a timed pause expire. Verify exclusions on each active collector.
-5. Connect a real MCP client from Knov, approve its first connection, request
+5. Connect a real MCP client from Hushprism, approve its first connection, request
    capabilities, approve a new scope/wider range, and check the audit log. Revoke
    the client and confirm further reads fail.
 6. Verify diagnostics are off by default. Opt in, review a report, open a mail

@@ -47,15 +47,15 @@ function stubApi() {
   vi.spyOn(api, "profile").mockResolvedValue(clone(mockProfile));
   vi.spyOn(api, "browserProfiles").mockResolvedValue(clone(mockBrowsers));
   vi.spyOn(api, "mcpOverview").mockResolvedValue(mcp());
-  // The goal and open items belong to the thread Knov says is active.
-  vi.spyOn(api, "contextOverview").mockResolvedValue({ ...clone(mockContextOverview), state: { ...clone(mockContextOverview.state), activeThread: "Knov implementation" } });
+  // The goal and open items belong to the thread Hushprism says is active.
+  vi.spyOn(api, "contextOverview").mockResolvedValue({ ...clone(mockContextOverview), state: { ...clone(mockContextOverview.state), activeThread: "Hushprism implementation" } });
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
   vi.spyOn(api, "predictionsDashboard").mockResolvedValue(clone(mockPredictionDashboard));
   vi.spyOn(api, "openResource").mockResolvedValue(undefined);
   vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
-  vi.spyOn(api, "searchWork").mockImplementation(async (query, project) => searchResult({ query, ...(project ? { project: "Knov implementation" } : {}) }));
+  vi.spyOn(api, "searchWork").mockImplementation(async (query, project) => searchResult({ query, ...(project ? { project: "Hushprism implementation" } : {}) }));
   vi.spyOn(api, "chat").mockResolvedValue(chatResult("You were validating the permission bridge."));
-  // Most tests cover the local recap, which Now shows when Knov has no project understanding.
+  // Most tests cover the local recap, which Now shows when Hushprism has no project understanding.
   vi.spyOn(api, "projectUnderstanding").mockResolvedValue(null);
   vi.spyOn(api, "projectBrief").mockResolvedValue(null);
 }
@@ -63,7 +63,7 @@ function stubApi() {
 async function renderNow() {
   window.location.hash = "#/dashboard";
   render(<App />);
-  await screen.findByRole("heading", { level: 2, name: "Knov implementation" });
+  await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" });
 }
 
 async function ask(question: string) {
@@ -85,7 +85,7 @@ describe("Now status line", () => {
   it("says capture is on and how fresh the context is", async () => {
     await renderNow();
 
-    const status = screen.getByLabelText("Knov status");
+    const status = screen.getByLabelText("Hushprism status");
     expect(within(status).getByText(/Capturing on this Mac/)).toBeInTheDocument();
     expect(within(status).getByText("Context from 12 minutes ago")).toBeInTheDocument();
   });
@@ -93,7 +93,7 @@ describe("Now status line", () => {
   it("says no agents are connected and links to connect one", async () => {
     await renderNow();
 
-    const status = screen.getByLabelText("Knov status");
+    const status = screen.getByLabelText("Hushprism status");
     expect(within(status).getByText(/No agents connected/)).toBeInTheDocument();
     expect(within(status).getByRole("link", { name: "Connect one" })).toHaveAttribute("href", "#/agents");
     expect(within(status).queryByText(/can use your context/)).not.toBeInTheDocument();
@@ -103,7 +103,7 @@ describe("Now status line", () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()] }));
     await renderNow();
 
-    const status = screen.getByLabelText("Knov status");
+    const status = screen.getByLabelText("Hushprism status");
     expect(await within(status).findByText(/Claude Code can use your context/)).toBeInTheDocument();
     expect(within(status).getByRole("link", { name: "Review access" })).toHaveAttribute("href", "#/agents");
     expect(within(status).queryByText(/No agents connected/)).not.toBeInTheDocument();
@@ -113,14 +113,14 @@ describe("Now status line", () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client({ label: "Claude Code (setup)", reportedName: "claude-code" })] }));
     await renderNow();
 
-    expect(await within(screen.getByLabelText("Knov status")).findByText(/claude-code can use your context/)).toBeInTheDocument();
+    expect(await within(screen.getByLabelText("Hushprism status")).findByText(/claude-code can use your context/)).toBeInTheDocument();
   });
 
   it("does not count pending or revoked agents as connected", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client({ status: "pending" }), client({ id: "client-2", status: "revoked" })] }));
     await renderNow();
 
-    const status = screen.getByLabelText("Knov status");
+    const status = screen.getByLabelText("Hushprism status");
     expect(await within(status).findByText(/No agents connected/)).toBeInTheDocument();
   });
 
@@ -132,14 +132,14 @@ describe("Now status line", () => {
     ] }));
     await renderNow();
 
-    expect(await within(screen.getByLabelText("Knov status")).findByText(/Claude Code, Cursor and 1 more can use your context/)).toBeInTheDocument();
+    expect(await within(screen.getByLabelText("Hushprism status")).findByText(/Claude Code, Cursor and 1 more can use your context/)).toBeInTheDocument();
   });
 
   it("says agent sharing is paused", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()], sharingPaused: true }));
     await renderNow();
 
-    expect(await within(screen.getByLabelText("Knov status")).findByText(/Agent sharing paused/)).toBeInTheDocument();
+    expect(await within(screen.getByLabelText("Hushprism status")).findByText(/Agent sharing paused/)).toBeInTheDocument();
   });
 
   it("links to agents when requests are waiting", async () => {
@@ -147,7 +147,7 @@ describe("Now status line", () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()], pending: [request, { ...request, id: "request-2" }] }));
     await renderNow();
 
-    const waiting = await within(screen.getByLabelText("Knov status")).findByRole("link", { name: "2 agent requests waiting" });
+    const waiting = await within(screen.getByLabelText("Hushprism status")).findByRole("link", { name: "2 agent requests waiting" });
     expect(waiting).toHaveAttribute("href", "#/agents");
   });
 
@@ -157,7 +157,7 @@ describe("Now status line", () => {
     vi.spyOn(api, "setCapturePause").mockResolvedValue({ state: "capturing", inExcludedWindow: false, label: "Capturing" });
     await renderNow();
 
-    const status = screen.getByLabelText("Knov status");
+    const status = screen.getByLabelText("Hushprism status");
     expect(await within(status).findByText("Paused for 1 hour")).toBeInTheDocument();
     fireEvent.click(within(status).getByRole("button", { name: "Resume" }));
 
@@ -172,7 +172,7 @@ describe("Now layout", () => {
     await renderNow();
 
     const ask = screen.getByRole("region", { name: "Ask about your work" });
-    const leftOff = screen.getByRole("heading", { level: 2, name: "Knov implementation" }).closest("section")!;
+    const leftOff = screen.getByRole("heading", { level: 2, name: "Hushprism implementation" }).closest("section")!;
     const brief = screen.getByRole("heading", { level: 2, name: "Context for your AI" }).closest("section")!;
     const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.getByRole("heading", { level: 1, name: "Now" })).not.toHaveClass("sr-only");
@@ -236,7 +236,7 @@ describe("asking from Now", () => {
     expect(screen.getByText("What did I read?")).toBeInTheDocument();
   });
 
-  it("lists what Knov found, with when and how often", async () => {
+  it("lists what Hushprism found, with when and how often", async () => {
     await renderNow();
 
     await ask("tauri");
@@ -279,10 +279,10 @@ describe("asking from Now", () => {
     await ask("preferences");
 
     expect(await screen.findByText("You wrote this")).toBeInTheDocument();
-    expect(screen.getByText("Inferred by Knov")).toBeInTheDocument();
+    expect(screen.getByText("Inferred by Hushprism")).toBeInTheDocument();
   });
 
-  it("says when nothing matched and what Knov searches", async () => {
+  it("says when nothing matched and what Hushprism searches", async () => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "the last 30 days", terms: ["zebra", "crossing"], hits: [] }));
     await renderNow();
 
@@ -316,7 +316,7 @@ describe("asking from Now", () => {
     await renderNow();
 
     expect(scopeButton("All my work")).toHaveAttribute("aria-pressed", "true");
-    expect(scopeButton("Knov implementation")).toHaveAttribute("aria-pressed", "false");
+    expect(scopeButton("Hushprism implementation")).toHaveAttribute("aria-pressed", "false");
     await ask("anything");
 
     await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
@@ -326,25 +326,25 @@ describe("asking from Now", () => {
   it("passes the selected thread as context when the scope is that thread", async () => {
     await renderNow();
 
-    fireEvent.click(scopeButton("Knov implementation"));
-    expect(scopeButton("Knov implementation")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(scopeButton("Hushprism implementation"));
+    expect(scopeButton("Hushprism implementation")).toHaveAttribute("aria-pressed", "true");
     expect(scopeButton("All my work")).toHaveAttribute("aria-pressed", "false");
     await ask("where did I leave off?");
 
     await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
-    expect(vi.mocked(api.chat).mock.calls[0][2]).toMatchObject({ version: 1, subject: "Knov implementation" });
-    expect(await screen.findByText("about Knov implementation")).toBeInTheDocument();
+    expect(vi.mocked(api.chat).mock.calls[0][2]).toMatchObject({ version: 1, subject: "Hushprism implementation" });
+    expect(await screen.findByText("about Hushprism implementation")).toBeInTheDocument();
   });
 
   it("scopes search and the answer to a named project when that is the scope", async () => {
     await renderNow();
 
-    fireEvent.click(scopeButton("Knov implementation"));
+    fireEvent.click(scopeButton("Hushprism implementation"));
     await ask("tauri");
 
-    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", "knov-implementation"));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", "hushprism-implementation"));
     await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
-    expect(vi.mocked(api.chat).mock.calls[0][3]).toBe("knov-implementation");
+    expect(vi.mocked(api.chat).mock.calls[0][3]).toBe("hushprism-implementation");
     expect(await screen.findByRole("heading", { name: /^Found in/ })).toBeInTheDocument();
     expect(screen.queryByText("Search results include all projects.")).not.toBeInTheDocument();
   });
@@ -382,8 +382,8 @@ describe("asking from Now", () => {
     fireEvent.click(within(screen.getByLabelText("Example questions")).getByRole("button", { name: "Where I left off" }));
 
     const transcript = await screen.findByRole("region", { name: "Conversation" });
-    const exchange = within(transcript).getByRole("article", { name: "Where did I leave off with Knov implementation?" });
-    expect(within(exchange).getByText("Where did I leave off with Knov implementation?")).toHaveClass("now-question");
+    const exchange = within(transcript).getByRole("article", { name: "Where did I leave off with Hushprism implementation?" });
+    expect(within(exchange).getByText("Where did I leave off with Hushprism implementation?")).toHaveClass("now-question");
     expect(within(exchange).getByText("Looking through your activity…")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveFocus();
     expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveAttribute("placeholder", "Ask a follow-up…");
@@ -402,17 +402,17 @@ describe("asking from Now", () => {
 
     const toggle = screen.getByRole("button", { name: /Show where you left off/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("heading", { level: 2, name: "Knov implementation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Hushprism implementation" })).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
 
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("heading", { level: 2, name: "Knov implementation" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "New chat" }));
 
     expect(screen.queryByRole("button", { name: /where you left off/ })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 2, name: "Knov implementation" })).toBeVisible();
+    expect(screen.getByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeVisible();
   });
 
   it("keeps follow-ups in the same thread and sends earlier turns as history", async () => {
@@ -473,8 +473,8 @@ describe("asking from Now", () => {
     await renderNow();
     await ask("tauri");
     await screen.findByText("You were validating the permission bridge.");
-    expect(sessionStorage.getItem("knov.now-conversation")).toBeNull();
-    expect(localStorage.getItem("knov.now-conversation")).toBeNull();
+    expect(sessionStorage.getItem("hushprism.now-conversation")).toBeNull();
+    expect(localStorage.getItem("hushprism.now-conversation")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "New chat" }));
 
@@ -610,7 +610,7 @@ describe("preparing a brief by asking", () => {
 
     const transcript = await screen.findByRole("region", { name: "Conversation" });
     expect(within(transcript).getByRole("textbox", { name: "Context brief" })).toBeInTheDocument();
-    expect(within(transcript).getByText(/Here is the brief for/, { selector: ".now-answer-text" })).toHaveTextContent("Here is the brief for Knov implementation.");
+    expect(within(transcript).getByText(/Here is the brief for/, { selector: ".now-answer-text" })).toHaveTextContent("Here is the brief for Hushprism implementation.");
     expect(api.chat).not.toHaveBeenCalled();
     expect(api.searchWork).not.toHaveBeenCalled();
   });
@@ -638,7 +638,7 @@ describe("preparing a brief by asking", () => {
     const transcript = await screen.findByRole("region", { name: "Conversation" });
     expect(within(transcript).getByText("Prepare a brief for this project")).toHaveClass("now-question");
     const brief = within(transcript).getByRole("textbox", { name: "Context brief" }) as HTMLTextAreaElement;
-    expect(brief.value).toContain("# Context: Knov implementation");
+    expect(brief.value).toContain("# Context: Hushprism implementation");
     expect(brief).not.toHaveFocus();
     expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveFocus();
     expect(api.chat).not.toHaveBeenCalled();
@@ -653,7 +653,7 @@ describe("preparing a brief by asking", () => {
 
     const transcript = screen.getByRole("region", { name: "Conversation" });
     expect(within(transcript).getAllByRole("textbox", { name: "Context brief" })).toHaveLength(1);
-    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Prepared a brief for Knov implementation. A newer brief is further down.");
+    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Prepared a brief for Hushprism implementation. A newer brief is further down.");
   });
 
   it("keeps edits to the chat's brief after switching project and back", async () => {
@@ -666,9 +666,9 @@ describe("preparing a brief by asking", () => {
     fireEvent.click(within(switcher).getByRole("button", { name: "Product planning" }));
     const transcript = screen.getByRole("region", { name: "Conversation" });
     expect(within(transcript).queryByRole("textbox", { name: "Context brief" })).not.toBeInTheDocument();
-    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Select Knov implementation in Recent work to see it again.");
+    expect(within(transcript).getByText(/Prepared a brief for/)).toHaveTextContent("Select Hushprism implementation in Recent work to see it again.");
 
-    fireEvent.click(within(switcher).getByRole("button", { name: "Knov implementation" }));
+    fireEvent.click(within(switcher).getByRole("button", { name: "Hushprism implementation" }));
     expect(within(screen.getByRole("region", { name: "Conversation" })).getByRole("textbox", { name: "Context brief" })).toHaveValue("Edited in the chat");
     expect(screen.getByRole("button", { name: "Undo edits" })).toBeInTheDocument();
   });
@@ -692,7 +692,7 @@ describe("preparing a brief by asking", () => {
 
     await ask("Prepare context for a new session");
 
-    expect(await screen.findByText("Opened the brief for Knov implementation.")).toHaveClass("sr-only");
+    expect(await screen.findByText("Opened the brief for Hushprism implementation.")).toHaveClass("sr-only");
   });
 });
 
@@ -719,7 +719,7 @@ describe("Now brief", () => {
 
     const brief = await openBrief();
 
-    expect(brief.value).toContain("# Context: Knov implementation");
+    expect(brief.value).toContain("# Context: Hushprism implementation");
     expect(brief.value).toContain("Edited apps/desktop/src/App.tsx");
     expect(brief.value).toContain('Read "Tauri 2 — Security Capabilities" (v2.tauri.app/security/capabilities/)');
   });
@@ -751,11 +751,11 @@ describe("Now brief", () => {
     expect(brief.value).toContain("Edited apps/desktop/src/App.tsx");
   });
 
-  it("labels the goal Knov guessed as inferred", async () => {
+  it("labels the goal Hushprism guessed as inferred", async () => {
     await renderNow();
     const brief = await openBrief();
 
-    expect(brief.value).toContain("- [inferred] Ship the Knov desktop alpha");
+    expect(brief.value).toContain("- [inferred] Ship the Hushprism desktop alpha");
   });
 
   it("copies the text, confirms it, and records that a brief was copied for this thread", async () => {
@@ -769,7 +769,7 @@ describe("Now brief", () => {
 
       expect(await screen.findByText("On your clipboard. Nothing was sent anywhere.")).toBeInTheDocument();
       expect(writeText).toHaveBeenCalledWith(brief.value);
-      expect(api.recordProductEvent).toHaveBeenCalledWith("thread_brief_copied", "knov-implementation");
+      expect(api.recordProductEvent).toHaveBeenCalledWith("thread_brief_copied", "hushprism-implementation");
       expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     } finally {
       restore();
@@ -897,8 +897,8 @@ describe("Now thread selection", () => {
   it("shows the most recent thread first", async () => {
     await renderNow();
 
-    expect(screen.getByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
-    expect(localStorage.getItem("knov.selected-thread")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeInTheDocument();
+    expect(localStorage.getItem("hushprism.selected-thread")).toBeNull();
   });
 
   it("switches the heading and remembers the choice", async () => {
@@ -907,7 +907,7 @@ describe("Now thread selection", () => {
     fireEvent.click(within(screen.getByRole("navigation", { name: "Recent work" })).getByRole("button", { name: "Product planning" }));
 
     expect(await screen.findByRole("heading", { level: 2, name: "Product planning" })).toBeInTheDocument();
-    expect(localStorage.getItem("knov.selected-thread")).toBe("product-planning");
+    expect(localStorage.getItem("hushprism.selected-thread")).toBe("product-planning");
   });
 
   it("puts recent projects at the top of Now, before the question box, with their recency", async () => {
@@ -916,11 +916,11 @@ describe("Now thread selection", () => {
     const switcher = screen.getByRole("navigation", { name: "Recent work" });
     const askRegion = screen.getByRole("region", { name: "Ask about your work" });
     expect(Boolean(switcher.compareDocumentPosition(askRegion) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    const current = within(switcher).getByRole("button", { name: "Knov implementation" });
+    const current = within(switcher).getByRole("button", { name: "Hushprism implementation" });
     expect(current).toHaveAttribute("aria-current", "true");
     // Mock times are fixed when mockData loads, so a slow run can tip 12m into 13m.
     expect(current.textContent).toMatch(/1[2-4]m$/);
-    expect(current.getAttribute("title")).toMatch(/^Knov implementation · last active 1[2-4] minutes ago$/);
+    expect(current.getAttribute("title")).toMatch(/^Hushprism implementation · last active 1[2-4] minutes ago$/);
     expect(within(switcher).getByRole("button", { name: "Product planning" })).not.toHaveAttribute("aria-current");
     expect(within(switcher).getByRole("link", { name: /All threads/ })).toHaveAttribute("href", "#/threads");
   });
@@ -936,7 +936,7 @@ describe("Now thread selection", () => {
     await screen.findByRole("heading", { level: 2, name: "Product planning" });
     expect(planning).toHaveAttribute("aria-current", "true");
     expect(planning).toHaveFocus();
-    expect(within(switcher).getByRole("button", { name: "Knov implementation" })).not.toHaveAttribute("aria-current");
+    expect(within(switcher).getByRole("button", { name: "Hushprism implementation" })).not.toHaveAttribute("aria-current");
     expect(within(switcher).getByText("Showing Product planning")).toHaveClass("sr-only");
   });
 
@@ -981,7 +981,7 @@ describe("Now thread selection", () => {
   });
 
   it("restores a stored thread selection that still exists", async () => {
-    localStorage.setItem("knov.selected-thread", "product-planning");
+    localStorage.setItem("hushprism.selected-thread", "product-planning");
     window.location.hash = "#/dashboard";
     render(<App />);
 
@@ -989,12 +989,12 @@ describe("Now thread selection", () => {
   });
 
   it("falls back to the newest thread and forgets a stored id that no longer exists", async () => {
-    localStorage.setItem("knov.selected-thread", "deleted-thread");
+    localStorage.setItem("hushprism.selected-thread", "deleted-thread");
     window.location.hash = "#/dashboard";
     render(<App />);
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Knov implementation" })).toBeInTheDocument();
-    await waitFor(() => expect(localStorage.getItem("knov.selected-thread")).toBeNull());
+    expect(await screen.findByRole("heading", { level: 2, name: "Hushprism implementation" })).toBeInTheDocument();
+    await waitFor(() => expect(localStorage.getItem("hushprism.selected-thread")).toBeNull());
   });
 
   it("selects the thread chosen on the Threads page", async () => {
@@ -1020,7 +1020,7 @@ describe("Now away state", () => {
       id: "away-1",
       appName: "Visual Studio Code",
       pageTitle: "src/App.tsx",
-      windowTitle: "Knov — src/App.tsx",
+      windowTitle: "Hushprism — src/App.tsx",
       startedAt: when.toISOString(),
       durationSeconds: 0,
       source: "editor",
@@ -1028,7 +1028,7 @@ describe("Now away state", () => {
     vi.mocked(api.dashboard).mockResolvedValue({
       ...clone(mockDashboard),
       recentActivity: events,
-      threads: [mockThread("Knov implementation", events, { origin: "project" })],
+      threads: [mockThread("Hushprism implementation", events, { origin: "project" })],
     });
   }
 
@@ -1100,7 +1100,7 @@ describe("Now first run", () => {
   });
 
   it("treats a dashboard with only projects awaiting review as having no threads", async () => {
-    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [mockThread("Knov website", [], { origin: "project" })] });
+    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [mockThread("Hushprism website", [], { origin: "project" })] });
     window.location.hash = "#/dashboard";
     render(<App />);
 
@@ -1122,7 +1122,7 @@ describe("Now looking further back", () => {
     vi.mocked(api.dashboard).mockImplementation(async (range) => (
       range === "30d"
         ? clone(mockDashboard)
-        : { ...clone(mockDashboard), threads: [mockThread("Knov website", [], { origin: "project" })] }
+        : { ...clone(mockDashboard), threads: [mockThread("Hushprism website", [], { origin: "project" })] }
     ));
 
     await renderNow();
@@ -1165,8 +1165,8 @@ describe("Now goal and context", () => {
     await renderNow();
 
     const goal = screen.getByRole("group", { name: "Current goal" });
-    expect(within(goal).getByText("Ship the Knov desktop alpha")).toBeInTheDocument();
-    expect(within(goal).getByText("Knov's guess")).toBeInTheDocument();
+    expect(within(goal).getByText("Ship the Hushprism desktop alpha")).toBeInTheDocument();
+    expect(within(goal).getByText("Hushprism's guess")).toBeInTheDocument();
     expect(within(goal).getByRole("button", { name: "That's right" })).toBeInTheDocument();
     expect(within(goal).getByRole("button", { name: "Not a goal" })).toBeInTheDocument();
   });
@@ -1180,7 +1180,7 @@ describe("Now goal and context", () => {
 
     fireEvent.click(within(screen.getByRole("group", { name: "Current goal" })).getByRole("button", { name: "That's right" }));
 
-    await waitFor(() => expect(api.reviewGoal).toHaveBeenCalledWith("goal-knov-desktop", "confirmed"));
+    await waitFor(() => expect(api.reviewGoal).toHaveBeenCalledWith("goal-hushprism-desktop", "confirmed"));
   });
 
   it("dismisses the goal through the review API and shows the error when that fails", async () => {
@@ -1189,7 +1189,7 @@ describe("Now goal and context", () => {
 
     fireEvent.click(within(screen.getByRole("group", { name: "Current goal" })).getByRole("button", { name: "Not a goal" }));
 
-    await waitFor(() => expect(api.reviewGoal).toHaveBeenCalledWith("goal-knov-desktop", "dismissed"));
+    await waitFor(() => expect(api.reviewGoal).toHaveBeenCalledWith("goal-hushprism-desktop", "dismissed"));
     expect(await screen.findByText("storage unavailable")).toBeInTheDocument();
   });
 
@@ -1200,7 +1200,7 @@ describe("Now goal and context", () => {
 
     await screen.findByRole("heading", { level: 2, name: "Product planning" });
     expect(screen.queryByRole("group", { name: "Current goal" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Ship the Knov desktop alpha")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ship the Hushprism desktop alpha")).not.toBeInTheDocument();
   });
 
   it("shows no goal or open items when the active thread is a different one", async () => {
@@ -1218,7 +1218,7 @@ describe("Now goal and context", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Review and copy brief" }));
     const brief = (await screen.findByRole("textbox", { name: "Context brief" })) as HTMLTextAreaElement;
 
-    expect(brief.value).not.toContain("Ship the Knov desktop alpha");
+    expect(brief.value).not.toContain("Ship the Hushprism desktop alpha");
     expect(brief.value).not.toContain("Unfinished: Build and test");
   });
 
@@ -1226,7 +1226,7 @@ describe("Now goal and context", () => {
     await renderNow();
 
     expect(screen.getByRole("heading", { name: "Still open" })).toBeInTheDocument();
-    expect(screen.getByText("Unfinished: Build and test · Knov desktop")).toBeInTheDocument();
+    expect(screen.getByText("Unfinished: Build and test · Hushprism desktop")).toBeInTheDocument();
   });
 
   it("shows on-screen summaries that overlap the thread, flagged as possibly imprecise", async () => {
@@ -1238,7 +1238,7 @@ describe("Now goal and context", () => {
       pendingSnapshots: 0,
       nextSummaryAt: null,
       segments: [
-        { id: 1, startedAt: around - 120, endedAt: around, apps: ["Visual Studio Code"], title: "Editing the Knov Now page", summary: "Wrote tests for the brief.", artifacts: [], actions: [] },
+        { id: 1, startedAt: around - 120, endedAt: around, apps: ["Visual Studio Code"], title: "Editing the Hushprism Now page", summary: "Wrote tests for the brief.", artifacts: [], actions: [] },
         { id: 2, startedAt: around - 86_400 * 3, endedAt: around - 86_400 * 3 + 60, apps: ["Slack"], title: "Unrelated chat", summary: "Talked about lunch.", artifacts: [], actions: [] },
       ],
     });
@@ -1254,16 +1254,16 @@ describe("Now goal and context", () => {
       id: `save-${index}`,
       appName: "Visual Studio Code",
       pageTitle: `apps/desktop/src/components/File${index}.tsx`,
-      windowTitle: `Knov — File${index}.tsx`,
+      windowTitle: `Hushprism — File${index}.tsx`,
       startedAt: new Date(Date.now() - (10 + index) * 60_000).toISOString(),
       durationSeconds: 0,
       source: "editor" as const,
-      topic: "Knov implementation",
+      topic: "Hushprism implementation",
     }));
     vi.mocked(api.dashboard).mockResolvedValue({
       ...clone(mockDashboard),
       recentActivity: saves,
-      threads: [mockThread("Knov implementation", saves, { origin: "project" }), ...clone(mockDashboard.threads.slice(1))],
+      threads: [mockThread("Hushprism implementation", saves, { origin: "project" }), ...clone(mockDashboard.threads.slice(1))],
     });
     await renderNow();
 
@@ -1299,8 +1299,8 @@ describe("Now goal and context", () => {
       pendingSnapshots: 0,
       nextSummaryAt: null,
       segments: [
-        { id: 1, startedAt: around - 120, endedAt: around, apps: ["Visual Studio Code"], title: "Editing the Knov Now page", summary: "Latest summary.", artifacts: [], actions: [] },
-        { id: 2, startedAt: around - 600, endedAt: around - 300, apps: ["Visual Studio Code"], title: "Earlier editing of the Knov page", summary: "Earlier summary.", artifacts: [], actions: [] },
+        { id: 1, startedAt: around - 120, endedAt: around, apps: ["Visual Studio Code"], title: "Editing the Hushprism Now page", summary: "Latest summary.", artifacts: [], actions: [] },
+        { id: 2, startedAt: around - 600, endedAt: around - 300, apps: ["Visual Studio Code"], title: "Earlier editing of the Hushprism page", summary: "Earlier summary.", artifacts: [], actions: [] },
       ],
     });
     await renderNow();
@@ -1324,7 +1324,7 @@ describe("Now goal and context", () => {
 
 describe("Now project understanding", () => {
   const understanding = (overrides: Partial<ProjectUnderstanding> = {}): ProjectUnderstanding =>
-    ({ ...mockProjectUnderstanding("knov-implementation")!, ...overrides });
+    ({ ...mockProjectUnderstanding("hushprism-implementation")!, ...overrides });
   const item = (overrides: Partial<UnderstandingItem>): UnderstandingItem => ({
     id: "item", kind: "decision", text: "A decision", provenance: "observed", status: "current", certainty: "medium",
     createdAt: 1, lastSupportedAt: Math.floor(Date.now() / 1000) - 30 * 86_400, updatedAt: 1, ...overrides,
@@ -1338,7 +1338,7 @@ describe("Now project understanding", () => {
   });
 
   function leftOff() {
-    return screen.getByRole("heading", { level: 2, name: "Knov implementation" }).closest("section") as HTMLElement;
+    return screen.getByRole("heading", { level: 2, name: "Hushprism implementation" }).closest("section") as HTMLElement;
   }
 
   /** The understanding replaces the local recap once it loads. */
@@ -1349,23 +1349,23 @@ describe("Now project understanding", () => {
 
   it("asks for the selected project's understanding by its thread id", async () => {
     await renderNow();
-    await waitFor(() => expect(api.projectUnderstanding).toHaveBeenCalledWith("knov-implementation"));
+    await waitFor(() => expect(api.projectUnderstanding).toHaveBeenCalledWith("hushprism-implementation"));
   });
 
-  it("shows what was done, Knov's labelled likely reading, the objective, decisions, open items and resources", async () => {
+  it("shows what was done, Hushprism's labelled likely reading, the objective, decisions, open items and resources", async () => {
     await renderNow();
 
     const section = await understood();
     expect(within(section).getByText("Likely:").closest("p")).toHaveTextContent("Likely: Worked on the macOS permission bridge for the native collector.");
     const objective = within(section).getByRole("group", { name: "Objective" });
-    expect(objective).toHaveTextContent("Ship the Knov desktop alpha with local-only collection");
+    expect(objective).toHaveTextContent("Ship the Hushprism desktop alpha with local-only collection");
     expect(objective).toHaveTextContent("Confirmed by you");
     const decisions = within(section).getByRole("heading", { name: "Recent decisions" }).parentElement!;
     expect(decisions).toHaveTextContent("Use Tauri capabilities instead of a custom permission bridge");
     expect(decisions).toHaveTextContent("reported by Claude Code");
     const open = within(section).getByRole("heading", { name: "Still open" }).parentElement!;
     expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
-    expect(open).toHaveTextContent("Knov's guess");
+    expect(open).toHaveTextContent("Hushprism's guess");
     const resources = within(section).getByRole("group", { name: "Relevant resources" });
     expect(within(resources).getByText("collector.rs")).toBeInTheDocument();
     expect(within(resources).getAllByText("src-tauri/src")[0]).toHaveClass("now-path");
@@ -1389,7 +1389,7 @@ describe("Now project understanding", () => {
     expect(within(section).queryByRole("group", { name: "Relevant resources" })).not.toBeInTheDocument();
   });
 
-  it("falls back to the local recap when Knov has no understanding of the project", async () => {
+  it("falls back to the local recap when Hushprism has no understanding of the project", async () => {
     vi.mocked(api.projectUnderstanding).mockResolvedValue(null);
     await renderNow();
 
@@ -1410,7 +1410,7 @@ describe("Now project understanding", () => {
     expect(within(leftOff()).getByRole("heading", { name: /Pages/ })).toBeInTheDocument();
   });
 
-  it("de-emphasises an open item Knov hasn't seen for weeks", async () => {
+  it("de-emphasises an open item Hushprism hasn't seen for weeks", async () => {
     vi.mocked(api.projectUnderstanding).mockResolvedValue(understanding({
       open: [], stale: [item({ id: "stale-1", kind: "open_question", text: "Should screenshots ever be stored?", status: "stale" })],
     }));
@@ -1475,7 +1475,7 @@ describe("Now project understanding", () => {
     await renderNow();
 
     const objective = await screen.findByRole("group", { name: "Objective" });
-    expect(objective).toHaveTextContent("Knov's guess");
+    expect(objective).toHaveTextContent("Hushprism's guess");
     fireEvent.click(within(objective).getByRole("button", { name: "That's right" }));
 
     await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("objective-1", "confirm"));
@@ -1496,15 +1496,15 @@ describe("Now project understanding", () => {
     async function openBrief() {
       fireEvent.click(await screen.findByRole("button", { name: "Review and copy brief" }));
       const text = (await screen.findByRole("textbox", { name: "Context brief" })) as HTMLTextAreaElement;
-      await waitFor(() => expect(text.value).toContain("# Project: Knov implementation"));
+      await waitFor(() => expect(text.value).toContain("# Project: Hushprism implementation"));
       return text;
     }
 
-    it("uses Knov's project brief and its available sections", async () => {
+    it("uses Hushprism's project brief and its available sections", async () => {
       await renderNow();
       const text = await openBrief();
 
-      expect(api.projectBrief).toHaveBeenCalledWith("knov-implementation", undefined);
+      expect(api.projectBrief).toHaveBeenCalledWith("hushprism-implementation", undefined);
       expect(text.value).toContain("## Decisions and constraints");
       const include = screen.getByRole("group", { name: "Include" });
       for (const label of ["Objective", "Where you left off", "Recent progress", "Decisions", "Still open", "Files and sources", "What's uncertain"]) {

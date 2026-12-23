@@ -40,5 +40,5 @@ it("honors collection consent and preserves the choice after a setup failure", a
   expect(bootstrap).toHaveBeenCalledOnce();
   await waitFor(() => expect(screen.getByRole("button", { name: /Finish setup/ })).toBeEnabled());
   expect(screen.getByRole("checkbox", { name: /Start collecting app activity/ })).not.toBeChecked();
-  expect(localStorage.getItem("knov.setup-complete")).toBeNull();
+  expect(localStorage.getItem("hushprism.setup-complete")).toBeNull();
 });

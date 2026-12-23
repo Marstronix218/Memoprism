@@ -1,7 +1,7 @@
 import type { BrowserKey } from "./browser";
 
 export const PROTOCOL_VERSION = 1 as const;
-export const NATIVE_HOST_NAME = "com.knov.companion";
+export const NATIVE_HOST_NAME = "com.hushprism.companion";
 
 export type TransportMode = "native" | "localhost";
 
@@ -20,7 +20,7 @@ export interface ExtensionConfig {
   pairingToken: string;
   /** Sites excluded here, in the extension's own options. */
   excludedDomains: string[];
-  /** Sites excluded in the Knov Mac app; merged with `excludedDomains`. */
+  /** Sites excluded in the Hushprism Mac app; merged with `excludedDomains`. */
   desktopExcludedDomains: string[];
   /**
    * False while the Mac app is off, paused, or inside an excluded time
@@ -89,7 +89,7 @@ export interface NativeRequest {
   pairingToken: string;
   sentAt: string;
   type: "status" | "events";
-  /** The Knov profile this extension is bound to. */
+  /** The Hushprism profile this extension is bound to. */
   browserProfileId?: string;
   /** The browser this extension runs in. */
   browser?: BrowserKey;

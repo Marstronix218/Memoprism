@@ -82,7 +82,7 @@ export function CapturePauseControls({ compact = false }: { compact?: boolean })
   );
 }
 
-const CAPTURE_EXPANDED_KEY = "knov.sidebar.capture-expanded";
+const CAPTURE_EXPANDED_KEY = "hushprism.sidebar.capture-expanded";
 
 /** Sidebar capture status: one line by default, pause choices on demand. */
 export function SidebarCaptureCard() {

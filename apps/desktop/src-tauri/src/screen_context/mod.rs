@@ -487,7 +487,7 @@ impl Sampler {
     /// With the all-displays option, reads the window each display shows
     /// besides the focused one. Called only after the focused app was
     /// recorded, so pauses and excluded times already stop it. `skip_app`
-    /// names apps that must not be read (Knov itself, browsers the extension
+    /// names apps that must not be read (Hushprism itself, browsers the extension
     /// covers); excluded apps and sites are checked here.
     pub fn observe_visible(
         &mut self,
@@ -1803,14 +1803,14 @@ mod tests {
         assert!(recent_segments(&db, 10).unwrap().is_empty());
     }
 
-    /// Opt-in check against a real app: `KNOV_AX_PID=<pid> cargo test --lib
+    /// Opt-in check against a real app: `HUSHPRISM_AX_PID=<pid> cargo test --lib
     /// ax_smoke -- --ignored --nocapture`. The test runner needs the
     /// Accessibility permission.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn ax_smoke() {
-        let pid: i32 = std::env::var("KNOV_AX_PID").unwrap().parse().unwrap();
+        let pid: i32 = std::env::var("HUSHPRISM_AX_PID").unwrap().parse().unwrap();
         assert!(
             accessibility_trusted(),
             "grant Accessibility to the test runner"

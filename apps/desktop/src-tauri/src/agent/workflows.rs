@@ -437,7 +437,7 @@ pub(crate) mod tests {
             category,
             label,
             locator,
-            thread: Some("Knov desktop".into()),
+            thread: Some("Hushprism desktop".into()),
             started_at: at,
             ended_at: at + seconds,
             seconds,
@@ -486,7 +486,7 @@ pub(crate) mod tests {
         );
         assert_eq!(top.stats.occurrences, 4);
         assert_eq!(top.stats.distinct_days, 4);
-        assert_eq!(top.stats.thread.as_deref(), Some("Knov desktop"));
+        assert_eq!(top.stats.thread.as_deref(), Some("Hushprism desktop"));
         assert!(top.generated_title.starts_with("Build and test"));
         // The 3-step core is subsumed by the longer pattern with equal support.
         assert!(

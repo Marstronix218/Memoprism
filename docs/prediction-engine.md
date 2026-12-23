@@ -3,7 +3,7 @@
 ## Scope
 
 The Prediction Engine is an opt-in Labs beta experiment that tests
-whether Knov can predict the user's likely next work intent, useful action, or
+whether Hushprism can predict the user's likely next work intent, useful action, or
 resource better than its existing thread-continuity heuristic. It does not
 train a model and does not execute work autonomously.
 
@@ -57,7 +57,7 @@ recent applications and domains, session duration, and local time features.
 State construction uses the shared matcher for configured apps, domains, titles, time windows and pause spans. It does not
 expose absolute paths, credentials, or raw document/page content. Historical
 retrieval remains local and favors inexpensive signals already available in
-Knov, including the same thread, application, and domain. Each retrieved
+Hushprism, including the same thread, application, and domain. Each retrieved
 example summarizes a short activity sequence so transition patterns remain
 visible without sending full events. The provider receives only a small
 sanitized representation of relevant patterns.
@@ -72,7 +72,7 @@ to 5–120 minutes.
 The prompt asks it to predict meaningful work intent rather than superficial UI
 clicks, lower confidence when evidence is weak, and avoid unsupported resources.
 Malformed structured output cannot create provider candidates; the local
-baseline remains available and other Knov features continue unaffected.
+baseline remains available and other Hushprism features continue unaffected.
 
 Every batch includes a deterministic heuristic candidate based on existing
 thread continuity and recent resource/app evidence. When the user is part-way
@@ -108,7 +108,7 @@ not chain-of-thought, and allow optional correct, wrong, or dismiss feedback.
 Candidates marked wrong or dismissed are excluded from **Likely next** on every
 subsequent load, not only for the current session.
 
-**Resume predicted work** delegates only to Knov's existing safe thread/resource
+**Resume predicted work** delegates only to Hushprism's existing safe thread/resource
 resumption. The Prediction Engine does not modify files, run shell commands,
 send messages, submit forms, make purchases, delete data, or click through the
 operating system.
@@ -161,7 +161,7 @@ observed match rate in four confidence bands.
 Raw activity and historical retrieval remain local. A prediction request supplies minimized, sanitized current-work features and at most five relevant historical sequences to the bundled local model over its Unix socket. It excludes complete
 history, full URLs, absolute local paths, credentials, excluded activity, and
 unrelated events. URLs are reduced to domains; any returned safe locator must
-be credential-free HTTP(S), and Knov removes its query and fragment.
+be credential-free HTTP(S), and Hushprism removes its query and fragment.
 The inference request stays on the Mac.
 
 Prediction is non-critical. An unavailable local model, malformed
@@ -185,7 +185,7 @@ state at prediction time
 ```
 
 This MVP only collects and evaluates those records. It does not fine-tune,
-train, or run a dedicated prediction model, and it does not add a cloud Knov
+train, or run a dedicated prediction model, and it does not add a cloud Hushprism
 service or ML backend.
 
 The MVP persists the sanitized current-state summary, prediction, compact

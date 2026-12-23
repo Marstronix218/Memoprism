@@ -1,4 +1,4 @@
-# Knov — Software Requirements Document
+# Hushprism — Software Requirements Document
 
 **A local-first personal context layer for AI agents**
 
@@ -27,7 +27,7 @@ Architecture: native Apple Silicon macOS collector, local inference, stdio MCP c
 
 ### 1.1 Purpose
 
-Knov is a local-first personal context layer that determines what AI agents may know about a user. It builds an editable understanding of device activity and exposes only user-approved, minimized context through a local MCP interface. A small local chat lets the user examine and ask about their own context.
+Hushprism is a local-first personal context layer that determines what AI agents may know about a user. It builds an editable understanding of device activity and exposes only user-approved, minimized context through a local MCP interface. A small local chat lets the user examine and ask about their own context.
 
 ### 1.2 Problem statement
 
@@ -68,7 +68,7 @@ The following table sets the boundary of the MVP. Items marked out of scope are 
 | In-app work-continuity and behavioral recommendations (suggestions in Activity → Attention) | Autonomous actions taken on the user's behalf |
 | Activity insights and topical/media summaries | Medical, mental-health, or productivity diagnosis |
 | Selection of one or more Chrome profiles during onboarding | Automatic ingestion from Chrome profiles the user did not select |
-| Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Knov-hosted proxy, billing, or user accounts |
+| Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Hushprism-hosted proxy, billing, or user accounts |
 | User view + edit + delete of profile | Interruptive background notifications or coaching |
 | Single device, single user | Multi-device sync; cloud accounts |
 | Chrome profile selection and local history bootstrap | Optional Chrome extension for active-tab URL, title, and duration |
@@ -116,7 +116,7 @@ This constraint is also strategically favorable: because the data requires a nat
 | Local store | Persist activity, derived context, settings and grants/audit | Embedded SQLite |
 | Local model | Profile generation, chat and optional Labs synthesis | Bundled llama-server via Unix socket |
 | MCP consent hub | Identify client, evaluate scopes/ranges, wait for approval, redact and audit | Native Rust |
-| MCP bridge | Serve the tool catalog and forward stdio calls to the app | Separate `knov-mcp` binary |
+| MCP bridge | Serve the tool catalog and forward stdio calls to the app | Separate `hushprism-mcp` binary |
 | Desktop UI | Collection controls, context inspection, local chat, approval and auditing | React/Tauri |
 | Optional extension | Active-tab URL/title timing and local authenticated transport | Chrome Manifest V3 |
 
@@ -126,7 +126,7 @@ The application uses Tauri 2: React and TypeScript bundled with Vite for the int
 
 The technical-user alpha may use a development-stage Mac build. Chrome Web Store publication, polished installers, Apple notarization, and consumer-grade installation are deferred until the behavioral-context hypothesis is validated. The optional experimental extension may be loaded unpacked for developer testing, but installation and pairing are not onboarding requirements or release gates. Setup documentation must nevertheless be explicit, reproducible, and honest about every permission.
 
-Knov bundles a pinned llama.cpp runtime and downloads a pinned Qwen3 4B Instruct Q4 model with SHA-256 verification. Runtime inference communicates over a Unix socket. Agent requests use stdio forwarding to a separate owner-only Unix socket. No HTTP MCP transport, tunnel or relay is in scope.
+Hushprism bundles a pinned llama.cpp runtime and downloads a pinned Qwen3 4B Instruct Q4 model with SHA-256 verification. Runtime inference communicates over a Unix socket. Agent requests use stdio forwarding to a separate owner-only Unix socket. No HTTP MCP transport, tunnel or relay is in scope.
 
 ### 3.4 Data flow
 
@@ -240,7 +240,7 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 |---|---|---|
 | FR-52 | Retain detailed raw activity events and detailed dashboard history in a rolling 30-day local window. | Must |
 | FR-53 | Automatically and permanently purge detailed events older than 30 days from the local store. | Must |
-| FR-54 | Retain the editable generated profile and preserved user corrections until the user deletes them or invokes single-action deletion of all Knov data. | Must |
+| FR-54 | Retain the editable generated profile and preserved user corrections until the user deletes them or invokes single-action deletion of all Hushprism data. | Must |
 | FR-55 | Treat imported browser events between 31 and 90 days old as temporary cold-start data, use them for the first profile, and permanently delete them after successful initial profile generation. | Must |
 
 ### 4.10 Implementation stack
@@ -351,7 +351,7 @@ Privacy is not a feature of this product; it is a precondition for it existing a
 
 ### 6.2 Framing requirement
 
-Present Knov as a personal context layer that lets users control what AI agents may know. Onboarding and Settings should make local capture, filtering, inference, and externally shared context understandable.
+Present Hushprism as a personal context layer that lets users control what AI agents may know. Onboarding and Settings should make local capture, filtering, inference, and externally shared context understandable.
 
 ### 6.3 Sensitive-content caution
 
@@ -444,7 +444,7 @@ Because the MVP exists to test the central hypothesis, success is defined in ter
 
 ### 9.1 Primary signal
 
-- After the novelty period (roughly the first week), users continue to use Knov as the consent layer for real tasks with their existing AI agents. Retention beyond novelty is the single most important signal.
+- After the novelty period (roughly the first week), users continue to use Hushprism as the consent layer for real tasks with their existing AI agents. Retention beyond novelty is the single most important signal.
 
 ### 9.2 Supporting signals
 
@@ -488,7 +488,7 @@ The earlier autonomous execution system is retired. Activity-derived workflow mi
 
 | ID | Requirement | Priority |
 |---|---|---|
-| MCP-1 | Provide stdio MCP through the bundled `knov-mcp` binary forwarding to a mode-0600 Unix socket. Authenticate the same UID and bound frames/connections. | Must |
+| MCP-1 | Provide stdio MCP through the bundled `hushprism-mcp` binary forwarding to a mode-0600 Unix socket. Authenticate the same UID and bound frames/connections. | Must |
 | MCP-2 | Generate independent random tokens per agent, store hashes and show plaintext snippets once. Support create, rotate, revoke and remove. | Must |
 | MCP-3 | Support Claude Desktop, Claude Code, Cursor and OpenAI Codex configuration snippets. Copy only; do not modify other client config files. | Must |
 | MCP-4 | Require first-connection approval and name-drift reapproval, deny revoked identities, and request new/wider scope approval. | Must |

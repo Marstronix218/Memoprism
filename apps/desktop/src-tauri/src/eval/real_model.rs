@@ -1,6 +1,6 @@
 //! Opt-in evaluation of session summaries with the **real** local model.
 //!
-//! `eval_real_model_report` (ignored by default; needs `KNOV_TEST_MODEL_PATH`)
+//! `eval_real_model_report` (ignored by default; needs `HUSHPRISM_TEST_MODEL_PATH`)
 //! runs every synthetic scenario twice through the same production entry
 //! points as [`super::intelligence::IntelligencePipeline`]:
 //!
@@ -1158,7 +1158,7 @@ fn start_model(model_path: &Path, dir: &Path) -> LlamaServerModel {
     assert_eq!(
         model_path.file_name().unwrap_or_default().to_string_lossy(),
         manifest.file_name,
-        "KNOV_TEST_MODEL_PATH must name the bundled manifest's model file"
+        "HUSHPRISM_TEST_MODEL_PATH must name the bundled manifest's model file"
     );
     let binary = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/llama/llama-server");
     assert!(
@@ -1513,14 +1513,15 @@ use recorder::Recorder;
 mod tests {
     use super::*;
 
-    /// Opt-in: `KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+    /// Opt-in: `HUSHPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf
     /// cargo test --lib eval_real_model_report -- --ignored --nocapture`.
     /// Measures; never fails on scores.
     #[test]
     #[ignore = "starts the bundled llama-server against a locally downloaded model"]
     fn eval_real_model_report() {
-        let Some(model_path) = std::env::var_os("KNOV_TEST_MODEL_PATH").map(PathBuf::from) else {
-            eprintln!("KNOV_TEST_MODEL_PATH is not set; skipping the real-model evaluation");
+        let Some(model_path) = std::env::var_os("HUSHPRISM_TEST_MODEL_PATH").map(PathBuf::from)
+        else {
+            eprintln!("HUSHPRISM_TEST_MODEL_PATH is not set; skipping the real-model evaluation");
             return;
         };
         let scenarios = super::super::scenario::load_all().expect("scenarios parse");

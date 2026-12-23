@@ -493,7 +493,7 @@ fn phrase_words(text: &str) -> String {
 /// The user's `note` corrections whose subject or text names the project
 /// (its name or an earlier name, as a whole phrase), newest first. They are
 /// read here rather than copied into project memory, so editing or deleting
-/// a note changes what Knov says at once.
+/// a note changes what Hushprism says at once.
 fn project_notes(db: &Database, rules: &Exclusions, project: &Project) -> AppResult<Vec<Note>> {
     let names = std::iter::once(&project.name)
         .chain(&project.aliases)
@@ -652,7 +652,7 @@ fn speaker(item: &UnderstandingItem) -> String {
             item.source_agent_name.as_deref().unwrap_or("An agent")
         ),
         Provenance::Observed => "Activity shows".into(),
-        Provenance::Inferred => "Knov inferred".into(),
+        Provenance::Inferred => "Hushprism inferred".into(),
     }
 }
 
@@ -933,7 +933,7 @@ fn session_view(
 
 // ------------------------------------------------------------ understanding
 
-/// What Knov understands about the project `project_ref` names (thread id,
+/// What Hushprism understands about the project `project_ref` names (thread id,
 /// name or alias), or `None` when it names no current project.
 pub(crate) fn project_understanding(
     db: &Database,
@@ -1153,7 +1153,7 @@ fn build_understanding(
     stale.sort_by(open_order);
     stale.truncate(6);
 
-    // Completions an agent reported or Knov inferred that later observed
+    // Completions an agent reported or Hushprism inferred that later observed
     // failures (or the user's later note) on the same subject contradict.
     let failures = later_failures(rules, &sessions, &notes);
     let subject = |text: &str| {
@@ -2257,7 +2257,7 @@ impl DraftSection {
 fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let u = understanding;
     let mut project_lines = vec![format!(
-        "Prepared by Knov from my local activity, {}. Unmarked lines were observed; lines starting [inferred] are Knov's guess, [confirmed] came from me, [reported by …] came from a coding agent.",
+        "Prepared by Hushprism from my local activity, {}. Unmarked lines were observed; lines starting [inferred] are Hushprism's guess, [confirmed] came from me, [reported by …] came from a coding agent.",
         date_label(u.generated_at)
     )];
     if !u.project.aliases.is_empty() {
@@ -2643,7 +2643,7 @@ pub(crate) fn agent_context_for(
                 .position(|project| matches_ref(project, &key, &id))
                 .ok_or_else(|| {
                     AppError::InvalidInput(format!(
-                        "Knov does not know a project named \"{wanted}\"."
+                        "Hushprism does not know a project named \"{wanted}\"."
                     ))
                 })?;
             (Some(found), "requested")
@@ -2666,7 +2666,7 @@ pub(crate) fn agent_context_for(
         return Ok(fit(
             json!({
                 "project": Value::Null,
-                "note": "Knov has no projects yet.",
+                "note": "Hushprism has no projects yet.",
                 "generatedAt": iso(now),
             }),
             max_bytes,
@@ -2705,7 +2705,7 @@ pub(crate) fn agent_context_for(
             "selection": selection,
         },
         "generatedAt": iso(now),
-        "provenanceKey": "observed = seen in activity; inferred = Knov's validated guess; user_confirmed = stated by the user; agent_reported = reported by a coding agent",
+        "provenanceKey": "observed = seen in activity; inferred = Hushprism's validated guess; user_confirmed = stated by the user; agent_reported = reported by a coding agent",
         "decisions": u.decisions.iter().map(item_json).collect::<Vec<_>>(),
         "openItems": u.open.iter().chain(&u.stale).map(item_json).collect::<Vec<_>>(),
         "recentProgress": u.progress.iter().map(|item| {
@@ -3177,22 +3177,22 @@ mod tests {
 
     #[test]
     fn renamed_project_keeps_sessions_stored_under_its_old_name() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let old = NOW - 20 * DAY;
         insert(
             &db,
             &[
-                focus(old, "Code", "collector.rs — Knov"),
-                save(old + MIN, "knov", "src/collector.rs"),
-                save(old + 2 * MIN, "knov", "src/collector.rs"),
+                focus(old, "Code", "collector.rs — Hushprism"),
+                save(old + MIN, "hushprism", "src/collector.rs"),
+                save(old + 2 * MIN, "hushprism", "src/collector.rs"),
             ],
         );
         refresh_sessions(&db, old + HOUR).unwrap();
         db.upsert_project_correction(&UserCorrection {
             id: "rename".into(),
             kind: CorrectionKind::ProjectRename,
-            subject: "Knov Desktop".into(),
-            target: Some("Knov".into()),
+            subject: "Hushprism Desktop".into(),
+            target: Some("Hushprism".into()),
             created_at: NOW - DAY,
             updated_at: NOW - DAY,
             ..Default::default()
@@ -3200,17 +3200,22 @@ mod tests {
         .unwrap();
         insert(
             &db,
-            &[focus(NOW - HOUR, "Code", "updater.rs — Knov Desktop")],
+            &[focus(NOW - HOUR, "Code", "updater.rs — Hushprism Desktop")],
         );
         refresh_sessions(&db, NOW).unwrap();
 
-        for reference in ["Knov Desktop", "knov-desktop", "Knov", "knov"] {
+        for reference in [
+            "Hushprism Desktop",
+            "hushprism-desktop",
+            "Hushprism",
+            "hushprism",
+        ] {
             let understanding = understand(&db, reference, Purpose::Ui);
-            assert_eq!(understanding.project.name, "Knov Desktop");
-            assert_eq!(understanding.project.aliases, ["Knov"]);
+            assert_eq!(understanding.project.name, "Hushprism Desktop");
+            assert_eq!(understanding.project.aliases, ["Hushprism"]);
             assert_eq!(understanding.sessions.len(), 2, "{reference}");
         }
-        let search = search_project(&db, &rules(&db), "Knov Desktop", "collector", NOW)
+        let search = search_project(&db, &rules(&db), "Hushprism Desktop", "collector", NOW)
             .unwrap()
             .unwrap();
         assert!(search
@@ -3554,7 +3559,7 @@ mod tests {
                 assert_eq!(tags, 0, "{line}");
             }
         }
-        assert!(brief.contains("lines starting [inferred] are Knov's guess"));
+        assert!(brief.contains("lines starting [inferred] are Hushprism's guess"));
     }
 
     #[test]
@@ -3828,7 +3833,10 @@ mod tests {
             "zsh — …/ledger-api — npm test"
         );
         assert_eq!(shorten_local_paths("(~/notes/plan.md)"), "(…/plan.md)");
-        assert_eq!(shorten_local_paths("main.rs — knov"), "main.rs — knov");
+        assert_eq!(
+            shorten_local_paths("main.rs — hushprism"),
+            "main.rs — hushprism"
+        );
     }
 
     fn note(db: &Database, id: &str, subject: &str, value: &str, at: i64) {
@@ -3999,15 +4007,15 @@ mod tests {
 
     #[test]
     fn the_recap_names_the_last_session_with_real_work_and_its_date() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let earlier = NOW - 3 * DAY;
         insert(
             &db,
             &[
-                focus(earlier, "Code", "login.rs — knov"),
-                save(earlier + MIN, "knov", "src/login.rs"),
-                save(earlier + 2 * MIN, "knov", "src/login.rs"),
-                focus(earlier + 5 * MIN, "Code", "login.rs — knov"),
+                focus(earlier, "Code", "login.rs — hushprism"),
+                save(earlier + MIN, "hushprism", "src/login.rs"),
+                save(earlier + 2 * MIN, "hushprism", "src/login.rs"),
+                focus(earlier + 5 * MIN, "Code", "login.rs — hushprism"),
             ],
         );
         refresh_sessions(&db, earlier + HOUR).unwrap();
@@ -4015,12 +4023,12 @@ mod tests {
         insert(
             &db,
             &[
-                focus(NOW - HOUR, "Terminal", "knov — zsh"),
-                focus(NOW - HOUR + 5 * MIN, "Terminal", "knov — zsh"),
+                focus(NOW - HOUR, "Terminal", "hushprism — zsh"),
+                focus(NOW - HOUR + 5 * MIN, "Terminal", "hushprism — zsh"),
             ],
         );
         refresh_sessions(&db, NOW).unwrap();
-        let u = understand(&db, "Knov", Purpose::Ui);
+        let u = understand(&db, "Hushprism", Purpose::Ui);
         assert_eq!(u.sessions.len(), 2, "{:?}", u.sessions);
         let recap = u.recap.expect("recap").text;
         let old = &u.sessions[1];

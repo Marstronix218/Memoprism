@@ -2,7 +2,7 @@
 
 ## Objective and boundary
 
-Knov aims to avoid unwanted capture and unauthorized external-agent access to
+Hushprism aims to avoid unwanted capture and unauthorized external-agent access to
 local context. The trusted base is the native application, the bundled model
 engine, the user's macOS account, and the device's local storage. A compromised
 macOS user account, administrator, malware running as the user, forensic disk
@@ -31,8 +31,8 @@ analysis, and an agent's downstream cloud retention are material residual risks.
 
 ## MCP consent risks
 
-Knov's MCP bridge is local stdio only. The bridge for each agent receives a
-random 32-byte token from the client's environment. Knov stores its SHA-256
+Hushprism's MCP bridge is local stdio only. The bridge for each agent receives a
+random 32-byte token from the client's environment. Hushprism stores its SHA-256
 hash and a short hint. Tokens are separately generated and can be rotated or
 revoked. The local socket authenticates the peer UID in addition to checking
 the token. Socket files have mode 0600. The long-path fallback uses an
@@ -56,7 +56,7 @@ denials, prefers client-specific grants, and checks expiry. Raw activity is
 explicit and client-specific. Tokens and permission changes are checked again
 before sending a response, so revoke and pause controls stop future reads.
 
-The user sees approval requests in Knov. The audit trail includes decisions,
+The user sees approval requests in Hushprism. The audit trail includes decisions,
 metadata and response sizes and counts, not response content. An agent that has
 received data may send it to an external model or retain it after revocation.
 The app cannot enforce the recipient's retention policy. The protocol provides
@@ -77,7 +77,7 @@ relay or tunnel in the beta.
   extension transport. That lane is distinct from MCP.
 - **Downstream agents.** An external agent or its cloud provider may disclose,
   incorrectly interpret, or retain approved context. Local inference avoids
-  remote provider exposure inside Knov itself.
+  remote provider exposure inside Hushprism itself.
 - **Supply chain.** Source/development builds are not signed or notarized.
   Dependencies and model/server releases are pinned or verified where
   applicable, but independent penetration testing is not claimed.

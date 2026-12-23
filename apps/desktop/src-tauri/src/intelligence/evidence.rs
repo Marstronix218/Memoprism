@@ -1,7 +1,7 @@
 //! The one filtered read path from stored activity to intelligence evidence.
 //!
 //! Every reader in [`crate::intelligence`] starts here: events the current
-//! exclusions match and Knov's own windows are dropped, and what remains is
+//! exclusions match and Hushprism's own windows are dropped, and what remains is
 //! normalized into [`EvidenceItem`]s with cleaned titles, sanitized URLs and
 //! workspace-relative file paths. Absolute local paths never leave this module.
 
@@ -15,7 +15,7 @@ use crate::{
     error::AppResult,
     exclusions::{event_interval, Exclusions},
     models::{ActivityEvent, ActivitySource},
-    platform::is_knov_app,
+    platform::is_hushprism_app,
     screen_context,
     threading::semantic_topics,
     work_threads::{clean_titles, is_navigation_event, EventTopics},
@@ -184,7 +184,9 @@ impl EvidenceSet {
         rules: &Exclusions,
     ) -> Self {
         events.retain(|event| {
-            event.id.is_some() && !rules.matches_event(event) && !is_knov_app(&event.app_name, None)
+            event.id.is_some()
+                && !rules.matches_event(event)
+                && !is_hushprism_app(&event.app_name, None)
         });
         events.sort_by_key(|event| (event.occurred_at, event.id));
         let semantic = semantic_topics(&events);
@@ -234,7 +236,7 @@ pub(crate) fn segment_allowed(segment: &screen_context::Segment, rules: &Exclusi
         segment.actions.join(" ")
     );
     !segment.apps.iter().any(|app| rules.excludes_app(app))
-        && !(!segment.apps.is_empty() && segment.apps.iter().all(|app| is_knov_app(app, None)))
+        && !(!segment.apps.is_empty() && segment.apps.iter().all(|app| is_hushprism_app(app, None)))
         && !rules.mentions_excluded(&text)
         && !rules.excludes_interval(segment.started_at, segment.ended_at)
 }
@@ -527,7 +529,14 @@ mod tests {
             .map(|index| {
                 let at = start + (index as i64 / 2) * 10;
                 (
-                    event(0, at, 5, ActivitySource::AppFocus, "Code", "main.rs — knov"),
+                    event(
+                        0,
+                        at,
+                        5,
+                        ActivitySource::AppFocus,
+                        "Code",
+                        "main.rs — hushprism",
+                    ),
                     format!("cut-{index}"),
                 )
             })
@@ -563,7 +572,7 @@ mod tests {
             0,
             ActivitySource::EditorHistory,
             "Code",
-            "knov — src/collector.rs",
+            "hushprism — src/collector.rs",
         );
         save.page_title = Some("src/collector.rs".into());
         let mut absolute = event(
@@ -572,16 +581,16 @@ mod tests {
             0,
             ActivitySource::EditorHistory,
             "Code",
-            "knov — /Users/someone/knov/src/main.rs",
+            "hushprism — /Users/someone/hushprism/src/main.rs",
         );
-        absolute.page_title = Some("/Users/someone/knov/src/main.rs".into());
+        absolute.page_title = Some("/Users/someone/hushprism/src/main.rs".into());
         let terminal = event(
             3,
             300,
             60,
             ActivitySource::AppFocus,
             "Terminal",
-            "/Users/someone/knov — zsh /opt/tools/bin",
+            "/Users/someone/hushprism — zsh /opt/tools/bin",
         );
         let set = EvidenceSet::from_parts(
             vec![terminal, absolute, save],
@@ -594,7 +603,7 @@ mod tests {
             Some("src/collector.rs")
         );
         assert_eq!(set.items[0].file_name.as_deref(), Some("collector.rs"));
-        assert_eq!(set.items[0].workspace.as_deref(), Some("knov"));
+        assert_eq!(set.items[0].workspace.as_deref(), Some("hushprism"));
         assert_eq!(set.items[1].relative_path, None);
         assert_eq!(set.items[1].file_name, None);
         let serialized = serde_json::to_string(&set.items).unwrap();
@@ -610,7 +619,7 @@ mod tests {
             0,
             ActivitySource::GitCommit,
             "Code",
-            "knov — Switch auth to passkeys · feature/passkeys · src/auth.rs, docs/auth.md",
+            "hushprism — Switch auth to passkeys · feature/passkeys · src/auth.rs, docs/auth.md",
         );
         commit.ended_at = None;
         commit.page_title = Some("Switch auth to passkeys".into());
@@ -620,7 +629,7 @@ mod tests {
         assert!(!item.observed);
         assert_eq!(item.ended_at, item.occurred_at);
         assert_eq!(item.title.as_deref(), Some("Switch auth to passkeys"));
-        assert_eq!(item.workspace.as_deref(), Some("knov"));
+        assert_eq!(item.workspace.as_deref(), Some("hushprism"));
         assert_eq!(item.branch.as_deref(), Some("feature/passkeys"));
         assert_eq!(item.changed_files, ["src/auth.rs", "docs/auth.md"]);
     }
@@ -676,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn excluded_apps_sites_times_and_knov_never_become_evidence() {
+    fn excluded_apps_sites_times_and_hushprism_never_become_evidence() {
         let settings = Settings {
             excluded_apps: vec!["Slack".into()],
             excluded_domains: vec!["secret.example".into()],
@@ -706,14 +715,14 @@ mod tests {
             vec![
                 event(1, 100, 60, ActivitySource::AppFocus, "Slack", "general"),
                 page,
-                event(3, 300, 60, ActivitySource::AppFocus, "Knov", "Now"),
+                event(3, 300, 60, ActivitySource::AppFocus, "Hushprism", "Now"),
                 event(
                     4,
                     400,
                     60,
                     ActivitySource::AppFocus,
                     "Code",
-                    "main.rs — knov",
+                    "main.rs — hushprism",
                 ),
             ],
             vec![

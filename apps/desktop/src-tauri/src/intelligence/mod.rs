@@ -865,15 +865,19 @@ mod tests {
 
     fn morning() -> Vec<ActivityEvent> {
         vec![
-            focus(NOW - 3 * 3_600, "Code", "main.rs — knov"),
-            focus(NOW - 3 * 3_600 + 5 * MIN, "Slack", "knov standup — Slack"),
-            focus(NOW - 3 * 3_600 + 10 * MIN, "Code", "lib.rs — knov"),
+            focus(NOW - 3 * 3_600, "Code", "main.rs — hushprism"),
+            focus(
+                NOW - 3 * 3_600 + 5 * MIN,
+                "Slack",
+                "hushprism standup — Slack",
+            ),
+            focus(NOW - 3 * 3_600 + 10 * MIN, "Code", "lib.rs — hushprism"),
         ]
     }
 
     #[test]
     fn refresh_stores_sessions_and_is_a_no_op_until_evidence_changes() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &morning());
         let first = refresh_sessions(&db, NOW).unwrap();
         assert!(!first.skipped);
@@ -896,7 +900,11 @@ mod tests {
         // New evidence in the same session: same id, summary pending again.
         insert(
             &db,
-            &[focus(NOW - 3 * 3_600 + 15 * MIN, "Code", "db.rs — knov")],
+            &[focus(
+                NOW - 3 * 3_600 + 15 * MIN,
+                "Code",
+                "db.rs — hushprism",
+            )],
         );
         let second = refresh_sessions(&db, NOW + 2 * MIN).unwrap();
         assert_eq!((second.updated, second.inserted, second.deleted), (1, 0, 0));
@@ -906,7 +914,7 @@ mod tests {
         assert_eq!(again.summary_status, "pending");
         assert_eq!(again.event_count, 4);
         assert_eq!(
-            sessions::sessions_for_projects(&db, &["knov".into()], NOW - 86_400, 10)
+            sessions::sessions_for_projects(&db, &["hushprism".into()], NOW - 86_400, 10)
                 .unwrap()
                 .len(),
             1
@@ -919,7 +927,7 @@ mod tests {
 
     #[test]
     fn exclusions_and_purge_reconcile_sessions_and_memory() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &morning());
         refresh_sessions(&db, NOW).unwrap();
         let session = sessions::sessions_between(&db, 0, NOW).unwrap().remove(0);
@@ -933,11 +941,11 @@ mod tests {
             conn.execute_batch(&format!(
                 "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
                    status,certainty,created_at,last_supported_at,updated_at)
-                 VALUES('observed','knov','fact','Standup notes','standup','observed','recorded','medium',1,1,1),
-                       ('backed','knov','fact','Edits main.rs','main','observed','recorded','medium',1,1,1),
-                       ('model-only','knov','finding','Screen says X','x','inferred','recorded','low',1,1,1),
-                       ('confirmed','knov','decision','Ship Friday','ship','user_confirmed','current','high',1,1,1),
-                       ('session-backed','knov','fact','Worked on knov','worked','observed','recorded','medium',1,1,1);
+                 VALUES('observed','hushprism','fact','Standup notes','standup','observed','recorded','medium',1,1,1),
+                       ('backed','hushprism','fact','Edits main.rs','main','observed','recorded','medium',1,1,1),
+                       ('model-only','hushprism','finding','Screen says X','x','inferred','recorded','low',1,1,1),
+                       ('confirmed','hushprism','decision','Ship Friday','ship','user_confirmed','current','high',1,1,1),
+                       ('session-backed','hushprism','fact','Worked on hushprism','worked','observed','recorded','medium',1,1,1);
                  INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
                  VALUES('observed','event','{slack_id}',0),
                        ('backed','event','{code_id}',0),
@@ -1041,32 +1049,32 @@ mod tests {
 
     #[test]
     fn commits_join_their_project_session_and_follow_purges() {
-        let db = database(&["Knov", "Atlas"]);
+        let db = database(&["Hushprism", "Atlas"]);
         let start = NOW - 3 * 3_600;
         insert(
             &db,
             &[
-                focus(start, "Code", "main.rs — knov"),
-                commit(start + 6 * MIN, "knov", "Switch to passkeys"),
+                focus(start, "Code", "main.rs — hushprism"),
+                commit(start + 6 * MIN, "hushprism", "Switch to passkeys"),
                 focus(start + 60 * MIN, "Code", "atlas.rs — atlas"),
                 commit(start + 64 * MIN, "atlas", "Tune index"),
             ],
         );
         refresh_sessions(&db, NOW).unwrap();
         let stored = sessions::sessions_between(&db, 0, NOW).unwrap();
-        let knov = stored
+        let hushprism = stored
             .iter()
-            .find(|session| session.project_key.as_deref() == Some("knov"))
-            .expect("knov session");
-        assert_eq!(knov.facts.commits.len(), 1, "{:#?}", knov.facts);
-        assert_eq!(knov.facts.commits[0].subject, "Switch to passkeys");
-        assert_eq!(knov.facts.commits[0].branch.as_deref(), Some("main"));
-        assert_eq!(knov.facts.commits[0].files, ["src/main.rs"]);
+            .find(|session| session.project_key.as_deref() == Some("hushprism"))
+            .expect("hushprism session");
+        assert_eq!(hushprism.facts.commits.len(), 1, "{:#?}", hushprism.facts);
+        assert_eq!(hushprism.facts.commits[0].subject, "Switch to passkeys");
+        assert_eq!(hushprism.facts.commits[0].branch.as_deref(), Some("main"));
+        assert_eq!(hushprism.facts.commits[0].files, ["src/main.rs"]);
         let commit_id = count(
             &db,
             "SELECT id FROM activity_events WHERE source='git_commit' AND page_title='Switch to passkeys'",
         );
-        assert!(sessions::session_members(&db, &knov.id)
+        assert!(sessions::session_members(&db, &hushprism.id)
             .unwrap()
             .iter()
             .any(|member| member.event_id == commit_id));
@@ -1119,11 +1127,11 @@ mod tests {
 
     #[test]
     fn interleaved_sessions_at_the_rebuild_edge_are_never_duplicated() {
-        let db = database(&["Knov", "Orion"]);
+        let db = database(&["Hushprism", "Orion"]);
         let nine = NOW - 5 * 3_600;
-        // Knov 9:00–10:55 and Orion 9:35–11:35, interleaved.
+        // Hushprism 9:00–10:55 and Orion 9:35–11:35, interleaved.
         let mut events = (0..12)
-            .map(|step| focus(nine + step * 10 * MIN, "Code", "main.rs — knov"))
+            .map(|step| focus(nine + step * 10 * MIN, "Code", "main.rs — hushprism"))
             .collect::<Vec<_>>();
         events.extend(
             (0..13).map(|step| focus(nine + 35 * MIN + step * 10 * MIN, "Code", "app.ts — orion")),
@@ -1131,22 +1139,22 @@ mod tests {
         insert(&db, &events);
         let first = refresh_sessions(&db, nine + 3 * 3_600).unwrap();
         assert!(first.full);
-        let knov = |db: &Database| {
+        let hushprism = |db: &Database| {
             sessions::sessions_between(db, 0, NOW)
                 .unwrap()
                 .into_iter()
-                .filter(|session| session.project_key.as_deref() == Some("knov"))
+                .filter(|session| session.project_key.as_deref() == Some("hushprism"))
                 .collect::<Vec<_>>()
         };
-        let before = knov(&db);
+        let before = hushprism(&db);
         assert_eq!(before.len(), 1);
         // Orion's 11:50 evidence reaches back into Orion's session, which
-        // reaches back into Knov's: both are rebuilt whole.
+        // reaches back into Hushprism's: both are rebuilt whole.
         insert(&db, &[focus(nine + 170 * MIN, "Code", "app.ts — orion")]);
         let second = refresh_sessions(&db, nine + 3 * 3_600 + MIN).unwrap();
         assert!(!second.full && !second.skipped);
         assert_eq!(second.rebuilt_from, nine);
-        let after = knov(&db);
+        let after = hushprism(&db);
         assert_eq!(after.len(), 1, "{after:#?}");
         assert_eq!(after[0].id, before[0].id);
         assert_eq!(after[0].event_count, 12);
@@ -1158,12 +1166,12 @@ mod tests {
 
     #[test]
     fn the_event_ceiling_freezes_older_sessions_instead_of_deleting_them() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let start = NOW - 3 * 86_400;
         insert(
             &db,
             &(0..30)
-                .map(|step| focus(start + step * 2 * MIN, "Code", "main.rs — knov"))
+                .map(|step| focus(start + step * 2 * MIN, "Code", "main.rs — hushprism"))
                 .collect::<Vec<_>>(),
         );
         refresh_sessions(&db, NOW).unwrap();
@@ -1173,7 +1181,7 @@ mod tests {
         let busy = start + 70 * MIN;
         let events = (0..evidence::EVIDENCE_EVENT_CEILING as i64 + 10)
             .map(|step| {
-                let mut event = focus(busy + step * 8, "Code", "lib.rs — knov");
+                let mut event = focus(busy + step * 8, "Code", "lib.rs — hushprism");
                 event.ended_at = Some(busy + step * 8 + 5);
                 event.duration_seconds = 5;
                 (event, format!("busy-{step}"))
@@ -1189,14 +1197,14 @@ mod tests {
 
     #[test]
     fn an_active_minute_rebuilds_only_the_current_session() {
-        let db = database(&["Knov", "Orion"]);
+        let db = database(&["Hushprism", "Orion"]);
         let day_start = NOW - 14 * 86_400;
         let mut events = Vec::new();
         for day in 0..14 {
             for step in 0..715_i64 {
                 let at = day_start + day * 86_400 + 8 * 3_600 + step * 40;
                 let (app, title) = match step % 4 {
-                    0 => ("Code", "main.rs — knov".to_string()),
+                    0 => ("Code", "main.rs — hushprism".to_string()),
                     1 => ("Code", "app.ts — orion".to_string()),
                     2 => ("Figma", format!("Brand refresh {}", step % 7)),
                     _ => ("Terminal", "cargo test".to_string()),
@@ -1209,7 +1217,7 @@ mod tests {
         }
         // Today: the user is working right now.
         let live_at = NOW - 20 * MIN;
-        let mut live = focus(live_at, "Code", "main.rs — knov");
+        let mut live = focus(live_at, "Code", "main.rs — hushprism");
         live.ended_at = Some(NOW - MIN);
         live.duration_seconds = 19 * MIN;
         events.push((live.clone(), "live".into()));
@@ -1268,7 +1276,7 @@ mod tests {
 
     #[test]
     fn deleting_one_event_repairs_its_session_with_foreign_keys_on() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         db.conn().pragma_update(None, "foreign_keys", "ON").unwrap();
         insert(&db, &morning());
         refresh_sessions(&db, NOW).unwrap();
@@ -1288,7 +1296,7 @@ mod tests {
             conn.execute_batch(&format!(
                 "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
                    status,certainty,created_at,last_supported_at,updated_at)
-                 VALUES('worked','knov','fact','Worked on knov','worked','observed','recorded','medium',1,1,1);
+                 VALUES('worked','hushprism','fact','Worked on hushprism','worked','observed','recorded','medium',1,1,1);
                  INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
                  VALUES('worked','session','{}',0);",
                 session.id
@@ -1363,7 +1371,7 @@ mod tests {
 
     #[test]
     fn delete_everything_clears_intelligence_tables() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &morning());
         refresh_sessions(&db, NOW).unwrap();
         db.delete_all_local_data().unwrap();
@@ -1443,7 +1451,7 @@ mod tests {
             ended_at: Some(at),
             duration_seconds: 0,
             app_name: "Code".into(),
-            window_title: Some(format!("knov — {path}")),
+            window_title: Some(format!("hushprism — {path}")),
             url: None,
             page_title: Some(path.into()),
             search_query: None,
@@ -1457,15 +1465,15 @@ mod tests {
     fn monday() -> Vec<ActivityEvent> {
         let start = NOW - 3 * 3_600;
         vec![
-            focus(start, "Code", "login.rs — knov"),
+            focus(start, "Code", "login.rs — hushprism"),
             save(start + 2 * MIN, "src/auth/login.rs"),
             save(start + 4 * MIN, "src/auth/login.rs"),
             focus(
                 start + 5 * MIN,
                 "Terminal",
-                "knov — cargo test: login redirect loop failed",
+                "hushprism — cargo test: login redirect loop failed",
             ),
-            focus(start + 10 * MIN, "Code", "login.rs — knov"),
+            focus(start + 10 * MIN, "Code", "login.rs — hushprism"),
         ]
     }
 
@@ -1491,7 +1499,7 @@ mod tests {
         db.conn()
             .query_row(
                 "SELECT summary_status,summary_json,summary_input_hash,input_hash
-                 FROM work_sessions WHERE project_key='knov'",
+                 FROM work_sessions WHERE project_key='hushprism'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -1500,7 +1508,7 @@ mod tests {
 
     #[test]
     fn summarize_tick_stores_only_validated_claims_once_per_input() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let model = FakeModel::new(blocker_reply);
@@ -1508,7 +1516,7 @@ mod tests {
         let stats = summarize_tick(&db, &model, NOW, SESSION_SUMMARIES_PER_TICK).unwrap();
         assert_eq!((stats.summarized, stats.rejected), (1, 0));
         let prompt = model.prompts.lock().unwrap()[0].clone();
-        assert!(prompt.contains("PROJECT: Knov"), "{prompt}");
+        assert!(prompt.contains("PROJECT: Hushprism"), "{prompt}");
         assert!(
             prompt.contains("Edited src/auth/login.rs (2 saves)"),
             "{prompt}"
@@ -1522,7 +1530,7 @@ mod tests {
         assert_eq!(summary.dropped, 2);
         assert!(summary.narrative.is_some());
 
-        let items = memory_store::items_for_projects(&db, &["knov".into()], true).unwrap();
+        let items = memory_store::items_for_projects(&db, &["hushprism".into()], true).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, memory_store::MemoryKind::Blocker);
         assert_eq!(items[0].status, "open");
@@ -1543,7 +1551,7 @@ mod tests {
                 client_id: "c1".into(),
                 client_name: "Claude Code".into(),
             },
-            "Knov",
+            "Hushprism",
             &memory_store::AgentReport {
                 completed: vec!["Fixed the login redirect loop; auth tests pass".into()],
                 ..Default::default()
@@ -1554,7 +1562,7 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.changes.resolved, 0);
         let blocker = items[0].id.clone();
-        let current = memory_store::items_for_projects(&db, &["knov".into()], false).unwrap();
+        let current = memory_store::items_for_projects(&db, &["hushprism".into()], false).unwrap();
         assert!(current
             .iter()
             .any(|item| item.kind == memory_store::MemoryKind::Completed
@@ -1568,7 +1576,7 @@ mod tests {
         )
         .unwrap();
         summarize_tick(&db, &model, NOW + 3 * 86_400, SESSION_SUMMARIES_PER_TICK).unwrap();
-        let current = memory_store::items_for_projects(&db, &["knov".into()], false).unwrap();
+        let current = memory_store::items_for_projects(&db, &["hushprism".into()], false).unwrap();
         assert!(!current
             .iter()
             .any(|item| item.kind == memory_store::MemoryKind::Blocker));
@@ -1576,7 +1584,7 @@ mod tests {
 
     #[test]
     fn summarize_tick_waits_for_settled_sessions_and_a_ready_model() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let mut model = FakeModel::new(blocker_reply);
@@ -1601,16 +1609,16 @@ mod tests {
     #[test]
     fn a_purge_leaves_no_derived_text_to_reappear() {
         use summary::{ClaimKind, ValidatedClaim, ValidatedSummary};
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let start = NOW - 3 * 3_600;
-        let mut page = focus(start + 6 * MIN, "Google Chrome", "Knov payroll run");
+        let mut page = focus(start + 6 * MIN, "Google Chrome", "Hushprism payroll run");
         page.source = ActivitySource::ChromeHistory;
         page.url = Some("https://payroll.example/run".into());
-        page.page_title = Some("Knov payroll run".into());
+        page.page_title = Some("Hushprism payroll run".into());
         insert(
             &db,
             &[
-                focus(start, "Code", "collector.rs — knov"),
+                focus(start, "Code", "collector.rs — hushprism"),
                 save(start + 2 * MIN, "src/collector.rs"),
                 page,
                 save(start + 10 * MIN, "src/collector.rs"),
@@ -1638,7 +1646,7 @@ mod tests {
             &session,
             &ValidatedSummary {
                 claims: vec![
-                    claim("Knov payroll run exports totals", page_id),
+                    claim("Hushprism payroll run exports totals", page_id),
                     claim("Collector compares totals from payroll.example", save_id),
                     claim("Collector reads totals in batches", save_id),
                 ],
@@ -1661,7 +1669,7 @@ mod tests {
                 client_id: "c1".into(),
                 client_name: "Claude Code".into(),
             },
-            "Knov",
+            "Hushprism",
             &memory_store::AgentReport {
                 summary: Some("Checked payroll.example and collector".into()),
                 completed: vec![
@@ -1676,7 +1684,7 @@ mod tests {
         .unwrap();
         memory_store::add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             memory_store::MemoryKind::Fact,
             "payroll.example caps exports at 500 rows",
             NOW,
@@ -1725,7 +1733,7 @@ mod tests {
             &understanding::project_understanding(
                 &db,
                 &rules,
-                "Knov",
+                "Hushprism",
                 NOW + MIN,
                 understanding::Purpose::Ui,
             )
@@ -1743,12 +1751,12 @@ mod tests {
     #[test]
     fn an_excluded_app_name_in_the_users_own_words_neither_hides_nor_purges_it() {
         use summary::{ClaimKind, ValidatedClaim, ValidatedSummary};
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let start = NOW - 3 * 3_600;
         insert(
             &db,
             &[
-                focus(start, "Code", "collector.rs — knov"),
+                focus(start, "Code", "collector.rs — hushprism"),
                 save(start + 2 * MIN, "src/collector.rs"),
                 save(start + 10 * MIN, "src/collector.rs"),
             ],
@@ -1785,7 +1793,7 @@ mod tests {
         ] {
             memory_store::add_user_item(
                 &db,
-                "Knov",
+                "Hushprism",
                 memory_store::MemoryKind::Constraint,
                 text,
                 NOW,
@@ -1797,12 +1805,13 @@ mod tests {
             let understanding = understanding::project_understanding(
                 db,
                 &rules,
-                "Knov",
+                "Hushprism",
                 NOW,
                 understanding::Purpose::Ui,
             )
             .unwrap();
-            let items = memory_store::items_for_projects(db, &["knov".to_string()], true).unwrap();
+            let items =
+                memory_store::items_for_projects(db, &["hushprism".to_string()], true).unwrap();
             format!(
                 "{}\n{}",
                 serde_json::to_string(&understanding).unwrap(),
@@ -1827,7 +1836,7 @@ mod tests {
         // The user may still write it.
         assert!(memory_store::add_user_item(
             &db,
-            "Knov",
+            "Hushprism",
             memory_store::MemoryKind::Constraint,
             "Never deploy from the terminal on Fridays",
             NOW,
@@ -1863,30 +1872,30 @@ mod tests {
 
     #[test]
     fn a_rule_matching_only_an_interruption_does_not_hide_the_session() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         let start = NOW - 3 * 3_600;
         insert(
             &db,
             &[
-                focus(start, "Code", "collector.rs — knov"),
+                focus(start, "Code", "collector.rs — hushprism"),
                 save(start + 2 * MIN, "src/collector.rs"),
                 focus(start + 6 * MIN, "Spotify", "Lofi beats"),
-                focus(start + 12 * MIN, "Code", "collector.rs — knov"),
+                focus(start + 12 * MIN, "Code", "collector.rs — hushprism"),
                 save(start + 14 * MIN, "src/collector.rs"),
             ],
         );
         refresh_sessions(&db, NOW).unwrap();
         let stored = sessions::sessions_between(&db, 0, NOW).unwrap();
-        let knov = stored
+        let hushprism = stored
             .iter()
-            .find(|session| session.project_name.as_deref() == Some("Knov"))
-            .expect("a Knov session");
-        assert!(sessions::session_members(&db, &knov.id)
+            .find(|session| session.project_name.as_deref() == Some("Hushprism"))
+            .expect("a Hushprism session");
+        assert!(sessions::session_members(&db, &hushprism.id)
             .unwrap()
             .iter()
             .any(|member| member.attribution == sessions::Attribution::Interruption));
         // The interruption's own data is not in the facts.
-        let facts = serde_json::to_string(&knov.facts).unwrap();
+        let facts = serde_json::to_string(&hushprism.facts).unwrap();
         assert!(
             !facts.contains("Spotify") && !facts.contains("Lofi"),
             "{facts}"
@@ -1897,9 +1906,13 @@ mod tests {
                 &[],
                 &[],
             );
-            sessions::sessions_touching_exclusions(&db.conn(), std::slice::from_ref(knov), &rules)
-                .unwrap()
-                .contains(&knov.id)
+            sessions::sessions_touching_exclusions(
+                &db.conn(),
+                std::slice::from_ref(hushprism),
+                &rules,
+            )
+            .unwrap()
+            .contains(&hushprism.id)
         };
         assert!(!hidden(&["Spotify"]));
         assert!(hidden(&["Code"]));
@@ -1910,7 +1923,7 @@ mod tests {
         let memory_rows = |db: &Database| count(db, "SELECT COUNT(*) FROM project_memory_items");
         // An event deleted (no reconcile yet): the session row is unchanged,
         // but the prompt's evidence is gone.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         before_summary_write(|db| {
@@ -1929,7 +1942,7 @@ mod tests {
         assert_eq!(session_row(&db).1, None, "no summary text stored");
 
         // An exclusion added without a purge.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         before_summary_write(|db| {
@@ -1945,7 +1958,7 @@ mod tests {
         assert_eq!(session_row(&db).1, None);
 
         // A purge: the session is repaired, so its input changed.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         before_summary_write(|db| {
@@ -1958,7 +1971,7 @@ mod tests {
         assert_eq!(session_row(&db).1, None);
 
         // Nothing raced: stored as before.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let stats = summarize_tick(&db, &FakeModel::new(blocker_reply), NOW, 2).unwrap();
@@ -1968,7 +1981,7 @@ mod tests {
 
     #[test]
     fn provider_failures_leave_the_session_pending_and_back_off() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let failing = FakeModel::new(|_| Err(AppError::Model("crashed".into())));
@@ -1998,7 +2011,7 @@ mod tests {
         );
 
         // Unusable output is rejected once, not retried.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let garbage = FakeModel::new(|_| Ok("no json here".into()));
@@ -2010,7 +2023,7 @@ mod tests {
 
     #[test]
     fn a_new_prompt_version_retries_rejected_sessions_once() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let empty =
@@ -2031,7 +2044,7 @@ mod tests {
         );
 
         // Rejected again under the new version: no further retries.
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         set_state(&db.conn(), SUMMARY_PROMPT_VERSION_KEY, "1").unwrap();
@@ -2056,7 +2069,7 @@ mod tests {
 
     #[test]
     fn excluded_sessions_never_reach_the_model() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         db.update_settings(|settings| {
@@ -2093,7 +2106,7 @@ mod tests {
 
     #[test]
     fn a_remote_refusal_skips_the_session_until_an_on_device_model_is_ready() {
-        let db = database(&["Knov"]);
+        let db = database(&["Hushprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
         let stats = summarize_tick(&db, &RemoteModel, NOW, 2).unwrap();
@@ -2163,8 +2176,8 @@ mod tests {
         }
         let projects: [(&str, &str, &[&str], &str); 4] = [
             (
-                "Knov",
-                "knov",
+                "Hushprism",
+                "hushprism",
                 &["src/db.rs", "src/intelligence/mod.rs", "src/App.tsx"],
                 "tauri sqlite",
             ),
@@ -2201,7 +2214,7 @@ mod tests {
             ),
             ("Recipes — pasta", "https://cooking.example.com/pasta"),
         ];
-        let db = database(&["Knov", "Orion", "Garden Planner", "Ledger API"]);
+        let db = database(&["Hushprism", "Orion", "Garden Planner", "Ledger API"]);
         let mut rng = Rng(7);
         let mut events = Vec::new();
         // Each day's 11 active hours; the last one ends now, mid-session.

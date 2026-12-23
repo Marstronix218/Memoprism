@@ -1,5 +1,5 @@
 {
-  "name": "knov",
+  "name": "hushprism",
   "version": "0.1.0",
   "private": true,
   "description": "A local-first behavioral context layer for personal AI",
@@ -8,16 +8,16 @@
     "apps/extension"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace @knov/desktop",
-    "dev:desktop": "npm run tauri dev --workspace @knov/desktop",
-    "dev:with-extension": "npm run dev:with-extension --workspace @knov/desktop",
-    "build": "npm run build --workspace @knov/desktop",
-    "build:desktop": "npm run bundle --workspace @knov/desktop",
-    "build:extension": "npm run build --workspace @knov/chrome-extension",
-    "typecheck": "npm run typecheck --workspace @knov/desktop",
-    "typecheck:extension": "npm run typecheck --workspace @knov/chrome-extension",
-    "test": "npm run test --workspace @knov/desktop",
-    "test:extension": "npm run test --workspace @knov/chrome-extension",
+    "dev": "npm run dev --workspace @hushprism/desktop",
+    "dev:desktop": "npm run tauri dev --workspace @hushprism/desktop",
+    "dev:with-extension": "npm run dev:with-extension --workspace @hushprism/desktop",
+    "build": "npm run build --workspace @hushprism/desktop",
+    "build:desktop": "npm run bundle --workspace @hushprism/desktop",
+    "build:extension": "npm run build --workspace @hushprism/chrome-extension",
+    "typecheck": "npm run typecheck --workspace @hushprism/desktop",
+    "typecheck:extension": "npm run typecheck --workspace @hushprism/chrome-extension",
+    "test": "npm run test --workspace @hushprism/desktop",
+    "test:extension": "npm run test --workspace @hushprism/chrome-extension",
     "check:rust": "cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   },

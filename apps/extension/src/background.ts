@@ -29,7 +29,7 @@ import {
 } from "./background/transport";
 import type { BrowserActivityEvent } from "./shared/types";
 
-const HEARTBEAT_ALARM = "knov-heartbeat";
+const HEARTBEAT_ALARM = "hushprism-heartbeat";
 const HEARTBEAT_MINUTES = 0.5;
 const MAX_EPHEMERAL_EVENTS = 100;
 let transitionChain = Promise.resolve();
@@ -145,7 +145,7 @@ async function performFlush(): Promise<void> {
   if (!config.pairingToken) {
     await saveConnection({
       state: "unpaired",
-      message: "Pair with the Knov Mac app"
+      message: "Pair with the Hushprism Mac app"
     });
     await updateAction();
     return;
@@ -239,10 +239,10 @@ async function updateAction(): Promise<void> {
     chrome.action.setBadgeBackgroundColor({ color }),
     chrome.action.setTitle({
       title: status.collectionEnabled
-        ? `Knov: ${status.connectionMessage}`
+        ? `Hushprism: ${status.connectionMessage}`
         : status.pausedByDesktop
-          ? "Knov: paused in the Mac app"
-          : "Knov: collection paused"
+          ? "Hushprism: paused in the Mac app"
+          : "Hushprism: collection paused"
     })
   ]);
 }

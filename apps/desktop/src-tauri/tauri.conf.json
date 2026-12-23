@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Knov",
-  "mainBinaryName": "knov-desktop",
+  "productName": "Hushprism",
+  "mainBinaryName": "hushprism-desktop",
   "version": "0.1.0",
-  "identifier": "com.knov.desktop",
+  "identifier": "com.hushprism.desktop",
   "build": {
     "beforeDevCommand": "npm run fetch:llama && npm run prepare:mcp-dev && npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Knov",
+        "title": "Hushprism",
         "width": 1180,
         "height": 780,
         "minWidth": 920,

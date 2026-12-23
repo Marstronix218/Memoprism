@@ -1,9 +1,9 @@
 //! Resumable, verified download of the model file.
 //!
-//! The only outbound request Knov makes. It goes to the manifest's host over
+//! The only outbound request Hushprism makes. It goes to the manifest's host over
 //! HTTPS, follows redirects only to allow-listed HTTPS hosts, sends no
 //! cookies, no credentials and no user data, and identifies itself with a
-//! generic `Knov/<version>` user agent. Bytes stream into `<file>.part`, which
+//! generic `Hushprism/<version>` user agent. Bytes stream into `<file>.part`, which
 //! survives cancellation and app restarts so the next attempt resumes with an
 //! HTTP Range request. The file only takes its final name after its size and
 //! SHA-256 match the manifest.
@@ -158,7 +158,7 @@ pub enum DownloadEvent {
 }
 
 pub fn user_agent() -> String {
-    format!("Knov/{}", env!("CARGO_PKG_VERSION"))
+    format!("Hushprism/{}", env!("CARGO_PKG_VERSION"))
 }
 
 pub fn partial_path(dir: &Path, file_name: &str) -> PathBuf {
