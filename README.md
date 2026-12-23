@@ -10,6 +10,8 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
+Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
+
 ## Memoprism screenshots
 
 Both views show sample data from the browser preview.
@@ -57,8 +59,9 @@ npm run build:desktop
 open apps/desktop/src-tauri/target/release/bundle/macos
 ```
 
-Move `Memoprism.app` into Applications. This is a source beta. Signing,
-notarization, and automatic updates are deferred.
+Move `Memoprism.app` into Applications. Local builds are ad-hoc signed. To make a
+DMG for testers, optionally signed and notarized, see
+[tester builds](docs/releasing.md). Automatic updates are deferred.
 
 ## First-time setup
 

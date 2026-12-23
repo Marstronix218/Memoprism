@@ -3,8 +3,8 @@
 ## Supported environment
 
 The tested target is an Apple Silicon Mac running macOS 26 with Google Chrome
-120 or newer. This source beta is not signed, notarized, or packaged for
-consumer installation.
+120 or newer. This page is for running Memoprism from source. To install a
+packaged build, see the [tester guide](../TESTERS.md).
 
 Install:
 

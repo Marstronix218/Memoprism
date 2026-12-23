@@ -1,0 +1,112 @@
+# Try Memoprism (early access)
+
+Thanks for helping test Memoprism. It's a Mac app that keeps track of what you
+work on across apps and websites, so you can pick up where you left off, and so
+AI agents you approve can know what you're doing without you explaining it again.
+
+This is an early test version. Some things will be rough, and your feedback
+decides what gets built next.
+
+## What you need
+
+- A Mac with Apple Silicon (M1 or later) running macOS 26 or later. It won't
+  open on Intel Macs or older versions of macOS.
+- About 3 GB of free space. On first launch Memoprism starts downloading its
+  on-device AI model (about 2.5 GB) without asking, so use a connection where
+  that's fine.
+- About 10 minutes to set it up.
+
+## Install
+
+1. Open the `.dmg` file and drag **Memoprism** into **Applications**.
+2. Open Memoprism from Applications, not from the `.dmg` window.
+3. If macOS says it can't verify the app, click **Done**. Then open **System
+   Settings → Privacy & Security**, scroll down, and click **Open Anyway** next
+   to Memoprism. You only do this once for each version. Only do it for a copy
+   you got from the person who invited you.
+
+## Set it up
+
+1. **Collection.** See what Memoprism records. Window titles and browser history
+   are optional. For window titles, turn on Memoprism under **Privacy & Security
+   → Accessibility**. Safari history also needs **Full Disk Access**.
+2. **Exclusions.** Add any apps, websites or hours that Memoprism must never
+   record. Do this before you continue: it applies from the first minute.
+3. **Local model.** The download is already running. You can carry on while it
+   finishes.
+4. **Connect agent.** Optional. You can connect Claude Desktop, Claude Code,
+   Cursor or Codex now, or later from **Agents**.
+
+When macOS asks whether Memoprism may control **System Events**, click
+**Allow**. That's how it sees which app is in front.
+
+**Keep the window open.** Closing it quits Memoprism and stops recording. Hide
+it with ⌘H or minimize it instead. To pause, use the menu bar icon. To have it
+start with your Mac, turn on **Settings → Launch at login**.
+
+## What to try
+
+- **After an hour or two of work:** open **Now**. Is the project it shows the one
+  you were on?
+- **When you come back to something:** after lunch, a meeting or a weekend, check
+  **Now** before you start. Did it help you pick up the thread? What was missing?
+- **Ask it something:** on **Now**, try "What have I been working on this week?"
+  Answers need the model to have finished downloading.
+- **If you connected an agent:** ask it about your current project without
+  explaining the background, and note what you still had to explain.
+- **When it's wrong:** open **Memory** and correct it.
+
+A line or two a day about those moments is the most useful feedback you can give.
+
+## What it records
+
+- **Always, while collection is on:** the app in front, and when and for how
+  long. In VS Code, Cursor and Cortex Code it also notes which files changed,
+  never what's in them.
+- **If you allow it:** window titles, and page addresses, titles and searches from
+  the browser profiles you choose. Setup imports their last 30 days of history,
+  and up to 90 days may be used to build your first profile.
+- **Off unless you turn it on in Settings:** Git commits (subject, branch and file
+  names of your own commits), and **Screen context**, a prototype that reads the
+  text in the window you're using, including the content of pages and documents. It
+  skips password fields and anything you excluded, and deletes the raw text
+  within 2 hours. The summaries stay for 30 days.
+- **Never:** screenshots, audio, keystrokes or your clipboard.
+
+Titles and web addresses can contain private details, so use exclusions for
+anything sensitive. If this is a work Mac, check that your employer allows it.
+
+## Where it goes
+
+- Your activity and the AI model stay on your Mac. Detailed activity is normally
+  deleted after 30 days.
+- An agent sees only what you approve, but it may send that to its own cloud
+  service. You can revoke access in **Agents**. That stops new reads and can't
+  recall what the agent already has.
+- Nothing is reported back automatically. Crash and usage counts are off unless
+  you turn them on, and stay on your Mac until you choose to email them.
+
+The [privacy model](docs/privacy-model.md) has the full detail.
+
+## Send feedback
+
+Click **Feedback** in the sidebar. It opens an email you can edit before you send
+it. If the address is empty, send it to the person who invited you.
+
+## Updates
+
+Memoprism doesn't update itself. For a new version, quit Memoprism, then drag the
+new one into Applications and choose **Replace**. Your data stays. macOS may ask
+you to approve the app again, and to turn it off and on again under
+**Accessibility**.
+
+## Uninstall
+
+1. In **Settings**, turn off **Launch at login**, then click **Delete
+   everything**.
+2. Choose **Quit** from the menu bar icon, then drag Memoprism from Applications
+   to the Trash.
+3. In Finder, choose **Go → Go to Folder**, enter
+   `~/Library/Application Support/`, and move the `com.memoprism.desktop` folder
+   to the Trash. It holds the AI model and any backups.
+4. If you connected an agent, remove the `memoprism` entry from its settings.
