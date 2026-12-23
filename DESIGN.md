@@ -205,12 +205,12 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ## Visual language
 
 - Iris uses midnight (#10111c) with lavender (#bdaaff) for actions, focus and selection. Use mint (#79dbd4) for evidence, amber for uncertainty and coral for risk.
-- The Memoprism icon pairs a dark K with a mint joint on a lavender tile. Use the monochrome K in the macOS menu bar. The master artwork lives in `apps/desktop/public/memoprism-icon.svg`.
+- The Memoprism icon pairs a folded midnight-purple M with a faceted mint diamond on a lavender tile. Use the monochrome M in the macOS menu bar. The master artwork lives in `apps/desktop/public/memoprism-icon.svg`.
 - Typography: use a strong editorial display face only for large moments if licensing and bundle size permit; otherwise use the native system family with more generous body sizes. Minimum routine body text should be 13–14 px in the desktop UI; current 8–11 px metadata is too small for a product built on trust and close reading.
 - Spacing/layout rhythm: 8 px base, 16–24 px card spacing, 32–48 px section spacing. Reduce the number of simultaneously bordered boxes.
 - Shape/radius/elevation: 12–16 px surfaces, hairline borders, shallow layered elevation, one luminous focal surface per view.
 - Motion: use slow, purposeful transitions for thread formation, evidence expansion, and resume state. Avoid ambient pulsing except for the capture-status indicator. Respect reduced motion.
-- Imagery/iconography: use the H mark and simple line icons. Introduce a restrained “context constellation” motif—resources and sessions connected around a thread—but never obscure chronology or evidence.
+- Imagery/iconography: use the folded M mark and simple line icons. Introduce a restrained “context constellation” motif—resources and sessions connected around a thread—but never obscure chronology or evidence.
 - Data visualization: default to project threads, temporal bands, and evidence trails. App/site charts move to a secondary Attention view.
 
 ### Signature Now composition

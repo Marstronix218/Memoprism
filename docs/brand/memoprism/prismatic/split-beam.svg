@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Split Beam">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="violet" x2=".6" y2="1"><stop stop-color="#ac91ff"/><stop offset="1" stop-color="#7355d9"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+    <linearGradient id="night" x2=".6" y2="1"><stop stop-color="#342854"/><stop offset="1" stop-color="#16122c"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#night)"/>
+  <path fill="url(#lilac)" d="M17 79V21H31L50 45L69 21H83V79H68V47L50 68L32 47V79Z"/>
+  <path fill="url(#violet)" d="M17 21L32 47V79H17ZM50 45L69 21H83L50 68Z"/>
+  <path fill="#8e72ea" d="M67.8 46.5L83 21V79Z"/>
+  <path fill="#21183c" d="M5 47H47L95 22V60L50 58H5Z"/>
+  <path fill="url(#mint)" d="M5 49H49L95 25V36L50 56H5Z"/>
+  <path fill="#d7caff" d="M54 56L95 43V54Z"/>
+</svg>

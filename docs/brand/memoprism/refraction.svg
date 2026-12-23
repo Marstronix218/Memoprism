@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Refraction">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="violet" x2=".6" y2="1"><stop stop-color="#ac91ff"/><stop offset="1" stop-color="#7355d9"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+    <linearGradient id="night" x2=".6" y2="1"><stop stop-color="#342854"/><stop offset="1" stop-color="#16122c"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#night)"/>
+  <path fill="url(#lilac)" d="M50 12L87 78H13Z"/>
+  <path fill="url(#violet)" d="M50 12L87 78H50Z"/>
+  <path fill="#261d46" d="M7 48H50L94 28V65L50 56H7Z"/>
+  <path fill="url(#mint)" d="M7 48H50L92 29V40L50 56H7Z"/>
+  <path fill="#bdaaff" d="M58 57L92 48V58Z"/>
+</svg>

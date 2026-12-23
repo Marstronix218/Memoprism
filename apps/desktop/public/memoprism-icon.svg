@@ -1,5 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism">
-  <rect width="100" height="100" rx="24" fill="#bdaaff"/>
-  <path d="M27 23v54M73 23v54M27 50h46" stroke="#20153d" stroke-width="12" stroke-linecap="round" fill="none"/>
-  <circle cx="48" cy="50" r="7" fill="#79dbd4"/>
+  <defs>
+    <linearGradient id="tile" x2="0.75" y2="1">
+      <stop stop-color="#d8cdff"/>
+      <stop offset=".56" stop-color="#bdaaff"/>
+      <stop offset="1" stop-color="#a38af2"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0.2" y2="1">
+      <stop stop-color="#53418a"/>
+      <stop offset="1" stop-color="#20153d"/>
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#tile)"/>
+  <path fill="#20153d" d="M17 76V28Q17 23 22 23H31L50 43L69 23H78Q83 23 83 28V76Q83 79 80 78L66 71V48L50 65L34 48V71L20 78Q17 79 17 76Z"/>
+  <path fill="url(#fold)" d="M17 30L34 48V71L20 78Q17 79 17 76ZM50 43L69 23H78Q83 23 83 28V30L50 65Z"/>
+  <path fill="#79dbd4" d="M50 43L60.5 54L50 65L39.5 54Z"/>
+  <path fill="#abf6e9" d="M50 43V65L39.5 54Z"/>
 </svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Open Book">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#lilac)"/>
+  <path fill="#20153d" d="M14 27L46 45V84L30 75V54L14 45ZM86 27L54 45V84L70 75V54L86 45Z"/>
+  <path fill="#47347e" d="M14 27L30 36V75L14 66ZM86 27L70 36V75L86 66Z"/>
+  <path fill="#20153d" d="M50 11L73 24L50 37L27 24Z"/>
+  <path fill="url(#mint)" d="M50 15L66 24L50 33L34 24Z"/>
+</svg>

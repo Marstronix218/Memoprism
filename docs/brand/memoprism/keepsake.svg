@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Keepsake">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#lilac)"/>
+  <path fill="#20153d" d="M12 61L50 80L88 61V69L50 88L12 69Z"/>
+  <path fill="#53418a" d="M12 48L50 67L88 48V56L50 75L12 56Z"/>
+  <path fill="#20153d" d="M12 35L50 16L88 35V43L50 62L12 43Z"/>
+  <path fill="url(#mint)" d="M50 23Q53 34 71 37Q53 40 50 52Q47 40 29 37Q47 34 50 23Z"/>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Echo">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#lilac)"/>
+  <path d="M19 71V44a15.5 15.5 0 0 1 31 0v27M50 44a15.5 15.5 0 0 1 31 0v8" fill="none" stroke="#20153d" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="81" cy="71" r="9" fill="#20153d"/>
+  <circle cx="81" cy="71" r="6" fill="#79dbd4"/>
+</svg>
