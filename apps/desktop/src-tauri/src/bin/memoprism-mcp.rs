@@ -25,9 +25,9 @@ impl Bridge {
                     e.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
                 ) {
-                    "Hushprism isn't running on this Mac. Open Hushprism, then try again.".into()
+                    "Memoprism isn't running on this Mac. Open Memoprism, then try again.".into()
                 } else {
-                    "Cannot connect to Hushprism.".into()
+                    "Cannot connect to Memoprism.".into()
                 }
             })?;
         stream
@@ -39,7 +39,7 @@ impl Bridge {
         let request = WireRequest {
             v: WIRE_VERSION,
             id: uuid::Uuid::new_v4().to_string(),
-            token: std::env::var("HUSHPRISM_CLIENT_TOKEN").ok(),
+            token: std::env::var("MEMOPRISM_CLIENT_TOKEN").ok(),
             client: ClientInfoWire {
                 name: client.name.clone(),
                 version: if client.version.trim().is_empty()
@@ -54,11 +54,11 @@ impl Bridge {
             op,
         };
         write_frame(&mut stream, &request, REQUEST_CAP)
-            .map_err(|_| "Cannot send request to Hushprism")?;
+            .map_err(|_| "Cannot send request to Memoprism")?;
         let response: WireResponse =
-            read_frame(&mut stream, RESPONSE_CAP).map_err(|_| "Cannot read Hushprism response")?;
+            read_frame(&mut stream, RESPONSE_CAP).map_err(|_| "Cannot read Memoprism response")?;
         if response.v != WIRE_VERSION || response.id != request.id {
-            return Err("Invalid Hushprism response".into());
+            return Err("Invalid Memoprism response".into());
         }
         Ok(response)
     }
@@ -67,7 +67,7 @@ impl ServerHandler for Bridge {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(catalog::INSTRUCTIONS)
-            .with_server_info(Implementation::new("hushprism", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("memoprism", env!("CARGO_PKG_VERSION")))
     }
     async fn initialize(
         &self,
@@ -123,7 +123,7 @@ impl ServerHandler for Bridge {
                     WireOutcome::Pending { message, .. }
                     | WireOutcome::Denied { message, .. }
                     | WireOutcome::Error { message, .. } => message,
-                    _ => "Unexpected Hushprism response".into(),
+                    _ => "Unexpected Memoprism response".into(),
                 })])
             }
             Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),

@@ -5,7 +5,7 @@
 - Status: Active
 - Last refreshed: 2026-12-22
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
-- Evidence reviewed: `README.md`, `hushprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/hushprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
+- Evidence reviewed: `README.md`, `memoprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/memoprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
 - Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and on-device chat, and presents continuity through Now, Threads, evidence rails, reopenable pages and files, and inspectable context briefs. Now also hosts ask/search over past work. Attention analytics remain available as secondary evidence.
 - Design inference: thread reconstruction currently derives from the dashboard's available activity/topic fields. Durable user-reviewed thread identities, merges, and corrections still require a native data model rather than frontend-only derivation.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
@@ -14,7 +14,7 @@
 
 ### Use case
 
-Hushprism helps a knowledge worker return to a project, understand what changed, and continue with an AI assistant that already has the relevant context.
+Memoprism helps a knowledge worker return to a project, understand what changed, and continue with an AI assistant that already has the relevant context.
 
 The highest-value moment is not “show me how many hours I spent in Chrome.” It is:
 
@@ -26,7 +26,7 @@ Primary jobs to be done:
 2. **Brief an AI:** make relevant behavioral context available without copying a long explanation into every new chat.
 3. **Find past work:** ask in natural language and get matching activity, on-screen summaries, and memory.
 4. **Understand attention:** see where effort went in terms of projects and outcomes, not only applications and websites.
-5. **Inspect memory:** know what Hushprism believes, why it believes it, and correct or remove it.
+5. **Inspect memory:** know what Memoprism believes, why it believes it, and correct or remove it.
 6. **Protect boundaries:** capture less than screen-recording products while making pause, exclusion, retention, and egress unmistakable.
 
 Secondary jobs:
@@ -42,7 +42,7 @@ AI assistants remember what users explicitly tell them inside their own chat his
 
 As a result, multi-project knowledge workers repeatedly reconstruct the same context: what they were doing, which resources mattered, what they decided, and what they intended to do next. This creates task-switching cost, generic AI responses, and abandoned threads.
 
-Hushprism should solve this with a user-owned context layer that derives useful continuity from the minimum necessary behavioral signal, keeps detailed history local, shows its evidence, and can serve more than one AI assistant.
+Memoprism should solve this with a user-owned context layer that derives useful continuity from the minimum necessary behavioral signal, keeps detailed history local, shows its evidence, and can serve more than one AI assistant.
 
 ### Positioning
 
@@ -50,7 +50,7 @@ Hushprism should solve this with a user-owned context layer that derives useful 
 
 **One-line promise:** Pick up where you left off—without recording everything.
 
-**Expanded promise:** Hushprism quietly turns app and browser activity into reviewable project context, then helps you resume work or brief the AI you already use.
+**Expanded promise:** Memoprism quietly turns app and browser activity into reviewable project context, then helps you resume work or brief the AI you already use.
 
 **Positioning contrast:**
 
@@ -63,9 +63,9 @@ Hushprism should solve this with a user-owned context layer that derives useful 
 
 The practical market is four overlapping categories. “All competitors” should be maintained as a living set; the products below are the strongest current reference points rather than an exhaustive directory.
 
-| Category / product | What it does well | Gap Hushprism can own | Product implication |
+| Category / product | What it does well | Gap Memoprism can own | Product implication |
 | --- | --- | --- | --- |
-| [Pieces](https://pieces.app/) | On-device long-term work memory, chronological activity, conversational search, integrations, and an MCP surface | Broader and more mature memory platform; Hushprism can be simpler, more legible, and explicitly metadata-minimal | Make continuity and evidence clearer; add a vendor-neutral context export/API before adding more capture |
+| [Pieces](https://pieces.app/) | On-device long-term work memory, chronological activity, conversational search, integrations, and an MCP surface | Broader and more mature memory platform; Memoprism can be simpler, more legible, and explicitly metadata-minimal | Make continuity and evidence clearer; add a vendor-neutral context export/API before adding more capture |
 | [screenpipe](https://screenpipe.com/about) | Local-first screen, app, browser, and audio memory; natural-language search; plugins and MCP | Captures much richer and more sensitive content with higher storage/compute cost | Turn “no screenshots, no audio, no page bodies” into a visible product advantage, not a footnote |
 | Microsoft [Recall](https://support.microsoft.com/en-us/windows/privacy/privacy-and-control-over-your-recall-experience) | OS-level visual recall, local processing, natural-language retrieval, snapshot timeline, filters | Windows/Copilot+ specific and screenshot-based; optimized for finding rather than model-neutral context | Do not imitate a visual DVR; focus on Mac, project continuity, and portable context |
 | [ActivityWatch](https://activitywatch.net/) | Free, open-source, local activity and browser tracking with strong privacy credibility | Primarily reports behavior; limited opinionated continuity and AI assistance | Basic app/site charts are commodity. Build the experience around threads, decisions, and next steps |
@@ -75,11 +75,11 @@ The practical market is four overlapping categories. “All competitors” shoul
 | Gemini [Personal Intelligence](https://support.google.com/gemini/answer/16836988?hl=en) | Personalization across Google services, past chats, and connected apps | Powerful but cloud/account-ecosystem dependent and less user-owned | Avoid a breadth race; win on local control, transparency, and cross-provider portability |
 | [Mem](https://mem.ai/) / [Recall](https://www.recall.it/about) | Fast capture, AI-organized notes or saved content, retrieval, synthesis, and resurfacing | Depends on content the user deliberately saves or creates | Let users promote a behavioral thread into a durable note, but do not become another notes editor |
 
-Historical note: Rewind/Limitless defined the “perfect memory” category, but the product’s move toward wearable/audio capture and later acquisition make it a strategic lesson more than the main product template. Hushprism should avoid promising omniscience; trustworthy selectivity is more defensible.
+Historical note: Rewind/Limitless defined the “perfect memory” category, but the product’s move toward wearable/audio capture and later acquisition make it a strategic lesson more than the main product template. Memoprism should avoid promising omniscience; trustworthy selectivity is more defensible.
 
 ### Competitive feature posture
 
-| Capability | Hushprism priority | Reason |
+| Capability | Memoprism priority | Reason |
 | --- | --- | --- |
 | App/window/browser metadata capture | Keep and polish | Foundational signal with relatively low invasiveness |
 | Screenshots, OCR, audio, page bodies | Explicit non-goal | Destroys the clearest trust and resource-use advantage |
@@ -96,12 +96,12 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Trust signals: concrete data labels, source and timestamp citations, local/remote boundary indicators, visible capture state, plain-language exclusions, reversible controls
 - Avoid: surveillance language, quantified-self judgment, “knows everything,” productivity guilt, cyberpunk dashboards, generic AI sparkles, anthropomorphic certainty
 - Brand idea: **a field guide to your working context**, not an omniscient observer
-- Naming rule: use **Hushprism** consistently.
+- Naming rule: use **Memoprism** consistently.
 
 ## Product goals
 
 - Goals:
-  - Make the user meaningfully ready to resume a recent project within 60 seconds of opening Hushprism.
+  - Make the user meaningfully ready to resume a recent project within 60 seconds of opening Memoprism.
   - Make context reuse across AI tools feel easier than re-explaining the work.
   - Make every inferred claim inspectable and correctable.
   - Make the product’s deliberately limited capture model obvious and desirable.
@@ -136,7 +136,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### First-run workflow
 
-1. **Understand the boundary:** lead with what Hushprism intentionally does not capture, then explain what it does capture and what can leave the Mac.
+1. **Understand the boundary:** lead with what Memoprism intentionally does not capture, then explain what it does capture and what can leave the Mac.
 2. **Choose sources:** approve apps/browser profiles and offer sensible default exclusions for password managers, financial, health, and private browsing contexts.
 3. **Choose intelligence and capture:** offer a local model and optional agent connection. Review history import and ongoing capture separately before finishing setup.
 4. **Build first context:** show progressive status and useful raw facts while the first profile is generated instead of blocking on a blank setup screen.
@@ -145,11 +145,11 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Daily workflow
 
-1. Open Hushprism to **Now**.
-2. Read the **Where you left off** section: project, last active time and apps, the goal (labelled as Hushprism’s guess or confirmed by the user), files, pages, searches, and anything still open. Say so when only app-level evidence exists instead of padding.
+1. Open Memoprism to **Now**.
+2. Read the **Where you left off** section: project, last active time and apps, the goal (labelled as Memoprism’s guess or confirmed by the user), files, pages, searches, and anything still open. Say so when only app-level evidence exists instead of padding.
 3. Ask a question in the input at the top to find something from past work, or copy the **Context for your AI** brief into a new chat.
 4. The full page row opens its named destination, so the user sees the destination before leaving. Keep local evidence available under **What this is based on** and allow private details to be edited out before copying a brief.
-5. Hushprism learns from explicit corrections and later behavior, without treating silence as confirmation.
+5. Memoprism learns from explicit corrections and later behavior, without treating silence as confirmation.
 
 ### Weekly workflow
 
@@ -170,8 +170,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Primary navigation:
   - **Now** — use and retrieve current context: where you left off, ask/search, and a brief for your AI
   - **Agents** — which agents can access your context, scopes, approvals, and audit
-  - **Memory** — inspect and correct what Hushprism understands, with provenance
-  - **Workflows** — repeated work Hushprism noticed and automation opportunities
+  - **Memory** — inspect and correct what Memoprism understands, with provenance
+  - **Workflows** — repeated work Memoprism noticed and automation opportunities
   - **Threads** — explore projects and history reconstructed from behavior
   - **Activity** — raw observations, plus the Attention tab for suggestions and patterns
   - **Settings** — capture, privacy, extension, retention, deletion
@@ -196,16 +196,16 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 3. **Evidence before confidence theater.** Show why an inference exists; avoid unexplained percentages and certainty labels.
 4. **User truth outranks model inference.** Corrections persist and remain visually distinct.
 5. **Specifics over suggestions.** Show what the evidence supports (files, pages, searches, open items) and say when there is little. No generic next-move recommendations.
-6. **Context is portable.** The user’s memory should help across assistants and tools, not trap them in Hushprism chat.
+6. **Context is portable.** The user’s memory should help across assistants and tools, not trap them in Memoprism chat.
 - Tradeoffs:
-  - Less captured content means some recall questions cannot be answered; Hushprism should state that plainly.
+  - Less captured content means some recall questions cannot be answered; Memoprism should state that plainly.
   - Strong privacy controls add setup complexity; staged consent and progressive value should reduce the burden.
   - Project inference will sometimes be wrong; low-friction merge/rename/correct controls are core product interactions, not settings cleanup.
 
 ## Visual language
 
 - Iris uses midnight (#10111c) with lavender (#bdaaff) for actions, focus and selection. Use mint (#79dbd4) for evidence, amber for uncertainty and coral for risk.
-- The Hushprism icon pairs a dark K with a mint joint on a lavender tile. Use the monochrome K in the macOS menu bar. The master artwork lives in `apps/desktop/public/hushprism-icon.svg`.
+- The Memoprism icon pairs a dark K with a mint joint on a lavender tile. Use the monochrome K in the macOS menu bar. The master artwork lives in `apps/desktop/public/memoprism-icon.svg`.
 - Typography: use a strong editorial display face only for large moments if licensing and bundle size permit; otherwise use the native system family with more generous body sizes. Minimum routine body text should be 13–14 px in the desktop UI; current 8–11 px metadata is too small for a product built on trust and close reading.
 - Spacing/layout rhythm: 8 px base, 16–24 px card spacing, 32–48 px section spacing. Reduce the number of simultaneously bordered boxes.
 - Shape/radius/elevation: 12–16 px surfaces, hairline borders, shallow layered elevation, one luminous focal surface per view.
@@ -218,7 +218,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - A single reading column. The ask/search input is the one raised surface.
 - A quiet status line: capture on, “Context from 12 minutes ago,” agents that can use your context, pending requests.
 - The input: “Ask about your work…” with optional project context for the answer. Results show activity, on-screen summaries, and memory. When the on-device model is ready, an answer appears above them.
-- **Where you left off** for the current project: goal labelled “Hushprism’s guess” or “Confirmed by you,” then files, clickable page titles and domains, searches, and still-open items. When no goal or screen summary is available, describe recent saves, searches or visits without inferring intent. Keep app names in the evidence disclosure. Files and pages sit side by side as single-line rows, five at a time with “Show N more”; only the newest screen summary shows until expanded. The project switcher sits under the header.
+- **Where you left off** for the current project: goal labelled “Memoprism’s guess” or “Confirmed by you,” then files, clickable page titles and domains, searches, and still-open items. When no goal or screen summary is available, describe recent saves, searches or visits without inferring intent. Keep app names in the evidence disclosure. Files and pages sit side by side as single-line rows, five at a time with “Show N more”; only the newest screen summary shows until expanded. The project switcher sits under the header.
 - **Context for your AI**: a readable markdown brief with section checkboxes, an editable text area, **Copy**, and **Undo edits**. No signal counts, token budgets, or raw telemetry.
 
 ## Components
@@ -272,7 +272,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - Use **memory** for durable, reviewable context.
   - Use **activity** for raw observed events.
   - Use **context brief** or **context packet** for portable AI-ready summaries.
-  - Avoid “productivity score,” “distraction,” “wasted time,” and “Hushprism knows.”
+  - Avoid “productivity score,” “distraction,” “wasted time,” and “Memoprism knows.”
 - Microcopy rules:
   - State evidence and uncertainty directly: “Likely related because…”
   - Pair every capture statement with its boundary: “Window titles on; screenshots never captured.”
@@ -319,7 +319,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ## Open questions
 
 - [ ] Validate whether recovering context, briefing an AI, or searching past work produces the stronger repeated habit / product owner / determines what Now puts first after the ask/search input.
-- [ ] Test whether users understand and value metadata-minimal capture without assuming Hushprism can search page contents / product owner / affects promise and onboarding.
+- [ ] Test whether users understand and value metadata-minimal capture without assuming Memoprism can search page contents / product owner / affects promise and onboarding.
 - [ ] Define the first thread-clustering quality threshold and correction UX / engineering + product / affects trust.
 - [ ] Decide whether local-model inference is required for the first non-technical release / product + privacy / affects onboarding and operating cost.
 - [ ] Define MCP/API permission scopes and audit log before implementation / security + product / affects model-neutral positioning.

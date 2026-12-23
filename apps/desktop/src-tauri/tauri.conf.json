@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hushprism",
-  "mainBinaryName": "hushprism-desktop",
+  "productName": "Memoprism",
+  "mainBinaryName": "memoprism-desktop",
   "version": "0.1.0",
-  "identifier": "com.hushprism.desktop",
+  "identifier": "com.memoprism.desktop",
   "build": {
     "beforeDevCommand": "npm run fetch:llama && npm run prepare:mcp-dev && npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Hushprism",
+        "title": "Memoprism",
         "width": 1180,
         "height": 780,
         "minWidth": 920,

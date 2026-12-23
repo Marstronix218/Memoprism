@@ -24,7 +24,7 @@ function event(id: string, minutes: number, overrides: Partial<ActivityEvent> = 
 const save = (id: string, minutes: number, path: string): ActivityEvent =>
   event(id, minutes, { appName: "Visual Studio Code", source: "editor", pageTitle: path, durationSeconds: 0 });
 
-const recapOf = (events: ActivityEvent[], segments?: ScreenSegment[], title = "Hushprism") =>
+const recapOf = (events: ActivityEvent[], segments?: ScreenSegment[], title = "Memoprism") =>
   buildRecap(mockThread(title, events), segments);
 
 function segment(id: number, startMinutes: number, endMinutes: number, overrides: Partial<ScreenSegment> = {}): ScreenSegment {
@@ -33,7 +33,7 @@ function segment(id: number, startMinutes: number, endMinutes: number, overrides
     startedAt: Math.floor((BASE + startMinutes * 60_000) / 1000),
     endedAt: Math.floor((BASE + endMinutes * 60_000) / 1000),
     apps: ["Google Chrome"],
-    title: `Hushprism segment ${id}`,
+    title: `Memoprism segment ${id}`,
     summary: `Summary ${id}`,
     artifacts: [],
     actions: [],
@@ -56,7 +56,7 @@ describe("shortPath", () => {
   });
 
   it("never shows the user name from a long home path", () => {
-    const short = shortPath("/Users/nori/Desktop/hushprism/apps/desktop/src/App.tsx");
+    const short = shortPath("/Users/nori/Desktop/memoprism/apps/desktop/src/App.tsx");
 
     expect(short).toBe("…/apps/desktop/src/App.tsx");
     expect(short).not.toContain("nori");
@@ -132,7 +132,7 @@ describe("buildRecap files", () => {
   });
 
   it("shortens absolute paths for display but keeps the file name", () => {
-    const recap = recapOf([save("a", 1, "/Users/nori/Desktop/hushprism/apps/desktop/src/App.tsx")]);
+    const recap = recapOf([save("a", 1, "/Users/nori/Desktop/memoprism/apps/desktop/src/App.tsx")]);
 
     expect(recap.files[0]).toMatchObject({ path: "…/apps/desktop/src/App.tsx", name: "App.tsx" });
   });
@@ -228,10 +228,10 @@ describe("buildRecap pages and searches", () => {
 });
 
 describe("buildRecap apps", () => {
-  it("lists distinct apps and leaves out Hushprism and Unknown", () => {
+  it("lists distinct apps and leaves out Memoprism and Unknown", () => {
     const recap = recapOf([
       event("a", 3, { appName: "Cursor" }),
-      event("b", 2, { appName: "Hushprism" }),
+      event("b", 2, { appName: "Memoprism" }),
       event("c", 1, { appName: "unknown" }),
       event("d", 0, { appName: "Cursor" }),
     ]);
@@ -323,7 +323,7 @@ describe("awayGap", () => {
 describe("buildBrief", () => {
   const generatedAt = new Date("2026-12-01T13:00:00.000Z");
   const goal = (status: Goal["status"]): Goal => ({
-    id: "goal-1", title: "Ship the alpha", topic: "Hushprism", status, confidence: 0.8, evidence: [], activeDays: 3, observedSeconds: 100, lastActiveAt: 0,
+    id: "goal-1", title: "Ship the alpha", topic: "Memoprism", status, confidence: 0.8, evidence: [], activeDays: 3, observedSeconds: 100, lastActiveAt: 0,
   });
   const richRecap = () => recapOf([
     save("save-2", 5, "src/App.tsx"),
@@ -338,7 +338,7 @@ describe("buildBrief", () => {
     const brief = buildBrief({ recap: richRecap(), goal: goal("inferred"), generatedAt });
 
     expect(brief).toContain("- [inferred] Ship the alpha");
-    expect(brief).toContain("lines starting [inferred] are Hushprism's guess");
+    expect(brief).toContain("lines starting [inferred] are Memoprism's guess");
   });
 
   it("labels a goal the user confirmed as confirmed", () => {
@@ -392,7 +392,7 @@ describe("buildBrief", () => {
   it("falls back to a single line when there is little detailed activity", () => {
     const brief = buildBrief({ recap: recapOf([event("a", 1, { windowTitle: "Terminal" })]), generatedAt });
 
-    expect(brief).toContain("Hushprism has little detailed activity for this project yet");
+    expect(brief).toContain("Memoprism has little detailed activity for this project yet");
     expect(brief).not.toContain("Recent work");
   });
 
@@ -400,18 +400,18 @@ describe("buildBrief", () => {
     const off = { ...ALL_BRIEF_SECTIONS, files: false, pages: false, searches: false, screen: false };
     const brief = buildBrief({ recap: richRecap(), sections: off, generatedAt });
 
-    expect(brief).toContain("Hushprism has little detailed activity for this project yet");
+    expect(brief).toContain("Memoprism has little detailed activity for this project yet");
   });
 
   it("starts with the thread title and ends by asking the assistant to treat inferences as unconfirmed", () => {
     const lines = buildBrief({ recap: richRecap(), generatedAt }).split("\n");
 
-    expect(lines[0]).toBe("# Context: Hushprism");
+    expect(lines[0]).toBe("# Context: Memoprism");
     expect(lines[lines.length - 1]).toMatch(/^Treat inferred items as unconfirmed/);
   });
 
   it("never includes signal counts or the word token", () => {
-    const thread = mockThread("Hushprism", [
+    const thread = mockThread("Memoprism", [
       save("a", 3, "src/App.tsx"),
       event("b", 2, { url: "https://example.com/p", pageTitle: "Docs" }),
     ], { signalCount: 7351 });
@@ -422,18 +422,18 @@ describe("buildBrief", () => {
     expect(brief).not.toMatch(/token/i);
   });
 
-  it("adds what the user told Hushprism, labelled confirmed", () => {
-    const profile = profileWith([{ id: "truth", title: "Your corrections", items: [item("Prefers small PRs", "user", "Keep Hushprism diffs reviewable")] }]);
+  it("adds what the user told Memoprism, labelled confirmed", () => {
+    const profile = profileWith([{ id: "truth", title: "Your corrections", items: [item("Prefers small PRs", "user", "Keep Memoprism diffs reviewable")] }]);
     const brief = buildBrief({ recap: richRecap(), profile, generatedAt });
 
-    expect(brief).toContain("## What I've told Hushprism");
-    expect(brief).toContain("- [confirmed] Prefers small PRs: Keep Hushprism diffs reviewable");
+    expect(brief).toContain("## What I've told Memoprism");
+    expect(brief).toContain("- [confirmed] Prefers small PRs: Keep Memoprism diffs reviewable");
   });
 });
 
 describe("confirmedNotes", () => {
   it("is empty without a profile", () => {
-    expect(confirmedNotes(undefined, "Hushprism")).toEqual([]);
+    expect(confirmedNotes(undefined, "Memoprism")).toEqual([]);
   });
 
   it("includes only items the user wrote that mention the thread", () => {
@@ -442,27 +442,27 @@ describe("confirmedNotes", () => {
         id: "skills",
         title: "Skills",
         items: [
-          item("Hushprism uses TypeScript", "inferred"),
-          item("Hushprism spec", "observed"),
+          item("Memoprism uses TypeScript", "inferred"),
+          item("Memoprism spec", "observed"),
           item("Writes Rust daily", "user"),
-          item("Ships Hushprism weekly", "user"),
+          item("Ships Memoprism weekly", "user"),
         ],
       },
     ]);
 
-    expect(confirmedNotes(profile, "Hushprism")).toEqual(["Ships Hushprism weekly"]);
+    expect(confirmedNotes(profile, "Memoprism")).toEqual(["Ships Memoprism weekly"]);
   });
 
   it("leaves out notes the user wrote about other work", () => {
     const profile = profileWith([{ id: "truth", title: "Truth", items: [item("Salary is private", "user"), item("Gym on Fridays", "user", "Not work")] }]);
 
-    expect(confirmedNotes(profile, "Hushprism")).toEqual([]);
+    expect(confirmedNotes(profile, "Memoprism")).toEqual([]);
   });
 
   it("matches a user note by its description as well as its label", () => {
-    const profile = profileWith([{ id: "truth", title: "Truth", items: [item("Raw history", "user", "Stays on this Mac for Hushprism")] }]);
+    const profile = profileWith([{ id: "truth", title: "Truth", items: [item("Raw history", "user", "Stays on this Mac for Memoprism")] }]);
 
-    expect(confirmedNotes(profile, "hushprism")).toEqual(["Raw history: Stays on this Mac for Hushprism"]);
+    expect(confirmedNotes(profile, "memoprism")).toEqual(["Raw history: Stays on this Mac for Memoprism"]);
   });
 
   it("matches a user note that mentions one of the project's aliases", () => {
@@ -475,19 +475,19 @@ describe("confirmedNotes", () => {
   });
 
   it("joins a user item's label and description", () => {
-    const profile = profileWith([{ id: "truth", title: "Truth", items: [item("Hushprism is local-first", "user", "Raw history stays on this Mac.")] }]);
+    const profile = profileWith([{ id: "truth", title: "Truth", items: [item("Memoprism is local-first", "user", "Raw history stays on this Mac.")] }]);
 
-    expect(confirmedNotes(profile, "Hushprism")).toEqual(["Hushprism is local-first: Raw history stays on this Mac."]);
+    expect(confirmedNotes(profile, "Memoprism")).toEqual(["Memoprism is local-first: Raw history stays on this Mac."]);
   });
 
   it("includes the description of the project that matches the thread title", () => {
     const profile = profileWith([{
       id: "projects",
       title: "Projects",
-      items: [item("Hushprism", "inferred", "Tauri desktop alpha"), item("Other", "inferred", "Unrelated project")],
+      items: [item("Memoprism", "inferred", "Tauri desktop alpha"), item("Other", "inferred", "Unrelated project")],
     }]);
 
-    expect(confirmedNotes(profile, "hushprism")).toEqual(["Tauri desktop alpha"]);
+    expect(confirmedNotes(profile, "memoprism")).toEqual(["Tauri desktop alpha"]);
   });
 
   it("matches a project by one of its aliases", () => {
@@ -517,20 +517,20 @@ describe("confirmedNotes", () => {
       items: [item("Beta launch", "user", "Ship in January")],
     }]);
 
-    expect(confirmedNotes(profile, "Hushprism")).toEqual([]);
+    expect(confirmedNotes(profile, "Memoprism")).toEqual([]);
   });
 
   it("drops duplicates and keeps at most eight notes", () => {
     const items = [
-      item("Hushprism same", "user"),
-      item("Hushprism same", "user"),
-      ...Array.from({ length: 12 }, (_, index) => item(`Hushprism note ${index}`, "user")),
+      item("Memoprism same", "user"),
+      item("Memoprism same", "user"),
+      ...Array.from({ length: 12 }, (_, index) => item(`Memoprism note ${index}`, "user")),
     ];
 
-    const notes = confirmedNotes(profileWith([{ id: "truth", title: "Truth", items }]), "Hushprism");
+    const notes = confirmedNotes(profileWith([{ id: "truth", title: "Truth", items }]), "Memoprism");
 
     expect(notes).toHaveLength(8);
-    expect(notes.filter((note) => note === "Hushprism same")).toHaveLength(1);
+    expect(notes.filter((note) => note === "Memoprism same")).toHaveLength(1);
   });
 });
 
@@ -543,7 +543,7 @@ function profileWith(sections: ProfileData["sections"]): ProfileData {
 }
 
 describe("buildRecap policy", () => {
-  const thread = (events: ActivityEvent[]) => mockThread("Hushprism", events);
+  const thread = (events: ActivityEvent[]) => mockThread("Memoprism", events);
 
   it("drops every event from an excluded app", () => {
     const recap = buildRecap(thread([
@@ -623,7 +623,7 @@ describe("buildRecap screen summaries and apps", () => {
 });
 
 describe("goalForThread and unresolvedForThread", () => {
-  const thread = mockThread("Hushprism implementation", [event("a", 1)], { id: "hushprism-implementation" });
+  const thread = mockThread("Memoprism implementation", [event("a", 1)], { id: "memoprism-implementation" });
   const goal = (id: string, title: string, topic: string): Goal => ({
     id, title, topic, status: "inferred", confidence: 0.8, evidence: [], activeDays: 1, observedSeconds: 1, lastActiveAt: 0,
   });
@@ -640,31 +640,31 @@ describe("goalForThread and unresolvedForThread", () => {
   it("gives the current goal when the thread is the active one, by title in any case", () => {
     const current = goal("g1", "Ship it", "Elsewhere");
 
-    expect(goalForThread(stateOf({ activeThread: "HUSHPRISM IMPLEMENTATION", goal: current }), thread)).toBe(current);
+    expect(goalForThread(stateOf({ activeThread: "MEMOPRISM IMPLEMENTATION", goal: current }), thread)).toBe(current);
   });
 
   it("gives the current goal when the active thread is named by id", () => {
     const current = goal("g1", "Ship it", "Elsewhere");
 
-    expect(goalForThread(stateOf({ activeThread: "hushprism-implementation", goal: current }), thread)).toBe(current);
+    expect(goalForThread(stateOf({ activeThread: "memoprism-implementation", goal: current }), thread)).toBe(current);
   });
 
   it("gives no goal for a thread that is not active and not mentioned", () => {
-    const current = goal("g1", "Ship the desktop alpha", "Hushprism desktop");
+    const current = goal("g1", "Ship the desktop alpha", "Memoprism desktop");
 
-    expect(goalForThread(stateOf({ activeThread: "Hushprism desktop", goal: current }), thread)).toBeUndefined();
+    expect(goalForThread(stateOf({ activeThread: "Memoprism desktop", goal: current }), thread)).toBeUndefined();
   });
 
   it("matches a goal whose topic or title includes the thread title", () => {
-    const byTopic = goal("g1", "Finish", "Hushprism implementation");
-    const byTitle = goal("g2", "Finish Hushprism implementation work", "Other");
+    const byTopic = goal("g1", "Finish", "Memoprism implementation");
+    const byTitle = goal("g2", "Finish Memoprism implementation work", "Other");
 
     expect(goalForThread(stateOf({ activeThread: "Other", goals: [byTopic] }), thread)).toBe(byTopic);
     expect(goalForThread(stateOf({ activeThread: "Other", goals: [byTitle] }), thread)).toBe(byTitle);
   });
 
   it("matches a goal topic that the thread title includes, when it is at least four characters", () => {
-    const short = goal("g1", "Ship", "Hushprism");
+    const short = goal("g1", "Ship", "Memoprism");
     const tiny = goal("g2", "Ship", "ab");
 
     expect(goalForThread(stateOf({ goals: [short] }), thread)).toBe(short);
@@ -672,21 +672,21 @@ describe("goalForThread and unresolvedForThread", () => {
   });
 
   it("checks the goal list before the current goal", () => {
-    const listed = goal("g1", "Listed", "Hushprism implementation");
+    const listed = goal("g1", "Listed", "Memoprism implementation");
     const current = goal("g2", "Current", "Elsewhere");
 
-    expect(goalForThread(stateOf({ activeThread: "Hushprism implementation", goals: [listed], goal: current }), thread)).toBe(listed);
+    expect(goalForThread(stateOf({ activeThread: "Memoprism implementation", goals: [listed], goal: current }), thread)).toBe(listed);
   });
 
   it("gives all unresolved items when the thread is active", () => {
     const items = [item("Unrelated"), item("Another")];
 
-    expect(unresolvedForThread(stateOf({ activeThread: "Hushprism implementation", unresolved: items }), thread)).toEqual(items);
+    expect(unresolvedForThread(stateOf({ activeThread: "Memoprism implementation", unresolved: items }), thread)).toEqual(items);
   });
 
   it("gives only unresolved items that mention the thread when it is not active", () => {
-    const mine = item("Unfinished: build · Hushprism implementation");
-    const byDetail = item("Unfinished", "Step 2 of Hushprism implementation");
+    const mine = item("Unfinished: build · Memoprism implementation");
+    const byDetail = item("Unfinished", "Step 2 of Memoprism implementation");
     const other = item("Unfinished: build · Payroll");
 
     expect(unresolvedForThread(stateOf({ activeThread: "Payroll", unresolved: [mine, other, byDetail] }), thread)).toEqual([mine, byDetail]);

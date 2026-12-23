@@ -46,10 +46,10 @@ import type {
 } from "../types";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
-export const FOCUS_ASK_EVENT = "hushprism:focus-ask";
+export const FOCUS_ASK_EVENT = "memoprism:focus-ask";
 export { resetNowConversation } from "../lib/nowConversation";
 
-const SELECTED_THREAD_KEY = "hushprism.selected-thread";
+const SELECTED_THREAD_KEY = "memoprism.selected-thread";
 const MAX_SEARCH_CHARS = 500;
 /** Projects shown in the switcher at the top; the rest are one click away in Threads. */
 const SWITCHER_LIMIT = 5;
@@ -66,7 +66,7 @@ export function requestAskFocus() {
 }
 
 /**
- * Now answers one question: what does Hushprism understand about my work right now,
+ * Now answers one question: what does Memoprism understand about my work right now,
  * and how do I use it? Projects to switch between sit under the header; ask or
  * search next; then where you left off and a brief to hand to an AI. While a
  * conversation is open it takes the page and the project summary folds away.
@@ -179,7 +179,7 @@ function hasContent(understanding: ProjectUnderstanding): boolean {
 }
 
 /**
- * Hushprism's shared understanding of the selected project (the same one agents get).
+ * Memoprism's shared understanding of the selected project (the same one agents get).
  * `data` is set only once it belongs to this project and says something; until
  * then, and for topics or projects with no sessions yet, Now shows the local recap.
  */
@@ -208,7 +208,7 @@ function TrustLine({ data }: { data?: DashboardData }) {
   const pending = mcp.data?.pending.length ?? 0;
 
   return (
-    <div className="now-trust" aria-label="Hushprism status">
+    <div className="now-trust" aria-label="Memoprism status">
       <span className={`now-trust-capture ${capture.mode}`}>
         <i aria-hidden="true" />{capture.mode === "capturing" ? "Capturing on this Mac" : capture.label}
         {capture.mode === "paused" && <button type="button" className="now-link" onClick={() => void setCapturePause("resume")}>Resume</button>}
@@ -283,13 +283,13 @@ function ProjectSwitcher({ threads, selected, onSelect }: { threads: WorkThread[
 const BRIEF_INTENT = /^(please\s+)?(prepare|make|build|draft|write|create|copy|get)\s+(me\s+)?((a|the|my|some)\s+)?(context|brief|context brief)\b/i;
 
 function modelUnavailable(status?: ModelStatus, error?: string): string {
-  if (error) return "The on-device model isn't available, so here is what Hushprism found.";
+  if (error) return "The on-device model isn't available, so here is what Memoprism found.";
   switch (status?.state) {
-    case "downloading": return `The on-device model is downloading (${Math.floor(status.detail.progress * 100)}%). Until it's ready, here is what Hushprism found.`;
+    case "downloading": return `The on-device model is downloading (${Math.floor(status.detail.progress * 100)}%). Until it's ready, here is what Memoprism found.`;
     case "verifying":
-    case "starting": return "The on-device model is starting. Here is what Hushprism found meanwhile.";
-    case "error": return "The on-device model isn't running, so here is what Hushprism found.";
-    default: return "Answers need the on-device model, which isn't set up. Here is what Hushprism found.";
+    case "starting": return "The on-device model is starting. Here is what Memoprism found meanwhile.";
+    case "error": return "The on-device model isn't running, so here is what Memoprism found.";
+    default: return "Answers need the on-device model, which isn't set up. Here is what Memoprism found.";
   }
 }
 
@@ -553,7 +553,7 @@ function SearchHits({ result }: { result: WorkSearchResult }) {
   if (!result.hits.length) {
     return (
       <p className="now-muted">
-        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Hushprism searches window and page titles, files, searches and on-screen summaries; try other words.
+        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches and on-screen summaries; try other words.
       </p>
     );
   }
@@ -566,7 +566,7 @@ function SearchHits({ result }: { result: WorkSearchResult }) {
         render={(hit, index) => {
           const url = reopenableWebUrl(hit.url);
           const where = [
-            hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Hushprism") : url ? domainFromUrl(url) : hit.appName,
+            hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Memoprism") : url ? domainFromUrl(url) : hit.appName,
             hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
             hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
           ].filter(Boolean).join(" · ");
@@ -680,7 +680,7 @@ function LeftOff({ recap }: { recap: WorkRecap }) {
 
       {thin ? (
         <p className="now-muted">
-          Hushprism has only seen which apps you used for this, not specific files, pages or searches.
+          Memoprism has only seen which apps you used for this, not specific files, pages or searches.
           {thread.origin === "topic" && <> It's grouped by topic because it doesn't match a named project; <a className="now-link" href="#/profile">name your projects in Memory</a> to sharpen this.</>}
         </p>
       ) : (
@@ -747,8 +747,8 @@ const PROGRESS_LIMIT = 3;
 const CLAIM_LIMIT = 5;
 
 /**
- * Where you left off, from Hushprism's shared project understanding: what you were
- * doing (observed, then Hushprism's likely reading), why, what was decided, what is
+ * Where you left off, from Memoprism's shared project understanding: what you were
+ * doing (observed, then Memoprism's likely reading), why, what was decided, what is
  * still open and the files and pages involved. Only parts with data render.
  */
 function ProjectLeftOff({ recap, understanding, onCorrected }: {
@@ -761,7 +761,7 @@ function ProjectLeftOff({ recap, understanding, onCorrected }: {
   const { thread } = recap;
   const lastActiveAt = understanding.lastActiveAt ? new Date(understanding.lastActiveAt * 1000).toISOString() : recap.lastActiveAt;
   const away = awayGap(lastActiveAt, now);
-  // Hushprism's goal from the context overview only stands in when the project has no objective.
+  // Memoprism's goal from the context overview only stands in when the project has no objective.
   const goal = understanding.objective ? undefined : goalForThread(context.data?.state, thread);
   const progress = understanding.progress
     .filter((item) => item.text !== understanding.recap?.text && !understanding.recap?.text.startsWith(item.text))
@@ -1027,7 +1027,7 @@ function GoalLine({ goal }: { goal: import("../types").Goal }) {
       {goal.status === "confirmed"
         ? <small className="confirmed"><Check size={13} aria-hidden="true" /> Confirmed by you</small>
         : <>
-            <small>Hushprism's guess</small>
+            <small>Memoprism's guess</small>
             <button type="button" className="now-link" disabled={busy} onClick={() => void review("confirmed")}>That's right</button>
             <button type="button" className="now-link" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</button>
           </>}
@@ -1066,7 +1066,7 @@ function Evidence({ thread, apps }: { thread: WorkThread; apps: string[] }) {
 
 const SECTION_LABELS: Record<keyof BriefSections, string> = {
   objective: "Goal",
-  notes: "What you've told Hushprism",
+  notes: "What you've told Memoprism",
   files: "Files",
   pages: "Pages",
   emails: "Email subjects",
@@ -1077,7 +1077,7 @@ const SECTION_LABELS: Record<keyof BriefSections, string> = {
 
 const SECTION_PHRASES: Record<keyof BriefSections, string> = {
   objective: "the goal",
-  notes: "what you've told Hushprism",
+  notes: "what you've told Memoprism",
   files: "files",
   pages: "pages",
   emails: "email subjects",
@@ -1090,7 +1090,7 @@ function sentenceList(items: string[]): string {
   return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
-/** The sections a brief for this recap can include, given what Hushprism has seen. */
+/** The sections a brief for this recap can include, given what Memoprism has seen. */
 function useBriefInputs(recap: WorkRecap) {
   const { context } = useAppStatus();
   const profile = useResource(() => api.profile(), [], "profile");
@@ -1112,7 +1112,7 @@ function useBriefInputs(recap: WorkRecap) {
   return { goal, unresolved, profile: profile.data, included };
 }
 
-/** Hushprism's project brief sections, as the checkboxes and the lede name them. */
+/** Memoprism's project brief sections, as the checkboxes and the lede name them. */
 const PROJECT_SECTION_LABELS: Record<BriefSectionId, string> = {
   project: "Project",
   objective: "Objective",
@@ -1141,8 +1141,8 @@ function optionalSections(brief: ProjectBrief) {
 }
 
 /**
- * Hushprism's brief for a named project (the same one agents get), or null when
- * Hushprism has none, e.g. for a topic or a project without sessions yet.
+ * Memoprism's brief for a named project (the same one agents get), or null when
+ * Memoprism has none, e.g. for a topic or a project without sessions yet.
  */
 function useProjectBrief(thread: WorkThread, picked: BriefSectionId[] | undefined, revision: number) {
   const project = projectRef(thread);
@@ -1182,7 +1182,7 @@ function BriefSection({ recap, revision }: { recap: WorkRecap; revision: number 
 
 /**
  * Section checkboxes, editable text, Copy and Undo edits. Used on the page and inside a chat reply.
- * The text is Hushprism's project brief; the local recap builds it only when Hushprism has none.
+ * The text is Memoprism's project brief; the local recap builds it only when Memoprism has none.
  * Nothing is sent anywhere: the user copies what they choose.
  */
 function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, saved, onChange }: {
@@ -1202,7 +1202,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
   const [picked, setPicked] = useState<BriefSectionId[] | undefined>(saved?.picked);
   const [edited, setEdited] = useState<string | undefined>(saved?.edited);
   const remote = useProjectBrief(recap.thread, picked, revision);
-  // The local recap stands in only when Hushprism has no brief (or couldn't build one).
+  // The local recap stands in only when Memoprism has no brief (or couldn't build one).
   const local = remote.data === null || (remote.data === undefined && Boolean(remote.error));
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -1328,13 +1328,13 @@ function FirstRun() {
       <h2 id="first-run-title">Nothing to pick up yet</h2>
       {capture.mode === "capturing" || capture.mode === "excluded" ? (
         <p className="now-lede">
-          Keep working as usual. Once Hushprism has seen enough to recognise what you're working on, this page shows the files,
+          Keep working as usual. Once Memoprism has seen enough to recognise what you're working on, this page shows the files,
           pages and searches involved, and a brief you can hand to an AI. Activity stays on this Mac.
           {" "}<a className="now-link" href="#/activity">See what's been recorded</a>
         </p>
       ) : (
         <>
-          <p className="now-lede">{capture.label}. {capture.detail} Hushprism can only recall work it has seen.</p>
+          <p className="now-lede">{capture.label}. {capture.detail} Memoprism can only recall work it has seen.</p>
           {settings.data && <CapturePauseControls compact />}
         </>
       )}

@@ -37,9 +37,9 @@ pub(crate) mod git_commits;
 
 const CHROME_APP_NAME: &str = "Google Chrome";
 
-/// The Hushprism companion's add-on ID in Firefox, fixed by its manifest's
+/// The Memoprism companion's add-on ID in Firefox, fixed by its manifest's
 /// `browser_specific_settings.gecko.id`.
-pub const FIREFOX_EXTENSION_ID: &str = "companion@hushprism-extension";
+pub const FIREFOX_EXTENSION_ID: &str = "companion@memoprism-extension";
 
 pub(crate) const MAX_HISTORICAL_VISIT_SECONDS: i64 = 12 * 60 * 60;
 const CONTINUOUS_HISTORY_LOOKBACK_DAYS: i64 = 2;
@@ -67,7 +67,7 @@ pub enum HistoryFormat {
     Safari,
 }
 
-/// A browser whose local history Hushprism can import.
+/// A browser whose local history Memoprism can import.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Browser {
     /// Stable key, used as the profile-id prefix and sent to the UI.
@@ -77,7 +77,7 @@ pub struct Browser {
     pub format: HistoryFormat,
     /// The browser's data folder, relative to the home folder.
     data_dir: &'static str,
-    /// Whether the Hushprism companion extension is supported here, and so whether
+    /// Whether the Memoprism companion extension is supported here, and so whether
     /// its native messaging host is registered in this browser.
     pub extension: bool,
 }
@@ -185,7 +185,7 @@ impl Browser {
 
 /// Where each browser that runs the companion extension looks for native
 /// messaging host manifests. Chrome is always listed first; the others only
-/// when installed, so Hushprism does not create folders for absent browsers.
+/// when installed, so Memoprism does not create folders for absent browsers.
 pub fn native_messaging_host_dirs() -> Vec<(&'static Browser, PathBuf)> {
     BROWSERS
         .iter()
@@ -202,7 +202,7 @@ static EXTENSION_SEEN: std::sync::Mutex<Option<HashMap<&'static str, i64>>> =
     std::sync::Mutex::new(None);
 
 /// Records that the extension running in `reported_browser`, bound to
-/// `profile_id`, is active. Coverage is recorded only when Hushprism keeps that
+/// `profile_id`, is active. Coverage is recorded only when Memoprism keeps that
 /// extension's events: the profile is selected, and the browser it runs in is
 /// the profile's own. Otherwise the browser's foreground time stays counted.
 #[cfg_attr(not(any(feature = "chrome-extension", test)), allow(dead_code))]
@@ -937,7 +937,7 @@ pub fn recent_editor_workspace(
 
 /// Local folders of the editor's workspaces active since `since` outside
 /// excluded times, most recently active first, at most
-/// [`MAX_ACTIVE_EDITOR_WORKSPACES`]. The only repositories Hushprism reads Git
+/// [`MAX_ACTIVE_EDITOR_WORKSPACES`]. The only repositories Memoprism reads Git
 /// metadata from.
 fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(user_data.join("workspaceStorage")) else {
@@ -970,13 +970,13 @@ fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) ->
         .collect()
 }
 
-/// Hushprism's own windows (bundled app or dev binary). Looking at Hushprism is not
+/// Memoprism's own windows (bundled app or dev binary). Looking at Memoprism is not
 /// working on a project, so they are neither recorded nor used for threads.
-pub(crate) fn is_hushprism_app(app_name: &str, bundle_id: Option<&str>) -> bool {
+pub(crate) fn is_memoprism_app(app_name: &str, bundle_id: Option<&str>) -> bool {
     let name = app_name.trim();
-    name.eq_ignore_ascii_case("Hushprism")
-        || name.eq_ignore_ascii_case("hushprism-desktop")
-        || bundle_id.is_some_and(|id| id.trim().eq_ignore_ascii_case("com.hushprism.desktop"))
+    name.eq_ignore_ascii_case("Memoprism")
+        || name.eq_ignore_ascii_case("memoprism-desktop")
+        || bundle_id.is_some_and(|id| id.trim().eq_ignore_ascii_case("com.memoprism.desktop"))
 }
 
 pub(crate) fn reopenable_web_url(value: &str) -> AppResult<Url> {
@@ -1258,7 +1258,7 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                     if let Some(active) = current.as_ref() {
                         screen.observe(&db, &settings, active, pid, now);
                         screen.observe_visible(&db, &settings, active, pid, now, |app| {
-                            is_hushprism_app(app, None) || extension_covers(app, now)
+                            is_memoprism_app(app, None) || extension_covers(app, now)
                         });
                     }
                 }
@@ -1357,7 +1357,7 @@ pub(crate) fn foreground_tick(
         is_bootstrap: false,
     };
     let excluded = exclusions.matches_content(&observed)
-        || is_hushprism_app(&observed.app_name, sample.bundle_id.as_deref())
+        || is_memoprism_app(&observed.app_name, sample.bundle_id.as_deref())
         || sample
             .bundle_id
             .as_deref()
@@ -1591,8 +1591,8 @@ fn handle_ingestion_request(
             .map(|h| h.value.as_str().to_string())
     };
     if let (Some(profile_id), Some(browser)) = (
-        header("X-Hushprism-Browser-Profile"),
-        header("X-Hushprism-Browser"),
+        header("X-Memoprism-Browser-Profile"),
+        header("X-Memoprism-Browser"),
     ) {
         if let Ok(settings) = db.settings() {
             note_extension_profile(&settings, &profile_id, &browser, Utc::now().timestamp());
@@ -1665,7 +1665,7 @@ fn ingest_extension_batch(
         return Err((
             409,
             format!(
-                "This extension runs in {running} but is bound to the {} profile \"{}\". Update the Hushprism extension and enter a {running} profile ID from Hushprism Settings.",
+                "This extension runs in {running} but is bound to the {} profile \"{}\". Update the Memoprism extension and enter a {running} profile ID from Memoprism Settings.",
                 owner.app_name, event.browser_profile_id
             ),
         ));
@@ -2068,7 +2068,7 @@ mod tests {
 
     #[test]
     fn chrome_profile_avatar_reads_png_and_respects_chosen_avatar() {
-        let dir = std::env::temp_dir().join(format!("hushprism-avatar-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("memoprism-avatar-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("Google Profile Picture.png"),
@@ -2199,7 +2199,7 @@ mod tests {
     #[test]
     fn editor_history_imports_only_local_metadata() {
         let directory = tempfile::tempdir().unwrap();
-        let workspace_path = directory.path().join("Hushprism");
+        let workspace_path = directory.path().join("Memoprism");
         fs::create_dir_all(workspace_path.join("src")).unwrap();
         let resource = Url::from_file_path(workspace_path.join("src/platform.rs"))
             .unwrap()
@@ -2217,7 +2217,7 @@ mod tests {
         )
         .unwrap();
         let workspaces = vec![EditorWorkspace {
-            name: "Hushprism".into(),
+            name: "Memoprism".into(),
             path: workspace_path,
         }];
 
@@ -2234,7 +2234,7 @@ mod tests {
         assert_eq!(events[0].page_title.as_deref(), Some("src/platform.rs"));
         assert_eq!(
             events[0].window_title.as_deref(),
-            Some("Hushprism — src/platform.rs")
+            Some("Memoprism — src/platform.rs")
         );
         assert_eq!(events[0].duration_seconds, 0);
         assert!(events[0].url.is_none());
@@ -2717,7 +2717,7 @@ mod tests {
         )]);
         let broken = tempfile::tempdir().unwrap();
         std::fs::write(broken.path().join("History"), b"not a database at all").unwrap();
-        // Safari's History.db is a file Hushprism cannot read at all.
+        // Safari's History.db is a file Memoprism cannot read at all.
         let safari = tempfile::tempdir().unwrap();
         std::fs::create_dir(safari.path().join("History.db")).unwrap();
         let path = |dir: &tempfile::TempDir| dir.path().to_string_lossy().into_owned();
@@ -2820,7 +2820,7 @@ mod tests {
     }
 
     #[test]
-    fn foreground_ticks_never_store_hushprism_itself() {
+    fn foreground_ticks_never_store_memoprism_itself() {
         let db = db_with(|_| {});
         let settings = db.settings().unwrap();
         let mut current = None;
@@ -2830,7 +2830,7 @@ mod tests {
             &settings,
             &mut current,
             start,
-            sample("Hushprism", Some("Now")),
+            sample("Memoprism", Some("Now")),
             false,
         );
         foreground_tick(
@@ -2838,16 +2838,16 @@ mod tests {
             &settings,
             &mut current,
             start + 5,
-            sample("Hushprism", Some("Now")),
+            sample("Memoprism", Some("Now")),
             false,
         );
-        let mut bundled = sample("Hushprism Beta", Some("Threads"));
-        bundled.bundle_id = Some("com.hushprism.desktop".into());
+        let mut bundled = sample("Memoprism Beta", Some("Threads"));
+        bundled.bundle_id = Some("com.memoprism.desktop".into());
         foreground_tick(&db, &settings, &mut current, start + 10, bundled, false);
         assert!(current.is_none());
         assert!(all_events(&db).is_empty());
-        assert!(is_hushprism_app("hushprism-desktop", None));
-        assert!(!is_hushprism_app("Hushprisms", None));
+        assert!(is_memoprism_app("memoprism-desktop", None));
+        assert!(!is_memoprism_app("Memoprisms", None));
     }
 
     #[test]
@@ -3102,7 +3102,7 @@ mod tests {
         assert!(rules.excludes_app("Visual Studio Code"));
         let editor = |app: &str, at: i64, file: &str| ActivityEvent {
             source: ActivitySource::EditorHistory,
-            window_title: Some(format!("Hushprism — {file}")),
+            window_title: Some(format!("Memoprism — {file}")),
             page_title: Some(file.into()),
             ended_at: None,
             duration_seconds: 0,
@@ -3228,7 +3228,7 @@ mod tests {
             selected_chrome_profiles: vec!["edge:Work".into(), "arc:Default".into()],
             ..Default::default()
         };
-        // Unselected profiles send nothing Hushprism keeps: no coverage.
+        // Unselected profiles send nothing Memoprism keeps: no coverage.
         note_extension_profile(&settings, "edge:Home", "edge", now);
         assert!(!extension_covers("Microsoft Edge", now));
         // An extension in Chrome bound to an Edge profile is not timing Edge.

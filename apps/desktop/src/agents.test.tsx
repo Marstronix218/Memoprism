@@ -10,10 +10,10 @@ import type { McpClient, McpClientKind, McpClientSetup, McpOverview, McpRequest 
 const client: McpClient = { id: "c1", label: "My editor", kind: "cursor", status: "approved", tokenHint: "1234", reportedName: "Cursor", lastSeenAt: 1_800_000_000, grants: [{ id: "g1", clientId: "c1", scope: "recent_activity", mode: "allow", maxRange: "7d", includeSearchQueries: false, createdAt: 1 }] };
 const request: McpRequest = { id: "r1", clientId: "c1", kind: "scope", scope: "search", range: "7d", status: "pending", createdAt: 1, expiresAt: 2 };
 const snippets: McpClientSetup["snippets"] = {
-  claude_desktop: '{"mcpServers":{"hushprism":{"command":"/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp","env":{"HUSHPRISM_CLIENT_TOKEN":"shown-once"}}}}',
-  cursor: '{"mcpServers":{"hushprism":{"command":"/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp","env":{"HUSHPRISM_CLIENT_TOKEN":"shown-once"}}}}',
-  claude_code: "claude mcp add --transport stdio --scope user --env HUSHPRISM_CLIENT_TOKEN=shown-once hushprism -- '/Applications/My Hushprism.app/Contents/MacOS/hushprism-mcp'",
-  codex: '[mcp_servers.hushprism]\ncommand = "/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp"\nargs = []\n[mcp_servers.hushprism.env]\nHUSHPRISM_CLIENT_TOKEN = "shown-once"',
+  claude_desktop: '{"mcpServers":{"memoprism":{"command":"/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp","env":{"MEMOPRISM_CLIENT_TOKEN":"shown-once"}}}}',
+  cursor: '{"mcpServers":{"memoprism":{"command":"/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp","env":{"MEMOPRISM_CLIENT_TOKEN":"shown-once"}}}}',
+  claude_code: "claude mcp add --transport stdio --scope user --env MEMOPRISM_CLIENT_TOKEN=shown-once memoprism -- '/Applications/My Memoprism.app/Contents/MacOS/memoprism-mcp'",
+  codex: '[mcp_servers.memoprism]\ncommand = "/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp"\nargs = []\n[mcp_servers.memoprism.env]\nMEMOPRISM_CLIENT_TOKEN = "shown-once"',
   other: "example",
 };
 let overview: McpOverview;
@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.spyOn(api, "mcpOverview").mockImplementation(async () => structuredClone(overview));
   vi.spyOn(api, "mcpAudit").mockResolvedValue([]);
   vi.spyOn(api, "onMcpRequest").mockResolvedValue(() => undefined);
-  vi.spyOn(api, "exportMcpAudit").mockResolvedValue("/Downloads/hushprism-agent-audit.json");
+  vi.spyOn(api, "exportMcpAudit").mockResolvedValue("/Downloads/memoprism-agent-audit.json");
 });
 async function agents() {
   window.location.hash = "#/agents";
@@ -236,7 +236,7 @@ it("lets rules for all agents only deny project updates", async () => {
 });
 
 it("lets each agent see all projects by default or only selected ones", async () => {
-  overview.projects = [{ name: "Hushprism", key: "hushprism", keys: ["hushprism"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
+  overview.projects = [{ name: "Memoprism", key: "memoprism", keys: ["memoprism"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
   const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
   await agents();
   const card = screen.getByRole("article", { name: "My editor" });
@@ -245,18 +245,18 @@ it("lets each agent see all projects by default or only selected ones", async ()
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
   expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("All projects");
-  expect(within(access).getByText(/recent, search and raw activity, which include only activity Hushprism attributed to the selected projects \(never unassigned activity\)/)).toBeInTheDocument();
+  expect(within(access).getByText(/recent, search and raw activity, which include only activity Memoprism attributed to the selected projects \(never unassigned activity\)/)).toBeInTheDocument();
   expect(within(access).getByText(/the profile summary is not shared/)).toBeInTheDocument();
-  expect(within(access).queryByRole("checkbox", { name: "Hushprism" })).not.toBeInTheDocument();
+  expect(within(access).queryByRole("checkbox", { name: "Memoprism" })).not.toBeInTheDocument();
   await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "Only selected projects…");
-  fireEvent.click(within(access).getByRole("checkbox", { name: "Hushprism" }));
+  fireEvent.click(within(access).getByRole("checkbox", { name: "Memoprism" }));
   fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
-  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", ["hushprism"]));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("c1", ["memoprism"]));
 });
 
 it("shows a restricted agent's projects, matched by earlier names, and can restore all", async () => {
-  overview.projects = [{ name: "Hushprism", key: "hushprism", keys: ["hushprism", "hushprism alpha"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
-  overview.clients[0].projectAllowlist = ["hushprism alpha", "retired project"];
+  overview.projects = [{ name: "Memoprism", key: "memoprism", keys: ["memoprism", "memoprism alpha"] }, { name: "Payroll", key: "payroll", keys: ["payroll"] }];
+  overview.clients[0].projectAllowlist = ["memoprism alpha", "retired project"];
   const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
   await agents();
   const card = screen.getByRole("article", { name: "My editor" });
@@ -266,7 +266,7 @@ it("shows a restricted agent's projects, matched by earlier names, and can resto
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
   expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("Only selected projects…");
-  expect(within(access).getByRole("checkbox", { name: "Hushprism" })).toBeChecked();
+  expect(within(access).getByRole("checkbox", { name: "Memoprism" })).toBeChecked();
   expect(within(access).getByRole("checkbox", { name: "Payroll" })).not.toBeChecked();
   expect(within(access).getByText("No longer a project, so not shared: retired project. Saving removes it.")).toBeInTheDocument();
   await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "All projects");
@@ -275,13 +275,13 @@ it("shows a restricted agent's projects, matched by earlier names, and can resto
 });
 
 it("saves an empty selection as no projects", async () => {
-  overview.projects = [{ name: "Hushprism", key: "hushprism", keys: ["hushprism"] }];
-  overview.clients[0].projectAllowlist = ["hushprism"];
+  overview.projects = [{ name: "Memoprism", key: "memoprism", keys: ["memoprism"] }];
+  overview.clients[0].projectAllowlist = ["memoprism"];
   const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
   await agents();
   fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: "Edit sharing" }));
   const access = within(await screen.findByRole("dialog", { name: "Sharing with My editor" })).getByRole("region", { name: "Project access" });
-  fireEvent.click(within(access).getByRole("checkbox", { name: "Hushprism" }));
+  fireEvent.click(within(access).getByRole("checkbox", { name: "Memoprism" }));
   fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
   await waitFor(() => expect(set).toHaveBeenCalledWith("c1", []));
 });

@@ -1,5 +1,5 @@
 {
-  "name": "hushprism",
+  "name": "memoprism",
   "version": "0.1.0",
   "private": true,
   "description": "A local-first behavioral context layer for personal AI",
@@ -8,16 +8,16 @@
     "apps/extension"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace @hushprism/desktop",
-    "dev:desktop": "npm run tauri dev --workspace @hushprism/desktop",
-    "dev:with-extension": "npm run dev:with-extension --workspace @hushprism/desktop",
-    "build": "npm run build --workspace @hushprism/desktop",
-    "build:desktop": "npm run bundle --workspace @hushprism/desktop",
-    "build:extension": "npm run build --workspace @hushprism/chrome-extension",
-    "typecheck": "npm run typecheck --workspace @hushprism/desktop",
-    "typecheck:extension": "npm run typecheck --workspace @hushprism/chrome-extension",
-    "test": "npm run test --workspace @hushprism/desktop",
-    "test:extension": "npm run test --workspace @hushprism/chrome-extension",
+    "dev": "npm run dev --workspace @memoprism/desktop",
+    "dev:desktop": "npm run tauri dev --workspace @memoprism/desktop",
+    "dev:with-extension": "npm run dev:with-extension --workspace @memoprism/desktop",
+    "build": "npm run build --workspace @memoprism/desktop",
+    "build:desktop": "npm run bundle --workspace @memoprism/desktop",
+    "build:extension": "npm run build --workspace @memoprism/chrome-extension",
+    "typecheck": "npm run typecheck --workspace @memoprism/desktop",
+    "typecheck:extension": "npm run typecheck --workspace @memoprism/chrome-extension",
+    "test": "npm run test --workspace @memoprism/desktop",
+    "test:extension": "npm run test --workspace @memoprism/chrome-extension",
     "check:rust": "cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   },

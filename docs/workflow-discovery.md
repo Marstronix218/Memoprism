@@ -24,7 +24,7 @@ access the native database or run a real interview.
 Open **Workflow Discovery** to start from a description or a selected existing
 work thread. Starting saves a local session and its first question. Answering
 or skipping uses the bundled local model; pausing and finishing preserve the
-current reconstruction locally. Saved sessions resume after restarting Hushprism.
+current reconstruction locally. Saved sessions resume after restarting Memoprism.
 
 Review the workflow document, edit its fields and ordered steps, and confirm it
 only when its conclusions match your work. Saving a draft is distinct from

@@ -4,7 +4,7 @@
 //! While Firefox runs, Places holds `places.sqlite` in WAL mode with an
 //! exclusive lock, so a normal SQLite reader gets `SQLITE_BUSY`; and even when
 //! Firefox is closed, opening a WAL database through SQLite may create `-wal`
-//! and `-shm` files in Firefox's profile. So Hushprism never opens Firefox's files
+//! and `-shm` files in Firefox's profile. So Memoprism never opens Firefox's files
 //! with SQLite. It reads the bytes of `places.sqlite` and `places.sqlite-wal`
 //! (plain reads are not blocked by SQLite's advisory locks), replays the WAL's
 //! committed frames in memory exactly as SQLite's own WAL recovery would, and
@@ -183,7 +183,7 @@ fn discover_profiles_in(
     (result, true)
 }
 
-/// Whether a resolved profile folder is one Hushprism may read: inside the home
+/// Whether a resolved profile folder is one Memoprism may read: inside the home
 /// folder and outside the privacy-protected folders.
 fn readable_profile_folder(resolved: &Path, home: &Path) -> bool {
     resolved.starts_with(home)
@@ -1096,7 +1096,7 @@ mod tests {
         let firefox = locked_wal_places(profile.path());
         let wal = profile.path().join("places.sqlite-wal");
         assert!(fs::metadata(&wal).unwrap().len() > 0);
-        // A normal SQLite reader is shut out, as Firefox shuts Hushprism out.
+        // A normal SQLite reader is shut out, as Firefox shuts Memoprism out.
         let reader = Connection::open_with_flags(
             profile.path().join("places.sqlite"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

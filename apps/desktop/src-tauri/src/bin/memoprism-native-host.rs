@@ -2,7 +2,7 @@
 //!
 //! Chrome frames each JSON message with a four-byte native-endian length. This small
 //! process contains no data policy or database access: it forwards the authenticated
-//! envelope to the already-running Hushprism core, which remains the sole SQLite writer.
+//! envelope to the already-running Memoprism core, which remains the sole SQLite writer.
 
 #[path = "../data_dir.rs"]
 mod data_dir;
@@ -58,7 +58,7 @@ fn main() {
             .unwrap_or_else(|| {
                 serde_json::json!({
                     "protocolVersion":1,"requestId":request_id,"ok":false,
-                    "errorCode":"unavailable","message":"The Hushprism app is not running."
+                    "errorCode":"unavailable","message":"The Memoprism app is not running."
                 })
             });
         write_response(response);

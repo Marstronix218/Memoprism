@@ -1,6 +1,6 @@
 # Privacy model
 
-Hushprism keeps raw activity and inference on the Mac. The bundled model processes
+Memoprism keeps raw activity and inference on the Mac. The bundled model processes
 profiles, recommendations, chat, and optional Labs features locally. The
 app's MCP consent layer delivers minimized context to agents that you approve.
 Those agents may then transmit the context to their own cloud models.
@@ -11,11 +11,11 @@ The collector records foreground applications, active-window titles when the
 user grants Accessibility permission, and timestamps and durations. Selected
 Chrome history can include URL, page title, visit time, and recognized search
 queries. Supported editors contribute metadata-only save signals and safe
-relative Git working-tree paths. Hushprism never opens source files or Local History
+relative Git working-tree paths. Memoprism never opens source files or Local History
 snapshots and filters generated, dependency, hidden, and credential-like paths.
 
 Git commits are a separate opt-in (Settings → Collection → Git commits, off by
-default). When on, Hushprism reads only the repositories behind workspaces the
+default). When on, Memoprism reads only the repositories behind workspaces the
 editor integration already detected, never other folders, and only commits
 whose author email matches that repository's `user.email` (compared in memory,
 never stored). It keeps commits from the last 14 days, at most 50 per
@@ -36,9 +36,9 @@ that the work was verified or finished.
 The Git evidence boundary is the workspace: a repository is read only when
 its root is the workspace folder itself or the folder directly above it, so a
 workspace inside a larger repository (for example a dotfiles repository in
-the home folder) is skipped. Hushprism runs `/usr/bin/git` when present, with the
+the home folder) is skipped. Memoprism runs `/usr/bin/git` when present, with the
 repository's filesystem monitor and hooks turned off, no pager, and no
-external diff or text conversion, so a repository cannot make Hushprism run its
+external diff or text conversion, so a repository cannot make Memoprism run its
 own programs. It also turns off the SSH command, credential helpers and
 every transport protocol, and disables lazy fetching, so reading a partial
 clone never contacts its remote. Branch names are sanitized like subjects. The branch recorded
@@ -61,7 +61,7 @@ collection begins. The shared Rust matcher applies to foreground sampling,
 Chrome import and bootstrap, editor metadata and extension ingestion. The
 SQLite activity write path provides a second guard. Chrome history is queried
 read-only from the source database, including committed WAL data. If Chrome
-keeps an exclusive lock on an idle rollback-journal database, Hushprism validates a
+keeps an exclusive lock on an idle rollback-journal database, Memoprism validates a
 stable in-memory snapshot. Busy WAL databases and changing snapshots are
 retried, with no unfiltered temporary disk copy.
 
@@ -92,7 +92,7 @@ current exclusions to retained historical activity and derived text.
 
 ## Project understanding (derived data)
 
-Hushprism derives work sessions, session summaries from the local model, and
+Memoprism derives work sessions, session summaries from the local model, and
 project memory (objectives, decisions, open items, progress) from retained
 activity, agent reports and what you confirm or note. These rows stay on the
 Mac and follow the activity they came from:
@@ -126,7 +126,7 @@ Mac and follow the activity they came from:
   repaired or removed with it. Any memory item you did not confirm that
   cites an event or screen summary that is deleted, by retention or any
   other deletion, is deleted too, even when other evidence remains: once
-  the activity is gone Hushprism cannot check it against your exclusions, so it
+  the activity is gone Memoprism cannot check it against your exclusions, so it
   never shows it again. Agent reports follow the same 30-day window as
   activity; items only they support are removed with them. `Delete
   everything` clears all of it.
@@ -185,7 +185,7 @@ Projects this agent can see → Only selected projects…**). The default, and
 the state of every agent connected before this setting existed, is **All
 projects**. Choosing no project at all means the agent sees none.
 
-The limit is enforced by Hushprism for the approved agent identity, never from
+The limit is enforced by Memoprism for the approved agent identity, never from
 anything in the request:
 
 - `get_projects` lists only selected projects (with their earlier names), and
@@ -233,11 +233,11 @@ removing the rule stops it.
 Reports are stored locally as agent-reported project memory, attributed to the
 approved agent (not to a name in the report), and never treated as confirmed.
 Report text is redacted, entries naming an excluded app or site are dropped,
-and the project must be one Hushprism already knows and the agent may see. You can review and delete
+and the project must be one Memoprism already knows and the agent may see. You can review and delete
 reports and the items they created. The agent receives only counts back, and
 the audit log records the call without its contents.
 
-A report changes only that agent's own items. When it repeats something Hushprism
+A report changes only that agent's own items. When it repeats something Memoprism
 observed or inferred, or another agent reported, it is attached to that item
 as supporting evidence only: the item keeps its provenance, source and
 retention, so deleting or excluding the activity behind it still removes it.
@@ -267,7 +267,7 @@ an unknown project fails with the same error as a malformed one. The residual
 signal is that a stored report confirms the project exists; storing one also
 puts it in front of you in Memory, and the daily limit bounds such probing.
 
-When a connection is approved, context leaves Hushprism for that agent's process.
+When a connection is approved, context leaves Memoprism for that agent's process.
 Claude, Cursor and Codex may send it to their cloud models. Their own terms
 apply. Revoking access stops future reads; it cannot recall prior copies.
 

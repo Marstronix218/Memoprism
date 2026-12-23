@@ -35,7 +35,7 @@ if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.sho
 }
 
 beforeEach(() => {
-  localStorage.setItem("hushprism.setup-complete", "true");
+  localStorage.setItem("memoprism.setup-complete", "true");
 });
 
 afterEach(() => {

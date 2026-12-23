@@ -35,7 +35,7 @@ describe("detectBrowser", () => {
 });
 
 describe("profile IDs", () => {
-  it("maps Hushprism profile IDs to their browser", () => {
+  it("maps Memoprism profile IDs to their browser", () => {
     expect(profileBrowser("Default")).toBe("chrome");
     expect(profileBrowser("Profile 2")).toBe("chrome");
     expect(profileBrowser("brave:Default")).toBe("brave");

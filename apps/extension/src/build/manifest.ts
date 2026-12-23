@@ -4,7 +4,7 @@
  */
 
 /** Fixed add-on ID; the Mac app's Firefox host manifest allows exactly this. */
-export const FIREFOX_EXTENSION_ID = "companion@hushprism-extension";
+export const FIREFOX_EXTENSION_ID = "companion@memoprism-extension";
 
 /**
  * Firefox ESR 140: covers MV3 module background scripts (112), `storage.session`
@@ -34,7 +34,7 @@ export function firefoxManifest(chromium: Manifest): Manifest {
       gecko: {
         id: FIREFOX_EXTENSION_ID,
         strict_min_version: FIREFOX_MIN_VERSION,
-        // Activity goes only to the user's own Hushprism app on this Mac, never to
+        // Activity goes only to the user's own Memoprism app on this Mac, never to
         // the developer or a third party.
         data_collection_permissions: { required: ["none"] }
       }

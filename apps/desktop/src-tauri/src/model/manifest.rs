@@ -1,4 +1,4 @@
-//! Pinned description of the local model Hushprism downloads on first run.
+//! Pinned description of the local model Memoprism downloads on first run.
 //!
 //! The manifest is plain data so the default model can be swapped by editing
 //! one entry: the URL is pinned to a repository revision and the file is
@@ -16,7 +16,7 @@ pub struct ModelManifest {
     pub size_bytes: u64,
     pub sha256: &'static str,
     pub license: &'static str,
-    /// Context window Hushprism runs the model with (`-c`), not the model's maximum.
+    /// Context window Memoprism runs the model with (`-c`), not the model's maximum.
     pub context_window: u32,
     /// Hosts the download may start from or be redirected to, matched exactly.
     pub allowed_hosts: &'static [&'static str],

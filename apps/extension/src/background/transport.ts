@@ -51,10 +51,10 @@ async function authenticatedFetch(
       headers: {
         Authorization: `Bearer ${config.pairingToken}`,
         "Content-Type": "application/json",
-        "X-Hushprism-Protocol": String(PROTOCOL_VERSION),
-        "X-Hushprism-Browser": detectBrowser(),
+        "X-Memoprism-Protocol": String(PROTOCOL_VERSION),
+        "X-Memoprism-Browser": detectBrowser(),
         ...(config.browserProfileId
-          ? { "X-Hushprism-Browser-Profile": config.browserProfileId }
+          ? { "X-Memoprism-Browser-Profile": config.browserProfileId }
           : {}),
         ...(init?.headers ?? {})
       }
@@ -74,7 +74,7 @@ async function authenticatedFetch(
     return response;
   } catch (error) {
     if (error instanceof TransportError) throw error;
-    throw new TransportError("The local Hushprism app could not be reached.", "connection");
+    throw new TransportError("The local Memoprism app could not be reached.", "connection");
   } finally {
     clearTimeout(timeout);
   }
@@ -88,7 +88,7 @@ function sendNativeRequest(request: NativeRequest): Promise<NativeResponse> {
       settled = true;
       reject(
         new TransportError(
-          "The Hushprism Native Messaging host did not respond.",
+          "The Memoprism Native Messaging host did not respond.",
           "connection"
         )
       );
@@ -104,7 +104,7 @@ function sendNativeRequest(request: NativeRequest): Promise<NativeResponse> {
         if (chrome.runtime.lastError) {
           reject(
             new TransportError(
-              "The Hushprism Mac app or Native Messaging host is unavailable.",
+              "The Memoprism Mac app or Native Messaging host is unavailable.",
               "connection"
             )
           );
@@ -199,7 +199,7 @@ export async function testConnection(
     const response = await sendRequest(config, "status");
     await saveConnection({
       state: "connected",
-      message: "Connected to the local Hushprism app",
+      message: "Connected to the local Memoprism app",
       lastConnectedAt: new Date().toISOString()
     });
     return response;
@@ -258,7 +258,7 @@ export async function sendEvents(
     }
     await saveConnection({
       state: "connected",
-      message: "Connected to the local Hushprism app",
+      message: "Connected to the local Memoprism app",
       lastConnectedAt: new Date().toISOString()
     });
   } catch (error) {

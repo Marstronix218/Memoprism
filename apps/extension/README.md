@@ -1,9 +1,9 @@
-# Hushprism Companion
+# Memoprism Companion
 
 Manifest V3 extension for accurate active-tab timing in Google Chrome, Brave,
 Microsoft Edge and Firefox. It observes only the browser's
 tab metadata APIs and sends URL, title, focus timestamps, and duration to the
-paired Hushprism app on the same computer.
+paired Memoprism app on the same computer.
 
 This companion is an implemented, optional post-MVP experiment. The baseline
 desktop MVP does not require it for onboarding, Chrome history import, or
@@ -12,31 +12,31 @@ and compatibility evaluation.
 
 ## Screenshot
 
-![Hushprism Chrome companion settings for Native Messaging pairing](../../docs/screenshots/chrome-companion-settings.jpg)
+![Memoprism Chrome companion settings for Native Messaging pairing](../../docs/screenshots/chrome-companion-settings.jpg)
 
 ## Prerequisites
 
-The companion is useful only with the native Hushprism desktop app running on the
+The companion is useful only with the native Memoprism desktop app running on the
 same Mac. Complete desktop onboarding first, approve the Chrome profile you want
 to pair, and leave the app open while configuring the extension. If you have not
-downloaded and installed Hushprism yet, follow
+downloaded and installed Memoprism yet, follow
 [Install the app](../../README.md#install-the-app) first.
 
 ## Build, load, and pair
 
-If you installed Hushprism from a bundle but do not have the repository locally,
+If you installed Memoprism from a bundle but do not have the repository locally,
 download it before building the unpacked extension:
 
 ```sh
-git clone https://github.com/Marstronix218/Hushprism.git
-cd Hushprism
+git clone https://github.com/Marstronix218/Memoprism.git
+cd Memoprism
 ```
 
-From the `Hushprism` repository root:
+From the `Memoprism` repository root:
 
 ```sh
 npm install
-npm run build --workspace @hushprism/chrome-extension
+npm run build --workspace @memoprism/chrome-extension
 ```
 
 When using `npm run dev:desktop`, build the Native Messaging helper as well:
@@ -44,19 +44,19 @@ When using `npm run dev:desktop`, build the Native Messaging helper as well:
 ```sh
 cargo build \
   --manifest-path apps/desktop/src-tauri/Cargo.toml \
-  --bin hushprism-native-host
+  --bin memoprism-native-host
 ```
 
-Then, in each browser you want Hushprism to observe (Chrome, Brave or Edge):
+Then, in each browser you want Memoprism to observe (Chrome, Brave or Edge):
 
 1. Open `chrome://extensions` (`brave://extensions` in Brave,
    `edge://extensions` in Edge).
 2. Enable **Developer mode**, choose **Load unpacked**, and select
    `apps/extension/dist`.
-3. Copy the 32-character ID shown on the Hushprism extension card.
+3. Copy the 32-character ID shown on the Memoprism extension card.
 4. In the desktop app, open **Settings → Chrome companion pairing**, paste the
    extension ID, and choose **Register native host**.
-   Hushprism registers the host in Chrome, and in Brave and Edge when they are
+   Memoprism registers the host in Chrome, and in Brave and Edge when they are
    installed. An unpacked extension loaded from the same `dist` folder has the
    same ID in all three, so one registration covers them. If you install
    Brave or Edge later, register again.
@@ -73,7 +73,7 @@ Then, in each browser you want Hushprism to observe (Chrome, Brave or Edge):
 
 The desktop app must remain running for connection tests and live event
 delivery. Repeat the load and pairing steps inside each browser profile you
-want Hushprism to observe; registration can be reused when the browser shows the same
+want Memoprism to observe; registration can be reused when the browser shows the same
 extension ID. The alpha Native Messaging manifest authorizes one extension ID
 at a time, and the Mac app accepts only the first ID that pairs. Load the same
 unpacked `dist` folder in Chrome, Brave and Edge so all three share that ID; a
@@ -89,7 +89,7 @@ Do not share the pairing token in screenshots, logs, issues, or source control.
 ## Firefox
 
 Firefox uses its own build of the same code. From `apps/extension` (or with
-`--workspace @hushprism/chrome-extension` from the repository root):
+`--workspace @memoprism/chrome-extension` from the repository root):
 
 ```sh
 npm run build:firefox
@@ -99,12 +99,12 @@ This writes `apps/extension/dist-firefox/`. Its manifest is generated from
 `public/manifest.json` during the build: the service worker becomes a module
 background script (Firefox runs it as an event page), `minimum_chrome_version`
 is dropped, and `browser_specific_settings.gecko` fixes the add-on ID to
-`companion@hushprism-extension` with a minimum of Firefox 140 (ESR).
+`companion@memoprism-extension` with a minimum of Firefox 140 (ESR).
 
 1. In the desktop app, open **Settings → Chrome companion pairing** and choose
-   **Register native host** with Firefox installed. Hushprism then also writes
-   `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.hushprism.companion.json`,
-   which allows only `companion@hushprism-extension`. Because that ID is fixed,
+   **Register native host** with Firefox installed. Memoprism then also writes
+   `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.memoprism.companion.json`,
+   which allows only `companion@memoprism-extension`. Because that ID is fixed,
    there is no extension ID to copy in Firefox. If you install Firefox later,
    register again.
 2. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary
@@ -125,7 +125,7 @@ extension ignores private tabs regardless.
 
 Firefox treats Manifest V3 host permissions as revocable by the user. Native
 Messaging needs none of them. The development HTTP fallback does: if it
-cannot reach the loopback address, open `about:addons` → Hushprism Companion →
+cannot reach the loopback address, open `about:addons` → Memoprism Companion →
 **Permissions** and allow access to `127.0.0.1`, `localhost` and `[::1]`.
 
 To check the build with Mozilla's linter:
@@ -136,7 +136,7 @@ npx web-ext lint --source-dir dist-firefox
 
 ## Use the extension
 
-Select the Hushprism toolbar icon to open the popup. It shows:
+Select the Memoprism toolbar icon to open the popup. It shows:
 
 - whether collection is on or paused;
 - whether the desktop app is connected;
@@ -181,16 +181,16 @@ invalid URLs, and non-HTTP(S) URLs are also ignored.
   desktop app. Chrome may assign a different ID when an unpacked extension is
   installed again.
 - **The desktop app is unavailable:** live timing cannot be delivered, but
-  Hushprism can still use imported Chrome history after the desktop app starts.
+  Memoprism can still use imported Chrome history after the desktop app starts.
 
 For manual host registration and the local HTTP development fallback, see
 [Chrome extension setup](../../docs/alpha-setup.md#optional-chrome-extension-setup).
 
 ## Native Messaging contract
 
-Production communication uses Native Messaging host `com.hushprism.companion`.
+Production communication uses Native Messaging host `com.memoprism.companion`.
 Chromium host manifests list the unpacked extension's origin under
-`allowed_origins`; the Firefox host manifest lists `companion@hushprism-extension`
+`allowed_origins`; the Firefox host manifest lists `companion@memoprism-extension`
 under `allowed_extensions`. The browser provides the four-byte length framing;
 the JSON request body is:
 
@@ -198,7 +198,7 @@ the JSON request body is:
 {
   "protocolVersion": 1,
   "requestId": "<UUID>",
-  "extensionId": "<runtime extension ID; companion@hushprism-extension in Firefox>",
+  "extensionId": "<runtime extension ID; companion@memoprism-extension in Firefox>",
   "pairingToken": "<local pairing token>",
   "sentAt": "2026-01-01T10:00:30.000Z",
   "type": "status | events",
@@ -228,7 +228,7 @@ an explicit pairing-error state.
 The Mac app records each event under the browser of its profile ID (so a
 `brave:Default` event appears as Brave Browser activity and a
 `firefox:<profile folder>` event as Firefox activity). In Firefox the Mac app
-accepts only requests whose `extensionId` is `companion@hushprism-extension` and
+accepts only requests whose `extensionId` is `companion@memoprism-extension` and
 whose `browser` is `firefox`. A batch whose
 `browser` field names a different browser than its selected profile's is
 refused with a `protocol` error saying so (a missing field counts as `chrome`,
@@ -255,7 +255,7 @@ The `events` payload is:
       "kind": "browser_focus",
       "source": "chrome_extension",
       "browser": "chrome | brave | edge | firefox",
-      "browserProfileId": "<approved profile ID from Hushprism Settings>",
+      "browserProfileId": "<approved profile ID from Memoprism Settings>",
       "url": "https://example.com/page",
       "title": "Example",
       "startedAt": "2026-01-01T10:00:00.000Z",
@@ -278,8 +278,8 @@ approximately every 30 seconds.
 
 Settings can explicitly select local HTTP for development. Only
 `http://127.0.0.1`, `http://localhost`, or `http://[::1]` are accepted. Requests
-use `Authorization: Bearer <pairing-token>`, `X-Hushprism-Protocol: 1`,
-`X-Hushprism-Browser-Profile: <approved profile ID>` when one is set, and the
+use `Authorization: Bearer <pairing-token>`, `X-Memoprism-Protocol: 1`,
+`X-Memoprism-Browser-Profile: <approved profile ID>` when one is set, and the
 same status/events shapes at `GET /v1/extension/status` and
 `POST /v1/extension/events`. HTTP is not the production default.
 

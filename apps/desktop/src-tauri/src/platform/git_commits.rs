@@ -1,6 +1,6 @@
 //! Opt-in Git commit metadata (`Settings::git_context_enabled`, off by default).
 //!
-//! Scope: only the repositories behind editor workspaces Hushprism already detects
+//! Scope: only the repositories behind editor workspaces Memoprism already detects
 //! (the roots `git_workspace_changes` reads), never a filesystem scan. Only
 //! commits whose author email equals the repository's own `user.email`
 //! (compared here, never stored), from the last 14 days, at most 50 per
@@ -351,7 +351,7 @@ fn git_text(directory: &Path, arguments: &[&str]) -> Option<String> {
 }
 
 /// Settings that would let a repository run its own programs or reach the
-/// network while Hushprism reads it: filesystem monitor and hooks off, no pager,
+/// network while Memoprism reads it: filesystem monitor and hooks off, no pager,
 /// no SSH command or credential helper, and no transport protocol at all
 /// (a partial clone would otherwise fetch missing objects).
 const HARDENING: &[&str] = &[
@@ -527,17 +527,17 @@ mod tests {
     fn commit_titles_round_trip() {
         let files = vec!["src/auth.rs".to_string(), "docs/auth.md".to_string()];
         let title =
-            commit_window_title("hushprism", "Fix login · retry", "feature/passkeys", &files);
+            commit_window_title("memoprism", "Fix login · retry", "feature/passkeys", &files);
         assert_eq!(
             title,
-            "hushprism — Fix login · retry · feature/passkeys · src/auth.rs, docs/auth.md"
+            "memoprism — Fix login · retry · feature/passkeys · src/auth.rs, docs/auth.md"
         );
         let parsed = parse_commit_title(&title, "Fix login · retry").unwrap();
-        assert_eq!(parsed.workspace, "hushprism");
+        assert_eq!(parsed.workspace, "memoprism");
         assert_eq!(parsed.branch, "feature/passkeys");
         assert_eq!(parsed.files, files);
         let bare = parse_commit_title(
-            &commit_window_title("hushprism", "Init", "main", &[]),
+            &commit_window_title("memoprism", "Init", "main", &[]),
             "Init",
         )
         .unwrap();
@@ -690,14 +690,14 @@ mod tests {
             commit_event(
                 root,
                 "Code",
-                "hushprism",
+                "memoprism",
                 "main",
                 commit('a', now - 2 * 86_400 + 60, "While paused"),
             ),
             commit_event(
                 root,
                 "Code",
-                "hushprism",
+                "memoprism",
                 "main",
                 commit('b', now - 86_400, "After the pause"),
             ),
@@ -716,7 +716,7 @@ mod tests {
         let later = vec![commit_event(
             root,
             "Code",
-            "hushprism",
+            "memoprism",
             "main",
             commit('c', now - 3_600, "Before this pause"),
         )];
@@ -741,7 +741,7 @@ mod tests {
         .unwrap();
         let root = Path::new("/repo");
         let event = |id: char, at: i64, subject: &str| {
-            commit_event(root, "Code", "hushprism", "main", commit(id, at, subject))
+            commit_event(root, "Code", "memoprism", "main", commit(id, at, subject))
         };
         let events = vec![
             event('a', off - 3_600, "Before collection was off"),
@@ -831,22 +831,22 @@ mod tests {
         let at = local(10);
         let root = Path::new("/repo");
         let events = vec![
-            commit_event(root, "Cursor", "hushprism", "main", commit('a', at, "A")),
+            commit_event(root, "Cursor", "memoprism", "main", commit('a', at, "A")),
             commit_event(
                 root,
                 "Code",
-                "hushprism",
+                "memoprism",
                 "main",
                 commit('b', local(23), "In window"),
             ),
             commit_event(
                 root,
                 "Code",
-                "hushprism",
+                "memoprism",
                 "main",
                 commit('c', at, "Fix bank.example login"),
             ),
-            commit_event(root, "Code", "hushprism", "main", commit('d', at, "Kept")),
+            commit_event(root, "Code", "memoprism", "main", commit('d', at, "Kept")),
         ];
         assert_eq!(db.insert_events(&events).unwrap(), 1);
         // Same repository and commit: stored once.
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(kept[0].page_title.as_deref(), Some("Kept"));
         assert_eq!(
             kept[0].window_title.as_deref(),
-            Some("hushprism — Kept · main · src/auth.rs")
+            Some("memoprism — Kept · main · src/auth.rs")
         );
         assert_eq!(kept[0].url, None);
     }
@@ -907,13 +907,13 @@ mod tests {
             "Someone else",
         ]);
         let now = Utc::now().timestamp();
-        let events = repository_events(root, "Code", "hushprism", now - 86_400, now + 60);
+        let events = repository_events(root, "Code", "memoprism", now - 86_400, now + 60);
         assert_eq!(events.len(), 1, "{events:?}");
         let (event, fingerprint) = &events[0];
         assert_eq!(event.page_title.as_deref(), Some("Switch auth to passkeys"));
         assert_eq!(
             event.window_title.as_deref(),
-            Some("hushprism — Switch auth to passkeys · main · src/auth.rs")
+            Some("memoprism — Switch auth to passkeys · main · src/auth.rs")
         );
         let serialized = format!("{event:?}{fingerprint}");
         assert!(!serialized.contains(ME));

@@ -93,8 +93,9 @@ pub(crate) fn external_text(value: &str, limit: usize) -> String {
         "token:",
         "sk-ant-",
         "sk-proj-",
-        "hushprism_mcp_",
-        "knov_mcp_", // Credentials issued before the rename.
+        "memoprism_mcp_",
+        "hushprism_mcp_", // Credentials issued before the renames.
+        "knov_mcp_",
         "ghp_",
         "github_pat_",
     ];

@@ -2,7 +2,7 @@
 //!
 //! Everything that needs model output goes through [`ModelProvider`]; the task
 //! prompts and output validation live in [`tasks`]. There is deliberately no
-//! network-backed implementation: the only model Hushprism talks to runs locally,
+//! network-backed implementation: the only model Memoprism talks to runs locally,
 //! as a `llama-server` child process bound to loopback ([`llama`]). The only
 //! network request in the app is the one-time model download ([`download`]).
 
@@ -363,8 +363,8 @@ mod tests {
         let unix_connect = ["UnixStream", "::connect"].concat();
         let allowed_unix: [std::path::PathBuf; 4] = [
             Path::new("model").join("unix_http.rs"),
-            Path::new("bin").join("hushprism-native-host.rs"),
-            Path::new("bin").join("hushprism-mcp.rs"),
+            Path::new("bin").join("memoprism-native-host.rs"),
+            Path::new("bin").join("memoprism-mcp.rs"),
             Path::new("mcp").join("transport_unix.rs"),
         ];
         let forbidden = [
@@ -422,7 +422,7 @@ mod tests {
     }
 
     /// No HTTP client crate is reachable from our own dependencies. Tauri's
-    /// subtree is excluded: it links reqwest/hyper for features Hushprism does not
+    /// subtree is excluded: it links reqwest/hyper for features Memoprism does not
     /// enable (updater, http plugin) and the webview's CSP blocks remote
     /// origins (see the next test). ureq is our one direct client, limited to
     /// download.rs by the test above.
@@ -430,8 +430,8 @@ mod tests {
     fn no_http_client_crate_is_reachable_outside_tauri() {
         let graph = lock_graph();
         let direct = graph
-            .get("hushprism-desktop")
-            .expect("hushprism-desktop in Cargo.lock");
+            .get("memoprism-desktop")
+            .expect("memoprism-desktop in Cargo.lock");
         assert!(direct.iter().any(|dependency| dependency == "ureq"));
         // Reviewed direct dependencies that are not tauri crates. tiny_http is
         // the loopback server the browser extension talks to (inbound only).
@@ -492,7 +492,7 @@ mod tests {
             }
             assert!(
                 !banned.contains(&name),
-                "{name} is reachable from Hushprism's own dependencies"
+                "{name} is reachable from Memoprism's own dependencies"
             );
             queue.extend(graph.get(name).into_iter().flatten().map(String::as_str));
         }

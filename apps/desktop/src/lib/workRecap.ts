@@ -241,7 +241,7 @@ export function buildRecap(thread: WorkThread, segments: ScreenSegment[] = [], p
     target.set(key, { title, url, domain, appName: event.appName, lastAt: event.startedAt });
   }
 
-  const apps = [...new Set(events.map((event) => event.appName.trim()).filter((name) => name && !/^(unknown|hushprism)$/i.test(name)))];
+  const apps = [...new Set(events.map((event) => event.appName.trim()).filter((name) => name && !/^(unknown|memoprism)$/i.test(name)))];
   const names = [
     ...keywords(thread.title),
     ...[...files.values()].map((file) => file.name.toLocaleLowerCase()).filter((name) => name.length >= 4),
@@ -371,7 +371,7 @@ export function confirmedNotes(profile: ProfileData | undefined, threadTitle: st
 }
 
 /**
- * A plain-language brief for pasting into a new AI session. Like the brief Hushprism
+ * A plain-language brief for pasting into a new AI session. Like the brief Memoprism
  * builds from project memory, a line that was not observed starts with a fixed
  * tag ("[confirmed] ", "[inferred] "), so the assistant can weigh observations
  * against guesses and text cannot change whose statement a line is.
@@ -384,12 +384,12 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
   };
 
   lines.push(`# Context: ${recap.thread.title}`);
-  lines.push("", `Prepared by Hushprism from activity on my Mac, ${dateTime(generatedAt)}. Unmarked lines were observed; lines starting [inferred] are Hushprism's guess, [confirmed] came from me.`);
+  lines.push("", `Prepared by Memoprism from activity on my Mac, ${dateTime(generatedAt)}. Unmarked lines were observed; lines starting [inferred] are Memoprism's guess, [confirmed] came from me.`);
 
   if (sections.objective && goal) {
     push("Objective", [`${goal.status === "confirmed" ? "[confirmed]" : "[inferred]"} ${goal.title}`]);
   }
-  if (sections.notes) push("What I've told Hushprism", confirmedNotes(profile, recap.thread.title).map((note) => `[confirmed] ${note}`));
+  if (sections.notes) push("What I've told Memoprism", confirmedNotes(profile, recap.thread.title).map((note) => `[confirmed] ${note}`));
 
   const work: string[] = [];
   if (sections.files) {
@@ -420,7 +420,7 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
     push("Still open", unresolved.map((item) => `${item.title}${item.detail ? `: ${item.detail}` : ""}`));
   }
   if (!work.length && !(sections.screen && recap.screen.length)) {
-    lines.push("", "Hushprism has little detailed activity for this project yet, so I'll fill in the specifics.");
+    lines.push("", "Memoprism has little detailed activity for this project yet, so I'll fill in the specifics.");
   }
 
   lines.push("", "Treat inferred items as unconfirmed, and ask me before assuming decisions or plans that aren't listed here.");

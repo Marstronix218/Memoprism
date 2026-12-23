@@ -29,13 +29,13 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
   };
   return <section className="panel settings-card">
     <SettingsHeading icon={<ShieldCheck />} title="Beta diagnostics" detail="Optional local crash counts and anonymous usage counts. Review a report before opening your mail app." />
-    <Toggle label="Keep crash reports" detail="Save a local timestamp when Hushprism panics. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
+    <Toggle label="Keep crash reports" detail="Save a local timestamp when Memoprism panics. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
     <Toggle label="Keep usage counts" detail="Count a few in-app interactions locally. No content or identifiers are included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
     <div className="inline-actions">
       <Button variant="secondary" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review diagnostic report</Button>
       <Button variant="secondary" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</Button>
     </div>
-    <p className="status-detail">Hushprism never uploads diagnostics automatically. Your mail app opens a draft when you choose to share a report.</p>
+    <p className="status-detail">Memoprism never uploads diagnostics automatically. Your mail app opens a draft when you choose to share a report.</p>
     {notice && <p role="status">{notice}</p>}
     {error && !report && <p role="alert" className="error-message">{error}</p>}
     {report && <Modal title="Review diagnostic report" onClose={() => setReport(undefined)} wide>

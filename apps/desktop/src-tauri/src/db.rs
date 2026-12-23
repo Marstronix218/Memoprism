@@ -597,7 +597,7 @@ fn needs_backup(
 
 /// Deletes old backups in `dir`, keeping the newest `keep` plus the earliest
 /// backup of each schema version, so repeated failed starts never evict the
-/// only pristine copy. Names are `hushprism-v{version}-{timestamp}.sqlite3` with a
+/// only pristine copy. Names are `memoprism-v{version}-{timestamp}.sqlite3` with a
 /// sortable UTC timestamp, so ordering does not depend on mtime. Zero-length
 /// files are never considered.
 fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
@@ -606,7 +606,7 @@ fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
         .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?;
-            let stem = name.strip_prefix("hushprism-v")?.strip_suffix(".sqlite3")?;
+            let stem = name.strip_prefix("memoprism-v")?.strip_suffix(".sqlite3")?;
             let (version, timestamp) = stem.split_once('-')?;
             Some((version.to_string(), timestamp.to_string(), path))
         })
@@ -741,7 +741,7 @@ impl Database {
     }
 
     /// Writes a consistent copy of the database to
-    /// `<app_data>/backups/hushprism-v{version}-{UTC timestamp}.sqlite3`. Any failure
+    /// `<app_data>/backups/memoprism-v{version}-{UTC timestamp}.sqlite3`. Any failure
     /// aborts the migration so user data is never migrated without a backup.
     fn backup_before_migration(&self, conn: &Connection, version: usize) -> AppResult<()> {
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
@@ -762,14 +762,14 @@ impl Database {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut target = dir.join(format!("hushprism-v{version}-{timestamp}.sqlite3"));
+        let mut target = dir.join(format!("memoprism-v{version}-{timestamp}.sqlite3"));
         if let Err(error) = options.open(&target) {
             if error.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(error.into());
             }
             // Same-millisecond name collision: retry once with a suffix that
             // still sorts after the original timestamp.
-            target = dir.join(format!("hushprism-v{version}-{timestamp}.1.sqlite3"));
+            target = dir.join(format!("memoprism-v{version}-{timestamp}.1.sqlite3"));
             options.open(&target)?;
         }
         if let Err(error) = conn.execute("VACUUM INTO ?1", [target.to_string_lossy()]) {
@@ -2565,7 +2565,7 @@ mod tests {
             ended_at: Some(at + 60),
             duration_seconds: 60,
             app_name: "Code".into(),
-            window_title: Some("Hushprism".into()),
+            window_title: Some("Memoprism".into()),
             url: None,
             page_title: None,
             search_query: None,
@@ -2633,7 +2633,7 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO activity_events (occurred_at,ended_at,duration_seconds,app_name,window_title,
                url,page_title,source,is_bootstrap)
-             VALUES (100,160,60,'Code','Hushprism',NULL,NULL,'app_focus',0),
+             VALUES (100,160,60,'Code','Memoprism',NULL,NULL,'app_focus',0),
                     (200,260,60,'Google Chrome',NULL,'https://example.com','Example','chrome_history',1);
              INSERT INTO profile_versions (created_at,run_day,run_kind,document)
              VALUES (300,'2026-12-01','daily','{\"summary\":\"builder\"}');
@@ -2689,14 +2689,14 @@ mod tests {
     fn prune_backups_keeps_newest_and_earliest_per_version() {
         let directory = tempfile::tempdir().unwrap();
         let names = [
-            "hushprism-v10-20261130T000000000Z.sqlite3",
-            "hushprism-v9-20261201T000000000Z.sqlite3",
-            "hushprism-v10-20261202T000000000Z.sqlite3",
-            "hushprism-v8-20261203T000000000Z.sqlite3",
-            "hushprism-v9-20261204T000000000Z.sqlite3",
-            "hushprism-v9-20261205T000000000Z.sqlite3",
-            "hushprism-v9-20261206T000000000Z.sqlite3",
-            "hushprism-v9-20261206T000000000Z.1.sqlite3",
+            "memoprism-v10-20261130T000000000Z.sqlite3",
+            "memoprism-v9-20261201T000000000Z.sqlite3",
+            "memoprism-v10-20261202T000000000Z.sqlite3",
+            "memoprism-v8-20261203T000000000Z.sqlite3",
+            "memoprism-v9-20261204T000000000Z.sqlite3",
+            "memoprism-v9-20261205T000000000Z.sqlite3",
+            "memoprism-v9-20261206T000000000Z.sqlite3",
+            "memoprism-v9-20261206T000000000Z.1.sqlite3",
             "unrelated.txt",
         ];
         for name in names {
@@ -2706,7 +2706,7 @@ mod tests {
         std::fs::write(
             directory
                 .path()
-                .join("hushprism-v9-20261207T000000000Z.sqlite3"),
+                .join("memoprism-v9-20261207T000000000Z.sqlite3"),
             b"",
         )
         .unwrap();
@@ -2720,14 +2720,14 @@ mod tests {
             remaining,
             [
                 // Earliest per version, protected.
-                "hushprism-v10-20261130T000000000Z.sqlite3",
-                "hushprism-v8-20261203T000000000Z.sqlite3",
-                "hushprism-v9-20261201T000000000Z.sqlite3",
+                "memoprism-v10-20261130T000000000Z.sqlite3",
+                "memoprism-v8-20261203T000000000Z.sqlite3",
+                "memoprism-v9-20261201T000000000Z.sqlite3",
                 // Newest three.
-                "hushprism-v9-20261205T000000000Z.sqlite3",
-                "hushprism-v9-20261206T000000000Z.1.sqlite3",
-                "hushprism-v9-20261206T000000000Z.sqlite3",
-                "hushprism-v9-20261207T000000000Z.sqlite3",
+                "memoprism-v9-20261205T000000000Z.sqlite3",
+                "memoprism-v9-20261206T000000000Z.1.sqlite3",
+                "memoprism-v9-20261206T000000000Z.sqlite3",
+                "memoprism-v9-20261207T000000000Z.sqlite3",
                 "unrelated.txt",
             ]
         );
@@ -2736,7 +2736,7 @@ mod tests {
     #[test]
     fn fresh_install_and_current_database_take_no_backup() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         drop(Database::open(&path).unwrap());
         drop(Database::open(&path).unwrap());
         assert!(!directory.path().join("backups").exists());
@@ -2745,7 +2745,7 @@ mod tests {
     #[test]
     fn resurrected_agent_tables_are_backed_up_before_removal() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         drop(Database::open(&path).unwrap());
         Connection::open(&path)
             .unwrap()
@@ -2782,7 +2782,7 @@ mod tests {
     #[test]
     fn newer_user_version_with_complete_schema_takes_no_backup() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         drop(Database::open(&path).unwrap());
         Connection::open(&path)
             .unwrap()
@@ -2795,7 +2795,7 @@ mod tests {
     #[test]
     fn divergent_database_missing_context_table_is_backed_up_before_repair() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         drop(Database::open(&path).unwrap());
         let version = MIGRATIONS.len() + 3;
         {
@@ -2816,7 +2816,7 @@ mod tests {
         let backups = backup_files(directory.path());
         assert_eq!(backups.len(), 1);
         let name = backups[0].file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with(&format!("hushprism-v{version}-")));
+        assert!(name.starts_with(&format!("memoprism-v{version}-")));
         let missing: i64 = Connection::open(&backups[0])
             .unwrap()
             .query_row(
@@ -2831,7 +2831,7 @@ mod tests {
     #[test]
     fn version_zero_database_with_tables_is_backed_up() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
@@ -2844,7 +2844,7 @@ mod tests {
         let backups = backup_files(directory.path());
         assert_eq!(backups.len(), 1);
         let name = backups[0].file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("hushprism-v0-"));
+        assert!(name.starts_with("memoprism-v0-"));
         let legacy: i64 = Connection::open(&backups[0])
             .unwrap()
             .query_row("SELECT COUNT(*) FROM legacy_notes", [], |row| row.get(0))
@@ -2855,9 +2855,9 @@ mod tests {
     #[test]
     fn pending_migration_backs_up_v9_data_and_preserves_rows() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         build_v9_fixture(&path);
-        // A second connection holds rows that exist only in the WAL while Hushprism opens.
+        // A second connection holds rows that exist only in the WAL while Memoprism opens.
         let writer = Connection::open(&path).unwrap();
         writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
         writer
@@ -2867,7 +2867,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let wal = directory.path().join("hushprism.sqlite3-wal");
+        let wal = directory.path().join("memoprism.sqlite3-wal");
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
         let original = table_counts(&writer);
         assert!(original.iter().all(|count| *count > 0));
@@ -2916,7 +2916,7 @@ mod tests {
         let backups = backup_files(directory.path());
         assert_eq!(backups.len(), 1);
         let name = backups[0].file_name().unwrap().to_str().unwrap();
-        assert!(name.starts_with("hushprism-v9-") && name.ends_with(".sqlite3"));
+        assert!(name.starts_with("memoprism-v9-") && name.ends_with(".sqlite3"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2952,7 +2952,7 @@ mod tests {
     #[test]
     fn typed_corrections_migration_keeps_notes_and_allows_project_kinds() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         build_v9_fixture(&path);
         let db = Database::open(&path).unwrap();
 
@@ -2993,14 +2993,14 @@ mod tests {
             typed(
                 "r1",
                 CorrectionKind::ProjectRename,
-                "Hushprism",
-                Some("Hushprism app"),
+                "Memoprism",
+                Some("Memoprism app"),
             ),
             typed(
                 "r2",
                 CorrectionKind::ProjectRename,
-                "Hushprism",
-                Some("Hushprism site"),
+                "Memoprism",
+                Some("Memoprism site"),
             ),
         ] {
             if correction.kind == CorrectionKind::Note {
@@ -3013,8 +3013,8 @@ mod tests {
         db.upsert_project_correction(&typed(
             "r3",
             CorrectionKind::ProjectRename,
-            "Hushprism 2",
-            Some("HUSHPRISM APP"),
+            "Memoprism 2",
+            Some("MEMOPRISM APP"),
         ))
         .unwrap();
         let rows = db
@@ -3030,15 +3030,15 @@ mod tests {
                 (
                     "r2".into(),
                     "project_rename",
-                    "Hushprism".into(),
-                    Some("Hushprism site".into()),
+                    "Memoprism".into(),
+                    Some("Memoprism site".into()),
                     String::new()
                 ),
                 (
                     "r3".into(),
                     "project_rename",
-                    "Hushprism 2".into(),
-                    Some("HUSHPRISM APP".into()),
+                    "Memoprism 2".into(),
+                    Some("MEMOPRISM APP".into()),
                     String::new()
                 ),
                 (
@@ -3082,7 +3082,7 @@ mod tests {
     #[test]
     fn context_intelligence_migration_backs_up_and_keeps_rows() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         build_v9_fixture(&path);
         let original = table_counts(&Connection::open(&path).unwrap());
         let db = Database::open(&path).unwrap();
@@ -3115,11 +3115,11 @@ mod tests {
         let conn = db.conn();
         conn.execute_batch(
             "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
-               facts_json,input_hash,updated_at) VALUES('s1','hushprism','Hushprism',1,2,'{}','h',3);
+               facts_json,input_hash,updated_at) VALUES('s1','memoprism','Memoprism',1,2,'{}','h',3);
              INSERT INTO work_session_events(session_id,event_id,attribution) VALUES('s1',1,'direct');
              INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,status,
                certainty,created_at,last_supported_at,updated_at)
-             VALUES('m1','hushprism','decision','Use SQLite','sqlite','observed','current','high',1,1,1);
+             VALUES('m1','memoprism','decision','Use SQLite','sqlite','observed','current','high',1,1,1);
              INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id) VALUES('m1','event','1');
              DELETE FROM work_sessions;
              DELETE FROM project_memory_items;",
@@ -3137,7 +3137,7 @@ mod tests {
             .execute(
                 "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
                    status,certainty,created_at,last_supported_at,updated_at)
-                 VALUES('m2','hushprism','rumor','x','x','observed','current','high',1,1,1)",
+                 VALUES('m2','memoprism','rumor','x','x','observed','current','high',1,1,1)",
                 [],
             )
             .is_err());
@@ -3146,7 +3146,7 @@ mod tests {
     #[test]
     fn failed_backup_aborts_migration() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         build_v9_fixture(&path);
         // A regular file where the backups directory belongs makes the backup fail.
         std::fs::write(directory.path().join("backups"), b"").unwrap();
@@ -3165,7 +3165,7 @@ mod tests {
         // Mirrors a database where another branch used migration slots 5–6
         // for unrelated tables, leaving user_version at 7 without predictions.
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         {
             let conn = Connection::open(&path).unwrap();
             for sql in &MIGRATIONS[..5] {
@@ -3212,7 +3212,7 @@ mod tests {
     #[test]
     fn prediction_table_rebuild_preserves_rows_and_accepts_workflow_source() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         {
             let conn = Connection::open(&path).unwrap();
             for sql in &MIGRATIONS[..6] {
@@ -3339,7 +3339,7 @@ mod tests {
         .unwrap();
         db.record_product_event(
             "thread_feedback_helpful",
-            Some("hushprism-implementation"),
+            Some("memoprism-implementation"),
             42,
         )
         .unwrap();
@@ -3756,7 +3756,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let mut editor_change = event(300, false);
         editor_change.app_name = "Visual Studio Code".into();
-        editor_change.window_title = Some("Hushprism — src/platform.rs".into());
+        editor_change.window_title = Some("Memoprism — src/platform.rs".into());
         editor_change.page_title = Some("src/platform.rs".into());
         editor_change.duration_seconds = 0;
         editor_change.ended_at = None;
@@ -3772,7 +3772,7 @@ mod tests {
         );
         assert_eq!(
             summary["recentEditorChanges"][0]["resource"],
-            "Hushprism — src/platform.rs"
+            "Memoprism — src/platform.rs"
         );
         assert_eq!(summary["recentEditorChanges"][0]["changes"], 1);
     }
@@ -3798,7 +3798,7 @@ mod tests {
 
         let mut editor = event(300, false);
         editor.app_name = "Cursor".into();
-        editor.window_title = Some("Hushprism — src/snowflake_client.rs".into());
+        editor.window_title = Some("Memoprism — src/snowflake_client.rs".into());
         editor.duration_seconds = 0;
         editor.ended_at = None;
         editor.source = ActivitySource::EditorHistory;
@@ -4389,7 +4389,7 @@ mod tests {
   CHECK(scope<>'raw_activity' OR mode<>'allow' OR (client_id IS NOT NULL AND expires_at IS NOT NULL AND expires_at-created_at<=86400 AND max_range IN ('1h','24h'))));
 CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), scope) WHERE revoked_at IS NULL;";
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         let grant_rows = |conn: &Connection| -> Vec<String> {
             conn.prepare("SELECT id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at,revoked_at FROM mcp_grants ORDER BY id")
                 .unwrap()
@@ -4506,7 +4506,7 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
     fn collection_off_migration_opens_a_span_from_now_only_when_collection_is_off() {
         let open = |settings: Option<&str>| {
             let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("hushprism.sqlite3");
+            let path = directory.path().join("memoprism.sqlite3");
             {
                 let conn = Connection::open(&path).unwrap();
                 for sql in &MIGRATIONS[..16] {
@@ -4566,7 +4566,7 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
     #[test]
     fn project_allowlist_migration_keeps_agents_and_defaults_to_all_projects() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         let client_rows = |conn: &Connection| -> Vec<String> {
             conn.prepare("SELECT id,label,kind,status,token_hash,token_hint,created_at,approved_at,reported_name,approved_name FROM mcp_clients ORDER BY id")
                 .unwrap()
@@ -4641,7 +4641,7 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
     #[test]
     fn schema_repair_adds_the_project_allowlist_to_a_recreated_client_table() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("hushprism.sqlite3");
+        let path = directory.path().join("memoprism.sqlite3");
         {
             let conn = Connection::open(&path).unwrap();
             for sql in MIGRATIONS {

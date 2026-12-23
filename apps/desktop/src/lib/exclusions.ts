@@ -12,7 +12,7 @@ export const WEEKDAYS: { value: number; short: string; long: string }[] = [
 ];
 
 /**
- * The site Hushprism will store for this input, mirroring the app's own rule:
+ * The site Memoprism will store for this input, mirroring the app's own rule:
  * the host of a URL or domain, lowercased, punycoded, without a trailing dot
  * or a leading `www.`/`*.`. Null when the input is not an http(s) site.
  */

@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    hushprism_desktop_lib::run()
+    memoprism_desktop_lib::run()
 }

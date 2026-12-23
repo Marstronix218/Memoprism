@@ -13,7 +13,7 @@
 //!   recorded but not attributed, so they are left out of the group and score
 //!   as singletons.
 //! - project context: `understanding::project_understanding(.., Purpose::Ui)`
-//!   (what Now/Memory render). Every claim Hushprism states (recap, narrative,
+//!   (what Now/Memory render). Every claim Memoprism states (recap, narrative,
 //!   objective, decisions, open/stale items, progress, history, uncertainties)
 //!   is a statement; session views and resources are evidence; objective,
 //!   decisions, open, stale, history and completed progress are items.

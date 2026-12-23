@@ -48,7 +48,7 @@ export async function loadConnection(): Promise<StoredConnection> {
   return (
     (result[CONNECTION_KEY] as StoredConnection | undefined) ?? {
       state: "unpaired",
-      message: "Pair with the Hushprism Mac app"
+      message: "Pair with the Memoprism Mac app"
     }
   );
 }

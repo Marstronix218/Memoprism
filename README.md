@@ -1,25 +1,25 @@
-# Hushprism Beta
+# Memoprism Beta
 
-Hushprism is a local-first personal context layer for Apple Silicon Macs. It makes
+Memoprism is a local-first personal context layer for Apple Silicon Macs. It makes
 context from your computer activity available to AI agents within the precise
 permissions you approve. Activity, inferred memory, and model processing stay
 on your Mac. Connected agents receive only the context authorized for them.
 
-Hushprism records foreground app names, window titles, selected browser URLs and
+Memoprism records foreground app names, window titles, selected browser URLs and
 page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
 ## Screenshots
 
-These screenshots use sample data from Hushprism’s browser preview.
+These screenshots use sample data from Memoprism’s browser preview.
 
-![Hushprism’s Now view shows an ask/search input, where you left off on the current project, and a context brief for your AI](docs/screenshots/now.png)
+![Memoprism’s Now view shows an ask/search input, where you left off on the current project, and a context brief for your AI](docs/screenshots/now.png)
 
 <details>
 <summary>View the Activity timeline</summary>
 
-![Hushprism’s Activity timeline shows file saves, app usage, and browser visits with timestamps and durations](docs/screenshots/activity.png)
+![Memoprism’s Activity timeline shows file saves, app usage, and browser visits with timestamps and durations](docs/screenshots/activity.png)
 
 </details>
 
@@ -33,17 +33,17 @@ Requirements:
 - Google Chrome for optional selected-profile browser history
 - Approximately 2.5 GB for the default model, plus application/build space
 
-Upgrading from Knov? [Transfer your local data](docs/data-migrations.md#upgrading-from-knov) before first launch.
+Upgrading from Hushprism or Knov? Transfer your local data ([Hushprism](docs/data-migrations.md#upgrading-from-hushprism), [Knov](docs/data-migrations.md#upgrading-from-knov)) before first launch.
 
 ```sh
-git clone https://github.com/Marstronix218/Hushprism.git
-cd Hushprism
+git clone https://github.com/Marstronix218/Memoprism.git
+cd Memoprism
 npm install
 npm run dev:desktop
 ```
 
 The dev command fetches the pinned llama.cpp distribution, validates its
-checksums, builds the `hushprism-mcp` stdio helper, and opens the native Tauri app.
+checksums, builds the `memoprism-mcp` stdio helper, and opens the native Tauri app.
 Keep the terminal open while using the development build. `npm run dev` alone
 opens a browser preview using sample data.
 
@@ -54,7 +54,7 @@ npm run build:desktop
 open apps/desktop/src-tauri/target/release/bundle/macos
 ```
 
-Move `Hushprism.app` into Applications. This is a source beta. Signing,
+Move `Memoprism.app` into Applications. This is a source beta. Signing,
 notarization, and automatic updates are deferred.
 
 ## First-time setup
@@ -63,12 +63,12 @@ notarization, and automatic updates are deferred.
    permission for window titles, and select any Chrome profiles to import.
    App tracking works without Accessibility or Chrome history.
 2. **Exclusions.** Add apps, domains, and local-time weekday windows that
-   Hushprism must never record. You can also purge existing matching activity.
+   Memoprism must never record. You can also purge existing matching activity.
 3. **Local model.** Download the model to enable profiles and the local
    chat on the Now page. The app shows download progress and verifies
    the model file before loading it. You can continue setup during download.
 4. **Connect agent.** Connect an agent now or later from the Agents page.
-   Review the scopes and approve its first connection in Hushprism. Finish setup
+   Review the scopes and approve its first connection in Memoprism. Finish setup
    to start collection and import authorized Chrome history.
 
 ### Local model
@@ -80,36 +80,36 @@ The default model is Qwen3 4B Instruct 2507 Q4_K_M (Apache-2.0, approximately
 resume after interruption and are verified before use. You can download, check
 status, retry, or remove the model under **Settings → Local model**.
 
-Hushprism sends inference requests to the bundled model over a Unix socket. The
-model is stopped when Hushprism exits. Collection, exclusions, context sharing, and
+Memoprism sends inference requests to the bundled model over a Unix socket. The
+model is stopped when Memoprism exits. Collection, exclusions, context sharing, and
 workflow mining work without a downloaded model. Profile refresh and local
 chat require a ready model.
 
 ## Connect an AI agent
 
-Hushprism supports MCP over stdio with Claude Desktop, Claude Code, Cursor, and
-OpenAI Codex. Start Hushprism and open **Agents → Connect an agent**. Choose a
+Memoprism supports MCP over stdio with Claude Desktop, Claude Code, Cursor, and
+OpenAI Codex. Start Memoprism and open **Agents → Connect an agent**. Choose a
 client, give it a label, select its initial scopes, and copy the generated
 configuration. The token is shown once. Keep it private and use a separate
 configuration for each agent.
 
 The snippets below illustrate the configuration format. Use the actual absolute
-binary path and token generated by Hushprism. The app copies snippets and never
+binary path and token generated by Memoprism. The app copies snippets and never
 edits another application's configuration automatically.
 
 ### Claude Desktop
 
-Add the `hushprism` entry to the `mcpServers` object in
+Add the `memoprism` entry to the `mcpServers` object in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, preserving
 existing entries. Restart Claude Desktop.
 
 ```json
 {
   "mcpServers": {
-    "hushprism": {
-      "command": "/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp",
+    "memoprism": {
+      "command": "/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp",
       "args": [],
-      "env": { "HUSHPRISM_CLIENT_TOKEN": "<token from Hushprism>" }
+      "env": { "MEMOPRISM_CLIENT_TOKEN": "<token from Memoprism>" }
     }
   }
 }
@@ -120,14 +120,14 @@ existing entries. Restart Claude Desktop.
 Run the generated command, which quotes paths and values as needed:
 
 ```sh
-claude mcp add --transport stdio --scope user --env 'HUSHPRISM_CLIENT_TOKEN=<token from Hushprism>' hushprism -- '/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp'
+claude mcp add --transport stdio --scope user --env 'MEMOPRISM_CLIENT_TOKEN=<token from Memoprism>' memoprism -- '/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp'
 ```
 
 Reconnect or restart Claude Code.
 
 ### Cursor
 
-Add the same JSON `mcpServers.hushprism` entry to `~/.cursor/mcp.json`. Enable the
+Add the same JSON `mcpServers.memoprism` entry to `~/.cursor/mcp.json`. Enable the
 server in Cursor's MCP settings and reconnect it.
 
 ### OpenAI Codex
@@ -136,21 +136,21 @@ Add the generated TOML entry to `~/.codex/config.toml`, preserving existing
 servers. Restart the Codex session (CLI, IDE extension, or desktop).
 
 ```toml
-[mcp_servers.hushprism]
-command = "/Applications/Hushprism.app/Contents/MacOS/hushprism-mcp"
+[mcp_servers.memoprism]
+command = "/Applications/Memoprism.app/Contents/MacOS/memoprism-mcp"
 args = []
 
-[mcp_servers.hushprism.env]
-HUSHPRISM_CLIENT_TOKEN = "<token from Hushprism>"
+[mcp_servers.memoprism.env]
+MEMOPRISM_CLIENT_TOKEN = "<token from Memoprism>"
 ```
 
 ### Approval and scopes
 
-The first connection appears in Hushprism's approval dialog and system
+The first connection appears in Memoprism's approval dialog and system
 notification. Approve the connection to enable access under the initial scopes.
 An unfamiliar client without a valid token can request setup, but receives no
 context. Ask the agent to call `get_capabilities` first. New scopes or wider
-ranges prompt for approval in Hushprism.
+ranges prompt for approval in Memoprism.
 
 | Tool | Scope | Range |
 | --- | --- | --- |
@@ -193,13 +193,13 @@ remote transports, tunnels and relays are deferred.
 - Crash and usage reporting default to off. If enabled, diagnostics are kept
   locally. Review the report and choose **Open email draft** to share it.
   The app never sends reports automatically. The Feedback button opens a draft
-  without diagnostics. Builders can set `HUSHPRISM_FEEDBACK_EMAIL` at build time to
+  without diagnostics. Builders can set `MEMOPRISM_FEEDBACK_EMAIL` at build time to
   prefill the recipient. When omitted, the recipient field is blank.
 - **Delete everything** clears live app-owned data and permissions. Migration
   backups remain available for manual recovery, as documented below.
 
 The database is normally located at
-`~/Library/Application Support/com.hushprism.desktop/hushprism.sqlite3`. Read the
+`~/Library/Application Support/com.memoprism.desktop/memoprism.sqlite3`. Read the
 [privacy model](docs/privacy-model.md), [threat model](docs/threat-model.md), and
 [data migrations](docs/data-migrations.md) for retention, local risks, backup
 and recovery behavior.
@@ -234,7 +234,7 @@ npm run build:extension
 The optional model integration test requires a verified copy of the model:
 
 ```sh
-HUSHPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   cargo test --manifest-path "$M" --lib llama_server_answers -- --ignored
 ```
 

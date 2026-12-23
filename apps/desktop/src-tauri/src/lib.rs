@@ -41,7 +41,7 @@ use tauri::{Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
 
-/// The bundled llama-server: `Contents/Resources/llama/` in Hushprism.app. Debug
+/// The bundled llama-server: `Contents/Resources/llama/` in Memoprism.app. Debug
 /// builds fall back to the copy `scripts/fetch-llama.sh` put in the source
 /// tree, so `tauri dev` works before resources are copied.
 fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
@@ -53,7 +53,7 @@ fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::
     bundled.filter(|path| path.exists())
 }
 
-/// Gives the webviews of a `HUSHPRISM_DATA_DIR` run (debug only) their own WebKit
+/// Gives the webviews of a `MEMOPRISM_DATA_DIR` run (debug only) their own WebKit
 /// data store, so localStorage (the setup-complete flag) is not shared with
 /// normal debug runs. WKWebView has no data directory: the store is picked by
 /// an identifier derived from the override path, so each override folder
@@ -102,7 +102,7 @@ pub fn run() {
                 }
                 None => app.path().app_data_dir()?,
             };
-            let db = Arc::new(Database::open(data_dir.join("hushprism.sqlite3"))?);
+            let db = Arc::new(Database::open(data_dir.join("memoprism.sqlite3"))?);
             diagnostics::install(data_dir.clone(), db.settings()?.crash_reporting_enabled);
             if isolated.is_none() {
                 let launch_result = if db.settings()?.launch_at_login {
@@ -259,7 +259,7 @@ pub fn run() {
         .build(context)
         .expect("error while building tauri application");
     app.run(|app, event| {
-        // The model server is a separate process; it must not outlive Hushprism.
+        // The model server is a separate process; it must not outlive Memoprism.
         if let RunEvent::Exit = event {
             if let Some(state) = app.try_state::<AppState>() {
                 state.local_model.shutdown();
@@ -301,8 +301,8 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
             .0
             .notification()
             .builder()
-            .title("Hushprism agent approval")
-            .body("An agent is requesting access to your context. Open Hushprism to review the request.")
+            .title("Memoprism agent approval")
+            .body("An agent is requesting access to your context. Open Memoprism to review the request.")
             .show();
     }
 }
@@ -324,10 +324,10 @@ mod tests {
             );
             windows[0].data_store_identifier.expect("identifier")
         };
-        let smoke = isolate("/private/tmp/hushprism-smoke/upgrade");
+        let smoke = isolate("/private/tmp/memoprism-smoke/upgrade");
         // Stable across launches, different for another folder.
-        assert_eq!(smoke, isolate("/private/tmp/hushprism-smoke/upgrade"));
-        assert_ne!(smoke, isolate("/private/tmp/hushprism-smoke/fresh"));
+        assert_eq!(smoke, isolate("/private/tmp/memoprism-smoke/upgrade"));
+        assert_ne!(smoke, isolate("/private/tmp/memoprism-smoke/fresh"));
         assert_eq!(smoke[6] >> 4, 8);
         assert_eq!(smoke[8] >> 6, 0b10);
     }

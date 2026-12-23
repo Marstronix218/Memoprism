@@ -44,10 +44,10 @@ The setup wizard can open:
 
 **System Settings → Privacy & Security → Accessibility**
 
-Allow the running Hushprism development process when prompted. Without
+Allow the running Memoprism development process when prompted. Without
 Accessibility permission, collection is degraded: the app may identify
 foreground applications, but it cannot reliably read active-window titles.
-Permission does not give Hushprism a feature for recording keys, screenshots,
+Permission does not give Memoprism a feature for recording keys, screenshots,
 clipboard data, or document bodies.
 
 After changing permission, restart the Tauri app if macOS does not apply it to
@@ -55,7 +55,7 @@ the active development process.
 
 ## Local model and agent setup
 
-Download the pinned Qwen3 4B model from the setup wizard or Settings. Hushprism verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
+Download the pinned Qwen3 4B model from the setup wizard or Settings. Memoprism verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
 
 ## Optional Chrome extension setup
 
@@ -69,7 +69,7 @@ depend on extension installation or pairing.
 From the repository root:
 
 ```sh
-npm run build --workspace @hushprism/chrome-extension
+npm run build --workspace @memoprism/chrome-extension
 ```
 
 In Chrome:
@@ -88,7 +88,7 @@ installation, in which case the Native Messaging manifest must be regenerated.
 ```sh
 cargo build \
   --manifest-path apps/desktop/src-tauri/Cargo.toml \
-  --bin hushprism-native-host
+  --bin memoprism-native-host
 ```
 
 ### 3. Register the helper with Chrome
@@ -97,40 +97,40 @@ Run the following from the repository root after replacing the extension ID.
 The Node command writes only Chrome's per-user Native Messaging manifest.
 
 ```sh
-HUSHPRISM_REPO="$(pwd)"
-HUSHPRISM_EXTENSION_ID="replace-with-the-32-character-id"
-HUSHPRISM_HOST="$HUSHPRISM_REPO/apps/desktop/src-tauri/target/debug/hushprism-native-host"
-HUSHPRISM_MANIFEST_DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
+MEMOPRISM_REPO="$(pwd)"
+MEMOPRISM_EXTENSION_ID="replace-with-the-32-character-id"
+MEMOPRISM_HOST="$MEMOPRISM_REPO/apps/desktop/src-tauri/target/debug/memoprism-native-host"
+MEMOPRISM_MANIFEST_DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
 
-mkdir -p "$HUSHPRISM_MANIFEST_DIR"
+mkdir -p "$MEMOPRISM_MANIFEST_DIR"
 node -e '
 const fs = require("fs");
 const [path, host, extensionId] = process.argv.slice(1);
 fs.writeFileSync(path, JSON.stringify({
-  name: "com.hushprism.companion",
-  description: "Hushprism local activity bridge",
+  name: "com.memoprism.companion",
+  description: "Memoprism local activity bridge",
   path: host,
   type: "stdio",
   allowed_origins: [`chrome-extension://${extensionId}/`]
 }, null, 2) + "\n");
 ' \
-  "$HUSHPRISM_MANIFEST_DIR/com.hushprism.companion.json" \
-  "$HUSHPRISM_HOST" \
-  "$HUSHPRISM_EXTENSION_ID"
+  "$MEMOPRISM_MANIFEST_DIR/com.memoprism.companion.json" \
+  "$MEMOPRISM_HOST" \
+  "$MEMOPRISM_EXTENSION_ID"
 ```
 
 Verify the registration:
 
 ```sh
-test -x "$HUSHPRISM_HOST"
+test -x "$MEMOPRISM_HOST"
 node -e '
 const fs = require("fs");
 const path = process.argv[1];
 const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
-if (manifest.name !== "com.hushprism.companion") process.exit(1);
+if (manifest.name !== "com.memoprism.companion") process.exit(1);
 console.log(manifest.path);
 console.log(manifest.allowed_origins[0]);
-' "$HUSHPRISM_MANIFEST_DIR/com.hushprism.companion.json"
+' "$MEMOPRISM_MANIFEST_DIR/com.memoprism.companion.json"
 ```
 
 Restart Chrome after creating or changing the manifest.
@@ -148,8 +148,8 @@ Keep the Tauri app running so it creates the database and its protected
 per-user Native Messaging socket.
 
 ```sh
-HUSHPRISM_DB="$HOME/Library/Application Support/com.hushprism.desktop/hushprism.sqlite3"
-sqlite3 "$HUSHPRISM_DB" \
+MEMOPRISM_DB="$HOME/Library/Application Support/com.memoprism.desktop/memoprism.sqlite3"
+sqlite3 "$MEMOPRISM_DB" \
   'SELECT pairing_token FROM extension_state WHERE singleton=1;'
 ```
 
@@ -157,7 +157,7 @@ If that path is absent, locate the database without modifying it:
 
 ```sh
 find "$HOME/Library/Application Support" \
-  -name hushprism.sqlite3 -print
+  -name memoprism.sqlite3 -print
 ```
 
 Open the extension's **Details → Extension options**, leave transport set to
@@ -184,7 +184,7 @@ authentication, but it has no TLS and is not the intended release transport.
 
 ## Optional companion behavior to verify manually
 
-- Pause capture in Hushprism and confirm the extension reports the desktop pause, stops tracking, and resumes automatically on expiry or resume.
+- Pause capture in Memoprism and confirm the extension reports the desktop pause, stops tracking, and resumes automatically on expiry or resume.
 - Add a sensitive domain in desktop Settings and verify the extension merges that exclusion with its own local rules.
 - Closing the development process stops collection and the local bridge.
 - Launch at login is controlled from desktop Settings.
@@ -193,13 +193,13 @@ authentication, but it has no TLS and is not the intended release transport.
 
 The in-app **Delete everything** action removes app-owned database rows, resets
 settings, attempts to remove legacy provider Keychain entries, and rotates the
-pairing token. It removes Hushprism's Native Messaging manifest but does not
+pairing token. It removes Memoprism's Native Messaging manifest but does not
 clear Chrome extension storage.
 
 To remove the manual host registration after stopping Chrome:
 
 ```sh
-rm "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.hushprism.companion.json"
+rm "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.memoprism.companion.json"
 ```
 
 This removes only that exact manifest. Remove the unpacked extension from

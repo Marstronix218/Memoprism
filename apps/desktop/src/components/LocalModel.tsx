@@ -111,7 +111,7 @@ export function LocalModelCard() {
           <div><dt>Location</dt><dd>{model.directory}</dd></div>
         </dl>
       )}
-      {model && !model.runtimeAvailable && <p className="status-detail">This build of Hushprism doesn’t include the model runtime.</p>}
+      {model && !model.runtimeAvailable && <p className="status-detail">This build of Memoprism doesn’t include the model runtime.</p>}
       <div className="inline-actions">
         {downloading && (
           <Button variant="secondary" disabled={busy || state === "verifying"} onClick={() => void act(() => api.cancelModelDownload())}>Cancel download</Button>
@@ -168,7 +168,7 @@ export function ModelSetupStep() {
       <div className="setup-icon"><Download size={30} /></div>
       <div className="eyebrow">On-device model</div>
       <h1>Download the local model{approximateSize(info.data)}.</h1>
-      <p>Hushprism builds your profile and answers questions with a model that runs on this Mac. The download is only the model file: none of your data is sent, and the file is checked against a pinned fingerprint before Hushprism uses it.</p>
+      <p>Memoprism builds your profile and answers questions with a model that runs on this Mac. The download is only the model file: none of your data is sent, and the file is checked against a pinned fingerprint before Memoprism uses it.</p>
       {status?.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
       {state === "verifying" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Verifying the download…</p>}
       {state === "starting" && <p className="setup-progress-note" role="status"><Spinner size={14} /> Starting the local model…</p>}

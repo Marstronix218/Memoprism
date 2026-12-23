@@ -223,7 +223,7 @@ mod tests {
                 visit(
                     0,
                     base,
-                    "https://github.com/acme/hushprism/issues/12?token=abc",
+                    "https://github.com/acme/memoprism/issues/12?token=abc",
                 ),
                 focus(0, base + 120, "Code", 900),
                 focus(0, base + 1_100, "Terminal", 240),

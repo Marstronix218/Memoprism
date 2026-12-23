@@ -52,7 +52,7 @@ export function detectBrowser(
 }
 
 /**
- * Which browser a Hushprism profile ID belongs to: `brave:Default` is Brave's,
+ * Which browser a Memoprism profile ID belongs to: `brave:Default` is Brave's,
  * a bare `Default` is Chrome's, and so is any unknown prefix, as in the Mac app.
  */
 export function profileBrowser(profileId: string): string {
@@ -67,5 +67,5 @@ export function profileMismatch(profileId: string, browser: BrowserKey): string 
   const owner = profileBrowser(profileId.trim());
   if (!profileId.trim() || owner === browser) return null;
   const ownerName = DESKTOP_PROFILE_NAMES[owner] ?? owner;
-  return `"${profileId.trim()}" belongs to ${ownerName}, but this extension is running in ${BROWSER_NAMES[browser]}. Copy the ID of a ${BROWSER_NAMES[browser]} profile from Hushprism Settings.`;
+  return `"${profileId.trim()}" belongs to ${ownerName}, but this extension is running in ${BROWSER_NAMES[browser]}. Copy the ID of a ${BROWSER_NAMES[browser]} profile from Memoprism Settings.`;
 }

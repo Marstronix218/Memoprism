@@ -652,7 +652,7 @@ export interface ScreenContextData {
 }
 
 /* Local work search (Now) ------------------------------------------------ */
-/** One thing Hushprism saw that matches a question; `kind` says where it came from. */
+/** One thing Memoprism saw that matches a question; `kind` says where it came from. */
 export interface WorkSearchHit {
   /** activity: an observed window, page or file; screen: an on-device screen summary; memory: Memory. */
   kind: "activity" | "screen" | "memory";
@@ -685,7 +685,7 @@ export interface WorkSearchResult {
 export type MemoryKind =
   | "objective" | "decision" | "blocker" | "open_question" | "completed"
   | "finding" | "constraint" | "preference" | "fact";
-/** observed: seen in activity; inferred: Hushprism's validated guess; user_confirmed: from the user; agent_reported: from a connected agent. */
+/** observed: seen in activity; inferred: Memoprism's validated guess; user_confirmed: from the user; agent_reported: from a connected agent. */
 export type MemoryProvenance = "observed" | "inferred" | "user_confirmed" | "agent_reported";
 export type MemoryCertainty = "low" | "medium" | "high";
 
@@ -765,7 +765,7 @@ export interface ProjectEvidenceBasis {
   samples: string[];
 }
 
-/** What Hushprism understands about one project; absent parts have no supporting data. */
+/** What Memoprism understands about one project; absent parts have no supporting data. */
 export interface ProjectUnderstanding {
   project: ProjectIdentity;
   lastActiveAt?: number;

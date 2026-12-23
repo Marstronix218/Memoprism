@@ -8,7 +8,7 @@ use std::{
 #[test]
 fn stdio_lists_tools_while_app_is_closed() {
     let missing = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hushprism-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memoprism-mcp"))
         .args([
             "--socket",
             missing.path().join("missing.sock").to_str().unwrap(),
@@ -120,10 +120,10 @@ fn assert_forwarded_identity(inline: bool, version: &str, expected_version: &str
             wire_tx.send(request).unwrap();
         }
     });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_hushprism-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_memoprism-mcp"))
         .arg("--socket")
         .arg(&socket)
-        .env("HUSHPRISM_CLIENT_TOKEN", "test-token")
+        .env("MEMOPRISM_CLIENT_TOKEN", "test-token")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

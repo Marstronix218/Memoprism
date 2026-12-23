@@ -1214,7 +1214,7 @@ fn cited<'a>(ids: &[String], lines: &'a [EvidenceLine]) -> Option<Vec<&'a Eviden
 }
 
 /// Phrases that judge the person or their effort instead of describing the
-/// work ("actively", "spent significant time", "the developer"). Hushprism never
+/// work ("actively", "spent significant time", "the developer"). Memoprism never
 /// scores productivity or characterizes the user, so model text using them is
 /// dropped rather than rewritten.
 const PERSON_JUDGMENT_PHRASES: &[&str] = &[
@@ -1600,7 +1600,7 @@ mod tests {
         FileFact {
             name: name.into(),
             relative_path: format!("src/{name}"),
-            workspace: Some("hushprism".into()),
+            workspace: Some("memoprism".into()),
             edit_count: edits,
             event_ids: vec![1],
         }
@@ -1625,7 +1625,7 @@ mod tests {
                 domain: Some("google.com".into()),
                 event_ids: vec![3],
             }],
-            workspaces: vec!["hushprism".into()],
+            workspaces: vec!["memoprism".into()],
             ..Default::default()
         };
         assert_eq!(
@@ -1639,7 +1639,7 @@ mod tests {
             .extend([file("a.rs", 1), file("b.rs", 1), file("c.rs", 1)]);
         assert_eq!(
             headline(&facts),
-            "Edited collector.rs, permissions.rs and 3 other files in hushprism."
+            "Edited collector.rs, permissions.rs and 3 other files in memoprism."
         );
         let idle = SessionFacts {
             apps: vec![AppFact {
@@ -1661,7 +1661,7 @@ mod tests {
         CommitFact {
             subject: subject.into(),
             branch: Some("main".into()),
-            workspace: Some("hushprism".into()),
+            workspace: Some("memoprism".into()),
             files: vec!["src/auth.rs".into()],
             event_ids: vec![9],
         }
@@ -1671,22 +1671,22 @@ mod tests {
     fn headlines_say_committed_never_finished() {
         let only = SessionFacts {
             commits: vec![commit_fact("Fix login redirect")],
-            workspaces: vec!["hushprism".into()],
+            workspaces: vec!["memoprism".into()],
             ..Default::default()
         };
         assert_eq!(
             headline(&only),
-            "Committed \"Fix login redirect\" in hushprism."
+            "Committed \"Fix login redirect\" in memoprism."
         );
         let both = SessionFacts {
             files: vec![file("auth.rs", 2)],
             commits: vec![commit_fact("One"), commit_fact("Two")],
-            workspaces: vec!["hushprism".into()],
+            workspaces: vec!["memoprism".into()],
             ..Default::default()
         };
         assert_eq!(
             headline(&both),
-            "Edited auth.rs in hushprism and committed 2 changes."
+            "Edited auth.rs in memoprism and committed 2 changes."
         );
         let lines = evidence_lines(&only, &[], &[], &[], &no_rules());
         assert_eq!(lines.len(), 1);
@@ -1827,7 +1827,7 @@ mod tests {
     }
 
     fn validate(summary: &GeneratedSessionSummary, lines: &[EvidenceLine]) -> ValidatedSummary {
-        validate_summary(summary, lines, "Hushprism", &no_rules())
+        validate_summary(summary, lines, "Memoprism", &no_rules())
     }
 
     fn auth_lines() -> Vec<EvidenceLine> {
@@ -1835,13 +1835,13 @@ mod tests {
             observed(
                 "E1",
                 ObservedKind::Edit,
-                "Edited src/auth/login.rs (4 saves) in hushprism",
+                "Edited src/auth/login.rs (4 saves) in memoprism",
                 1,
             ),
             observed(
                 "E2",
                 ObservedKind::Edit,
-                "Edited src/auth/session.rs (2 saves) in hushprism",
+                "Edited src/auth/session.rs (2 saves) in memoprism",
                 2,
             ),
             observed(
@@ -1937,7 +1937,7 @@ mod tests {
         lines.push(observed(
             "E5",
             ObservedKind::Edit,
-            "Edited src/auth/fixed_done.rs (1 save) in hushprism",
+            "Edited src/auth/fixed_done.rs (1 save) in memoprism",
             5,
         ));
         let summary = validate(
@@ -2015,7 +2015,7 @@ mod tests {
             observed(
                 "E3",
                 ObservedKind::Edit,
-                "Edited docs/adr/0003-local-storage.md (2 saves) in hushprism",
+                "Edited docs/adr/0003-local-storage.md (2 saves) in memoprism",
                 3,
             ),
         ];
@@ -2125,13 +2125,13 @@ mod tests {
                 claim("finding", "Login redirect sent to me@example.com", &["E1"]),
                 claim(
                     "finding",
-                    "Login redirect in /Users/me/hushprism/login.rs",
+                    "Login redirect in /Users/me/memoprism/login.rs",
                     &["E1"],
                 ),
                 claim("finding", "Login redirect handler changed", &["E1"]),
             ]),
             &lines,
-            "Hushprism",
+            "Memoprism",
             &rules,
         );
         assert_eq!(summary.claims.len(), 1);
@@ -2287,7 +2287,7 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                "E1 Edited src/login.rs (3 saves) in hushprism",
+                "E1 Edited src/login.rs (3 saves) in memoprism",
                 "E2 Visited page \"Docs\" on developer.apple.com",
                 "E3 Searched for \"redirect loop\" on google.com",
                 "E4 Terminal window \"cargo test: 3 failed\" (5 min)",
@@ -2296,7 +2296,7 @@ mod tests {
                 "K1 open blocker: Login redirect loop",
             ]
         );
-        let input = prompt_input("Hushprism", &lines);
+        let input = prompt_input("Memoprism", &lines);
         assert_eq!(
             (input.observed.len(), input.screen.len(), input.known.len()),
             (5, 1, 1)

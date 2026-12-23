@@ -165,7 +165,7 @@ pub fn directory(db: &Database) -> PathBuf {
 }
 
 fn recipient() -> &'static str {
-    option_env!("HUSHPRISM_FEEDBACK_EMAIL")
+    option_env!("MEMOPRISM_FEEDBACK_EMAIL")
         .filter(|address| {
             address.matches('@').count() == 1
                 && address
@@ -176,9 +176,9 @@ fn recipient() -> &'static str {
 }
 pub fn mailto(report: Option<&DiagnosticReport>) -> AppResult<String> {
     let subject = if report.is_some() {
-        "Hushprism Beta diagnostic report"
+        "Memoprism Beta diagnostic report"
     } else {
-        "Hushprism Beta feedback"
+        "Memoprism Beta feedback"
     };
     let body = if let Some(report) = report {
         if report.version != env!("CARGO_PKG_VERSION")

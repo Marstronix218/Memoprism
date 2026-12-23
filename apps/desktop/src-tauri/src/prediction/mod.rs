@@ -624,8 +624,8 @@ mod tests {
             active_app: "Code".into(),
             active_window_title: None,
             active_domain: Some("github.com".into()),
-            active_thread_id: Some("hushprism".into()),
-            active_thread_title: Some("Hushprism".into()),
+            active_thread_id: Some("memoprism".into()),
+            active_thread_title: Some("Memoprism".into()),
             recent_events: vec![],
             recent_apps: vec![],
             recent_domains: vec![],
@@ -638,7 +638,7 @@ mod tests {
         let events = vec![event(
             101,
             "Chrome",
-            "Hushprism",
+            "Memoprism",
             Some("https://github.com/project"),
         )];
         let (score, _) = evaluate_prediction(&prediction, &events);
@@ -753,10 +753,10 @@ mod tests {
     fn workflow_candidates_are_grounded_visible_and_calibrated() {
         let db = Database::in_memory().unwrap();
         let context = crate::agent::PredictionContext {
-            goal: Some("Build Hushprism".into()),
+            goal: Some("Build Memoprism".into()),
             progress: Some(crate::agent::WorkflowProgress {
                 workflow_id: "wf-1".into(),
-                title: "Build and test · Hushprism".into(),
+                title: "Build and test · Memoprism".into(),
                 matched_steps: 2,
                 total_steps: 3,
                 next_step: crate::agent::WorkflowStep {
@@ -770,12 +770,12 @@ mod tests {
                 },
                 confidence: 0.8,
             }),
-            workflow_thread: Some("Hushprism".into()),
+            workflow_thread: Some("Memoprism".into()),
         };
         let candidate = workflow_candidate(&context, context.goal.clone(), 1_000).unwrap();
         assert_eq!(candidate.source, "workflow");
-        assert_eq!(candidate.goal.as_deref(), Some("Build Hushprism"));
-        assert_eq!(candidate.thread_id.as_deref(), Some("hushprism"));
+        assert_eq!(candidate.goal.as_deref(), Some("Build Memoprism"));
+        assert_eq!(candidate.thread_id.as_deref(), Some("memoprism"));
         let resource = candidate.next_resource.clone().unwrap();
         assert_eq!(
             (resource.resource_type.as_str(), resource.label.as_str()),

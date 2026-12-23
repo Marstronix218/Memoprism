@@ -2,7 +2,7 @@
 //!
 //! - attribution: `commands::dashboard_threads` (the Now/Threads grouping over
 //!   `work_threads::build_threads`, with the same topic preparation and
-//!   exclusion/Hushprism-app filtering as `dashboard_to_ui`),
+//!   exclusion/Memoprism-app filtering as `dashboard_to_ui`),
 //! - sessions: `agent::normalize::normalize_events` + `split_sessions`
 //!   (20-minute gap, cross-project); events map to the session whose time span
 //!   contains them because steps carry no event ids,
@@ -92,7 +92,7 @@ impl BaselinePipeline {
             .into_iter()
             .filter(|event| {
                 !rules.matches_event(event)
-                    && !crate::platform::is_hushprism_app(&event.app_name, None)
+                    && !crate::platform::is_memoprism_app(&event.app_name, None)
             })
             .collect::<Vec<_>>();
         let recommendations = world.db.recommendations(false).map_err(error)?;

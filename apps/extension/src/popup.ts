@@ -30,7 +30,7 @@ async function send<T>(message: object): Promise<T> {
 function render(status: RuntimeStatus): void {
   const connected = status.connection === "connected";
   const pausedLabel = status.pausedByDesktop
-    ? "Paused in the Hushprism app"
+    ? "Paused in the Memoprism app"
     : "Collection is paused";
   collectionLabel.textContent = status.collectionEnabled
     ? "Collection is on"

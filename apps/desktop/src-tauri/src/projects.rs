@@ -445,10 +445,10 @@ mod tests {
     #[test]
     fn model_order_then_user_additions_without_duplicates() {
         let resolved = resolve(
-            &["Hushprism", "Atlas"],
-            &[add("a1", "Orion"), add("a2", "hushprism")],
+            &["Memoprism", "Atlas"],
+            &[add("a1", "Orion"), add("a2", "memoprism")],
         );
-        assert_eq!(resolved.names(), ["Hushprism", "Atlas", "Orion"]);
+        assert_eq!(resolved.names(), ["Memoprism", "Atlas", "Orion"]);
         assert_eq!(resolved.active[2].added_by.as_deref(), Some("a1"));
         // A user-added project the model also lists is marked as the user's.
         assert_eq!(resolved.active[0].added_by.as_deref(), Some("a2"));
@@ -464,12 +464,12 @@ mod tests {
         }];
         let corrections = [notes, vec![retire("r", "Orion")]].concat();
         let resolved = effective_projects(
-            &model(&["Hushprism", "Atlas", "Payroll", "Orion", "Slack bot"]),
+            &model(&["Memoprism", "Atlas", "Payroll", "Orion", "Slack bot"]),
             &corrections,
             &suppressed,
             &Exclusions::new(&["Slack".into()], &[], &[]),
         );
-        assert_eq!(resolved.names(), ["Hushprism"]);
+        assert_eq!(resolved.names(), ["Memoprism"]);
         assert_eq!(
             resolved.retired,
             [RetiredProject {
@@ -482,16 +482,16 @@ mod tests {
     #[test]
     fn renames_keep_the_old_name_as_an_alias() {
         let resolved = resolve(
-            &["Hushprism alpha"],
-            &[rename("n1", "hushprism ALPHA", "Hushprism")],
+            &["Memoprism alpha"],
+            &[rename("n1", "memoprism ALPHA", "Memoprism")],
         );
         assert_eq!(
             summary(&resolved),
-            owned(&[("Hushprism", &["Hushprism alpha"])])
+            owned(&[("Memoprism", &["Memoprism alpha"])])
         );
         assert_eq!(
             resolved.active[0].renamed,
-            Some(("n1".into(), "Hushprism alpha".into()))
+            Some(("n1".into(), "Memoprism alpha".into()))
         );
     }
 
@@ -538,15 +538,15 @@ mod tests {
     #[test]
     fn renaming_onto_an_existing_project_merges_them() {
         let resolved = resolve(
-            &["Hushprism app", "Hushprism", "Hushprism site"],
+            &["Memoprism app", "Memoprism", "Memoprism site"],
             &[
-                rename("1", "Hushprism app", "Hushprism"),
-                rename("2", "Hushprism site", "Hushprism"),
+                rename("1", "Memoprism app", "Memoprism"),
+                rename("2", "Memoprism site", "Memoprism"),
             ],
         );
         assert_eq!(
             summary(&resolved),
-            owned(&[("Hushprism", &["Hushprism app", "Hushprism site"])])
+            owned(&[("Memoprism", &["Memoprism app", "Memoprism site"])])
         );
     }
 
@@ -558,8 +558,8 @@ mod tests {
             rename("n", "Atlas", "Atlas 2"),
             retire("r2", "Atlas 2"),
         ];
-        let resolved = resolve(&["Atlas", "Hushprism"], &corrections);
-        assert_eq!(resolved.names(), ["Hushprism"]);
+        let resolved = resolve(&["Atlas", "Memoprism"], &corrections);
+        assert_eq!(resolved.names(), ["Memoprism"]);
 
         // Removing the retirements restores both.
         let without_retirements = corrections
@@ -567,8 +567,8 @@ mod tests {
             .filter(|correction| correction.kind != CorrectionKind::ProjectRetire)
             .cloned()
             .collect::<Vec<_>>();
-        let restored = resolve(&["Atlas", "Hushprism"], &without_retirements);
-        assert_eq!(restored.names(), ["Atlas 2", "Hushprism", "Orion"]);
+        let restored = resolve(&["Atlas", "Memoprism"], &without_retirements);
+        assert_eq!(restored.names(), ["Atlas 2", "Memoprism", "Orion"]);
     }
 
     #[test]
@@ -639,7 +639,7 @@ mod tests {
         let corrections = vec![retire("r", "Orion"), rename("n", "Atlas", "Atlas 2")];
         assert!(!keep_model_project("Orion", &corrections, &[]));
         assert!(keep_model_project("Atlas", &corrections, &[]));
-        assert!(keep_model_project("Hushprism", &corrections, &[]));
+        assert!(keep_model_project("Memoprism", &corrections, &[]));
     }
 
     #[test]
@@ -673,8 +673,8 @@ mod tests {
         assert!(validate_project_correction(CorrectionKind::ProjectRename, "B", None).is_err());
         assert!(validate_project_correction(
             CorrectionKind::ProjectRename,
-            "Hushprism",
-            Some(" hushprism ")
+            "Memoprism",
+            Some(" memoprism ")
         )
         .is_err());
         assert_eq!(

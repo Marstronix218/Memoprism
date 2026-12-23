@@ -1432,8 +1432,8 @@ mod tests {
     /// searching and reading about macOS accessibility permissions in Chrome.
     fn research_morning() -> Vec<ActivityEvent> {
         vec![
-            focus(1, T + 2 * MIN, 4 * MIN, "Code", "collector.rs — hushprism"),
-            save(2, T + 6 * MIN, "hushprism", "src/collector.rs"),
+            focus(1, T + 2 * MIN, 4 * MIN, "Code", "collector.rs — memoprism"),
+            save(2, T + 6 * MIN, "memoprism", "src/collector.rs"),
             visit(
                 3,
                 T + 9 * MIN,
@@ -1460,20 +1460,20 @@ mod tests {
                 T + 18 * MIN,
                 10 * MIN,
                 "Code",
-                "permissions.rs — hushprism",
+                "permissions.rs — memoprism",
             ),
-            save(7, T + 30 * MIN, "hushprism", "src/permissions.rs"),
-            save(8, T + 35 * MIN, "hushprism", "src/collector.rs"),
+            save(7, T + 30 * MIN, "memoprism", "src/permissions.rs"),
+            save(8, T + 35 * MIN, "memoprism", "src/collector.rs"),
         ]
     }
 
     #[test]
     fn research_between_edits_forms_one_session() {
-        let sessions = rebuild(research_morning(), &["Hushprism"]);
+        let sessions = rebuild(research_morning(), &["Memoprism"]);
         assert_eq!(sessions.len(), 1, "{sessions:#?}");
         let session = &sessions[0];
-        assert_eq!(session.project_key.as_deref(), Some("hushprism"));
-        assert_eq!(session.project_name.as_deref(), Some("Hushprism"));
+        assert_eq!(session.project_key.as_deref(), Some("memoprism"));
+        assert_eq!(session.project_name.as_deref(), Some("Memoprism"));
         assert_eq!(ids(session, Attribution::Direct), [1, 2, 6, 7, 8]);
         assert_eq!(ids(session, Attribution::Contextual), [3, 5, 4]);
         assert_eq!(session.event_count, 8);
@@ -1487,7 +1487,7 @@ mod tests {
         );
         assert_eq!(session.facts.files[0].relative_path, "src/collector.rs");
         assert_eq!(session.facts.files[0].edit_count, 2);
-        assert_eq!(session.facts.workspaces, ["hushprism"]);
+        assert_eq!(session.facts.workspaces, ["memoprism"]);
         assert_eq!(
             session.facts.pages[0].url.as_deref(),
             Some("https://developer.apple.com/documentation/accessibility")
@@ -1505,12 +1505,12 @@ mod tests {
         for step in 0..6 {
             let at = T + step * 5 * MIN;
             events.push(if step % 2 == 0 {
-                focus(step + 1, at, 4 * MIN, "Code", "main.rs — hushprism")
+                focus(step + 1, at, 4 * MIN, "Code", "main.rs — memoprism")
             } else {
                 focus(step + 1, at, 4 * MIN, "Code", "app.ts — orion")
             });
         }
-        let sessions = rebuild(events, &["Hushprism", "Orion"]);
+        let sessions = rebuild(events, &["Memoprism", "Orion"]);
         let summary = sessions
             .iter()
             .map(|session| {
@@ -1523,7 +1523,7 @@ mod tests {
         assert_eq!(
             summary,
             [
-                (Some("hushprism".to_string()), vec![1, 3, 5]),
+                (Some("memoprism".to_string()), vec![1, 3, 5]),
                 (Some("orion".to_string()), vec![2, 4, 6]),
             ]
         );
@@ -1535,7 +1535,7 @@ mod tests {
     #[test]
     fn a_short_unrelated_video_is_an_interruption_not_a_split() {
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "main.rs — hushprism"),
+            focus(1, T, 10 * MIN, "Code", "main.rs — memoprism"),
             tab(
                 2,
                 T + 10 * MIN,
@@ -1543,9 +1543,9 @@ mod tests {
                 "lofi hip hop radio - YouTube",
                 "https://www.youtube.com/watch?v=abc",
             ),
-            focus(3, T + 15 * MIN, 10 * MIN, "Code", "main.rs — hushprism"),
+            focus(3, T + 15 * MIN, 10 * MIN, "Code", "main.rs — memoprism"),
         ];
-        let sessions = rebuild(events, &["Hushprism"]);
+        let sessions = rebuild(events, &["Memoprism"]);
         assert_eq!(sessions.len(), 1, "{sessions:#?}");
         assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 3]);
         assert_eq!(ids(&sessions[0], Attribution::Interruption), [2]);
@@ -1558,21 +1558,21 @@ mod tests {
     #[test]
     fn idle_gaps_over_thirty_minutes_and_nights_split_sessions() {
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "main.rs — hushprism"),
+            focus(1, T, 10 * MIN, "Code", "main.rs — memoprism"),
             // 25 idle minutes: same session.
-            focus(2, T + 35 * MIN, 5 * MIN, "Code", "main.rs — hushprism"),
+            focus(2, T + 35 * MIN, 5 * MIN, "Code", "main.rs — memoprism"),
             // 31 idle minutes after 10:40: a new session.
-            focus(3, T + 71 * MIN, 5 * MIN, "Code", "lib.rs — hushprism"),
+            focus(3, T + 71 * MIN, 5 * MIN, "Code", "lib.rs — memoprism"),
             // The next morning.
             focus(
                 4,
                 T + 86_400 - 60 * MIN,
                 5 * MIN,
                 "Code",
-                "lib.rs — hushprism",
+                "lib.rs — memoprism",
             ),
         ];
-        let sessions = rebuild(events, &["Hushprism"]);
+        let sessions = rebuild(events, &["Memoprism"]);
         let groups = sessions
             .iter()
             .map(|session| ids(session, Attribution::Direct))
@@ -1588,10 +1588,10 @@ mod tests {
     #[test]
     fn unmatched_activity_far_from_projects_forms_unassigned_sessions() {
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "main.rs — hushprism"),
+            focus(1, T, 10 * MIN, "Code", "main.rs — memoprism"),
             focus(2, T + 3 * 3_600, 10 * MIN, "Figma", "Brand refresh"),
         ];
-        let sessions = rebuild(events, &["Hushprism"]);
+        let sessions = rebuild(events, &["Memoprism"]);
         assert_eq!(sessions.len(), 2);
         assert_eq!(sessions[1].project_key, None);
         assert_eq!(sessions[1].facts.headline, "Used Figma for 10 min.");
@@ -1600,12 +1600,12 @@ mod tests {
 
     #[test]
     fn ids_are_stable_across_rebuilds_and_later_evidence() {
-        let first = rebuild(research_morning(), &["Hushprism"]);
-        let again = rebuild(research_morning(), &["Hushprism"]);
+        let first = rebuild(research_morning(), &["Memoprism"]);
+        let again = rebuild(research_morning(), &["Memoprism"]);
         assert_eq!(first, again);
         let mut more = research_morning();
-        more.push(save(9, T + 40 * MIN, "hushprism", "src/lib.rs"));
-        let extended = rebuild(more, &["Hushprism"]);
+        more.push(save(9, T + 40 * MIN, "memoprism", "src/lib.rs"));
+        let extended = rebuild(more, &["Memoprism"]);
         assert_eq!(extended[0].id, first[0].id);
         assert_ne!(extended[0].input_hash, first[0].input_hash);
         assert_eq!(session_id(1), first[0].id);
@@ -1623,30 +1623,30 @@ mod tests {
                     "https://www.google.com/search?q=retry+backoff+jitter",
                     Some("retry backoff jitter"),
                 ),
-                focus(2, T + 2 * MIN, 10 * MIN, "Code", "retry.rs — hushprism"),
+                focus(2, T + 2 * MIN, 10 * MIN, "Code", "retry.rs — memoprism"),
             ]
         };
-        let before = rebuild(events(), &["Hushprism"]);
-        let hushprism = before
+        let before = rebuild(events(), &["Memoprism"]);
+        let memoprism = before
             .iter()
             .find(|session| session.project_key.is_some())
             .unwrap();
-        assert_eq!(ids(hushprism, Attribution::Direct), [2]);
+        assert_eq!(ids(memoprism, Attribution::Direct), [2]);
         // The search joins once the project's own evidence mentions retries.
         let mut more = events();
-        more.push(save(3, T + 6 * MIN, "hushprism", "src/retry_backoff.rs"));
-        let after = rebuild(more, &["Hushprism"]);
+        more.push(save(3, T + 6 * MIN, "memoprism", "src/retry_backoff.rs"));
+        let after = rebuild(more, &["Memoprism"]);
         assert_eq!(after.len(), 1, "{after:#?}");
         assert_eq!(ids(&after[0], Attribution::Contextual), [1]);
         assert_eq!(
-            after[0].id, hushprism.id,
+            after[0].id, memoprism.id,
             "anchored on the first direct event"
         );
 
         // A renamed project keeps ids and input hashes.
         let renamed = vec![Project {
-            name: "Hushprism Desktop".into(),
-            aliases: vec!["Hushprism".into()],
+            name: "Memoprism Desktop".into(),
+            aliases: vec!["Memoprism".into()],
             added_by: None,
             renamed: None,
             model_name: None,
@@ -1657,10 +1657,10 @@ mod tests {
             .iter()
             .find(|session| session.project_key.is_some())
             .unwrap();
-        assert_eq!(renamed.project_key.as_deref(), Some("hushprism desktop"));
+        assert_eq!(renamed.project_key.as_deref(), Some("memoprism desktop"));
         assert_eq!(
             (&renamed.id, &renamed.input_hash),
-            (&hushprism.id, &hushprism.input_hash)
+            (&memoprism.id, &memoprism.input_hash)
         );
     }
 
@@ -1668,7 +1668,7 @@ mod tests {
     fn a_rename_keeps_the_stored_summary() {
         let db = Database::in_memory().unwrap();
         let conn = db.conn();
-        let first = rebuild(research_morning(), &["Hushprism"]);
+        let first = rebuild(research_morning(), &["Memoprism"]);
         store(&conn, &first, 0, T).unwrap();
         conn.execute(
             "UPDATE work_sessions SET summary_status='done',summary_json='{}',summary_input_hash=input_hash",
@@ -1678,8 +1678,8 @@ mod tests {
         let evidence =
             EvidenceSet::from_parts(research_morning(), Vec::new(), &Exclusions::default());
         let projects = vec![Project {
-            name: "Hushprism Desktop".into(),
-            aliases: vec!["Hushprism".into()],
+            name: "Memoprism Desktop".into(),
+            aliases: vec!["Memoprism".into()],
             added_by: None,
             renamed: None,
             model_name: None,
@@ -1696,7 +1696,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             row,
-            ("Hushprism Desktop".into(), "done".into(), Some("{}".into()))
+            ("Memoprism Desktop".into(), "done".into(), Some("{}".into()))
         );
         // Unchanged evidence under the same name: nothing written.
         assert_eq!(store(&conn, &renamed, 0, T + 2 * MIN).unwrap().unchanged, 1);
@@ -1769,8 +1769,8 @@ mod tests {
     #[test]
     fn words_common_across_the_day_do_not_join() {
         let mut events = vec![
-            focus(1, T, 10 * MIN, "Code", "main.rs — hushprism"),
-            save(2, T + 5 * MIN, "hushprism", "src/platform.rs"),
+            focus(1, T, 10 * MIN, "Code", "main.rs — memoprism"),
+            save(2, T + 5 * MIN, "memoprism", "src/platform.rs"),
             // "platform" recurs all day away from the project.
             focus(3, T + 12 * MIN, 2 * MIN, "Slack", "platform channel"),
         ];
@@ -1778,14 +1778,14 @@ mod tests {
             let at = T + (3 + step as i64) * 3_600;
             events.push(focus(id, at, 5 * MIN, "Slack", "platform team"));
         }
-        let sessions = rebuild(events, &["Hushprism"]);
-        let hushprism = sessions
+        let sessions = rebuild(events, &["Memoprism"]);
+        let memoprism = sessions
             .iter()
             .find(|session| session.project_key.is_some())
             .unwrap();
         assert!(
-            ids(hushprism, Attribution::Contextual).is_empty(),
-            "{hushprism:#?}"
+            ids(memoprism, Attribution::Contextual).is_empty(),
+            "{memoprism:#?}"
         );
     }
 
@@ -1850,25 +1850,25 @@ mod tests {
         };
         let rules = Exclusions::from_settings(&settings);
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "main.rs — hushprism"),
+            focus(1, T, 10 * MIN, "Code", "main.rs — memoprism"),
             focus(
                 2,
                 T + 10 * MIN,
                 2 * MIN,
                 "Slack",
-                "hushprism launch — Slack",
+                "memoprism launch — Slack",
             ),
             tab(
                 3,
                 T + 12 * MIN,
                 2 * MIN,
-                "Hushprism roadmap",
-                "https://private.example/hushprism",
+                "Memoprism roadmap",
+                "https://private.example/memoprism",
             ),
-            focus(4, T + 14 * MIN, 5 * MIN, "Code", "main.rs — hushprism"),
+            focus(4, T + 14 * MIN, 5 * MIN, "Code", "main.rs — memoprism"),
         ];
         let evidence = EvidenceSet::from_parts(events, Vec::new(), &rules);
-        let sessions = reconstruct(&evidence, &projects(&["Hushprism"]), T + 86_400);
+        let sessions = reconstruct(&evidence, &projects(&["Memoprism"]), T + 86_400);
         let members = sessions
             .iter()
             .flat_map(|session| session.members.iter().map(|member| member.event_id))
@@ -1880,17 +1880,17 @@ mod tests {
 
     #[test]
     fn stored_facts_naming_an_exclusion_are_hidden() {
-        let sessions = rebuild(research_morning(), &["Hushprism"]);
+        let sessions = rebuild(research_morning(), &["Memoprism"]);
         let facts = &sessions[0].facts;
         assert!(session_allowed(
-            Some("Hushprism"),
+            Some("Memoprism"),
             facts,
             &Exclusions::default()
         ));
         let rules = Exclusions::new(&[], &["developer.apple.com".into()], &[]);
-        assert!(!session_allowed(Some("Hushprism"), facts, &rules));
+        assert!(!session_allowed(Some("Memoprism"), facts, &rules));
         let rules = Exclusions::new(&["Google Chrome".into()], &[], &[]);
-        assert!(!session_allowed(Some("Hushprism"), facts, &rules));
+        assert!(!session_allowed(Some("Memoprism"), facts, &rules));
     }
 
     #[test]
@@ -1908,8 +1908,8 @@ mod tests {
             }
         };
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "collector.rs — hushprism"),
-            save(2, T + 5 * MIN, "hushprism", "src/collector.rs"),
+            focus(1, T, 10 * MIN, "Code", "collector.rs — memoprism"),
+            save(2, T + 5 * MIN, "memoprism", "src/collector.rs"),
             tab(
                 3,
                 T + 15 * MIN,
@@ -1922,9 +1922,9 @@ mod tests {
                 T + 26 * MIN,
                 10 * MIN,
                 "Code",
-                "collector.rs — hushprism",
+                "collector.rs — memoprism",
             ),
-            save(5, T + 30 * MIN, "hushprism", "src/collector.rs"),
+            save(5, T + 30 * MIN, "memoprism", "src/collector.rs"),
         ];
         let segments = vec![
             segment(
@@ -1932,7 +1932,7 @@ mod tests {
                 T + 2 * MIN,
                 T + 8 * MIN,
                 "Code",
-                "Editing the hushprism collector",
+                "Editing the memoprism collector",
             ),
             segment(
                 11,
@@ -1942,19 +1942,19 @@ mod tests {
                 "Running payroll in Gusto",
             ),
         ];
-        // Payroll is not a project here: its tab interrupts the Hushprism session.
+        // Payroll is not a project here: its tab interrupts the Memoprism session.
         let evidence =
             EvidenceSet::from_parts(events.clone(), segments.clone(), &Exclusions::default());
-        let sessions = reconstruct(&evidence, &projects(&["Hushprism"]), T + 86_400);
-        let hushprism = sessions
+        let sessions = reconstruct(&evidence, &projects(&["Memoprism"]), T + 86_400);
+        let memoprism = sessions
             .iter()
-            .find(|session| session.project_name.as_deref() == Some("Hushprism"))
+            .find(|session| session.project_name.as_deref() == Some("Memoprism"))
             .unwrap();
-        assert!(ids(hushprism, Attribution::Interruption).contains(&3));
-        assert_eq!(hushprism.facts.segment_ids, vec![10]);
+        assert!(ids(memoprism, Attribution::Interruption).contains(&3));
+        assert_eq!(memoprism.facts.segment_ids, vec![10]);
         // As a project of its own, Payroll gets its segment.
         let evidence = EvidenceSet::from_parts(events, segments, &Exclusions::default());
-        let sessions = reconstruct(&evidence, &projects(&["Hushprism", "Payroll"]), T + 86_400);
+        let sessions = reconstruct(&evidence, &projects(&["Memoprism", "Payroll"]), T + 86_400);
         let segments_of = |name: &str| {
             sessions
                 .iter()
@@ -1962,7 +1962,7 @@ mod tests {
                 .flat_map(|session| session.facts.segment_ids.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(segments_of("Hushprism"), vec![10]);
+        assert_eq!(segments_of("Memoprism"), vec![10]);
         assert_eq!(segments_of("Payroll"), vec![11]);
     }
 
@@ -1979,26 +1979,26 @@ mod tests {
             actions: Vec::new(),
         };
         let events = vec![
-            focus(1, T, 10 * MIN, "Code", "collector.rs — hushprism"),
-            save(2, T + 5 * MIN, "hushprism", "src/collector.rs"),
+            focus(1, T, 10 * MIN, "Code", "collector.rs — memoprism"),
+            save(2, T + 5 * MIN, "memoprism", "src/collector.rs"),
             focus(3, T + 10 * MIN, 10 * MIN, "Code", "ledger.py — payroll"),
             save(4, T + 15 * MIN, "payroll", "src/ledger.py"),
         ];
         let segments = vec![
-            // Only Hushprism's window.
+            // Only Memoprism's window.
             segment(
                 10,
                 T + 2 * MIN,
                 T + 8 * MIN,
-                "Editing the hushprism collector",
+                "Editing the memoprism collector",
             ),
-            // Hushprism's window, then Payroll's.
+            // Memoprism's window, then Payroll's.
             segment(11, T + 8 * MIN, T + 14 * MIN, "Switching editor windows"),
             // Only Payroll's window.
             segment(12, T + 12 * MIN, T + 18 * MIN, "Editing the payroll ledger"),
         ];
         let evidence = EvidenceSet::from_parts(events, segments, &Exclusions::default());
-        let sessions = reconstruct(&evidence, &projects(&["Hushprism", "Payroll"]), T + 86_400);
+        let sessions = reconstruct(&evidence, &projects(&["Memoprism", "Payroll"]), T + 86_400);
         let segments_of = |name: &str| {
             sessions
                 .iter()
@@ -2006,7 +2006,7 @@ mod tests {
                 .flat_map(|session| session.facts.segment_ids.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(segments_of("Hushprism"), vec![10]);
+        assert_eq!(segments_of("Memoprism"), vec![10]);
         assert_eq!(segments_of("Payroll"), vec![12]);
     }
 }

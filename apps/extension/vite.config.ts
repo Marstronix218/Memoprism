@@ -6,7 +6,7 @@ import { firefoxManifest } from "./src/build/manifest";
 /** Replaces the copied Chromium manifest with its Firefox derivative. */
 function firefoxManifestPlugin(outDir: string): Plugin {
   return {
-    name: "hushprism-firefox-manifest",
+    name: "memoprism-firefox-manifest",
     apply: "build",
     writeBundle() {
       const chromium = JSON.parse(

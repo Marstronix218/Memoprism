@@ -32,7 +32,7 @@ const SCENARIOS: [&str; 6] = [
     "returning_after_a_week",
 ];
 const LEGACY_VERSION: usize = 13;
-pub(super) const AGENT_TOKEN: &str = "hushprism_mcp_smoke-test-token";
+pub(super) const AGENT_TOKEN: &str = "memoprism_mcp_smoke-test-token";
 pub(super) const AGENT_NAME: &str = "smoke-client";
 /// Copied into the legacy database (columns present in both schemas only).
 const COPIED_TABLES: [&str; 5] = [
@@ -177,20 +177,20 @@ fn build_legacy(current: &Path, legacy: &Path) {
     conn.execute("DETACH DATABASE src", []).unwrap();
 }
 
-/// Writes `fresh/hushprism.sqlite3` and `upgrade/hushprism.sqlite3` under
-/// `HUSHPRISM_SMOKE_SEED_DIR`, which must not contain either yet.
+/// Writes `fresh/memoprism.sqlite3` and `upgrade/memoprism.sqlite3` under
+/// `MEMOPRISM_SMOKE_SEED_DIR`, which must not contain either yet.
 #[test]
-#[ignore = "writes smoke-test databases into HUSHPRISM_SMOKE_SEED_DIR"]
+#[ignore = "writes smoke-test databases into MEMOPRISM_SMOKE_SEED_DIR"]
 fn smoke_seed_databases() {
     let root = std::path::PathBuf::from(
-        std::env::var("HUSHPRISM_SMOKE_SEED_DIR").expect("set HUSHPRISM_SMOKE_SEED_DIR"),
+        std::env::var("MEMOPRISM_SMOKE_SEED_DIR").expect("set MEMOPRISM_SMOKE_SEED_DIR"),
     );
     assert!(
         root.is_absolute(),
-        "HUSHPRISM_SMOKE_SEED_DIR must be absolute"
+        "MEMOPRISM_SMOKE_SEED_DIR must be absolute"
     );
-    let fresh = root.join("fresh/hushprism.sqlite3");
-    let upgrade = root.join("upgrade/hushprism.sqlite3");
+    let fresh = root.join("fresh/memoprism.sqlite3");
+    let upgrade = root.join("upgrade/memoprism.sqlite3");
     for path in [&fresh, &upgrade] {
         assert!(!path.exists(), "{} already exists", path.display());
     }
@@ -249,6 +249,6 @@ mod tests {
                 .unwrap()
                 .file_name()
                 .to_string_lossy()
-                .starts_with("hushprism-v13-")));
+                .starts_with("memoprism-v13-")));
     }
 }

@@ -16,7 +16,7 @@ struct AnchorStats {
 /// Assigns a stable, human-readable subject to events that share a meaningful
 /// anchor or a high-confidence canonical intent. Low-information navigation
 /// pages can inherit an unambiguous nearby subject from the same known browser
-/// profile. This stays local: it uses metadata already stored by Hushprism and
+/// profile. This stays local: it uses metadata already stored by Memoprism and
 /// never opens page contents.
 pub fn semantic_topics(events: &[ActivityEvent]) -> HashMap<i64, String> {
     let event_tokens = events
@@ -498,7 +498,7 @@ mod tests {
                 5,
                 "Cursor",
                 Some("src/snowflake_client.rs"),
-                Some("Hushprism — src/snowflake_client.rs"),
+                Some("Memoprism — src/snowflake_client.rs"),
                 None,
                 None,
             ),

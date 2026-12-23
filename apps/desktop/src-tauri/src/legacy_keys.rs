@@ -1,6 +1,6 @@
-//! Removes API keys that earlier Hushprism versions stored in the macOS Keychain.
+//! Removes API keys that earlier Memoprism versions stored in the macOS Keychain.
 //!
-//! Hushprism no longer uses cloud models, so these items are dead credentials. They
+//! Memoprism no longer uses cloud models, so these items are dead credentials. They
 //! are deleted with the system `security` tool rather than a Keychain crate.
 
 use std::process::{Command, Stdio};

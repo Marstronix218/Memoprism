@@ -237,8 +237,8 @@ mod tests {
     fn workflow(keys: &[&str], completion_rate: f64) -> Workflow {
         Workflow {
             id: "wf-test".into(),
-            title: "Build and test · Hushprism desktop".into(),
-            generated_title: "Build and test · Hushprism desktop".into(),
+            title: "Build and test · Memoprism desktop".into(),
+            generated_title: "Build and test · Memoprism desktop".into(),
             title_source: "rule".into(),
             summary: None,
             status: "confirmed".into(),
@@ -280,7 +280,7 @@ mod tests {
             .collect::<Vec<_>>();
         let goals = infer_goals(&steps, &HashMap::new());
         assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].title, "Build Hushprism desktop");
+        assert_eq!(goals[0].title, "Build Memoprism desktop");
         assert_eq!(goals[0].active_days, 3);
         assert!(goals[0].confidence > 0.5 && goals[0].confidence < 1.0);
 
@@ -289,11 +289,11 @@ mod tests {
             goals[0].id.clone(),
             GoalReview {
                 status: "confirmed".into(),
-                user_title: Some("Ship the Hushprism alpha".into()),
+                user_title: Some("Ship the Memoprism alpha".into()),
             },
         );
         let confirmed = infer_goals(&steps, &reviews);
-        assert_eq!(confirmed[0].title, "Ship the Hushprism alpha");
+        assert_eq!(confirmed[0].title, "Ship the Memoprism alpha");
         assert_eq!(confirmed[0].confidence, 1.0);
 
         reviews.insert(
