@@ -721,12 +721,12 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
 }
 
 const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string }[] = [
-  { id: "project", title: "Project: Knov implementation", markdown: "# Project: Knov implementation\n\nPrepared by Knov from my local activity (browser preview). Unmarked lines were observed; (inferred) is Knov's guess, (confirmed) came from me, (reported by …) came from a coding agent.\nAlso called: Knov." },
-  { id: "objective", title: "Objective", markdown: "## Objective\n- Ship the Knov desktop alpha with local-only collection (confirmed)" },
-  { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.\n- Worked on the macOS permission bridge for the native collector. (inferred)" },
-  { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- Resolved: collector skips Knov's own windows (reported by Claude Code)" },
-  { id: "decisions", title: "Decisions and constraints", markdown: "## Decisions and constraints\n- Use Tauri capabilities instead of a custom permission bridge (reported by Claude Code) — because Capabilities are enforced by the runtime" },
-  { id: "outstanding", title: "Open items", markdown: "## Open items\n- Blocker: Accessibility permission prompt fails after reinstall (inferred)" },
+  { id: "project", title: "Project: Knov implementation", markdown: "# Project: Knov implementation\n\nPrepared by Knov from my local activity (browser preview). Unmarked lines were observed; lines starting [inferred] are Knov's guess, [confirmed] came from me, [reported by …] came from a coding agent.\nAlso called: Knov." },
+  { id: "objective", title: "Objective", markdown: "## Objective\n- [confirmed] Ship the Knov desktop alpha with local-only collection" },
+  { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.\n- [inferred] Worked on the macOS permission bridge for the native collector." },
+  { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- [reported by Claude Code] Resolved: collector skips Knov's own windows" },
+  { id: "decisions", title: "Decisions and constraints", markdown: "## Decisions and constraints\n- [reported by Claude Code] Use Tauri capabilities instead of a custom permission bridge — because Capabilities are enforced by the runtime" },
+  { id: "outstanding", title: "Open items", markdown: "## Open items\n- [inferred] Blocker: Accessibility permission prompt fails after reinstall" },
   { id: "resources", title: "Files and sources", markdown: "## Files and sources\n- src-tauri/src/collector.rs\n- src-tauri/src/permissions.rs\n- Capabilities | Tauri — https://v2.tauri.app/security/capabilities/" },
   { id: "uncertainties", title: "Uncertain or unconfirmed", markdown: "## Uncertain or unconfirmed\n- The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run." },
 ];

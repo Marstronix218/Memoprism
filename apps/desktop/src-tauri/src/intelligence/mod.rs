@@ -309,8 +309,10 @@ pub(crate) fn reconcile(conn: &Connection) -> AppResult<()> {
 /// - Sessions that linked a purged event or attached a purged segment lose
 ///   their model summary; they are then repaired from their remaining
 ///   events ([`reconcile`]).
-/// - Observed and inferred memory citing a purged event or segment is
-///   deleted, even when other evidence remains.
+/// - Memory citing a purged event or segment is deleted, whatever its
+///   provenance (agent support attached to an inferred item does not save
+///   it) and even when other evidence remains; only what the user
+///   confirmed stays.
 /// - Memory items of any source (agent-reported and user-confirmed too)
 ///   whose text or reasoning names the excluded app or site are deleted;
 ///   user-confirmed ones only when they name the site (an app name is an
@@ -336,7 +338,7 @@ pub(crate) fn purge_derived(
     )?;
     conn.execute(
         "DELETE FROM project_memory_items
-         WHERE provenance IN ('observed','inferred') AND id IN (
+         WHERE provenance<>'user_confirmed' AND id IN (
            SELECT item_id FROM project_memory_evidence
            WHERE (ref_kind='event' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?1)))
               OR (ref_kind='segment' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?2))))",
@@ -1533,8 +1535,9 @@ mod tests {
         summarize_tick(&db, &model, NOW + MIN, SESSION_SUMMARIES_PER_TICK).unwrap();
         assert_eq!(model.calls(), 1);
 
-        // Wednesday an agent reports the fix; Thursday nothing is blocked.
-        memory_store::apply_agent_report(
+        // Wednesday an agent reports the fix: stored beside the blocker as
+        // conflicting, since closing what activity showed needs the user.
+        let outcome = memory_store::apply_agent_report(
             &db,
             &memory_store::AgentIdentity {
                 client_id: "c1".into(),
@@ -1547,6 +1550,21 @@ mod tests {
             },
             "req-1",
             NOW + 2 * 86_400,
+        )
+        .unwrap();
+        assert_eq!(outcome.changes.resolved, 0);
+        let blocker = items[0].id.clone();
+        let current = memory_store::items_for_projects(&db, &["knov".into()], false).unwrap();
+        assert!(current
+            .iter()
+            .any(|item| item.kind == memory_store::MemoryKind::Completed
+                && item.conflicts_with.as_deref() == Some(blocker.as_str())));
+        // Thursday, once the user resolves it, nothing is blocked.
+        memory_store::apply_user_action(
+            &db,
+            &blocker,
+            memory_store::UserAction::Resolve,
+            NOW + 3 * 86_400,
         )
         .unwrap();
         summarize_tick(&db, &model, NOW + 3 * 86_400, SESSION_SUMMARIES_PER_TICK).unwrap();

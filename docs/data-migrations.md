@@ -46,5 +46,14 @@ Restoring loses any data recorded after the backup was taken.
 - **v15** (`MIGRATION_MCP_PROJECT_UPDATES`) rebuilds `mcp_grants` so its scope
   check admits `project_updates` (rangeless, client-specific allow only, never
   from the setup wizard). All existing grant rows are copied unchanged.
+- **v16** (`MIGRATION_MCP_PROJECT_ALLOWLIST`) adds the nullable
+  `mcp_clients.project_allowlist` (a JSON array of project keys; `NULL` means
+  every project). Existing agents keep seeing every project.
+- **v17** (`MIGRATION_COLLECTION_OFF_SINCE`) changes no schema. If the stored
+  settings have collection off, it sets `collectionOffSince` to the migration
+  time. This opens a collection-off span from then, never earlier, and
+  backfills skip it like a pause. Settings with collection on, a span already
+  set, or no settings row yet (a fresh install) are left unchanged. Builds
+  without the field ignore it.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

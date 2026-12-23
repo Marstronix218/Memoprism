@@ -1507,9 +1507,8 @@ pub fn start_ingestion_server(db: Arc<Database>) -> AppResult<()> {
 fn start_native_socket(db: Arc<Database>) -> AppResult<()> {
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 
-    let directory = dirs::data_dir()
-        .ok_or_else(|| AppError::InvalidInput("Application data directory unavailable".into()))?
-        .join("com.knov.desktop");
+    let directory = crate::data_dir::app_data_dir()
+        .ok_or_else(|| AppError::InvalidInput("Application data directory unavailable".into()))?;
     fs::create_dir_all(&directory)?;
     let socket_path = directory.join("native-messaging.sock");
     if socket_path.exists() {

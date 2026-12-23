@@ -371,8 +371,10 @@ export function confirmedNotes(profile: ProfileData | undefined, threadTitle: st
 }
 
 /**
- * A plain-language brief for pasting into a new AI session. Every line is labelled
- * by where it came from, so the assistant can weigh observations against guesses.
+ * A plain-language brief for pasting into a new AI session. Like the brief Knov
+ * builds from project memory, a line that was not observed starts with a fixed
+ * tag ("[confirmed] ", "[inferred] "), so the assistant can weigh observations
+ * against guesses and text cannot change whose statement a line is.
  */
 export function buildBrief({ recap, goal, profile, unresolved = [], sections = DEFAULT_BRIEF_SECTIONS, generatedAt = new Date() }: BriefInput): string {
   const lines: string[] = [];
@@ -382,12 +384,12 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
   };
 
   lines.push(`# Context: ${recap.thread.title}`);
-  lines.push("", `Prepared by Knov from activity on my Mac, ${dateTime(generatedAt)}. "Observed" means Knov saw it; "inferred" is Knov's guess; "confirmed" came from me.`);
+  lines.push("", `Prepared by Knov from activity on my Mac, ${dateTime(generatedAt)}. Unmarked lines were observed; lines starting [inferred] are Knov's guess, [confirmed] came from me.`);
 
   if (sections.objective && goal) {
-    push("Objective", [`${goal.title} (${goal.status === "confirmed" ? "confirmed" : "inferred, not yet confirmed"})`]);
+    push("Objective", [`${goal.status === "confirmed" ? "[confirmed]" : "[inferred]"} ${goal.title}`]);
   }
-  if (sections.notes) push("What I've told Knov (confirmed)", confirmedNotes(profile, recap.thread.title));
+  if (sections.notes) push("What I've told Knov", confirmedNotes(profile, recap.thread.title).map((note) => `[confirmed] ${note}`));
 
   const work: string[] = [];
   if (sections.files) {
@@ -407,15 +409,15 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
     for (const search of recap.searches.slice(0, BRIEF_LIMITS.searches)) work.push(`Searched for "${search.query}"`);
   }
   if (work.length) {
-    const when = recap.lastActiveAt ? `, last active ${dateTime(recap.lastActiveAt)}` : "";
-    push(`Recent work (observed${when})`, work);
+    const when = recap.lastActiveAt ? ` (last active ${dateTime(recap.lastActiveAt)})` : "";
+    push(`Recent work${when}`, work);
   }
 
   if (sections.screen && recap.screen.length) {
     push("What was on screen (summarized on-device, may be imprecise)", recap.screen.map((segment) => `${segment.title}: ${segment.summary}`));
   }
   if (sections.open && unresolved.length) {
-    push("Still open (observed)", unresolved.map((item) => `${item.title}${item.detail ? `: ${item.detail}` : ""}`));
+    push("Still open", unresolved.map((item) => `${item.title}${item.detail ? `: ${item.detail}` : ""}`));
   }
   if (!work.length && !(sections.screen && recap.screen.length)) {
     lines.push("", "Knov has little detailed activity for this project yet, so I'll fill in the specifics.");

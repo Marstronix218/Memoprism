@@ -755,7 +755,7 @@ describe("Now brief", () => {
     await renderNow();
     const brief = await openBrief();
 
-    expect(brief.value).toContain("Ship the Knov desktop alpha (inferred, not yet confirmed)");
+    expect(brief.value).toContain("- [inferred] Ship the Knov desktop alpha");
   });
 
   it("copies the text, confirms it, and records that a brief was copied for this thread", async () => {
@@ -918,8 +918,9 @@ describe("Now thread selection", () => {
     expect(Boolean(switcher.compareDocumentPosition(askRegion) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     const current = within(switcher).getByRole("button", { name: "Knov implementation" });
     expect(current).toHaveAttribute("aria-current", "true");
-    expect(current).toHaveTextContent("12m");
-    expect(current).toHaveAttribute("title", "Knov implementation · last active 12 minutes ago");
+    // Mock times are fixed when mockData loads, so a slow run can tip 12m into 13m.
+    expect(current.textContent).toMatch(/1[2-4]m$/);
+    expect(current.getAttribute("title")).toMatch(/^Knov implementation · last active 1[2-4] minutes ago$/);
     expect(within(switcher).getByRole("button", { name: "Product planning" })).not.toHaveAttribute("aria-current");
     expect(within(switcher).getByRole("link", { name: /All threads/ })).toHaveAttribute("href", "#/threads");
   });

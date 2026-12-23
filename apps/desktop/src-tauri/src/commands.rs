@@ -861,7 +861,7 @@ pub fn set_collection_enabled(
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
     state.db.update_settings(|settings| {
-        settings.collection_enabled = enabled;
+        crate::capture::set_collection_enabled(settings, enabled, unix_now());
         Ok(())
     })?;
     crate::tray::refresh(&app);
@@ -1236,7 +1236,9 @@ pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppR
                 settings.suppressed_profile_items.push(id);
             }
             Ok(())
-        })
+        })?;
+        // A dismissed project leaves the agents' allowlists.
+        state.db.mcp_prune_project_allowlists().map(|_| ())
     })?;
     profile_to_ui(&state.db)
 }
@@ -1608,6 +1610,10 @@ pub fn review_workflow(
 fn mcp_overview(state: &AppState) -> AppResult<Value> {
     let now = unix_now();
     state.db.mcp_sweep_requests(now)?;
+    // A selected project that no longer exists is dropped from each agent's
+    // list (after a save too, which returns this overview), so it is never
+    // shared again under a reused name.
+    state.db.mcp_prune_project_allowlists()?;
     let clients = state.db.mcp_clients()?;
     let pending = state
         .db
@@ -3193,7 +3199,9 @@ fn day_bounds(range: &str) -> AppResult<(i64, i64)> {
         .ok_or_else(invalid)?;
     let now = Utc::now().timestamp();
     if start > now {
-        return Err(AppError::InvalidInput("That day hasn't happened yet.".into()));
+        return Err(AppError::InvalidInput(
+            "That day hasn't happened yet.".into(),
+        ));
     }
     Ok((start, end.min(now)))
 }

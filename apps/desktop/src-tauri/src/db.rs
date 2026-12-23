@@ -276,6 +276,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_active_idx ON mcp_grants(COALESCE(c
 /// NULL, so their access is unchanged. Schema repair adds the column to a
 /// table recreated by [`MIGRATION_MCP_CONSENT`].
 const MIGRATION_MCP_PROJECT_ALLOWLIST: &str = "ALTER TABLE mcp_clients ADD COLUMN project_allowlist TEXT CHECK(project_allowlist IS NULL OR json_type(project_allowlist)='array');";
+/// v17: a database whose collection is off gets an open collection-off span
+/// starting now (never earlier: when it was turned off is unknown), so later
+/// backfills skip the time from here until collection is turned on.
+const MIGRATION_COLLECTION_OFF_SINCE: &str = "UPDATE settings
+SET value=json_set(value,'$.collectionOffSince',CAST(strftime('%s','now') AS INTEGER))
+WHERE key='settings' AND CASE
+  WHEN NOT json_valid(value) THEN 0
+  WHEN json_type(value)<>'object' THEN 0
+  ELSE COALESCE(json_extract(value,'$.collectionEnabled'),0)=0
+    AND json_extract(value,'$.collectionOffSince') IS NULL
+  END;";
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -300,7 +311,7 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
 );
 "#;
 
-const MIGRATIONS: &[&str] = &[
+pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE activity_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -558,6 +569,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_CONTEXT_INTELLIGENCE,
     MIGRATION_MCP_PROJECT_UPDATES,
     MIGRATION_MCP_PROJECT_ALLOWLIST,
+    MIGRATION_COLLECTION_OFF_SINCE,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -1023,25 +1035,17 @@ impl Database {
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
-        if purged > 0 {
+        // Agent reports follow the same window as the activity they describe.
+        let expired_reports =
+            crate::intelligence::memory_store::expire_agent_reports(&conn, cutoff)?;
+        if purged > 0 || expired_reports > 0 {
             crate::intelligence::reconcile(&conn)?;
         }
         Ok(purged)
     }
 
     pub fn profile(&self) -> AppResult<ProfileDocument> {
-        let raw: Option<String> = self
-            .conn()
-            .query_row(
-                "SELECT document FROM profile_versions ORDER BY created_at DESC,id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(raw
-            .map(|v| serde_json::from_str(&v))
-            .transpose()?
-            .unwrap_or_default())
+        read_profile(&self.conn())
     }
 
     pub fn update_latest_profile(&self, profile: &ProfileDocument) -> AppResult<()> {
@@ -1108,35 +1112,25 @@ impl Database {
                 correction.updated_at
             ],
         )?;
+        // A retired, renamed-over or replaced project name leaves the agents'
+        // allowlists before the change is visible, so it can never come back.
+        crate::mcp::store::prune_project_allowlists(&tx)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn corrections(&self) -> AppResult<Vec<UserCorrection>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id,kind,subject,target,value,created_at,updated_at FROM user_corrections
-             ORDER BY created_at,subject,id",
-        )?;
-        let values = stmt
-            .query_map([], |r| {
-                Ok(UserCorrection {
-                    id: r.get(0)?,
-                    kind: CorrectionKind::parse(&r.get::<_, String>(1)?).unwrap_or_default(),
-                    subject: r.get(2)?,
-                    target: r.get(3)?,
-                    value: r.get(4)?,
-                    created_at: r.get(5)?,
-                    updated_at: r.get(6)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(values)
+        read_corrections(&self.conn())
     }
 
+    /// Removes a correction. Agent project allowlists are pruned in the same
+    /// transaction: removing a rename or an added project can retire a name.
     pub fn remove_correction(&self, id: &str) -> AppResult<()> {
-        self.conn()
-            .execute("DELETE FROM user_corrections WHERE id=?1", [id])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM user_corrections WHERE id=?1", [id])?;
+        crate::mcp::store::prune_project_allowlists(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1196,6 +1190,9 @@ impl Database {
         settings.initial_profile_completed = true;
         settings.last_profile_refresh_day = Some(run_day.into());
         write_settings(&tx, &settings)?;
+        // Projects the model no longer lists leave the agents' allowlists in
+        // the same transaction, before a later refresh could list them again.
+        crate::mcp::store::prune_project_allowlists(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1782,7 +1779,44 @@ impl Database {
     }
 }
 
-fn read_settings(conn: &Connection) -> AppResult<Settings> {
+/// The latest profile document, read on `conn`.
+pub(crate) fn read_profile(conn: &Connection) -> AppResult<ProfileDocument> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT document FROM profile_versions ORDER BY created_at DESC,id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// Every user correction, read on `conn`.
+pub(crate) fn read_corrections(conn: &Connection) -> AppResult<Vec<UserCorrection>> {
+    let mut stmt = conn.prepare(
+        "SELECT id,kind,subject,target,value,created_at,updated_at FROM user_corrections
+         ORDER BY created_at,subject,id",
+    )?;
+    let values = stmt
+        .query_map([], |r| {
+            Ok(UserCorrection {
+                id: r.get(0)?,
+                kind: CorrectionKind::parse(&r.get::<_, String>(1)?).unwrap_or_default(),
+                subject: r.get(2)?,
+                target: r.get(3)?,
+                value: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(values)
+}
+
+pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
     let raw: Option<String> = conn
         .query_row("SELECT value FROM settings WHERE key='settings'", [], |r| {
             r.get(0)
@@ -4460,6 +4494,67 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
         let db = Database::open(&path).unwrap();
         assert_eq!(backup_files(directory.path()).len(), backups);
         assert_eq!(grant_rows(&db.conn()), before);
+    }
+
+    #[test]
+    fn collection_off_migration_opens_a_span_from_now_only_when_collection_is_off() {
+        let open = |settings: Option<&str>| {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("knov.sqlite3");
+            {
+                let conn = Connection::open(&path).unwrap();
+                for sql in &MIGRATIONS[..16] {
+                    conn.execute_batch(sql).unwrap();
+                }
+                conn.pragma_update(None, "user_version", 16).unwrap();
+                if let Some(settings) = settings {
+                    conn.execute(
+                        "INSERT INTO settings(key,value) VALUES('settings',?1)",
+                        [settings],
+                    )
+                    .unwrap();
+                }
+            }
+            let before = Utc::now().timestamp();
+            let db = Database::open(&path).unwrap();
+            (db.settings().unwrap(), before, directory)
+        };
+        // Off: an open span starting at the upgrade, never earlier.
+        let (settings, before, _dir) = open(Some(
+            r#"{"collectionEnabled":false,"capturePauseHistory":[{"start":10,"end":20}]}"#,
+        ));
+        let since = settings.collection_off_since.expect("open span");
+        assert!(since >= before && since <= Utc::now().timestamp());
+        assert_eq!(settings.capture_pause_history.len(), 1);
+        let rules = Exclusions::from_settings(&settings);
+        assert!(!rules.excludes_timestamp(since - 86_400));
+        assert!(rules.excludes_timestamp(since));
+        assert!(rules.excludes_timestamp(since + 86_400));
+        // A missing flag means off (the serde default).
+        let (settings, _, _dir) = open(Some(r#"{"excludedApps":[]}"#));
+        assert!(settings.collection_off_since.is_some());
+        // On, or no settings yet (a fresh install): nothing is recorded.
+        let (settings, _, _dir) = open(Some(r#"{"collectionEnabled":true}"#));
+        assert_eq!(settings.collection_off_since, None);
+        let (settings, _, _dir) = open(None);
+        assert_eq!(settings.collection_off_since, None);
+        assert!(Exclusions::from_settings(&settings).is_empty());
+        // A span already recorded keeps its start.
+        let (settings, _, _dir) = open(Some(
+            r#"{"collectionEnabled":false,"collectionOffSince":1234}"#,
+        ));
+        assert_eq!(settings.collection_off_since, Some(1234));
+        // Turning collection on closes the span into the pause history.
+        let mut settings = settings;
+        crate::capture::set_collection_enabled(&mut settings, true, 5_000);
+        assert_eq!(settings.collection_off_since, None);
+        assert_eq!(
+            settings.capture_pause_history.last().copied(),
+            Some(crate::exclusions::PauseSpan {
+                start: 1234,
+                end: 5_000
+            })
+        );
     }
 
     #[test]

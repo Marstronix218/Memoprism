@@ -146,8 +146,8 @@ pub struct Exclusions {
 }
 
 impl Exclusions {
-    /// Apps, sites, time windows and pauses (current and recent) from
-    /// settings. Invalid stored entries are ignored rather than matching
+    /// Apps, sites, time windows, pauses (current and recent) and
+    /// collection-off periods (current and recent) from settings. Invalid stored entries are ignored rather than matching
     /// everything.
     pub fn from_settings(settings: &Settings) -> Self {
         let mut exclusions = Self::new(
@@ -160,6 +160,13 @@ impl Exclusions {
             (settings.capture_paused_at, settings.capture_paused_until)
         {
             exclusions.spans.push(PauseSpan { start, end });
+        }
+        // Collection is off: nothing from then on may be stored.
+        if let (false, Some(start)) = (settings.collection_enabled, settings.collection_off_since) {
+            exclusions.spans.push(PauseSpan {
+                start,
+                end: i64::MAX,
+            });
         }
         exclusions
     }

@@ -4,6 +4,7 @@ mod browser_history;
 mod capture;
 mod commands;
 mod context;
+mod data_dir;
 mod db;
 mod diagnostics;
 mod discovery;
@@ -52,8 +53,37 @@ fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::
     bundled.filter(|path| path.exists())
 }
 
+/// Gives the webviews of a `KNOV_DATA_DIR` run (debug only) their own WebKit
+/// data store, so localStorage (the setup-complete flag) is not shared with
+/// normal debug runs. WKWebView has no data directory: the store is picked by
+/// an identifier derived from the override path, so each override folder
+/// gets one store and reuses it across launches. WebKit keeps it under
+/// `~/Library/WebKit/<binary>/WebsiteDataStore/<identifier>`; it needs
+/// macOS 14 or later (older systems fall back to the shared store).
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+fn isolate_webview_storage(
+    windows: &mut [tauri::utils::config::WindowConfig],
+    directory: &std::path::Path,
+) {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(directory.as_os_str().as_encoded_bytes());
+    let mut identifier = [0u8; 16];
+    identifier.copy_from_slice(&digest[..16]);
+    // A well-formed UUID: version 8 (custom), RFC 9562 variant.
+    identifier[6] = (identifier[6] & 0x0f) | 0x80;
+    identifier[8] = (identifier[8] & 0x3f) | 0x80;
+    for window in windows {
+        window.data_store_identifier = Some(identifier);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Release builds never have an override, so their windows are unchanged.
+    if let Some(directory) = data_dir::override_dir() {
+        isolate_webview_storage(&mut context.config_mut().app.windows, &directory);
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(
@@ -62,18 +92,29 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let data_dir = app.path().app_data_dir()?;
+            // A debug-only data directory must not change this Mac's login
+            // items or Keychain, which belong to the real installation.
+            let isolated = data_dir::override_dir();
+            let data_dir = match &isolated {
+                Some(directory) => {
+                    eprintln!("Using {}={}", data_dir::OVERRIDE_ENV, directory.display());
+                    directory.clone()
+                }
+                None => app.path().app_data_dir()?,
+            };
             let db = Arc::new(Database::open(data_dir.join("knov.sqlite3"))?);
             diagnostics::install(data_dir.clone(), db.settings()?.crash_reporting_enabled);
-            let launch_result = if db.settings()?.launch_at_login {
-                app.autolaunch().enable()
-            } else {
-                app.autolaunch().disable()
-            };
-            if let Err(error) = launch_result {
-                eprintln!("launch-at-login state could not be applied: {error}");
+            if isolated.is_none() {
+                let launch_result = if db.settings()?.launch_at_login {
+                    app.autolaunch().enable()
+                } else {
+                    app.autolaunch().disable()
+                };
+                if let Err(error) = launch_result {
+                    eprintln!("launch-at-login state could not be applied: {error}");
+                }
+                legacy_keys::purge_once_in_background(db.clone());
             }
-            legacy_keys::purge_once_in_background(db.clone());
             let runtime = Arc::new(RwLock::new(RuntimeStatus::default()));
             let local_model = Arc::new(LlamaServerModel::new(
                 default_manifest(),
@@ -215,7 +256,7 @@ pub fn run() {
             commands::install_native_host,
             commands::delete_all_data
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application");
     app.run(|app, event| {
         // The model server is a separate process; it must not outlive Knov.
@@ -263,5 +304,31 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
             .title("Knov agent approval")
             .body("An agent is requesting access to your context. Open Knov to review the request.")
             .show();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri::utils::config::WindowConfig;
+
+    #[test]
+    fn an_isolated_data_dir_gets_its_own_webview_data_store() {
+        let isolate = |directory: &str| {
+            let mut windows = vec![WindowConfig::default(), WindowConfig::default()];
+            assert_eq!(windows[0].data_store_identifier, None);
+            isolate_webview_storage(&mut windows, std::path::Path::new(directory));
+            assert_eq!(
+                windows[0].data_store_identifier,
+                windows[1].data_store_identifier
+            );
+            windows[0].data_store_identifier.expect("identifier")
+        };
+        let smoke = isolate("/private/tmp/knov-smoke/upgrade");
+        // Stable across launches, different for another folder.
+        assert_eq!(smoke, isolate("/private/tmp/knov-smoke/upgrade"));
+        assert_ne!(smoke, isolate("/private/tmp/knov-smoke/fresh"));
+        assert_eq!(smoke[6] >> 4, 8);
+        assert_eq!(smoke[8] >> 6, 0b10);
     }
 }

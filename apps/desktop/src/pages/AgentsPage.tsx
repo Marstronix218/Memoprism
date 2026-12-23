@@ -45,9 +45,12 @@ const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, l
 // Project updates are never part of setup: they are allowed per agent, later.
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
 const PROJECT_UPDATES_COPY = "Let this agent report project progress — stored as agent-reported, reviewable, never treated as confirmed.";
-const PROJECT_ACCESS_COPY = "Applies to project lists, project context, project reports, and profile entries that name a hidden project. Recent activity, search and raw activity are separate permissions and are not filtered by project.";
+const PROJECT_ACCESS_COPY = "Applies to everything this agent reads: project lists, project context and reports, and recent, search and raw activity, which include only activity Knov attributed to the selected projects (never unassigned activity). Anything that names another project is left out, and the profile summary is not shared.";
+const RECENT_ACTIVITY_COPY = "Recent activity covers activity summaries and project context. Project context also needs the Projects permission.";
 /** Current projects an allowlist covers, by current or earlier name. */
 const coveredProjects = (allowlist: string[], projects: McpProjectChoice[]) => projects.filter((project) => project.keys.some((key) => allowlist.includes(key)));
+/** Allowlist keys no current project has: they grant nothing and are dropped on save. */
+const staleKeys = (allowlist: string[], projects: McpProjectChoice[]) => allowlist.filter((key) => !projects.some((project) => project.keys.includes(key)));
 const SHARING_COPY = "What you share goes to this agent and leaves your Mac through it. Claude, Cursor and Codex send it to their cloud models under their own terms. Revoking stops future reads; it can't recall what was already sent.";
 
 export function AgentsPage() {
@@ -80,7 +83,7 @@ export function AgentsPage() {
         <header><h2>{clientDisplayLabel(client)}</h2><span className={`status-chip ${client.status}`}>{client.status}</span></header>
         <p>{client.reportedName ? `Connected as ${reportedClientName(client.reportedName)}` : `Set up for ${CLIENT_NAMES[client.kind]}`} · {client.lastSeenAt ? `Last access ${relativeTime(client.lastSeenAt)}` : "No access yet"}</p>
         {client.reportedName && reportedClientName(client.reportedName) !== client.reportedName && <p className="status-detail">Reported name · {client.reportedName}</p>}
-        <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode}{grant.maxRange ? ` · ${grant.maxRange}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}{client.projectAllowlist && <span className="thread-chip">Projects · {coveredProjects(client.projectAllowlist, overview.projects ?? []).length} selected</span>}</div>
+        <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode}{grant.maxRange ? ` · ${grant.maxRange}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}{client.projectAllowlist && <span className="thread-chip">Projects · {coveredProjects(client.projectAllowlist, overview.projects ?? []).length} selected{staleKeys(client.projectAllowlist, overview.projects ?? []).length ? ` · ${staleKeys(client.projectAllowlist, overview.projects ?? []).length} no longer a project` : ""}</span>}</div>
         <div className="modal-actions">
           {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={() => setWizard({ client })}>Set up this agent</Button>}
           {client.status !== "revoked" && <Button variant="destructive" size="sm" disabled={busy} onClick={() => void run(() => api.revokeMcpClient(client.id))}>Revoke</Button>}
@@ -123,9 +126,10 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
     : request.kind === "connect" ? [["allow", "Allow connection"], ["deny", "Deny"]]
     : [["allow_once", "Allow once"], ["allow", "Allow"], ["deny", "Deny"], ["always_deny", "Always deny"]];
   return <Modal title="Agent approval" onClose={onClose}>
-    <p className="modal-copy">{clientDisplayLabel(client)} ({reportedClientName(client.reportedName) ?? "Unreported name"}) wants {request.kind === "connect" ? "to connect" : writes ? "to report project progress" : request.scope ? SCOPE_NAMES[request.scope].toLowerCase() : "context access"}{request.kind !== "connect" && request.range ? `, ${request.range}` : ""}.</p>
+    <p className="modal-copy">{clientDisplayLabel(client)} ({reportedClientName(client.reportedName) ?? "Unreported name"}) wants {request.kind === "connect" ? "to connect" : writes ? "to report project progress" : request.tool === "get_project_context" ? "project context" : request.scope ? SCOPE_NAMES[request.scope].toLowerCase() : "context access"}{request.kind !== "connect" && request.range ? `, ${request.range}` : ""}.</p>
     <p>{writes ? PROJECT_UPDATES_COPY : SHARING_COPY}</p>
     {raw && <p>Raw activity includes individual titles and URLs. Access expires after 1 hour.</p>}
+    {request.kind !== "connect" && request.scope === "recent_activity" && <p>{RECENT_ACTIVITY_COPY}</p>}
     {error && <p className="error-message" role="alert">{error}</p>}
     <div className="modal-actions">{choices.map(([decision, label]) => <Button key={decision} variant={decision === "deny" ? "secondary" : "primary"} disabled={busy} onClick={() => void decide(decision)}>{label}</Button>)}</div>
   </Modal>;
@@ -241,6 +245,7 @@ function GrantEditor({ client, onClose, onSaved }: { client?: McpClient; onClose
 /** Per-agent project allowlist: all projects (the default) or only those checked. */
 function ProjectAccess({ client, projects, onSaved }: { client: McpClient; projects: McpProjectChoice[]; onSaved: () => void }) {
   const allowlist = client.projectAllowlist ?? null;
+  const stale = allowlist ? staleKeys(allowlist, projects) : [];
   const [mode, setMode] = useState<"all" | "selected">(allowlist ? "selected" : "all");
   const [selected, setSelected] = useState<string[]>(() => allowlist ? coveredProjects(allowlist, projects).map((project) => project.key) : []);
   const [busy, setBusy] = useState(false);
@@ -254,6 +259,7 @@ function ProjectAccess({ client, projects, onSaved }: { client: McpClient; proje
   return <section className="stack-form" aria-label="Project access">
     <Select label="Projects this agent can see" options={[{ value: "all", label: "All projects" }, { value: "selected", label: "Only selected projects…" }]} value={mode} onChange={(value) => setMode(value as "all" | "selected")} />
     {mode === "selected" && <fieldset className="check-group"><legend>Projects</legend>{projects.length ? projects.map((project) => <Checkbox key={project.key} label={project.name} checked={selected.includes(project.key)} onChange={(event) => setSelected(event.target.checked ? [...selected, project.key] : selected.filter((key) => key !== project.key))} />) : <p>No projects yet. This agent will see none until you select some.</p>}</fieldset>}
+    {mode === "selected" && stale.length > 0 && <p className="status-detail">No longer a project, so not shared: {stale.join(", ")}. Saving removes {stale.length === 1 ? "it" : "them"}.</p>}
     <p className="status-detail">{PROJECT_ACCESS_COPY}</p>
     {error && <p role="alert">{error}</p>}
     <Button variant="secondary" disabled={busy} onClick={() => void save()}>Save project access</Button>

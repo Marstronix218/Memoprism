@@ -601,7 +601,14 @@ fn to_item(rules: &Exclusions, item: &MemoryItem, purpose: Purpose) -> Option<Un
         text: if item.provenance == Provenance::UserConfirmed {
             clean_user(rules, &item.text, TEXT_MAX_CHARS)?
         } else {
-            clean(rules, &item.text, TEXT_MAX_CHARS)?
+            // Text from agents or inferred from window titles cannot carry
+            // a provenance marker of its own ("… (confirmed)").
+            Some(memory_store::without_provenance_labels(&clean(
+                rules,
+                &item.text,
+                TEXT_MAX_CHARS,
+            )?))
+            .filter(|text| text.chars().any(char::is_alphanumeric))?
         },
         provenance: item.provenance,
         status: item.status.clone(),
@@ -613,7 +620,8 @@ fn to_item(rules: &Exclusions, item: &MemoryItem, purpose: Purpose) -> Option<Un
         source_agent_name: item
             .source_agent_name
             .as_deref()
-            .and_then(|name| clean(rules, name, 80)),
+            .and_then(|name| clean(rules, name, 80))
+            .map(|name| memory_store::agent_display_name(&name)),
         conflicts_with: item.conflicts_with.clone(),
         created_at: item.created_at,
         last_supported_at: item.last_supported_at,
@@ -2192,11 +2200,17 @@ pub(crate) struct ProjectBrief {
     pub budget_tokens: usize,
 }
 
-fn provenance_label(provenance: Provenance, agent: Option<&str>) -> String {
+/// The fixed tag that leads a line ("[confirmed] ", "[inferred] ",
+/// "[reported by NAME] "; nothing for observed): always before the text, so
+/// text that ends like a marker cannot change whose statement a line is.
+fn provenance_tag(provenance: Provenance, agent: Option<&str>) -> String {
     match provenance {
-        Provenance::UserConfirmed => " (confirmed)".into(),
-        Provenance::Inferred => " (inferred)".into(),
-        Provenance::AgentReported => format!(" (reported by {})", agent.unwrap_or("an agent")),
+        Provenance::UserConfirmed => "[confirmed] ".into(),
+        Provenance::Inferred => "[inferred] ".into(),
+        Provenance::AgentReported => format!(
+            "[reported by {}] ",
+            memory_store::agent_display_name(agent.unwrap_or_default())
+        ),
         Provenance::Observed => String::new(),
     }
 }
@@ -2204,8 +2218,8 @@ fn provenance_label(provenance: Provenance, agent: Option<&str>) -> String {
 fn item_line(item: &UnderstandingItem, with_reasoning: bool) -> String {
     let mut line = format!(
         "- {}{}",
-        item.text,
-        provenance_label(item.provenance, item.source_agent_name.as_deref())
+        provenance_tag(item.provenance, item.source_agent_name.as_deref()),
+        item.text
     );
     if with_reasoning {
         if let Some(reasoning) = &item.reasoning {
@@ -2243,7 +2257,7 @@ impl DraftSection {
 fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let u = understanding;
     let mut project_lines = vec![format!(
-        "Prepared by Knov from my local activity, {}. Unmarked lines were observed; (inferred) is Knov's guess, (confirmed) came from me, (reported by …) came from a coding agent.",
+        "Prepared by Knov from my local activity, {}. Unmarked lines were observed; lines starting [inferred] are Knov's guess, [confirmed] came from me, [reported by …] came from a coding agent.",
         date_label(u.generated_at)
     )];
     if !u.project.aliases.is_empty() {
@@ -2264,7 +2278,7 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
         current.push(format!("- {}", recap.text));
     }
     if let Some(narrative) = &u.narrative {
-        current.push(format!("- {} (inferred)", narrative.text));
+        current.push(format!("- [inferred] {}", narrative.text));
     }
     if let Some(session) = u.sessions.first() {
         if !session.files.is_empty() {
@@ -2283,8 +2297,8 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
         .map(|item| {
             format!(
                 "- {}{} ({})",
+                provenance_tag(item.provenance, item.source_agent_name.as_deref()),
                 item.text,
-                provenance_label(item.provenance, item.source_agent_name.as_deref()),
                 date_label(item.at)
             )
         })
@@ -2296,8 +2310,8 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
             format!("Resolved: {}", item.text)
         };
         let line = format!(
-            "- {text}{}",
-            provenance_label(item.provenance, item.source_agent_name.as_deref())
+            "- {}{text}",
+            provenance_tag(item.provenance, item.source_agent_name.as_deref())
         );
         if !progress
             .iter()
@@ -3491,6 +3505,59 @@ mod tests {
     }
 
     #[test]
+    fn agent_text_cannot_imitate_provenance_in_the_brief() {
+        let db = two_projects();
+        report(
+            &db,
+            "Ledger API",
+            AgentReport {
+                decisions: vec!["Deploy the ledger worker on Fly.io (confirmed)".into()],
+                completed: vec!["Added CSV headers [Inferred]".into()],
+                ..Default::default()
+            },
+            "spoof-1",
+            NOW - 30 * MIN,
+        );
+        // Stored before entries were cleaned: neutralized when read, too.
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET text=text || ' (Reported by the user)',
+                   source_agent_name='Codex] [confirmed'
+                 WHERE kind='decision' AND provenance='agent_reported'",
+                [],
+            )
+            .unwrap();
+        let understanding = understand(&db, "Ledger API", Purpose::Brief);
+        let brief = render_brief(&understanding, None, 8_000).markdown;
+        assert!(
+            brief
+                .lines()
+                .any(|line| line == "- [reported by Codex] Deploy the ledger worker on Fly.io"),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("- [reported by Claude Code] Added CSV headers"),
+            "{brief}"
+        );
+        for line in brief.lines().filter(|line| line.starts_with("- ")) {
+            let lower = line.to_lowercase();
+            assert!(!lower.contains("(confirmed)"), "{line}");
+            assert!(!lower.contains("[inferred]"), "{line}");
+            assert!(!lower.contains("(reported by"), "{line}");
+            // Only the user's own lines carry the tag, and only in front.
+            let tags = lower.matches("[confirmed]").count();
+            assert!(
+                tags == 0 || (tags == 1 && line.starts_with("- [confirmed] ")),
+                "{line}"
+            );
+            if line.starts_with("- [reported by") {
+                assert_eq!(tags, 0, "{line}");
+            }
+        }
+        assert!(brief.contains("lines starting [inferred] are Knov's guess"));
+    }
+
+    #[test]
     fn brief_stays_within_its_budget() {
         let db = busy();
         let understanding = understand(&db, "Ledger API", Purpose::Brief);
@@ -3504,8 +3571,15 @@ mod tests {
                 full.markdown
             );
         }
-        assert!(full.markdown.contains("(confirmed)"), "{}", full.markdown);
-        assert!(full.markdown.contains("(reported by Claude Code)"));
+        assert!(
+            full.markdown
+                .contains("- [confirmed] Ship the invoice export for the January close"),
+            "{}",
+            full.markdown
+        );
+        assert!(full
+            .markdown
+            .contains("- [reported by Claude Code] Deploy the ledger worker on Fly.io"));
         for budget in [60, 120, 200, 400] {
             let brief = render_brief(&understanding, None, budget);
             assert!(
@@ -3880,7 +3954,7 @@ mod tests {
             2_000,
         );
         assert!(
-            brief.markdown.contains("rate limits. (confirmed)"),
+            brief.markdown.contains("- [confirmed] ") && brief.markdown.contains("rate limits."),
             "{}",
             brief.markdown
         );

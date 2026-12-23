@@ -57,6 +57,12 @@ it("shows raw approval with only the time-boxed allow choice and deny", async ()
   expect(done).toHaveBeenCalled();
 });
 
+it("names project context in its approval and says what recent activity covers", () => {
+  render(<ApprovalModal request={{ ...request, scope: "recent_activity", tool: "get_project_context" }} client={client} onDecided={vi.fn()} />);
+  expect(screen.getByText("My editor (Cursor) wants project context, 7d.")).toBeInTheDocument();
+  expect(screen.getByText("Recent activity covers activity summaries and project context. Project context also needs the Projects permission.")).toBeInTheDocument();
+});
+
 it("surfaces new approval events throughout the app", async () => {
   let notify: () => void = () => undefined;
   vi.mocked(api.onMcpRequest).mockImplementation(async (callback) => { notify = callback; return () => undefined; });
@@ -239,7 +245,8 @@ it("lets each agent see all projects by default or only selected ones", async ()
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
   expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("All projects");
-  expect(within(access).getByText(/Recent activity, search and raw activity are separate permissions and are not filtered by project/)).toBeInTheDocument();
+  expect(within(access).getByText(/recent, search and raw activity, which include only activity Knov attributed to the selected projects \(never unassigned activity\)/)).toBeInTheDocument();
+  expect(within(access).getByText(/the profile summary is not shared/)).toBeInTheDocument();
   expect(within(access).queryByRole("checkbox", { name: "Knov" })).not.toBeInTheDocument();
   await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "Only selected projects…");
   fireEvent.click(within(access).getByRole("checkbox", { name: "Knov" }));
@@ -253,13 +260,15 @@ it("shows a restricted agent's projects, matched by earlier names, and can resto
   const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
   await agents();
   const card = screen.getByRole("article", { name: "My editor" });
-  expect(within(card).getByText("Projects · 1 selected")).toBeInTheDocument();
+  // A key no current project has is shown, not silently counted or hidden.
+  expect(within(card).getByText("Projects · 1 selected · 1 no longer a project")).toBeInTheDocument();
   fireEvent.click(within(card).getByRole("button", { name: "Edit sharing" }));
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
   expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("Only selected projects…");
   expect(within(access).getByRole("checkbox", { name: "Knov" })).toBeChecked();
   expect(within(access).getByRole("checkbox", { name: "Payroll" })).not.toBeChecked();
+  expect(within(access).getByText("No longer a project, so not shared: retired project. Saving removes it.")).toBeInTheDocument();
   await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "All projects");
   fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
   await waitFor(() => expect(set).toHaveBeenCalledWith("c1", null));

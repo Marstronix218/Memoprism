@@ -258,10 +258,15 @@ pub fn ask_profile(db: &Database) -> AppResult<(ProfileDocument, Vec<UserCorrect
 
 /// The stored profile's projects resolved with the stored corrections and settings.
 pub fn resolved(db: &Database) -> AppResult<ResolvedProjects> {
-    let settings = db.settings()?;
+    resolved_in(&db.conn())
+}
+
+/// [`resolved`] read on `conn`, e.g. inside a write transaction.
+pub(crate) fn resolved_in(conn: &rusqlite::Connection) -> AppResult<ResolvedProjects> {
+    let settings = crate::db::read_settings(conn)?;
     Ok(effective_projects(
-        &db.profile()?.active_projects,
-        &db.corrections()?,
+        &crate::db::read_profile(conn)?.active_projects,
+        &crate::db::read_corrections(conn)?,
         &settings.suppressed_profile_items,
         &Exclusions::from_settings(&settings),
     ))

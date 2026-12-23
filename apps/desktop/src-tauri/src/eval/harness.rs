@@ -164,7 +164,7 @@ fn grants() -> Vec<GrantView> {
     .collect()
 }
 
-fn activity(scenario: &Scenario, index: usize) -> (ActivityEvent, String) {
+pub(super) fn activity(scenario: &Scenario, index: usize) -> (ActivityEvent, String) {
     let event = &scenario.events[index];
     let at = scenario.minutes(event.at_min);
     let source = match event.source {

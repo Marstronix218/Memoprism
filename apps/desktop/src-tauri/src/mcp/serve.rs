@@ -15,7 +15,7 @@ use crate::{
 };
 use chrono::Utc;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use url::Url;
 
 pub struct ServedPayload {
@@ -37,6 +37,61 @@ impl Database {
             statement.query_map(rusqlite::params![start, end, max_rows as i64], map_activity)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+
+    /// Every project name or key Knov has stored: work sessions, project
+    /// memory, agent reports and every saved profile's project list, so
+    /// retired, renamed, hidden and model-dropped projects are included.
+    fn mcp_known_project_names(&self) -> AppResult<Vec<String>> {
+        let conn = self.conn();
+        let mut names = Vec::new();
+        for sql in [
+            "SELECT DISTINCT project_name FROM work_sessions WHERE project_name IS NOT NULL",
+            "SELECT DISTINCT project_key FROM work_sessions WHERE project_key IS NOT NULL",
+            "SELECT DISTINCT project_key FROM project_memory_items",
+            "SELECT DISTINCT project_key FROM agent_project_reports",
+            "SELECT DISTINCT p.value FROM profile_versions v,
+               json_each(CASE WHEN json_valid(v.document) THEN v.document ELSE '{}' END,
+                         '$.activeProjects') p
+             WHERE p.type='text'",
+        ] {
+            let mut statement = conn.prepare(sql)?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            names.extend(rows.collect::<Result<Vec<_>, _>>()?);
+        }
+        Ok(names)
+    }
+
+    /// Ids of events in `[start, end]` work sessions of the projects with
+    /// `keys` (direct or contextual, as `project_event_ids` attributes them
+    /// for project context) and in no session of another project.
+    fn mcp_project_event_ids(
+        &self,
+        keys: &HashSet<String>,
+        start: i64,
+        end: i64,
+    ) -> AppResult<HashSet<i64>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT e.event_id,s.project_key FROM work_session_events e
+             JOIN work_sessions s ON s.id=e.session_id
+             WHERE e.attribution<>'interruption' AND s.project_key IS NOT NULL
+               AND s.ended_at>=?1 AND s.started_at<=?2",
+        )?;
+        let rows = statement.query_map(rusqlite::params![start, end], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let (mut ours, mut others) = (HashSet::new(), HashSet::new());
+        for row in rows {
+            let (id, key) = row?;
+            if keys.contains(&key) {
+                ours.insert(id);
+            } else {
+                others.insert(id);
+            }
+        }
+        ours.retain(|id| !others.contains(id));
+        Ok(ours)
+    }
 }
 
 fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
@@ -48,6 +103,9 @@ fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
 }
 /// The profile as shared with this client: its projects are the ones the
 /// client may see, and an entry naming a project hidden from it is left out.
+/// An agent with a project selection gets no summary: it is one free-text
+/// paragraph about all of the user's work, which can describe another
+/// project without naming it.
 fn profile(
     db: &Database,
     settings: &Settings,
@@ -69,7 +127,7 @@ fn profile(
             .collect::<Vec<_>>()
     };
     profile.summary = Some(&profile.summary)
-        .filter(|summary| !view.names_hidden(summary))
+        .filter(|summary| view.allowed.is_none() && !view.names_hidden(summary))
         .and_then(|summary| text(rules, summary, 300))
         .unwrap_or_default();
     profile.interests = section("interests", profile.interests);
@@ -84,45 +142,219 @@ struct ProjectView {
     /// Effective projects inside the client's allowlist, as (name, earlier
     /// names), redacted for agents.
     shared: Vec<(String, Vec<String>)>,
-    /// Keys of every name of the effective projects outside the allowlist.
+    /// Project keys of every name of the shared projects (what work
+    /// sessions store); `None` when the client has no allowlist.
+    allowed: Option<HashSet<String>>,
+    /// Every project name Knov knows that the allowlist does not cover
+    /// (current, retired, hidden, renamed-away, model-dropped), as
+    /// [`fold_words`] joined by spaces. Empty without an allowlist.
     hidden: Vec<String>,
 }
 
 impl ProjectView {
-    /// Whether `value` names a project hidden from this client (whole
-    /// words, case and punctuation ignored).
+    /// Whether `value` names a project hidden from this client: whole words
+    /// after [`fold_words`] (case, punctuation, diacritics, camelCase and
+    /// digit boundaries ignored), a trailing "s"/"es" on a text word
+    /// allowed. CJK names match anywhere.
     fn names_hidden(&self, value: &str) -> bool {
         if self.hidden.is_empty() {
             return false;
         }
-        let words = format!(" {} ", crate::projects::project_key(value));
-        self.hidden
+        let forms = [fold_words(value, true), fold_words(value, false)];
+        self.hidden.iter().any(|key| {
+            let wanted = key.split(' ').collect::<Vec<_>>();
+            forms.iter().any(|words| {
+                if key.chars().any(is_cjk) {
+                    return words.concat().contains(&wanted.concat());
+                }
+                words.windows(wanted.len()).any(|window| {
+                    window.iter().zip(&wanted).all(|(word, want)| {
+                        word.strip_prefix(want)
+                            .is_some_and(|rest| matches!(rest, "" | "s" | "es"))
+                    })
+                })
+            })
+        })
+    }
+
+    /// Whether `name` is a name of a project this client may see.
+    fn covers(&self, name: &str) -> bool {
+        self.allowed
+            .as_ref()
+            .is_none_or(|keys| keys.contains(&crate::projects::project_key(name)))
+    }
+
+    /// For data scoped to the shared projects themselves: a hidden name that
+    /// is part of a shared project's own name ("Knov" vs "Knov app") cannot
+    /// be told apart from it, so it is not treated as hidden.
+    fn for_shared_data(mut self) -> Self {
+        let shared = self
+            .shared
             .iter()
-            .any(|key| words.contains(&format!(" {key} ")))
+            .flat_map(|(name, aliases)| std::iter::once(name).chain(aliases))
+            .flat_map(|name| [fold_words(name, true), fold_words(name, false)])
+            .map(|words| format!(" {} ", words.join(" ")))
+            .collect::<Vec<_>>();
+        self.hidden
+            .retain(|key| !shared.iter().any(|name| name.contains(&format!(" {key} "))));
+        self
+    }
+
+    /// Whether any text of `event` names a hidden project.
+    fn event_names_hidden(&self, event: &ActivityEvent) -> bool {
+        [
+            Some(event.app_name.as_str()),
+            event.window_title.as_deref(),
+            event.page_title.as_deref(),
+            event.url.as_deref(),
+            event.search_query.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|value| self.names_hidden(value))
     }
 }
 
+fn is_cjk(character: char) -> bool {
+    matches!(character as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xAC00..=0xD7AF)
+}
+
+fn is_combining_mark(character: char) -> bool {
+    matches!(character as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// A lowercase Latin letter without its diacritic (what NFKD followed by
+/// dropping combining marks gives for these), or ligatures spelled out.
+fn fold_latin(character: char, out: &mut String) {
+    let folded = match character {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ð' | 'ď' | 'đ' => "d",
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'ĳ' => "ij",
+        'ĵ' => "j",
+        'ķ' | 'ĸ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' | 'ŋ' => "n",
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ſ' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
+        'þ' => "th",
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        other => {
+            out.push(other);
+            return;
+        }
+    };
+    out.push_str(folded);
+}
+
+/// Words of `value` for hidden-name matching: full-width forms and Latin
+/// diacritics folded, lowercase, split at punctuation, between CJK scripts,
+/// at letter–digit boundaries and, with `camel`, at camelCase boundaries
+/// ("PayrollExport", "HTMLParser").
+fn fold_words(value: &str, camel: bool) -> Vec<String> {
+    let chars = value
+        .chars()
+        .filter(|character| !is_combining_mark(*character))
+        .map(|character| match character as u32 {
+            // Full-width ASCII forms.
+            code @ 0xFF01..=0xFF5E => char::from_u32(code - 0xFEE0).unwrap_or(character),
+            _ => character,
+        })
+        .collect::<Vec<_>>();
+    // Hiragana, katakana, han and hangul runs are words of their own.
+    let script = |character: char| match character as u32 {
+        0x3040..=0x309F => 1,
+        0x30A0..=0x30FF | 0x31F0..=0x31FF => 2,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 3,
+        0xAC00..=0xD7AF => 4,
+        _ => 0,
+    };
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous: Option<char> = None;
+    for (index, &character) in chars.iter().enumerate() {
+        if !character.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            previous = None;
+            continue;
+        }
+        if let Some(previous) = previous {
+            let next_lower = chars.get(index + 1).is_some_and(|next| next.is_lowercase());
+            let boundary = previous.is_numeric() != character.is_numeric()
+                || script(previous) != script(character)
+                || (camel
+                    && character.is_uppercase()
+                    && (previous.is_lowercase() || (previous.is_uppercase() && next_lower)));
+            if boundary && !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        previous = Some(character);
+        for lower in character.to_lowercase().filter(|c| !is_combining_mark(*c)) {
+            fold_latin(lower, &mut current);
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
 /// Effective project names with their earlier names, as shared with
-/// `client`: only projects its allowlist covers (all without one).
+/// `client`: only projects its allowlist covers (all without one). A stale
+/// allowlist key (no current project has that name) is pruned from storage,
+/// so a later project with the same name is not shared automatically.
 fn projects(
     db: &Database,
     settings: &Settings,
     rules: &Exclusions,
     client: &ClientView,
 ) -> AppResult<ProjectView> {
+    let stored = db.profile()?;
+    let corrections = db.corrections()?;
     let resolved = crate::projects::effective_projects(
-        &db.profile()?.active_projects,
-        &db.corrections()?,
+        &stored.active_projects,
+        &corrections,
         &settings.suppressed_profile_items,
         rules,
     );
     let allowlist = client.project_allowlist.as_deref();
+    let names = |project: &crate::projects::Project| {
+        std::iter::once(project.name.clone())
+            .chain(project.aliases.clone())
+            .collect::<Vec<_>>()
+    };
+    if allowlist.is_some_and(|keys| {
+        keys.iter().any(|key| {
+            !resolved.active.iter().any(|project| {
+                names(project)
+                    .iter()
+                    .any(|name| crate::projects::project_key(name) == *key)
+            })
+        })
+    }) {
+        db.mcp_prune_project_allowlists()?;
+    }
     let (allowed, hidden): (Vec<_>, Vec<_>) = resolved
         .active
-        .into_iter()
+        .iter()
         .partition(|project| crate::projects::allowlist_covers(allowlist, project));
     let shared = allowed
-        .into_iter()
+        .iter()
         .filter_map(|project| {
             let name = text(rules, &project.name, 300)?;
             let aliases = project
@@ -134,13 +366,59 @@ fn projects(
         })
         .take(20)
         .collect();
-    let hidden = hidden
+    if allowlist.is_none() {
+        return Ok(ProjectView {
+            shared,
+            allowed: None,
+            hidden: Vec::new(),
+        });
+    }
+    let allowed_names = allowed
         .iter()
-        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
+        .flat_map(|project| names(project))
+        .collect::<Vec<_>>();
+    let allowed_keys = allowed_names
+        .iter()
         .map(|name| crate::projects::project_key(name))
         .filter(|key| !key.is_empty())
-        .collect();
-    Ok(ProjectView { shared, hidden })
+        .collect::<HashSet<_>>();
+    let allowed_folded = allowed_names
+        .iter()
+        .flat_map(|name| [fold_words(name, true), fold_words(name, false)])
+        .map(|words| words.join(" "))
+        .collect::<HashSet<_>>();
+    // Every name Knov knows for a project outside the allowlist.
+    let known = hidden
+        .iter()
+        .flat_map(|project| names(project).into_iter().chain(project.model_name.clone()))
+        .chain(resolved.retired.iter().map(|project| project.name.clone()))
+        .chain(stored.active_projects.iter().cloned())
+        .chain(
+            corrections
+                .iter()
+                .filter(|correction| correction.kind != crate::models::CorrectionKind::Note)
+                .flat_map(|correction| {
+                    std::iter::once(correction.subject.clone()).chain(correction.target.clone())
+                }),
+        )
+        .chain(db.mcp_known_project_names()?);
+    let mut hidden = Vec::<String>::new();
+    for name in known {
+        if allowed_keys.contains(&crate::projects::project_key(&name)) {
+            continue;
+        }
+        for form in [fold_words(&name, true), fold_words(&name, false)] {
+            let key = form.join(" ");
+            if !key.is_empty() && !allowed_folded.contains(&key) && !hidden.contains(&key) {
+                hidden.push(key);
+            }
+        }
+    }
+    Ok(ProjectView {
+        shared,
+        allowed: Some(allowed_keys),
+        hidden,
+    })
 }
 
 fn ranked<T>(
@@ -450,7 +728,9 @@ pub fn serve_project_at(
         ToolName::GetProjects => {
             let view = projects(db, &settings, &rules, client)?;
             let workflows = agent::workflows(db)?.into_iter().filter(|w|w.status!="dismissed").filter_map(|w| {
-                // A workflow naming a project hidden from this client is left out.
+                // A workflow naming a project hidden from this client is left
+                // out; with an allowlist, so is one not tied to a shared project.
+                if view.allowed.is_some() && !w.stats.thread.as_deref().is_some_and(|t| view.covers(t)) {return None;}
                 if view.names_hidden(&w.title) || w.stats.thread.as_deref().is_some_and(|t|view.names_hidden(t)) || w.steps.iter().any(|s|view.names_hidden(&s.label)||view.names_hidden(&s.title)) {return None;}
                 let title = text(&rules,&w.title,300)?;
                 if w.steps.iter().any(|s|rules.mentions_excluded(&s.label)||rules.mentions_excluded(&s.title)||s.resource.as_deref().is_some_and(|r|rules.excludes_url(r))) {return None;}
@@ -461,7 +741,10 @@ pub fn serve_project_at(
             let goals = agent::work_state(db, &settings, now)?
                 .goals
                 .into_iter()
-                .filter(|g| !view.names_hidden(&g.title))
+                .filter(|g| {
+                    (view.allowed.is_none() || view.covers(&g.topic))
+                        && !view.names_hidden(&g.title)
+                })
                 .filter_map(|g| text(&rules, &g.title, 200))
                 .take(10)
                 .collect::<Vec<_>>();
@@ -498,18 +781,7 @@ pub fn serve_project_at(
                 // project is dropped too, like profile entries and memories.
                 // A hidden name that is part of a shared project's own name
                 // ("Knov" vs "Knov app") cannot be told apart, so it is kept.
-                let mut view = projects(db, &settings, &rules, client)?;
-                let shared_keys = view
-                    .shared
-                    .iter()
-                    .flat_map(|(name, aliases)| std::iter::once(name).chain(aliases))
-                    .map(|name| format!(" {} ", crate::projects::project_key(name)))
-                    .collect::<Vec<_>>();
-                view.hidden.retain(|key| {
-                    !shared_keys
-                        .iter()
-                        .any(|shared| shared.contains(&format!(" {key} ")))
-                });
+                let view = projects(db, &settings, &rules, client)?.for_shared_data();
                 scrub_with(context, &rules, &|value| view.names_hidden(value))
                     .unwrap_or_else(|| json!({}))
             } else {
@@ -529,6 +801,18 @@ pub fn serve_project_at(
                 .take(50_000)
                 .filter(|e| !rules.matches_event(e))
                 .collect::<Vec<_>>();
+            // An agent limited to some projects reads only activity that work
+            // sessions attribute to them (never unassigned activity or an
+            // event shared with another project's session), and no event
+            // whose text names another project.
+            if client.project_allowlist.is_some() {
+                let view = projects(db, &settings, &rules, client)?.for_shared_data();
+                let keys = view.allowed.clone().unwrap_or_default();
+                let ids = db.mcp_project_event_ids(&keys, start.unwrap_or(now), now)?;
+                rows.retain(|e| {
+                    e.id.is_some_and(|id| ids.contains(&id)) && !view.event_names_hidden(e)
+                });
+            }
             if ask.tool == ToolName::GetRawActivity {
                 truncated |= rows.len() > ask.limit;
                 let events = rows.iter().take(ask.limit).map(|e|json!({"at":e.occurred_at,"seconds":e.duration_seconds,"app":external_text(&e.app_name,100),"title":if search_queries || e.search_query.is_none() { e.page_title.as_deref().or(e.window_title.as_deref()).and_then(|t|text(&rules,t,200)) } else {None},"url":e.url.as_deref().and_then(|u|raw_url(u,search_queries)),"source":e.source.as_str()})).collect::<Vec<_>>();
@@ -1079,6 +1363,7 @@ mod tests {
     fn hidden_project_names_match_whole_words_only() {
         let view = ProjectView {
             shared: vec![],
+            allowed: Some(HashSet::new()),
             hidden: vec!["pay roll".into(), "atlas".into()],
         };
         assert!(view.names_hidden("Fixed the Pay-Roll export"));
@@ -1087,9 +1372,400 @@ mod tests {
         assert!(!view.names_hidden("payroll"));
         let open = ProjectView {
             shared: vec![],
+            allowed: None,
             hidden: vec![],
         };
         assert!(!open.names_hidden("Atlas"));
+    }
+
+    #[test]
+    fn hidden_project_names_match_camel_case_diacritics_and_plurals() {
+        let hidden = ["Payroll", "Café", "給与"]
+            .iter()
+            .map(|name| fold_words(name, true).join(" "))
+            .collect::<Vec<_>>();
+        assert_eq!(hidden, ["payroll", "cafe", "給与"]);
+        let view = ProjectView {
+            shared: vec![],
+            allowed: Some(HashSet::new()),
+            hidden,
+        };
+        for leak in [
+            "Moved PayrollExport to cron",
+            "payrollExport.csv",
+            "HTMLPayroll",
+            "Payroll2026 review",
+            "Payrolls due Friday",
+            "Payroll's owner",
+            "Cafe menu",
+            "CAFÉ",
+            "Cafe\u{301} launch",
+            "ｐａｙｒｏｌｌ",
+            "https://payroll.example.com/run",
+            "給与計算の確認",
+        ] {
+            assert!(view.names_hidden(leak), "{leak}");
+        }
+        for fine in ["Cafeteria", "Rust tooling", "pay day", "Atlas"] {
+            assert!(!view.names_hidden(fine), "{fine}");
+        }
+    }
+
+    fn insert_profile(db: &Database, created_at: i64, profile: &ProfileDocument) {
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(?1,?2,'daily',?3)",rusqlite::params![created_at, format!("day-{created_at}"), serde_json::to_string(profile).unwrap()]).unwrap();
+    }
+
+    #[test]
+    fn a_restricted_profile_hides_every_known_project_name_and_the_summary() {
+        use crate::models::CorrectionKind::*;
+        let db = Database::in_memory().unwrap();
+        // Payroll and Ledger were projects once; the model dropped them.
+        insert_profile(
+            &db,
+            1,
+            &ProfileDocument {
+                active_projects: vec!["Atlas".into(), "Payroll".into(), "Ledger".into()],
+                ..Default::default()
+            },
+        );
+        insert_profile(
+            &db,
+            2,
+            &ProfileDocument {
+                summary: "Builds Payroll tooling and ships Atlas".into(),
+                interests: vec![
+                    "PayrollExport scripts".into(),
+                    "Ledgers cleanup".into(),
+                    "Orion launch".into(),
+                    "Mercury notes".into(),
+                    "Cafe opening hours".into(),
+                    "Beacon v1 design".into(),
+                    "Atlas release".into(),
+                    "Rust tooling".into(),
+                ],
+                active_projects: vec!["Atlas".into(), "Orion".into(), "Mercury".into()],
+                ..Default::default()
+            },
+        );
+        let typed =
+            |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
+                id: id.into(),
+                kind,
+                subject: subject.into(),
+                target: target.map(Into::into),
+                ..Default::default()
+            };
+        for correction in [
+            // Retired.
+            typed("r", ProjectRetire, "Orion", None),
+            // Added and still active, but not allowed.
+            typed("a", ProjectAdd, "Café", None),
+            // Renamed away, then retired: "Beacon v1" survives only here.
+            typed("n", ProjectRename, "Beacon", Some("Beacon v1")),
+            typed("r2", ProjectRetire, "Beacon", None),
+        ] {
+            db.upsert_project_correction(&correction).unwrap();
+        }
+        db.upsert_correction(&crate::models::UserCorrection {
+            id: "note".into(),
+            subject: "Wants Ledger numbers weekly".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        db.update_settings(|s| {
+            // Mercury is hidden by the user.
+            s.suppressed_profile_items = vec![stable_profile_id("projects", "Mercury")];
+            Ok(())
+        })
+        .unwrap();
+        let get = |client: &ClientView| {
+            serve(
+                &db,
+                &ask(ToolName::GetProfile, None),
+                None,
+                false,
+                client,
+                &[],
+            )
+            .unwrap()
+            .content["data"]
+                .clone()
+        };
+        // Without an allowlist nothing changes.
+        let open = get(&client());
+        assert_eq!(open["summary"], "Builds Payroll tooling and ships Atlas");
+        assert_eq!(open["interests"].as_array().unwrap().len(), 8);
+        assert_eq!(open["preferences"].as_array().unwrap().len(), 1);
+
+        let mut limited = client();
+        limited.project_allowlist = Some(vec!["atlas".into()]);
+        let data = get(&limited);
+        assert_eq!(data["summary"], "");
+        assert_eq!(
+            data["interests"],
+            json!(["Atlas release", "Rust tooling"]),
+            "{data}"
+        );
+        assert_eq!(data["preferences"], json!([]));
+    }
+
+    #[test]
+    fn a_project_allowlist_limits_activity_to_events_of_allowed_projects() {
+        let db = Database::in_memory().unwrap();
+        insert_profile(
+            &db,
+            1,
+            &ProfileDocument {
+                active_projects: vec!["Knov".into(), "Payroll".into()],
+                ..Default::default()
+            },
+        );
+        let now = Utc::now().timestamp();
+        let rows = [
+            // Knov's session, directly.
+            ("Code", "serve.rs — knov", None, now - 500),
+            // Payroll's session.
+            (
+                "Google Chrome",
+                "Run dashboard",
+                Some("https://payroll.example.com/run"),
+                now - 400,
+            ),
+            // No session: unassigned.
+            ("Figma", "Untitled", None, now - 300),
+            // Context for both projects.
+            (
+                "Safari",
+                "serde docs",
+                Some("https://docs.rs/serde"),
+                now - 200,
+            ),
+            // Knov's session, but its title names the hidden project.
+            ("Numbers", "PayrollExport.csv", None, now - 100),
+        ];
+        for (index, (app, title, url, at)) in rows.iter().enumerate() {
+            db.insert_event(&event(app, title, *url, *at), &index.to_string())
+                .unwrap();
+        }
+        let id = |app: &str| -> i64 {
+            db.conn()
+                .query_row(
+                    "SELECT id FROM activity_events WHERE app_name=?1",
+                    [app],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let sql = format!(
+            "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
+                   facts_json,input_hash,updated_at)
+                 VALUES('k','knov','Knov',{s},{e},'{{}}','h',1),
+                       ('p','payroll','Payroll',{s},{e},'{{}}','h',1);
+                 INSERT INTO work_session_events(session_id,event_id,attribution) VALUES
+                   ('k',{code},'direct'),('p',{chrome},'direct'),
+                   ('k',{safari},'contextual'),('p',{safari},'contextual'),
+                   ('k',{numbers},'direct'),('p',{code},'interruption');",
+            s = now - 600,
+            e = now - 50,
+            code = id("Code"),
+            chrome = id("Google Chrome"),
+            safari = id("Safari"),
+            numbers = id("Numbers"),
+        );
+        db.conn().execute_batch(&sql).unwrap();
+        let call = |tool: ToolName, query: Option<&str>, client: &ClientView| {
+            let mut ask = ask(tool, Some(Range::H24));
+            ask.query = query.map(Into::into);
+            serve(&db, &ask, None, false, client, &[])
+                .unwrap()
+                .content
+                .to_string()
+        };
+        let mut limited = client();
+        limited.project_allowlist = Some(vec!["knov".into()]);
+        for tool in [
+            ToolName::GetRecentActivity,
+            ToolName::GetRawActivity,
+            ToolName::SearchContext,
+        ] {
+            let query =
+                (tool == ToolName::SearchContext).then_some("serve docs dashboard untitled");
+            // Without an allowlist every event is there, as before.
+            let open = call(tool, query, &client());
+            for app in ["Code", "Google Chrome", "Figma", "Safari"] {
+                assert!(open.contains(app), "{tool:?} {open}");
+            }
+            let body = call(tool, query, &limited);
+            assert!(body.contains("Code"), "{tool:?} {body}");
+            for private in [
+                "Google Chrome",
+                "payroll",
+                "Figma",
+                "Safari",
+                "docs.rs",
+                "Numbers",
+                "Payroll",
+            ] {
+                assert!(!body.contains(private), "{tool:?} {private} {body}");
+            }
+        }
+        let mut search = ask(ToolName::SearchContext, Some(Range::H24));
+        search.query = Some("dashboard".into());
+        let served = serve(&db, &search, None, false, &limited, &[]).unwrap();
+        assert_eq!(served.content["data"]["matchedEvents"], 0);
+        // An agent limited to no projects reads no activity.
+        limited.project_allowlist = Some(vec![]);
+        let raw = serve(
+            &db,
+            &ask(ToolName::GetRawActivity, Some(Range::H24)),
+            None,
+            false,
+            &limited,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(raw.content["data"]["events"], json!([]));
+    }
+
+    #[test]
+    fn correction_saves_and_profile_refreshes_prune_allowlists_as_they_retire_names() {
+        use crate::models::{CorrectionKind, UserCorrection};
+        let db = Database::in_memory().unwrap();
+        let refresh = |names: &[&str], day: &str| {
+            let profile = ProfileDocument {
+                active_projects: names.iter().map(|name| name.to_string()).collect(),
+                ..Default::default()
+            };
+            db.commit_profile_refresh(&profile, &[], day, "daily", None)
+                .unwrap();
+        };
+        let correction = |id: &str, kind, subject: &str, target: Option<&str>| UserCorrection {
+            id: id.into(),
+            kind,
+            subject: subject.into(),
+            target: target.map(Into::into),
+            ..Default::default()
+        };
+        let (agent, _) = db.mcp_create_client("codex", "Agent", None, 1).unwrap();
+        let stored = || {
+            db.mcp_client(&agent.id)
+                .unwrap()
+                .unwrap()
+                .project_allowlist
+                .unwrap()
+        };
+        refresh(&["Atlas", "Orion", "Vega"], "2026-12-01");
+        db.mcp_set_project_allowlist(
+            &agent.id,
+            Some(&["Atlas".into(), "Orion".into(), "Vega".into()]),
+            2,
+        )
+        .unwrap();
+        // Retiring a project drops its key with the save, no read needed.
+        db.upsert_project_correction(&correction(
+            "retire",
+            CorrectionKind::ProjectRetire,
+            "Orion",
+            None,
+        ))
+        .unwrap();
+        assert_eq!(stored(), vec!["atlas".to_string(), "vega".to_string()]);
+        // A rename keeps access: the earlier name still covers the project.
+        db.upsert_project_correction(&correction(
+            "rename",
+            CorrectionKind::ProjectRename,
+            "Atlas 2",
+            Some("Atlas"),
+        ))
+        .unwrap();
+        assert_eq!(stored(), vec!["atlas".to_string(), "vega".to_string()]);
+        // A refresh whose model list drops Vega drops its key in the same commit.
+        refresh(&["Atlas", "Orion"], "2026-12-02");
+        assert_eq!(stored(), vec!["atlas".to_string()]);
+        // Removing an added project's correction drops its key.
+        db.upsert_project_correction(&correction("add", CorrectionKind::ProjectAdd, "Lyra", None))
+            .unwrap();
+        db.mcp_set_project_allowlist(&agent.id, Some(&["Atlas 2".into(), "Lyra".into()]), 3)
+            .unwrap();
+        db.remove_correction("add").unwrap();
+        assert_eq!(stored(), vec!["atlas 2".to_string()]);
+        // None of the retired names is granted when it returns.
+        refresh(&["Atlas", "Orion", "Vega", "Lyra"], "2026-12-03");
+        db.remove_correction("retire").unwrap();
+        assert_eq!(stored(), vec!["atlas 2".to_string()]);
+        let visible = serve(
+            &db,
+            &ask(ToolName::GetProjects, None),
+            None,
+            false,
+            &db.mcp_client(&agent.id).unwrap().unwrap(),
+            &[],
+        )
+        .unwrap()
+        .content["data"]["activeProjects"]
+            .clone();
+        assert_eq!(visible, json!(["Atlas 2"]));
+    }
+
+    #[test]
+    fn a_stale_allowlist_key_is_pruned_and_never_grants_a_returning_name() {
+        let db = Database::in_memory().unwrap();
+        let projects = |names: &[&str], at: i64| {
+            insert_profile(
+                &db,
+                at,
+                &ProfileDocument {
+                    active_projects: names.iter().map(|name| name.to_string()).collect(),
+                    ..Default::default()
+                },
+            )
+        };
+        projects(&["Atlas", "Orion"], 1);
+        let (agent, _) = db.mcp_create_client("codex", "Agent", None, 1).unwrap();
+        let (other, _) = db.mcp_create_client("cursor", "Other", None, 1).unwrap();
+        db.mcp_set_project_allowlist(&agent.id, Some(&["Orion".into(), "Atlas".into()]), 2)
+            .unwrap();
+        db.mcp_set_project_allowlist(&other.id, Some(&["Orion".into()]), 2)
+            .unwrap();
+        let visible = |id: &str| {
+            let client = db.mcp_client(id).unwrap().unwrap();
+            serve(
+                &db,
+                &ask(ToolName::GetProjects, None),
+                None,
+                false,
+                &client,
+                &[],
+            )
+            .unwrap()
+            .content["data"]["activeProjects"]
+                .clone()
+        };
+        let stored = |id: &str| db.mcp_client(id).unwrap().unwrap().project_allowlist;
+        assert_eq!(visible(&agent.id), json!(["Atlas", "Orion"]));
+        // A rename keeps the key: the earlier name still covers the project.
+        db.upsert_project_correction(&crate::models::UserCorrection {
+            id: "n".into(),
+            kind: crate::models::CorrectionKind::ProjectRename,
+            subject: "Atlas 2".into(),
+            target: Some("Atlas".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(db.mcp_prune_project_allowlists().unwrap(), 0);
+        // The model drops Orion: the first read prunes its key everywhere.
+        projects(&["Atlas"], 2);
+        assert_eq!(visible(&agent.id), json!(["Atlas 2"]));
+        assert_eq!(stored(&agent.id), Some(vec!["atlas".to_string()]));
+        assert_eq!(stored(&other.id), Some(vec![]));
+        // A new Orion later is not shared with either agent.
+        projects(&["Atlas", "Orion"], 3);
+        assert_eq!(visible(&agent.id), json!(["Atlas 2"]));
+        assert_eq!(visible(&other.id), json!([]));
+        // Without an allowlist nothing is stored or pruned.
+        db.mcp_set_project_allowlist(&other.id, None, 4).unwrap();
+        assert_eq!(db.mcp_prune_project_allowlists().unwrap(), 0);
+        assert_eq!(stored(&other.id), None);
     }
 
     #[test]
@@ -1258,6 +1934,8 @@ mod tests {
             &AgentReport {
                 completed: vec![
                     "Moved the Payroll importer behind a flag".into(),
+                    "Retried the PayrollExport job".into(),
+                    "Synced the Cafe menu export".into(),
                     "Shipped the consent screen copy".into(),
                 ],
                 ..Default::default()
@@ -1265,6 +1943,14 @@ mod tests {
             "r-mention",
             now - 1_800,
         )
+        .unwrap();
+        // A hidden project whose name has a diacritic.
+        db.upsert_project_correction(&crate::models::UserCorrection {
+            id: "cafe".into(),
+            kind: crate::models::CorrectionKind::ProjectAdd,
+            subject: "Café".into(),
+            ..Default::default()
+        })
         .unwrap();
         let grants = [
             grant(Scope::RecentActivity, Some(Range::D30)),
@@ -1290,6 +1976,7 @@ mod tests {
         limited.project_allowlist = Some(vec!["knov".into()]);
         let limited = body(&limited);
         assert!(!limited.contains("Payroll"), "{limited}");
+        assert!(!limited.contains("Cafe menu"), "{limited}");
         assert!(
             limited.contains("Shipped the consent screen copy"),
             "{limited}"

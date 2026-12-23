@@ -26,6 +26,9 @@ file names that pass the same path filters. Diffs, message bodies, file
 contents, emails and absolute paths are not stored. Commit rows are ordinary
 activity: pauses, app and time exclusions, and excluded sites named in the
 subject apply when they are written, and retention and deletion cover them.
+A commit authored during an earlier pause or period with collection off
+(both are remembered for 100 days) or inside an excluded time window is never
+stored.
 Turning the setting off stops collection; stored commits follow normal
 retention. A commit counts as evidence that a change was committed, never
 that the work was verified or finished.
@@ -36,7 +39,9 @@ workspace inside a larger repository (for example a dotfiles repository in
 the home folder) is skipped. Knov runs `/usr/bin/git` when present, with the
 repository's filesystem monitor and hooks turned off, no pager, and no
 external diff or text conversion, so a repository cannot make Knov run its
-own programs. Branch names are sanitized like subjects. The branch recorded
+own programs. It also turns off the SSH command, credential helpers and
+every transport protocol, and disables lazy fetching, so reading a partial
+clone never contacts its remote. Branch names are sanitized like subjects. The branch recorded
 with a commit is the one checked out at scan time (commits reachable from
 `HEAD`), not necessarily the branch the commit was made on.
 
@@ -70,6 +75,12 @@ retried, with no unfiltered temporary disk copy.
   paused, collectors stop and historical backfill cannot add paused intervals.
   Timed pauses resume automatically. Completed pauses remain recorded long
   enough to filter subsequent history imports.
+- Turning collection off is recorded the same way: from that moment until it
+  is turned back on, no write path (Git commits, browser history imports, the
+  extension, editors) stores activity, while backfill of earlier activity
+  still works. The span is kept with the pauses for 100 days. A database
+  upgraded while collection was off starts the span at the upgrade, since the
+  earlier switch-off time was never recorded.
 - Desktop domain exclusions and collection policy reach the extension through
   its authenticated status channel. The extension combines its own excluded
   domains with the desktop rules and clears open/queued activity on pause.
@@ -92,12 +103,15 @@ Mac and follow the activity they came from:
   blocks, or lies wholly inside excluded time is not shown in the app, briefs,
   chat or to agents. The same holds for observed, inferred and agent-reported
   memory that cites such an event, and for anything whose text names an
-  excluded app or site. Sessions are rebuilt without the excluded evidence on
+  excluded app or site. If the hidden evidence is deleted later (by
+  retention or otherwise), the item is deleted with it rather than shown
+  again. Sessions are rebuilt without the excluded evidence on
   the next refresh. Items you confirmed stay (they are your statement), unless
   their text names the exclusion.
 - **Purge.** Deleting matched activity also deletes what was written from it:
-  model summaries of affected sessions, observed and inferred memory citing
-  the deleted events or screen summaries (even when other evidence remains),
+  model summaries of affected sessions, memory of every source except what
+  you confirmed that cites the deleted events or screen summaries (even when
+  other evidence, such as an agent's report of the same thing, remains),
   memory items of any source and agent report entries that name the excluded
   app or site, and stored sessions (including older ones outside the rebuild
   range) whose facts still name it. Removing the exclusion later does not
@@ -109,7 +123,13 @@ Mac and follow the activity they came from:
   Now's conversation so earlier answers citing them disappear. Items derived
   from your notes change when you edit the note.
 - **Retention and delete-all.** Sessions and memory whose evidence expires are
-  repaired or removed with it; `Delete everything` clears all of it.
+  repaired or removed with it. Any memory item you did not confirm that
+  cites an event or screen summary that is deleted, by retention or any
+  other deletion, is deleted too, even when other evidence remains: once
+  the activity is gone Knov cannot check it against your exclusions, so it
+  never shows it again. Agent reports follow the same 30-day window as
+  activity; items only they support are removed with them. `Delete
+  everything` clears all of it.
 
 A session summary is stored only if, when the model answers, the session is
 unchanged and every event and screen summary shown to the model still exists
@@ -217,9 +237,32 @@ and the project must be one Knov already knows and the agent may see. You can re
 reports and the items they created. The agent receives only counts back, and
 the audit log records the call without its contents.
 
+A report changes only that agent's own items. When it repeats something Knov
+observed or inferred, or another agent reported, it is attached to that item
+as supporting evidence only: the item keeps its provenance, source and
+retention, so deleting or excluding the activity behind it still removes it.
+A completion or decision that would resolve or replace such an item is
+stored as conflicting with it (shown as an uncertainty) and changes nothing;
+resolving it is yours to do, as for items you confirmed.
+
+Agent text cannot pose as another source. Markers such as "(confirmed)",
+"[inferred]" or "(reported by …)" are removed from report entries and from
+the agent's name, and briefs and chat context show provenance as a fixed
+tag at the start of a line ("- [reported by Codex] …", "- [confirmed] …",
+"- [inferred] …"; observed lines are unmarked).
+
+Reports are refused while capture is paused, while collection is off, or
+during an excluded time window, with the same error as any rejected report, so the agent learns
+nothing about your schedule.
+
 Each agent may store at most 50 reports per project in 24 hours, and a
 project holds at most 200 active agent-reported items; past either limit the
-report is refused with a stated reason and nothing is stored. A report about
+report is refused with a stated reason and nothing is stored. Entries count
+against the item limit as they are stored, so one report never passes it:
+entries past the limit are left out and the response says how many and
+which limit applied. Each agent may also create at most 200 items per
+project in 24 hours, counting items later replaced or resolved, so repeated
+rewording cannot grow memory without bound. A report about
 an unknown project fails with the same error as a malformed one. The residual
 signal is that a stored report confirms the project exists; storing one also
 puts it in front of you in Memory, and the daily limit bounds such probing.
@@ -236,6 +279,8 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 - Profiles, corrections, workflows and other derived documents remain until
   changed, purged or deleted. Workflow mining follows the recent activity
   window and preserves user reviews.
+- Agent reports, and memory items only they support, are kept for the same
+  rolling 30 days as activity.
 - The MCP audit log records time, agent, tool, scope, range, decision and counts.
   Returned response bodies and plaintext tokens are omitted. Audit rows are
   retained for 90 days, decided requests for 30 days.

@@ -80,19 +80,43 @@ written.
 Enforcement reads the allowlist from the hub's client identity, never from
 the payload. A project is covered when its current name or an earlier name
 (alias) has a listed key, so renames keep access; a retired or unknown key
-matches nothing.
+matches nothing. Such a stale key is also deleted from every agent's list
+(`mcp_prune_project_allowlists`) when the Agents overview loads (including
+after each save) and when a restricted agent's call finds one, so a later
+project that reuses the name is not shared without the user selecting it
+again. Pruning only removes keys that grant nothing, so it is not audited.
+The Agents page shows any stale key it still receives as "no longer a
+project" instead of counting it.
+
+"Hidden" below means every project name Knov knows that the allowlist does
+not cover: hidden, retired, suppressed and renamed-away projects, names in
+typed project corrections, and names stored in work sessions, project memory,
+agent reports and every saved profile version (so a project the model dropped
+still counts). Matching is by whole words after folding: Latin diacritics and
+full-width forms removed, lowercase, split at punctuation, camelCase and
+letter–digit boundaries ("PayrollExport", "Payroll2026"), with a trailing
+"s"/"es" allowed ("Payrolls"); CJK names match anywhere in the text. Data
+scoped to a shared project (its context and its activity) keeps a hidden name
+that is part of the shared project's own name ("Knov" inside "Knov app"),
+because the two cannot be told apart.
 
 | Tool | Effect of an allowlist |
 | --- | --- |
-| `get_projects` | Only covered projects (and their aliases); workflows and goals naming a hidden project are dropped |
+| `get_projects` | Only covered projects (and their aliases); only workflows and goals whose thread is a covered project, and none naming a hidden project |
 | `get_project_context` | Hidden projects do not exist for the call: naming one gives the unknown-project error; the default project and `otherRecentProjects` come from covered projects only |
 | `report_project_update` | A hidden project is rejected with the same message as an unknown one, before a one-time approval is consumed |
-| `search_context` (memories), `get_profile` | Profile projects are the covered ones; profile entries and notes naming a hidden project (whole words) are dropped |
+| `get_recent_activity`, `search_context`, `get_raw_activity` | Only events that work sessions attribute to a covered project (direct or contextual, as for project context) and to no other project's session; unassigned activity is excluded; an event whose app, title, URL or search query names a hidden project is dropped. Aggregates, matches and search memories are computed from what is left |
+| `get_profile`, `search_context` (memories) | Profile projects are the covered ones; interests, skills, patterns and notes naming a hidden project are dropped; `summary` is always `""` |
 
-The allowlist limits project-shaped data only. `get_recent_activity`
-aggregates, `search_context` aggregates and `get_raw_activity` events are
-governed by their own scopes and are not project-filtered; the Agents page
-says so next to the control. The tool catalog and MCP schemas are unchanged.
+The profile summary is one model-written paragraph about all of the user's
+work, so it can describe a hidden project without naming it; an agent with an
+allowlist gets an empty summary (the field stays, so the response shape is
+unchanged). The scope checks are unchanged: `get_project_context` is still
+approved as `recent_activity`, and the approval dialog names it "project
+context" and says that recent activity also covers activity summaries. With
+an allowlist that grant reveals only the covered projects' activity. Agents
+without an allowlist get exactly what they got before. The tool catalog and
+MCP schemas are unchanged.
 
 ### Agent reports (write scope)
 
@@ -117,8 +141,26 @@ rangeless and off by default:
 - Entries become `agent_reported` project memory: attributed to the agent,
   reviewable and deletable by the user, never treated as confirmed. They are
   stored as data; text in them is never interpreted as instructions.
-- The response has counts only (`stored`, `duplicate`, `created`, `merged`,
-  `resolved`, `rejected`). The audit row records metadata and sizes, no bodies.
+- Reports are refused while capture is paused, while collection is off, and
+  during an excluded time window. The hub checks before a one-time approval
+  is consumed and again when storing. The agent gets the same error as for
+  any rejected report, so it learns nothing about the user's schedule.
+- Limits per agent and project: 50 reports in 24 hours, 200 items created in
+  24 hours (`daily_item_limit`; items later superseded or resolved still
+  count), and 200 active agent-reported items per project
+  (`project_item_limit`). A report past the 50-report limit, or arriving when
+  either item limit is already reached, is refused. Nothing is stored and the
+  response is `{stored: false, duplicate: false, refused, message}`, where
+  `refused` is `daily_report_limit`, `daily_item_limit` or
+  `project_item_limit`.
+- Entries count against the item limits as they are stored, so one report
+  never passes them. Entries past a limit are left out but the report itself
+  is stored.
+- A stored report's response has counts only (`stored`, `duplicate`,
+  `created`, `merged`, `resolved`, `rejected`). If entries were left out it
+  also has `truncated` (how many), `limit` (`project_item_limit` or
+  `daily_item_limit`) and a `message` for the agent. The audit row records
+  metadata and sizes, no bodies.
 
 ## UI
 

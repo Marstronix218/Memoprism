@@ -212,6 +212,10 @@ pub struct Settings {
     /// Recent finished pauses, so a later backfill (Chrome history) never
     /// imports activity that happened while capture was paused.
     pub capture_pause_history: Vec<crate::exclusions::PauseSpan>,
+    /// When collection was last turned off, while it is off; `None` while it
+    /// is on. Turning it back on moves the span into `capture_pause_history`,
+    /// so backfills (Git commits, browser history) skip it like a pause.
+    pub collection_off_since: Option<i64>,
     pub selected_chrome_profiles: Vec<String>,
     pub behavioral_guidance_enabled: bool,
     pub launch_at_login: bool,
@@ -253,6 +257,7 @@ impl Default for Settings {
             capture_paused_until: None,
             capture_paused_at: None,
             capture_pause_history: vec![],
+            collection_off_since: None,
             selected_chrome_profiles: vec![],
             behavioral_guidance_enabled: true,
             launch_at_login: false,

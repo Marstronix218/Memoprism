@@ -57,6 +57,37 @@ KNOV_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
 
+## Isolated native smoke test
+
+Debug builds (and the debug `knov-mcp` and `knov-native-host`) read their data
+directory from `KNOV_DATA_DIR` (an absolute path) instead of
+`~/Library/Application Support/com.knov.desktop`. Release builds ignore the
+variable. With it set, the app also leaves launch-at-login and the Keychain
+alone. Seed synthetic databases (eval scenarios, capture paused, one approved
+agent with token `knov_mcp_smoke-test-token` and client name `smoke-client`).
+`upgrade/` is at schema v13, so opening it runs the later migrations and backup:
+
+```sh
+S=/tmp/knov-smoke   # must not contain fresh/ or upgrade/ yet
+KNOV_SMOKE_SEED_DIR=$S cargo test --manifest-path "$M" --lib smoke_seed_databases -- --ignored
+# a separate target dir keeps this build apart from a running `tauri dev`
+(cd apps/desktop && CARGO_TARGET_DIR=$S/target npx tauri build --debug --no-bundle \
+  --config '{"build":{"beforeBuildCommand":"npm run build"}}')
+KNOV_DATA_DIR=$S/upgrade $S/target/debug/knov-desktop
+```
+
+`--no-bundle` binaries serve the built `dist`, so no dev server is needed.
+With the override, the webview also gets its own WebKit data store, so its
+localStorage (for example the setup-wizard flag) is separate from normal debug
+runs. WKWebView cannot keep a store inside `KNOV_DATA_DIR`. WebKit keeps it in
+`~/Library/WebKit/knov-desktop/WebsiteDataStore/<id>`, where the id is derived
+from the override path. Each folder therefore gets one store, reused across
+launches. A new folder starts with empty storage and the wizard showing.
+Deleting `KNOV_DATA_DIR` does not delete the store. This needs macOS 14 or
+later; older systems use the shared store. Finishing the wizard turns
+collection on and selects this Mac's browser profiles, so don't click through
+it in a smoke run.
+
 ## Native smoke test
 
 Launch using `npm run dev:desktop`. This command uses the existing app-data

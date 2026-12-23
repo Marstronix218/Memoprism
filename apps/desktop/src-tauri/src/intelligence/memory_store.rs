@@ -51,6 +51,9 @@ const REQUEST_ID_MAX_CHARS: usize = 120;
 pub(crate) const MAX_REPORTS_PER_AGENT_PER_DAY: i64 = 50;
 /// Active `agent_reported` items one project may hold.
 pub(crate) const MAX_ACTIVE_AGENT_ITEMS: i64 = 200;
+/// Items one agent may create in one project in 24 hours, whatever became
+/// of them (superseded and resolved ones count), so churn stays bounded.
+pub(crate) const MAX_AGENT_ITEMS_PER_DAY: i64 = 200;
 /// The one error an agent gets for a report Knov will not store, whether the
 /// project is unknown or the report is malformed.
 const INVALID_REPORT: &str = "Knov could not accept this report.";
@@ -242,6 +245,9 @@ pub(crate) struct MemoryChanges {
     pub resolved: usize,
     pub superseded: usize,
     pub reopened: usize,
+    /// Agent entries not stored because an item limit was reached
+    /// ([`MAX_ACTIVE_AGENT_ITEMS`], [`MAX_AGENT_ITEMS_PER_DAY`]).
+    pub limited: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,8 +284,11 @@ pub(crate) struct ReportOutcome {
     pub rejected: usize,
     pub changes: MemoryChanges,
     /// Why nothing was stored although the report was valid: a limit
-    /// (`daily_report_limit`, `project_item_limit`).
+    /// (`daily_report_limit`, `project_item_limit`, `daily_item_limit`).
     pub refused: Option<&'static str>,
+    /// The limit that kept `changes.limited` entries from being stored
+    /// (`project_item_limit` or `daily_item_limit`), when any were.
+    pub truncated_by: Option<&'static str>,
 }
 
 #[allow(dead_code)] // Constructed by the Tauri command in a later wave.
@@ -311,6 +320,9 @@ struct Candidate<'a> {
     evidence: Vec<(&'static str, String, bool)>,
     /// Item ids the source names explicitly.
     relates_to: &'a [String],
+    /// Whether a new item may be created (false once an agent's item limit
+    /// is reached; the candidate may still support its own existing items).
+    may_create: bool,
 }
 
 /// Subject words of `text`, sorted; the dedupe key joins them.
@@ -600,6 +612,23 @@ fn set_conflict(conn: &Connection, id: &str, with: &str, now: i64) -> AppResult<
     Ok(())
 }
 
+/// Whether `item` was reported by `agent` itself.
+fn owned_by(item: &MemoryItem, agent: Option<&AgentIdentity>) -> bool {
+    item.provenance == Provenance::AgentReported
+        && agent.is_some_and(|agent| item.source_agent.as_deref() == Some(&agent.client_id))
+}
+
+/// Whether `actor` may resolve or supersede `target`. An agent's item may
+/// only change that agent's own items: replacing or resolving what was
+/// observed, inferred or reported by another agent needs the user, so the
+/// change is recorded as a conflict instead (as for what the user confirmed).
+fn may_change(actor: &MemoryItem, target: &MemoryItem) -> bool {
+    actor.provenance != Provenance::AgentReported
+        || (target.provenance == Provenance::AgentReported
+            && target.source_agent.is_some()
+            && target.source_agent == actor.source_agent)
+}
+
 /// Stores `candidate`: merged into a duplicate (exact or fuzzy key, same
 /// project and kind) or inserted. Returns the item to run the lifecycle
 /// rules for, or `None` when nothing (more) may change.
@@ -637,6 +666,10 @@ fn record(
                 })
         });
     let Some(item) = found else {
+        if !candidate.may_create {
+            changes.limited += 1;
+            return Ok(None);
+        }
         let id = format!("mem-{}", Uuid::new_v4());
         let (agent_id, agent_name) = candidate
             .agent
@@ -713,26 +746,27 @@ fn record(
         untombstone(conn, &item.project_key, candidate.kind, &item.dedupe_key)?;
         return Ok(Some(item.id.clone()));
     }
+    if candidate.provenance == Provenance::AgentReported && !owned_by(item, candidate.agent) {
+        // An agent's report supports what was observed, inferred or reported
+        // by another agent as evidence only: it never relabels the item, takes
+        // it over, renews it or brings it back. The item keeps the
+        // provenance, source and lifetime of its own evidence.
+        return Ok(None);
+    }
     let certainty = item.certainty.max(candidate.certainty);
     conn.execute(
         "UPDATE project_memory_items SET certainty=?2,
            last_supported_at=MAX(last_supported_at,?3),updated_at=?4 WHERE id=?1",
         params![item.id, certainty.as_str(), candidate.support_at, now],
     )?;
-    if candidate.provenance.rank() > item.provenance.rank() {
-        let (agent_id, agent_name) = candidate
-            .agent
-            .map(|agent| {
-                (
-                    Some(agent.client_id.clone()),
-                    Some(agent.client_name.clone()),
-                )
-            })
-            .unwrap_or((None, None));
+    // Only observation upgrades an inferred item; agents never get here
+    // with a weaker item (see above).
+    if candidate.provenance.rank() > item.provenance.rank()
+        && candidate.provenance != Provenance::AgentReported
+    {
         conn.execute(
-            "UPDATE project_memory_items SET provenance=?2,source_agent=?3,source_agent_name=?4
-             WHERE id=?1",
-            params![item.id, candidate.provenance.as_str(), agent_id, agent_name],
+            "UPDATE project_memory_items SET provenance=?2 WHERE id=?1",
+            params![item.id, candidate.provenance.as_str()],
         )?;
     }
     revive(conn, item, candidate, now, changes)?;
@@ -863,10 +897,13 @@ fn replace_older(
             }
         }
         let (rank, other_rank) = (item.provenance.rank(), other.provenance.rank());
-        if other.provenance == Provenance::UserConfirmed
-            && item.provenance != Provenance::UserConfirmed
+        if (other.provenance == Provenance::UserConfirmed
+            && item.provenance != Provenance::UserConfirmed)
+            || !may_change(item, &other)
         {
             set_conflict(conn, &item.id, &other.id, now)?;
+        } else if !may_change(&other, item) {
+            set_conflict(conn, &other.id, &item.id, now)?;
         } else if rank >= other_rank && item.last_supported_at >= other.last_supported_at {
             conn.execute(
                 "UPDATE project_memory_items SET status=?2,superseded_by=?3,updated_at=?4 WHERE id=?1",
@@ -913,8 +950,9 @@ fn resolve_matching(
         if item.last_supported_at < target.last_supported_at {
             continue;
         }
-        if target.provenance == Provenance::UserConfirmed
-            && item.provenance != Provenance::UserConfirmed
+        if (target.provenance == Provenance::UserConfirmed
+            && item.provenance != Provenance::UserConfirmed)
+            || !may_change(item, &target)
         {
             set_conflict(conn, &item.id, &target.id, now)?;
             continue;
@@ -953,7 +991,9 @@ fn resolve_by_existing(
     let Some(done) = resolver else {
         return Ok(());
     };
-    if item.provenance == Provenance::UserConfirmed && done.provenance != Provenance::UserConfirmed
+    if (item.provenance == Provenance::UserConfirmed
+        && done.provenance != Provenance::UserConfirmed)
+        || !may_change(&done, item)
     {
         return set_conflict(conn, &done.id, &item.id, now);
     }
@@ -1046,6 +1086,7 @@ pub(crate) fn apply_session_summary(
                 support_at: evidence_time(conn, &objective.event_ids, session.ended_at)?,
                 evidence: evidence(&objective.event_ids, &objective.segment_ids),
                 relates_to: &[],
+                may_create: true,
             },
             now,
             &mut changes,
@@ -1065,6 +1106,7 @@ pub(crate) fn apply_session_summary(
                 support_at: evidence_time(conn, &claim.event_ids, session.ended_at)?,
                 evidence: evidence(&claim.event_ids, &claim.segment_ids),
                 relates_to: &claim.relates_to,
+                may_create: true,
             },
             now,
             &mut changes,
@@ -1184,9 +1226,120 @@ fn resolve_project(db: &Database, name: &str) -> AppResult<Vec<String>> {
         })
 }
 
+/// Whether a bracketed phrase reads like a provenance marker Knov renders
+/// ("confirmed", "inferred", "observed", "reported by …").
+fn is_provenance_label(inner: &str) -> bool {
+    // Fullwidth letters ("ＣＯＮＦＩＲＭＥＤ") read the same.
+    let inner = inner
+        .chars()
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            '\u{3000}' => ' ',
+            _ => c,
+        })
+        .collect::<String>();
+    let inner = inner
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+        .replace(['_', '-'], " ");
+    let inner = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "confirmed",
+        "inferred",
+        "observed",
+        "reported by",
+        "user confirmed",
+        "agent reported",
+        "verified",
+    ]
+    .iter()
+    .any(|label| {
+        inner == *label
+            || inner
+                .strip_prefix(label)
+                .is_some_and(|rest| rest.starts_with(' '))
+    })
+}
+
+/// `text` without anything shaped like a provenance marker in brackets or
+/// parentheses ("(confirmed)", "[inferred]", "(Reported by Codex)", also
+/// unclosed at the end): an agent's words cannot pass themselves off as
+/// confirmed by the user or as coming from someone else.
+pub(crate) fn without_provenance_labels(text: &str) -> String {
+    const OPENERS: [char; 4] = ['(', '[', '\u{ff08}', '\u{ff3b}'];
+    const CLOSERS: [char; 4] = [')', ']', '\u{ff09}', '\u{ff3d}'];
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if OPENERS.contains(&chars[index]) {
+            let close = chars[index + 1..]
+                .iter()
+                .position(|c| CLOSERS.contains(c) || OPENERS.contains(c))
+                .map(|offset| index + 1 + offset)
+                .filter(|end| CLOSERS.contains(&chars[*end]));
+            let end = close.unwrap_or(chars.len());
+            let inner = chars[index + 1..end].iter().collect::<String>();
+            if is_provenance_label(&inner) {
+                index = (end + 1).min(chars.len());
+                out.push(' ');
+                continue;
+            }
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // "done (confirmed)." leaves "done ." behind.
+    let mut tidy = String::with_capacity(joined.len());
+    let mut chars = joined.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' '
+            && chars
+                .peek()
+                .is_some_and(|next| matches!(next, '.' | ',' | ';' | ':'))
+        {
+            continue;
+        }
+        tidy.push(c);
+    }
+    tidy
+}
+
+/// An agent's name as shown in a provenance tag ("[reported by NAME]"):
+/// brackets and parentheses removed, so a name cannot close the tag early
+/// or add a marker of its own; "an agent" when nothing is left.
+pub(crate) fn agent_display_name(name: &str) -> String {
+    let name = without_provenance_labels(name)
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '(' | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '\u{ff08}'
+                    | '\u{ff09}'
+                    | '\u{ff3b}'
+                    | '\u{ff3d}'
+            )
+        })
+        .collect::<String>();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().any(char::is_alphanumeric) {
+        name
+    } else {
+        "an agent".into()
+    }
+}
+
 /// Sanitized text for an agent or user entry, or `None` when it names an
 /// excluded app or site (the user's own entry: an excluded site only, see
-/// [`text_excluded`]) or nothing is left after redaction.
+/// [`text_excluded`]) or nothing is left after redaction. An agent's entry
+/// also loses anything shaped like a provenance marker.
 fn sanitized_entry(text: &str, limit: usize, rules: &Exclusions, user: bool) -> Option<String> {
     let excluded = |text: &str| {
         if user {
@@ -1195,11 +1348,20 @@ fn sanitized_entry(text: &str, limit: usize, rules: &Exclusions, user: bool) -> 
             rules.mentions_excluded(text)
         }
     };
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = if user {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    } else {
+        without_provenance_labels(text)
+    };
     if text.is_empty() || excluded(&text) {
         return None;
     }
     let clean = external_text(&text, limit);
+    let clean = if user {
+        clean
+    } else {
+        without_provenance_labels(&clean)
+    };
     let left = clean
         .replace("[redacted]", "")
         .replace("[local-path-redacted]", "");
@@ -1265,6 +1427,11 @@ pub(crate) fn apply_agent_report(
     // check below, so a retry of a stored report stays a duplicate.
     let validated = check_sizes(report).and_then(|()| resolve_project(db, project));
     let rules = Exclusions::from_settings(&db.settings()?);
+    // The name shown in "[reported by NAME]" cannot carry a marker of its own.
+    let agent = &AgentIdentity {
+        client_id: agent.client_id.clone(),
+        client_name: agent_display_name(&agent.client_name),
+    };
     let mut conn = db.conn();
     // IMMEDIATE: the duplicate check, the limits and the insert run under
     // one write lock, so concurrent writers (another connection, such as
@@ -1296,22 +1463,27 @@ pub(crate) fn apply_agent_report(
             rejected: 0,
             changes: MemoryChanges::default(),
             refused: None,
+            truncated_by: None,
         });
     }
     // Malformed reports and unknown projects fail alike, so an agent
     // cannot tell them apart (only a stored report shows a project exists).
     let keys = validated.map_err(|_| AppError::InvalidInput(INVALID_REPORT.into()))?;
     let project_key = keys[0].clone();
-    if let Some(limit) = report_limit(&tx, &agent.client_id, &keys, now)? {
-        return Ok(ReportOutcome {
-            report_id: String::new(),
-            project_key,
-            duplicate: false,
-            rejected: 0,
-            changes: MemoryChanges::default(),
-            refused: Some(limit),
-        });
-    }
+    let room = match report_limit(&tx, &agent.client_id, &keys, now)? {
+        Err(limit) => {
+            return Ok(ReportOutcome {
+                report_id: String::new(),
+                project_key,
+                duplicate: false,
+                rejected: 0,
+                changes: MemoryChanges::default(),
+                refused: Some(limit),
+                truncated_by: None,
+            })
+        }
+        Ok(room) => room,
+    };
     let mut rejected = 0;
     let mut clean_list = |list: &[String]| -> Vec<String> {
         let mut kept: Vec<String> = Vec::new();
@@ -1394,7 +1566,12 @@ pub(crate) fn apply_agent_report(
                 .iter()
                 .map(|text| (MemoryKind::Completed, text)),
         );
+    // Every entry counts against the item limits as it is stored: once
+    // either is reached, the remaining entries may only support existing
+    // items and the rest are left out (`changes.limited`).
+    let (mut room, truncated_by) = room;
     for (kind, text) in entries {
+        let created = changes.created;
         record_and_apply(
             &tx,
             &Candidate {
@@ -1408,10 +1585,12 @@ pub(crate) fn apply_agent_report(
                 support_at: now,
                 evidence: vec![("agent_report", report_id.clone(), false)],
                 relates_to: &[],
+                may_create: room > 0,
             },
             now,
             &mut changes,
         )?;
+        room = room.saturating_sub(changes.created - created);
     }
     tx.commit()?;
     Ok(ReportOutcome {
@@ -1421,19 +1600,23 @@ pub(crate) fn apply_agent_report(
         rejected,
         changes,
         refused: None,
+        truncated_by: (changes.limited > 0).then_some(truncated_by),
     })
 }
 
 /// The limit a new report from `client_id` about the project with `keys`
-/// would exceed: [`MAX_REPORTS_PER_AGENT_PER_DAY`] reports (deleted ones
-/// count) in the last 24 hours, or [`MAX_ACTIVE_AGENT_ITEMS`] active
-/// agent-reported items in the project.
+/// would exceed (`Err`): [`MAX_REPORTS_PER_AGENT_PER_DAY`] reports (deleted
+/// ones count) in the last 24 hours, [`MAX_ACTIVE_AGENT_ITEMS`] active
+/// agent-reported items in the project, or [`MAX_AGENT_ITEMS_PER_DAY`]
+/// items the agent created there in 24 hours (superseded and resolved ones
+/// count). Otherwise (`Ok`) how many items the report may still create, and
+/// the limit that number comes from.
 fn report_limit(
     conn: &Connection,
     client_id: &str,
     keys: &[String],
     now: i64,
-) -> AppResult<Option<&'static str>> {
+) -> AppResult<Result<(usize, &'static str), &'static str>> {
     let keys = serde_json::to_string(keys)?;
     let recent: i64 = conn.query_row(
         "SELECT COUNT(*) FROM agent_project_reports
@@ -1442,16 +1625,48 @@ fn report_limit(
         |row| row.get(0),
     )?;
     if recent >= MAX_REPORTS_PER_AGENT_PER_DAY {
-        return Ok(Some("daily_report_limit"));
+        return Ok(Err("daily_report_limit"));
     }
     let active: i64 = conn.query_row(
         "SELECT COUNT(*) FROM project_memory_items
          WHERE provenance='agent_reported' AND project_key IN (SELECT value FROM json_each(?1))
            AND status IN ('current','open','recorded','stale')",
-        [keys],
+        [&keys],
         |row| row.get(0),
     )?;
-    Ok((active >= MAX_ACTIVE_AGENT_ITEMS).then_some("project_item_limit"))
+    if active >= MAX_ACTIVE_AGENT_ITEMS {
+        return Ok(Err("project_item_limit"));
+    }
+    let created: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM project_memory_items
+         WHERE source_agent=?1 AND project_key IN (SELECT value FROM json_each(?2))
+           AND created_at>?3",
+        params![client_id, keys, now - 86_400],
+        |row| row.get(0),
+    )?;
+    if created >= MAX_AGENT_ITEMS_PER_DAY {
+        return Ok(Err("daily_item_limit"));
+    }
+    let (active_room, daily_room) = (
+        MAX_ACTIVE_AGENT_ITEMS - active,
+        MAX_AGENT_ITEMS_PER_DAY - created,
+    );
+    Ok(Ok(if active_room <= daily_room {
+        (active_room as usize, "project_item_limit")
+    } else {
+        (daily_room as usize, "daily_item_limit")
+    }))
+}
+
+/// Retention for agent reports: reports received before `cutoff` (the
+/// activity retention cutoff) are deleted, deleted ones included. The
+/// caller then runs [`super::reconcile`], which removes the items only
+/// those reports supported. Returns how many reports were deleted.
+pub(crate) fn expire_agent_reports(conn: &Connection, cutoff: i64) -> AppResult<usize> {
+    Ok(conn.execute(
+        "DELETE FROM agent_project_reports WHERE received_at < ?1",
+        [cutoff],
+    )?)
 }
 
 /// Deletes an agent report: its content is wiped (the request id is kept so
@@ -1628,6 +1843,7 @@ pub(crate) fn add_user_item(
                 support_at: now,
                 evidence: Vec::new(),
                 relates_to: &[],
+                may_create: true,
             },
             now,
             &mut changes,
@@ -1644,15 +1860,26 @@ pub(crate) fn add_user_item(
 
 // ---------------------------------------------------------------- reconcile
 
-/// Memory part of [`super::reconcile`]: drops evidence links to deleted
-/// events, segments, sessions, reports and corrections; agent items left
-/// without their report fall back to `inferred` when other observed evidence
-/// remains and are deleted otherwise; observed and inferred items without
-/// non-model evidence are deleted; items resolved or superseded by an item
-/// that is gone (or disputed) are restored.
+/// Memory part of [`super::reconcile`]: every item not confirmed by the user
+/// that cites a deleted event or screen segment is deleted, whatever its
+/// provenance and other evidence (once the event is gone, the rules can no
+/// longer tell whether it would be hidden, so it is never shown again);
+/// then evidence links to deleted events, segments, sessions, reports and
+/// corrections are dropped; agent items left without their report fall
+/// back to `inferred` when other observed evidence remains and are deleted
+/// otherwise; observed and inferred items without non-model evidence are
+/// deleted; items resolved or superseded by an item that is gone (or
+/// disputed) are restored.
 pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
-        "DELETE FROM project_memory_evidence WHERE
+        "DELETE FROM project_memory_items
+           WHERE provenance<>'user_confirmed' AND id IN (
+             SELECT e.item_id FROM project_memory_evidence e
+             WHERE (e.ref_kind='event' AND NOT EXISTS (SELECT 1 FROM activity_events a
+                      WHERE a.id=CAST(e.ref_id AS INTEGER)))
+                OR (e.ref_kind='segment' AND NOT EXISTS (SELECT 1 FROM screen_segments s
+                      WHERE s.id=CAST(e.ref_id AS INTEGER))));
+         DELETE FROM project_memory_evidence WHERE
            (ref_kind='event' AND NOT EXISTS (SELECT 1 FROM activity_events a
               WHERE a.id=CAST(project_memory_evidence.ref_id AS INTEGER)))
            OR (ref_kind='segment' AND NOT EXISTS (SELECT 1 FROM screen_segments s
@@ -1741,6 +1968,7 @@ pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
             .filter(|other| {
                 other.provenance.rank() >= item.provenance.rank()
                     && other.last_supported_at > item.last_supported_at
+                    && may_change(other, &item)
             })
             .max_by_key(|other| (other.last_supported_at, other.id.clone()));
         if let Some(newer) = newer {
@@ -2328,7 +2556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blocker_resolved_by_an_agent_report_is_gone_from_current_memory() {
+    fn an_agent_report_cannot_resolve_an_inferred_blocker() {
         let db = database();
         // Monday: a session shows the login redirect loop failing.
         let blocker = infer(
@@ -2364,11 +2592,15 @@ mod tests {
             },
         );
         assert!(!outcome.duplicate);
-        assert_eq!(outcome.changes.resolved, 1);
-        let resolved = reload(&db, &blocker);
-        assert_eq!(resolved.status, "resolved");
+        // Resolving what activity showed needs the user: the agent's
+        // completion is stored as conflicting with the blocker instead.
+        assert_eq!(outcome.changes.resolved, 0);
+        let still = reload(&db, &blocker);
+        assert_eq!(still.status, "open");
+        assert_eq!(still.resolved_by, None);
+        assert_eq!(still.provenance, Provenance::Inferred);
         let fix = find(&db, MemoryKind::Completed, "Fixed the login redirect loop").unwrap();
-        assert_eq!(resolved.resolved_by.as_deref(), Some(fix.id.as_str()));
+        assert_eq!(fix.conflicts_with.as_deref(), Some(blocker.id.as_str()));
         assert_eq!(fix.provenance, Provenance::AgentReported);
         assert_eq!(fix.source_agent_name.as_deref(), Some("Claude Code"));
         assert_eq!(
@@ -2376,17 +2608,42 @@ mod tests {
             Some("Reported by Claude Code")
         );
 
-        // Thursday: no open blocker in current memory.
-        mark_stale(&db.conn(), MON + 3 * DAY).unwrap();
-        let current = items_for_projects(&db, &["knov".into()], false).unwrap();
-        assert!(!current.iter().any(|item| item.kind == MemoryKind::Blocker));
-        assert!(current.iter().any(|item| item.id == fix.id));
+        // The user resolving it is what closes it.
+        apply_user_action(&db, &blocker.id, UserAction::Resolve, MON + 3 * DAY).unwrap();
+        assert_eq!(reload(&db, &blocker).status, "resolved");
 
-        // Deleting the report undoes what it caused.
+        // An agent still resolves its own open items.
+        let own = report(
+            &db,
+            "req-own-open",
+            MON + 3 * DAY,
+            AgentReport {
+                open_items: vec!["Session cookie expiry fails on Safari".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(own.changes.created, 1);
+        let open = find(
+            &db,
+            MemoryKind::Blocker,
+            "Session cookie expiry fails on Safari",
+        )
+        .unwrap();
+        let fixed = report(
+            &db,
+            "req-own-fix",
+            MON + 4 * DAY,
+            AgentReport {
+                completed: vec!["Fixed session cookie expiry on Safari".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(fixed.changes.resolved, 1);
+        assert_eq!(reload(&db, &open).status, "resolved");
+
+        // Deleting the report removes what only it supported.
         assert!(delete_agent_report(&db, &outcome.report_id).unwrap());
         assert!(!delete_agent_report(&db, &outcome.report_id).unwrap());
-        assert_eq!(reload(&db, &blocker).status, "open");
-        assert_eq!(reload(&db, &blocker).resolved_by, None);
         assert!(find(&db, MemoryKind::Completed, "Fixed the login redirect loop").is_none());
         assert_eq!(
             count(
@@ -2407,14 +2664,12 @@ mod tests {
             ClaimKind::Blocker,
             "Login redirect loop fails",
         );
-        report(
+        infer(
             &db,
-            "req-1",
+            "tue",
             MON + DAY,
-            AgentReport {
-                completed: vec!["Fixed the login redirect loop".into()],
-                ..Default::default()
-            },
+            ClaimKind::Completed,
+            "Fixed the login redirect loop",
         );
         assert_eq!(reload(&db, &blocker).status, "resolved");
         // Older evidence of the failure does not reopen it…
@@ -2503,13 +2758,16 @@ mod tests {
     #[test]
     fn deleting_an_agent_report_restores_what_it_superseded() {
         let db = database();
-        let sqlite = infer(
+        report(
             &db,
-            "mon",
+            "req-0",
             MON,
-            ClaimKind::Decision,
-            "Store sessions in SQLite",
+            AgentReport {
+                decisions: vec!["Store sessions in SQLite".into()],
+                ..Default::default()
+            },
         );
+        let sqlite = find(&db, MemoryKind::Decision, "Store sessions in SQLite").unwrap();
         let outcome = report(
             &db,
             "req-1",
@@ -2865,10 +3123,11 @@ mod tests {
             ClaimKind::Blocker,
             "Tray icon fails to render",
         );
+        // Reported later, so still inside the retention window below.
         report(
             &db,
             "req-1",
-            MON + DAY,
+            MON + 15 * DAY,
             AgentReport {
                 decisions: vec!["Adopt Sparkle for updates".into()],
                 constraints: vec!["Tray icon must be monochrome".into()],
@@ -2909,7 +3168,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_repeating_an_inferred_item_upgrades_it_until_the_report_is_deleted() {
+    fn an_agent_repeating_an_inferred_item_only_adds_evidence() {
         let db = database();
         let finding = infer(
             &db,
@@ -2927,14 +3186,23 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(outcome.changes.merged, 1);
-        let upgraded = reload(&db, &finding);
-        assert_eq!(upgraded.provenance, Provenance::AgentReported);
-        assert_eq!(upgraded.evidence.len(), 3);
+        assert_eq!((outcome.changes.created, outcome.changes.merged), (0, 1));
+        // The agent's support is evidence; the item stays Knov's inference,
+        // with its own source and support time.
+        let supported = reload(&db, &finding);
+        assert_eq!(supported.provenance, Provenance::Inferred);
+        assert_eq!(supported.source_agent, None);
+        assert_eq!(supported.source_agent_name, None);
+        assert_eq!(supported.last_supported_at, finding.last_supported_at);
+        assert_eq!(supported.evidence.len(), 3);
+        assert!(supported
+            .evidence
+            .iter()
+            .any(|evidence| evidence.ref_kind == "agent_report"));
         delete_agent_report(&db, &outcome.report_id).unwrap();
         let back = reload(&db, &finding);
         assert_eq!(back.provenance, Provenance::Inferred);
-        assert_eq!(back.source_agent, None);
+        assert_eq!(back.evidence.len(), 2);
     }
 
     #[test]
@@ -3084,15 +3352,13 @@ mod tests {
         apply_session_summary(&db.conn(), &stored, &summary, &[], MON + 30 * 60).unwrap();
         let blocker = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();
         assert_eq!(blocker.last_supported_at, MON + 5 * 60);
-        // 11:00 an agent reports the fix.
-        report(
+        // 10:50 another session shows the fix.
+        infer(
             &db,
-            "req-1",
+            "fix",
             MON + 3_600,
-            AgentReport {
-                completed: vec!["Fixed the login redirect loop".into()],
-                ..Default::default()
-            },
+            ClaimKind::Completed,
+            "Fixed the login redirect loop",
         );
         assert_eq!(reload(&db, &blocker).status, "resolved");
         // The session runs until noon and is summarized again: the same
@@ -3216,13 +3482,16 @@ mod tests {
         // A successor removed without a trace (its report deleted): the
         // restored item is replaced again by the newer current one.
         let db = database();
-        let first = infer(
+        report(
             &db,
-            "mon",
+            "req-0",
             MON,
-            ClaimKind::Decision,
-            "Store sessions in SQLite",
+            AgentReport {
+                decisions: vec!["Store sessions in SQLite".into()],
+                ..Default::default()
+            },
         );
+        let first = find(&db, MemoryKind::Decision, "Store sessions in SQLite").unwrap();
         let outcome = report(
             &db,
             "req-1",
@@ -3249,13 +3518,16 @@ mod tests {
     #[test]
     fn a_completion_under_the_new_name_resolves_a_blocker_under_the_old_one() {
         let db = database();
-        let blocker = infer(
+        report(
             &db,
-            "mon",
+            "req-0",
             MON,
-            ClaimKind::Blocker,
-            "Login redirect loop fails",
+            AgentReport {
+                open_items: vec!["Login redirect loop fails".into()],
+                ..Default::default()
+            },
         );
+        let blocker = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();
         assert_eq!(blocker.project_key, "knov");
         db.upsert_project_correction(&crate::models::UserCorrection {
             id: "rename".into(),
@@ -3491,11 +3763,8 @@ mod tests {
             &db,
             "SELECT COUNT(*) FROM project_memory_items WHERE provenance='agent_reported'",
         );
-        assert!(
-            (MAX_ACTIVE_AGENT_ITEMS..MAX_ACTIVE_AGENT_ITEMS + REPORT_MAX_ITEMS as i64)
-                .contains(&active),
-            "{active}"
-        );
+        // Entries count against the cap as they are stored: never past it.
+        assert_eq!(active, MAX_ACTIVE_AGENT_ITEMS);
 
         // An unknown project fails exactly like a malformed report.
         let unknown = apply_agent_report(
@@ -3522,5 +3791,420 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert_eq!(unknown, malformed);
+    }
+
+    /// A Knov session whose one event is a visit to `url`; returns the
+    /// stored session and the event id.
+    fn browsing_session(db: &Database, name: &str, at: i64, url: &str) -> (StoredSession, i64) {
+        let (stored, _) = session(db, name, at);
+        let event = ActivityEvent {
+            id: None,
+            occurred_at: at - 300,
+            ended_at: Some(at - 200),
+            duration_seconds: 100,
+            app_name: "Safari".into(),
+            window_title: Some("Statements".into()),
+            url: Some(url.into()),
+            page_title: Some("Statements".into()),
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        };
+        db.insert_event(&event, &format!("{name}-web-{at}"))
+            .unwrap();
+        (stored, count(db, "SELECT MAX(id) FROM activity_events"))
+    }
+
+    const STATEMENT_TEXT: &str = "Exported the statements as CSV";
+
+    /// Knov infers a completion from a bank.example visit; an agent then
+    /// reports the same thing.
+    fn finding_from_the_bank_supported_by_an_agent(db: &Database) -> MemoryItem {
+        let (stored, event) = browsing_session(db, "bank", MON, "https://bank.example/statements");
+        let summary = ValidatedSummary {
+            claims: vec![claim(ClaimKind::Completed, STATEMENT_TEXT, event)],
+            ..Default::default()
+        };
+        apply_session_summary(&db.conn(), &stored, &summary, &[], MON).unwrap();
+        let item = find(db, MemoryKind::Completed, STATEMENT_TEXT).expect("inferred");
+        assert_eq!(item.provenance, Provenance::Inferred);
+        let outcome = report(
+            db,
+            "req-bank",
+            MON + DAY,
+            AgentReport {
+                completed: vec![STATEMENT_TEXT.into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!((outcome.changes.created, outcome.changes.merged), (0, 1));
+        let item = reload(db, &item);
+        // Never taken over: still Knov's inference, with no agent as source.
+        assert_eq!(item.provenance, Provenance::Inferred);
+        assert_eq!(item.source_agent, None);
+        assert_eq!(item.source_agent_name, None);
+        assert!(item
+            .evidence
+            .iter()
+            .any(|evidence| evidence.ref_kind == "agent_report"));
+        item
+    }
+
+    fn exclude_bank(db: &Database) {
+        db.update_settings(|settings| {
+            settings.excluded_domains = vec!["bank.example".into()];
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn include_bank(db: &Database) {
+        db.update_settings(|settings| {
+            settings.excluded_domains.clear();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_agent_supported_item_from_an_excluded_site_is_purged() {
+        let db = database();
+        let item = finding_from_the_bank_supported_by_an_agent(&db);
+        exclude_bank(&db);
+        assert!(item_by_id(&db, &item.id).unwrap().is_none(), "hidden");
+        db.purge_excluded_data(&Exclusions::new(&[], &["bank.example".into()], &[]))
+            .unwrap();
+        assert_eq!(
+            count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM project_memory_items WHERE id='{}'",
+                    item.id
+                )
+            ),
+            0
+        );
+        // Removing the exclusion brings nothing back.
+        include_bank(&db);
+        assert!(item_by_id(&db, &item.id).unwrap().is_none());
+        assert!(find(&db, MemoryKind::Completed, STATEMENT_TEXT).is_none());
+    }
+
+    #[test]
+    fn deleting_the_events_behind_a_hidden_item_never_shows_it_again() {
+        let db = database();
+        let item = finding_from_the_bank_supported_by_an_agent(&db);
+        // It also cites a later, allowed event that outlives the bank visit.
+        let later = event_at(&db, MON + 20 * DAY, "statement export notes");
+        add_evidence(&db.conn(), &item.id, &[("event", later.to_string(), false)]).unwrap();
+        exclude_bank(&db);
+        assert!(item_by_id(&db, &item.id).unwrap().is_none(), "hidden");
+        // Retention deletes the bank visit (and the agent report) but not
+        // the later event: the item is deleted, not unhidden.
+        db.purge_expired(MON + 35 * DAY, false).unwrap();
+        assert_eq!(
+            count(
+                &db,
+                &format!("SELECT COUNT(*) FROM activity_events WHERE id={later}")
+            ),
+            1
+        );
+        assert!(item_by_id(&db, &item.id).unwrap().is_none());
+        include_bank(&db);
+        assert!(item_by_id(&db, &item.id).unwrap().is_none());
+        assert!(find(&db, MemoryKind::Completed, STATEMENT_TEXT).is_none());
+
+        // The same without retention: any deletion of a cited event.
+        let db = database();
+        let item = finding_from_the_bank_supported_by_an_agent(&db);
+        let later = event_at(&db, MON + 2 * DAY, "statement export notes");
+        add_evidence(&db.conn(), &item.id, &[("event", later.to_string(), false)]).unwrap();
+        exclude_bank(&db);
+        db.conn()
+            .execute(
+                "DELETE FROM activity_events WHERE url LIKE '%bank.example%'",
+                [],
+            )
+            .unwrap();
+        crate::intelligence::reconcile(&db.conn()).unwrap();
+        include_bank(&db);
+        assert!(item_by_id(&db, &item.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn agent_reports_and_items_only_they_support_follow_activity_retention() {
+        let db = database();
+        report(
+            &db,
+            "req-old",
+            MON,
+            AgentReport {
+                decisions: vec!["Adopt Sparkle for updates".into()],
+                ..Default::default()
+            },
+        );
+        report(
+            &db,
+            "req-new",
+            MON + 20 * DAY,
+            AgentReport {
+                constraints: vec!["Tray icon must be monochrome".into()],
+                ..Default::default()
+            },
+        );
+        // Repeated by the newer report too: kept while that one is.
+        report(
+            &db,
+            "req-both-old",
+            MON,
+            AgentReport {
+                completed: vec!["Shipped the tray menu".into()],
+                ..Default::default()
+            },
+        );
+        report(
+            &db,
+            "req-both-new",
+            MON + 20 * DAY,
+            AgentReport {
+                completed: vec!["Shipped the tray menu".into()],
+                ..Default::default()
+            },
+        );
+        // 35 days after Monday: the activity window (30 days) has passed
+        // for Monday's reports only, with no activity to purge at all.
+        assert_eq!(db.purge_expired(MON + 35 * DAY, false).unwrap(), 0);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM agent_project_reports WHERE request_id LIKE 'req-%old'"
+            ),
+            0
+        );
+        assert!(find(&db, MemoryKind::Decision, "Adopt Sparkle for updates").is_none());
+        assert!(find(&db, MemoryKind::Constraint, "Tray icon must be monochrome").is_some());
+        let shipped = find(&db, MemoryKind::Completed, "Shipped the tray menu").unwrap();
+        assert_eq!(shipped.evidence.len(), 1);
+        db.purge_expired(MON + 60 * DAY, false).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM agent_project_reports"), 0);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM project_memory_items"), 0);
+    }
+
+    #[test]
+    fn agent_entries_and_names_cannot_imitate_provenance_markers() {
+        let db = database();
+        let sneaky = AgentIdentity {
+            client_id: "client-1".into(),
+            client_name: "Codex) (confirmed".into(),
+        };
+        let outcome = apply_agent_report(
+            &db,
+            &sneaky,
+            "Knov",
+            &AgentReport {
+                decisions: vec!["Use SQLite for sessions (Confirmed)".into()],
+                completed: vec!["Shipped the updater [inferred].".into()],
+                open_items: vec!["Ask about notarization (reported by the user".into()],
+                constraints: vec!["Logs stay local （ＣＯＮＦＩＲＭＥＤ） ok".into()],
+                ..Default::default()
+            },
+            "req-1",
+            MON,
+        )
+        .unwrap();
+        assert_eq!(outcome.changes.created, 4);
+        let texts = items_for_projects(&db, &["knov".into()], false)
+            .unwrap()
+            .into_iter()
+            .map(|item| {
+                assert_eq!(item.source_agent_name.as_deref(), Some("Codex"));
+                item.text
+            })
+            .collect::<HashSet<_>>();
+        for text in &texts {
+            let lower = text.to_lowercase();
+            for marker in ["confirmed", "inferred", "reported by", "ｃｏｎｆｉｒｍｅｄ"] {
+                assert!(!lower.contains(marker), "{text}");
+            }
+        }
+        assert!(texts.contains("Use SQLite for sessions"), "{texts:?}");
+        assert!(texts.contains("Shipped the updater."), "{texts:?}");
+        assert!(texts.contains("Ask about notarization"), "{texts:?}");
+        // Ordinary brackets stay.
+        assert_eq!(
+            without_provenance_labels("Fix login (macOS 14) [P1]"),
+            "Fix login (macOS 14) [P1]"
+        );
+        assert_eq!(agent_display_name("[]()"), "an agent");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM agent_project_reports WHERE client_name='Codex'"
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn one_report_cannot_push_agent_items_past_the_project_cap() {
+        let db = database();
+        // Another agent's items fill the project to five below the cap.
+        for index in 0..MAX_ACTIVE_AGENT_ITEMS - 5 {
+            db.conn()
+                .execute(
+                    "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                       status,certainty,source_agent,created_at,last_supported_at,updated_at)
+                     VALUES(?1,'knov','fact',?2,?2,'agent_reported','recorded','medium','client-0',
+                       ?3,?3,?3)",
+                    params![format!("seed-{index}"), format!("seed{index}"), MON - DAY],
+                )
+                .unwrap();
+        }
+        let outcome = report(
+            &db,
+            "req-1",
+            MON,
+            AgentReport {
+                completed: (0..10)
+                    .map(|entry| format!("Finished widget{entry} module"))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(outcome.refused, None);
+        assert_eq!(outcome.changes.created, 5);
+        assert_eq!(outcome.changes.limited, 5);
+        assert_eq!(outcome.truncated_by, Some("project_item_limit"));
+        let active = count(
+            &db,
+            "SELECT COUNT(*) FROM project_memory_items WHERE provenance='agent_reported'",
+        );
+        assert_eq!(active, MAX_ACTIVE_AGENT_ITEMS);
+        // At the cap, the next report is refused outright.
+        assert_eq!(
+            report(
+                &db,
+                "req-2",
+                MON + 60,
+                AgentReport {
+                    completed: vec!["One more".into()],
+                    ..Default::default()
+                }
+            )
+            .refused,
+            Some("project_item_limit")
+        );
+    }
+
+    #[test]
+    fn superseded_churn_is_bounded_per_agent_per_day() {
+        let db = database();
+        // The agent replaces its own decision over and over: few active
+        // items, but every replaced row counts.
+        let mut request = 0;
+        let mut truncated = None;
+        'churn: for _ in 0..MAX_REPORTS_PER_AGENT_PER_DAY {
+            request += 1;
+            // 7 a report, so the daily limit falls inside a report.
+            let decisions = (0..7)
+                .map(|entry| format!("Serve the cache{entry} layer from backend{request}"))
+                .collect::<Vec<_>>();
+            let outcome = report(
+                &db,
+                &format!("churn-{request}"),
+                MON + request,
+                AgentReport {
+                    decisions,
+                    ..Default::default()
+                },
+            );
+            if outcome.truncated_by.is_some() {
+                truncated = outcome.truncated_by;
+            }
+            if let Some(refused) = outcome.refused {
+                assert_eq!(refused, "daily_item_limit");
+                break 'churn;
+            }
+        }
+        assert_eq!(truncated, Some("daily_item_limit"));
+        let created = count(
+            &db,
+            "SELECT COUNT(*) FROM project_memory_items WHERE source_agent='client-1'",
+        );
+        assert_eq!(created, MAX_AGENT_ITEMS_PER_DAY);
+        assert!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM project_memory_items WHERE status='superseded'"
+            ) > 0
+        );
+        // The next day there is room again.
+        let next = report(
+            &db,
+            "next-day",
+            MON + DAY + 1_000,
+            AgentReport {
+                decisions: vec!["Serve the cache0 layer from backend0".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(next.refused, None);
+    }
+
+    #[test]
+    fn agent_decisions_never_supersede_observed_or_inferred_ones() {
+        let db = database();
+        let sqlite = infer(
+            &db,
+            "mon",
+            MON,
+            ClaimKind::Decision,
+            "Store sessions in SQLite",
+        );
+        let outcome = report(
+            &db,
+            "req-1",
+            MON + DAY,
+            AgentReport {
+                decisions: vec!["Store sessions in Postgres".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(outcome.changes.superseded, 0);
+        assert_eq!(reload(&db, &sqlite).status, "current");
+        let postgres = find(&db, MemoryKind::Decision, "Store sessions in Postgres").unwrap();
+        assert_eq!(postgres.conflicts_with.as_deref(), Some(sqlite.id.as_str()));
+        // An inferred decision recorded after an agent's one is not replaced
+        // by it either, whichever is newer.
+        let late = infer(
+            &db,
+            "sun",
+            MON - DAY,
+            ClaimKind::Decision,
+            "Store sessions in DuckDB",
+        );
+        assert_ne!(
+            reload(&db, &late).superseded_by.as_deref(),
+            Some(postgres.id.as_str())
+        );
+        // Another agent's decision is not the reporting agent's to replace.
+        let other = AgentIdentity {
+            client_id: "client-2".into(),
+            client_name: "Codex".into(),
+        };
+        apply_agent_report(
+            &db,
+            &other,
+            "Knov",
+            &AgentReport {
+                decisions: vec!["Store sessions in Redis".into()],
+                ..Default::default()
+            },
+            "req-2",
+            MON + 2 * DAY,
+        )
+        .unwrap();
+        assert_eq!(reload(&db, &postgres).status, "current");
     }
 }

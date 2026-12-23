@@ -350,28 +350,50 @@ fn git_text(directory: &Path, arguments: &[&str]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Settings that would let a repository run its own programs while Knov
-/// reads it: filesystem monitor and hooks off, no pager.
+/// Settings that would let a repository run its own programs or reach the
+/// network while Knov reads it: filesystem monitor and hooks off, no pager,
+/// no SSH command or credential helper, and no transport protocol at all
+/// (a partial clone would otherwise fetch missing objects).
 const HARDENING: &[&str] = &[
     "-c",
     "core.fsmonitor=",
     "-c",
     "core.hooksPath=/dev/null",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "protocol.allow=never",
     "--no-pager",
 ];
 
-/// Runs `git <hardening> -C directory arguments…` (no shell, no prompts, no
-/// optional locks, no repository-configured programs) and returns its stdout
-/// on success. Gives up after [`GIT_TIMEOUT`] or when the output would
-/// exceed [`MAX_GIT_OUTPUT_BYTES`].
-fn git_output(directory: &Path, arguments: &[&str]) -> Option<Vec<u8>> {
-    let mut child = Command::new(git_binary())
+/// Environment for every `git` run: no prompts, no optional locks, no lazy
+/// fetch of missing objects in partial clones.
+const ENVIRONMENT: &[(&str, &str)] = &[
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_OPTIONAL_LOCKS", "0"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+];
+
+/// `git <hardening> -C directory arguments…` with [`ENVIRONMENT`].
+fn git_command(directory: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(git_binary());
+    command
         .args(HARDENING)
         .arg("-C")
         .arg(directory)
         .args(arguments)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(ENVIRONMENT.iter().copied());
+    command
+}
+
+/// Runs [`git_command`] (no shell, no prompts, no optional locks, no
+/// repository-configured programs, no network) and returns its stdout on
+/// success. Gives up after [`GIT_TIMEOUT`] or when the output would exceed
+/// [`MAX_GIT_OUTPUT_BYTES`].
+fn git_output(directory: &Path, arguments: &[&str]) -> Option<Vec<u8>> {
+    let mut child = git_command(directory, arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -596,6 +618,153 @@ mod tests {
         if !marker.exists() {
             eprintln!("this git does not run fsmonitor hooks; hardening not exercised");
         }
+    }
+
+    #[test]
+    fn git_runs_without_network_credentials_or_lazy_fetch() {
+        let command = git_command(Path::new("/repo"), &["log"]);
+        let arguments = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let configured = |setting: &str| {
+            arguments
+                .windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == setting)
+        };
+        for setting in [
+            "core.fsmonitor=",
+            "core.hooksPath=/dev/null",
+            "core.sshCommand=false",
+            "credential.helper=",
+            "protocol.allow=never",
+        ] {
+            assert!(configured(setting), "missing -c {setting}: {arguments:?}");
+        }
+        // Options come before the subcommand, or git rejects them.
+        let log = arguments.iter().position(|argument| argument == "log");
+        let last_option = arguments.iter().rposition(|argument| argument == "-c");
+        assert!(last_option < log);
+        let environment = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        for (key, value) in [
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+        ] {
+            assert!(
+                environment.contains(&(key.to_string(), value.to_string())),
+                "missing {key}={value}: {environment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn commits_authored_while_paused_are_never_stored() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.update_settings(|settings| {
+            settings.collection_enabled = true;
+            settings.git_context_enabled = true;
+            // A finished pause two days ago, remembered in the history.
+            settings.capture_pause_history = vec![crate::exclusions::PauseSpan {
+                start: now - 2 * 86_400,
+                end: now - 2 * 86_400 + 3_600,
+            }];
+            Ok(())
+        })
+        .unwrap();
+        let root = Path::new("/repo");
+        let events = vec![
+            commit_event(
+                root,
+                "Code",
+                "knov",
+                "main",
+                commit('a', now - 2 * 86_400 + 60, "While paused"),
+            ),
+            commit_event(
+                root,
+                "Code",
+                "knov",
+                "main",
+                commit('b', now - 86_400, "After the pause"),
+            ),
+        ];
+        assert_eq!(db.insert_events(&events).unwrap(), 1);
+        let kept = stored(&db);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].page_title.as_deref(), Some("After the pause"));
+        // While capture is paused nothing is written at all.
+        db.update_settings(|settings| {
+            settings.capture_paused_at = Some(now - 60);
+            settings.capture_paused_until = Some(crate::capture::PAUSE_UNTIL_RESUMED);
+            Ok(())
+        })
+        .unwrap();
+        let later = vec![commit_event(
+            root,
+            "Code",
+            "knov",
+            "main",
+            commit('c', now - 3_600, "Before this pause"),
+        )];
+        assert_eq!(db.insert_events(&later).unwrap(), 0);
+        assert_eq!(stored(&db).len(), 1);
+    }
+
+    #[test]
+    fn commits_authored_while_collection_was_off_are_never_stored() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let (off, on) = (now - 3 * 86_400, now - 2 * 86_400);
+        db.update_settings(|settings| {
+            settings.git_context_enabled = true;
+            crate::capture::set_collection_enabled(settings, true, off - 86_400);
+            crate::capture::set_collection_enabled(settings, false, off);
+            // Turning it off again keeps the span's start.
+            crate::capture::set_collection_enabled(settings, false, off + 60);
+            crate::capture::set_collection_enabled(settings, true, on);
+            Ok(())
+        })
+        .unwrap();
+        let root = Path::new("/repo");
+        let event = |id: char, at: i64, subject: &str| {
+            commit_event(root, "Code", "knov", "main", commit(id, at, subject))
+        };
+        let events = vec![
+            event('a', off - 3_600, "Before collection was off"),
+            event('b', off + 30, "While collection was off"),
+            event('c', on - 60, "Just before it came back on"),
+            event('d', on + 60, "After it came back on"),
+        ];
+        assert_eq!(db.insert_events(&events).unwrap(), 2);
+        let titles = stored(&db)
+            .into_iter()
+            .filter_map(|event| event.page_title)
+            .collect::<Vec<_>>();
+        assert!(titles.contains(&"Before collection was off".to_string()));
+        assert!(titles.contains(&"After it came back on".to_string()));
+        // While collection is off, older commits are still backfilled but
+        // nothing from the moment it was turned off.
+        db.update_settings(|settings| {
+            crate::capture::set_collection_enabled(settings, false, now - 600);
+            Ok(())
+        })
+        .unwrap();
+        let later = vec![
+            event('e', now - 3_600, "Before it was turned off again"),
+            event('f', now - 300, "After it was turned off again"),
+        ];
+        assert_eq!(db.insert_events(&later).unwrap(), 1);
+        assert_eq!(stored(&db).len(), 3);
     }
 
     fn stored(db: &Database) -> Vec<ActivityEvent> {

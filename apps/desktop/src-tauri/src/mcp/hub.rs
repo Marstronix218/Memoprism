@@ -440,14 +440,16 @@ impl ConsentHub {
                     } else if ask.tool == ToolName::ReportProjectUpdate {
                         // An unknown project, or one outside this agent's
                         // allowlist, fails before a one-time approval is
-                        // used, as any rejected report does.
+                        // used, as any rejected report does; so does a
+                        // report while capture is paused or excluded.
                         report
                             .filter(|report| {
-                                !crate::intelligence::memory_store::project_open_to(
-                                    &self.db,
-                                    &report.project,
-                                    client.project_allowlist.as_deref(),
-                                )
+                                self.reports_blocked_now()
+                                    || !crate::intelligence::memory_store::project_open_to(
+                                        &self.db,
+                                        &report.project,
+                                        client.project_allowlist.as_deref(),
+                                    )
                             })
                             .map(|_| WireOutcome::Error {
                                 code: WireErrorCode::InvalidArguments,
@@ -556,11 +558,13 @@ impl ConsentHub {
             };
         };
         // Checked again with the identity read under the final guards.
-        if !crate::intelligence::memory_store::project_open_to(
-            &self.db,
-            &report.project,
-            client.project_allowlist.as_deref(),
-        ) {
+        if self.reports_blocked_now()
+            || !crate::intelligence::memory_store::project_open_to(
+                &self.db,
+                &report.project,
+                client.project_allowlist.as_deref(),
+            )
+        {
             return WireOutcome::Error {
                 code: WireErrorCode::InvalidArguments,
                 message: REPORT_REJECTED.into(),
@@ -602,6 +606,10 @@ impl ConsentHub {
                             "Knov stores at most {} reports per agent and project in 24 hours. Try again later.",
                             crate::intelligence::memory_store::MAX_REPORTS_PER_AGENT_PER_DAY
                         ),
+                        "daily_item_limit" => format!(
+                            "Knov stores at most {} new items per agent and project in 24 hours. Try again later.",
+                            crate::intelligence::memory_store::MAX_AGENT_ITEMS_PER_DAY
+                        ),
                         _ => format!(
                             "This project already holds {} active agent-reported items, the most Knov keeps. Ask the user to review them in Knov.",
                             crate::intelligence::memory_store::MAX_ACTIVE_AGENT_ITEMS
@@ -613,17 +621,38 @@ impl ConsentHub {
             },
             Ok(stored) => {
                 let changes = stored.changes;
+                let mut content = serde_json::json!({
+                    "stored": !stored.duplicate,
+                    "duplicate": stored.duplicate,
+                    "created": changes.created,
+                    "merged": changes.merged,
+                    "resolved": changes.resolved,
+                    "rejected": stored.rejected,
+                });
+                // Entries past an item limit were left out (the report
+                // itself is stored): say how many and which limit.
+                if let Some(limit) = stored.truncated_by {
+                    content["truncated"] = serde_json::json!(changes.limited);
+                    content["limit"] = serde_json::json!(limit);
+                    content["message"] = serde_json::json!(format!(
+                        "{} entries were not stored: {}. Ask the user to review agent-reported items in Knov.",
+                        changes.limited,
+                        match limit {
+                            "daily_item_limit" => format!(
+                                "Knov stores at most {} new items per agent and project in 24 hours",
+                                crate::intelligence::memory_store::MAX_AGENT_ITEMS_PER_DAY
+                            ),
+                            _ => format!(
+                                "a project holds at most {} active agent-reported items",
+                                crate::intelligence::memory_store::MAX_ACTIVE_AGENT_ITEMS
+                            ),
+                        }
+                    ));
+                }
                 WireOutcome::Ok {
-                    content: serde_json::json!({
-                        "stored": !stored.duplicate,
-                        "duplicate": stored.duplicate,
-                        "created": changes.created,
-                        "merged": changes.merged,
-                        "resolved": changes.resolved,
-                        "rejected": stored.rejected,
-                    }),
+                    content,
                     items: (changes.created + changes.merged + changes.resolved) as u32,
-                    truncated: false,
+                    truncated: stored.truncated_by.is_some(),
                 }
             }
             Err(AppError::InvalidInput(_)) => WireOutcome::Error {
@@ -635,6 +664,19 @@ impl ConsentHub {
                 message: "Knov could not store this report.".into(),
             },
         }
+    }
+    /// Whether reports are refused right now: capture is paused, or the
+    /// current time falls in an excluded time window, a pause or a period
+    /// with collection off. The agent
+    /// gets the same neutral error as for any rejected report, so it
+    /// learns nothing about the user's schedule.
+    fn reports_blocked_now(&self) -> bool {
+        let Ok(settings) = self.db.settings() else {
+            return true;
+        };
+        let now = Utc::now().timestamp();
+        crate::capture::is_paused(&settings, now)
+            || crate::exclusions::Exclusions::from_settings(&settings).excludes_timestamp(now)
     }
     fn write_audited(
         &self,
@@ -1193,6 +1235,72 @@ mod tests {
             matches!(hub.handle(report_request(&token, "r3", report_args())).outcome,WireOutcome::Denied{ref reason,..} if reason=="revoked")
         );
         assert_eq!(stored_rows(&hub), (0, 0));
+    }
+
+    #[test]
+    fn reports_are_refused_while_capture_is_paused_or_in_excluded_time() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        let rejected = |id: &str| {
+            let outcome = hub
+                .handle(report_request(&token, id, report_args()))
+                .outcome;
+            let WireOutcome::Error { code, message } = outcome else {
+                panic!("expected an error, got {outcome:?}");
+            };
+            assert!(matches!(code, WireErrorCode::InvalidArguments));
+            // The same neutral error as any rejected report.
+            assert_eq!(message, REPORT_REJECTED);
+        };
+        let now = Utc::now().timestamp();
+        hub.db
+            .update_settings(|s| {
+                s.capture_paused_at = Some(now - 60);
+                s.capture_paused_until = Some(crate::capture::PAUSE_UNTIL_RESUMED);
+                Ok(())
+            })
+            .unwrap();
+        rejected("r1");
+        // Excluded time windows covering every minute of every day.
+        hub.db
+            .update_settings(|s| {
+                s.capture_paused_at = None;
+                s.capture_paused_until = None;
+                s.excluded_time_windows = [(0, 12 * 60), (12 * 60, 0)]
+                    .into_iter()
+                    .map(|(start_minute, end_minute)| crate::exclusions::TimeWindow {
+                        days: (0..7).collect(),
+                        start_minute,
+                        end_minute,
+                    })
+                    .collect();
+                Ok(())
+            })
+            .unwrap();
+        rejected("r2");
+        // Collection switched off.
+        hub.db
+            .update_settings(|s| {
+                s.excluded_time_windows.clear();
+                crate::capture::set_collection_enabled(s, false, now - 60);
+                Ok(())
+            })
+            .unwrap();
+        rejected("r4");
+        assert_eq!(stored_rows(&hub), (0, 0));
+        hub.db
+            .update_settings(|s| {
+                crate::capture::set_collection_enabled(s, true, now);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            ok_content(hub.handle(report_request(&token, "r3", report_args())))["stored"],
+            true
+        );
     }
 
     #[test]

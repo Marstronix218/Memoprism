@@ -4,6 +4,9 @@
 //! process contains no data policy or database access: it forwards the authenticated
 //! envelope to the already-running Knov core, which remains the sole SQLite writer.
 
+#[path = "../data_dir.rs"]
+mod data_dir;
+
 use std::{
     io::{Read, Write},
     net::Shutdown,
@@ -63,11 +66,7 @@ fn main() {
 }
 
 fn native_socket_path() -> Option<std::path::PathBuf> {
-    dirs::data_dir().map(|directory| {
-        directory
-            .join("com.knov.desktop")
-            .join("native-messaging.sock")
-    })
+    data_dir::app_data_dir().map(|directory| directory.join("native-messaging.sock"))
 }
 
 fn write_response(value: serde_json::Value) {

@@ -161,6 +161,11 @@ ranges prompt for approval in Knov.
 | `get_project_context` | recent_activity (project content also needs projects) | 24h, 7d (default), 30d |
 | `report_project_update` | project_updates (write) | — |
 
+An agent limited to some projects (**Edit sharing → Projects this agent can
+see**) reads only those projects in every tool: activity tools return only
+activity attributed to them (no unassigned activity), text naming any other
+project is left out, and the profile summary is not shared.
+
 Raw activity requires explicit time-boxed approval. Project updates are off
 until you allow them for one agent; reports are stored as agent-reported, never
 as confirmed. Search queries are excluded

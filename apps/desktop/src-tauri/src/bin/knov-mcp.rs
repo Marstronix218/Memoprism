@@ -4,6 +4,8 @@ mod catalog;
 #[allow(dead_code)]
 #[path = "../mcp/config.rs"]
 mod config;
+#[path = "../data_dir.rs"]
+mod data_dir;
 #[path = "../mcp/wire.rs"]
 mod wire;
 use rmcp::{
@@ -130,9 +132,7 @@ impl ServerHandler for Bridge {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app_data = dirs::data_dir()
-        .ok_or("Application data directory unavailable")?
-        .join("com.knov.desktop");
+    let app_data = data_dir::app_data_dir().ok_or("Application data directory unavailable")?;
     let mut socket = config::socket_path(&app_data)?;
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     if !args.is_empty() {

@@ -353,6 +353,12 @@ impl Database {
         tx.commit()?;
         Ok(keys)
     }
+    /// Drops every allowlist key that no current project has as its name or
+    /// an earlier name. See [`prune_project_allowlists`]. Returns how many
+    /// agents changed.
+    pub fn mcp_prune_project_allowlists(&self) -> AppResult<usize> {
+        prune_project_allowlists(&self.conn())
+    }
     pub fn mcp_remove_client(&self, id: &str) -> AppResult<()> {
         self.conn()
             .execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
@@ -500,6 +506,52 @@ fn put_grant(
     conn.execute("UPDATE mcp_grants SET revoked_at=?3 WHERE client_id IS ?1 AND scope=?2 AND revoked_at IS NULL",params![client_id,input.scope.as_str(),now])?;
     conn.execute("INSERT INTO mcp_grants(id,client_id,scope,mode,max_range,include_search_queries,source,created_at,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![id,client_id,input.scope.as_str(),input.mode,input.max_range.map(|v|v.as_str()),input.include_search_queries,source,now,input.expires_at])?;
     Ok(id)
+}
+
+/// Drops every allowlist key that no current project has as its name or an
+/// earlier name. Such a key already matches nothing; keeping it would let a
+/// later project with the same name (re-inferred, re-added) be shared without
+/// the user choosing it. Runs on `conn`, so a correction save or profile
+/// refresh prunes in its own transaction, before the change is visible. Not
+/// audited: it only removes keys that grant nothing. Returns how many agents
+/// changed.
+pub(crate) fn prune_project_allowlists(conn: &rusqlite::Connection) -> AppResult<usize> {
+    let current = crate::projects::resolved_in(conn)?
+        .active
+        .iter()
+        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
+        .map(|name| crate::projects::project_key(name))
+        .filter(|key| !key.is_empty())
+        .collect::<std::collections::HashSet<_>>();
+    let stored = conn
+        .prepare(
+            "SELECT id,project_allowlist FROM mcp_clients WHERE project_allowlist IS NOT NULL",
+        )?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut changed = 0;
+    for (id, json) in stored {
+        // An unreadable allowlist already fails closed (no projects).
+        let Ok(keys) = serde_json::from_str::<Vec<String>>(&json) else {
+            continue;
+        };
+        let kept = keys
+            .iter()
+            .filter(|key| current.contains(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if kept.len() == keys.len() {
+            continue;
+        }
+        // Only if the list is still the one read, so a concurrent save wins.
+        changed += conn.execute(
+            "UPDATE mcp_clients SET project_allowlist=?2 WHERE id=?1 AND project_allowlist=?3",
+            params![id, serde_json::to_string(&kept)?, json],
+        )?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

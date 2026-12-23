@@ -337,14 +337,15 @@ describe("buildBrief", () => {
   it("labels an unconfirmed goal as inferred", () => {
     const brief = buildBrief({ recap: richRecap(), goal: goal("inferred"), generatedAt });
 
-    expect(brief).toContain("- Ship the alpha (inferred, not yet confirmed)");
+    expect(brief).toContain("- [inferred] Ship the alpha");
+    expect(brief).toContain("lines starting [inferred] are Knov's guess");
   });
 
   it("labels a goal the user confirmed as confirmed", () => {
     const brief = buildBrief({ recap: richRecap(), goal: goal("confirmed"), generatedAt });
 
-    expect(brief).toContain("- Ship the alpha (confirmed)");
-    expect(brief).not.toContain("not yet confirmed");
+    expect(brief).toContain("- [confirmed] Ship the alpha");
+    expect(brief).not.toContain("[inferred] Ship the alpha");
   });
 
   it("describes files with their save count and changes as uncommitted", () => {
@@ -367,8 +368,9 @@ describe("buildBrief", () => {
 
     expect(brief).toContain("## What was on screen (summarized on-device, may be imprecise)");
     expect(brief).toContain("- Editing: Working in App.tsx");
-    expect(brief).toContain("## Still open (observed)");
-    expect(brief).toContain("- Failing build: cargo check");
+    expect(brief).toContain("## Still open");
+    // Observed lines are unmarked, like the brief built from project memory.
+    expect(brief).toContain("\n- Failing build: cargo check");
   });
 
   it("leaves a section out when it is switched off", () => {
@@ -424,8 +426,8 @@ describe("buildBrief", () => {
     const profile = profileWith([{ id: "truth", title: "Your corrections", items: [item("Prefers small PRs", "user", "Keep Knov diffs reviewable")] }]);
     const brief = buildBrief({ recap: richRecap(), profile, generatedAt });
 
-    expect(brief).toContain("## What I've told Knov (confirmed)");
-    expect(brief).toContain("- Prefers small PRs: Keep Knov diffs reviewable");
+    expect(brief).toContain("## What I've told Knov");
+    expect(brief).toContain("- [confirmed] Prefers small PRs: Keep Knov diffs reviewable");
   });
 });
 

@@ -14,6 +14,7 @@ mod intelligence;
 mod metrics;
 mod real_model;
 mod scenario;
+mod smoke_seed;
 
 use serde::Serialize;
 

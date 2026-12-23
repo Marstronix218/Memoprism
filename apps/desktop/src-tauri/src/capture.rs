@@ -114,6 +114,25 @@ pub fn resume(settings: &mut Settings, now: i64) {
     prune_history(settings, now);
 }
 
+/// Turns collection on or off at `now`. Turning it off starts an open span
+/// (an existing one keeps its start); turning it on moves that span into
+/// `capture_pause_history`, so a later backfill skips it like a pause.
+pub fn set_collection_enabled(settings: &mut Settings, enabled: bool, now: i64) {
+    if enabled {
+        if let Some(start) = settings.collection_off_since.take() {
+            if now > start {
+                settings
+                    .capture_pause_history
+                    .push(PauseSpan { start, end: now });
+            }
+        }
+        prune_history(settings, now);
+    } else if settings.collection_enabled || settings.collection_off_since.is_none() {
+        settings.collection_off_since = Some(now);
+    }
+    settings.collection_enabled = enabled;
+}
+
 /// Moves an expired pause into history. Returns whether anything changed.
 pub fn settle_expired(settings: &mut Settings, now: i64) -> bool {
     let expired = settings
