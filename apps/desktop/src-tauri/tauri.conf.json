@@ -36,6 +36,12 @@
     ],
     "resources": {
       "resources/llama/": "llama/"
+    },
+    "category": "Productivity",
+    "macOS": {
+      "minimumSystemVersion": "26.0",
+      "signingIdentity": "-",
+      "entitlements": "./Entitlements.plist"
     }
   }
 }

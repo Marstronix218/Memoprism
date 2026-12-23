@@ -78,7 +78,8 @@ relay or tunnel in the beta.
 - **Downstream agents.** An external agent or its cloud provider may disclose,
   incorrectly interpret, or retain approved context. Local inference avoids
   remote provider exposure inside Memoprism itself.
-- **Supply chain.** Source/development builds are not signed or notarized.
+- **Supply chain.** Source and development builds have no Developer ID signature
+  and are not notarized.
   Dependencies and model/server releases are pinned or verified where
   applicable, but independent penetration testing is not claimed.
 - **Deletion.** Clearing live rows does not erase backups, exported files,
