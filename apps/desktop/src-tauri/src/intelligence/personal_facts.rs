@@ -12,7 +12,7 @@ use std::{
     sync::LazyLock,
 };
 
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use uuid::Uuid;
@@ -29,12 +29,12 @@ use crate::{
     exclusions::Exclusions,
     model::{
         tasks::{
-            conflicts_with_truth, propose_personal_facts, sensitive_inference, unsafe_guidance,
-            PersonalFactsInput, ProposedFact,
+            propose_personal_facts, sensitive_inference, unsafe_guidance, PersonalFactsInput,
+            ProposedFact,
         },
         ModelProvider,
     },
-    models::{ActivityEvent, UserCorrection},
+    models::ActivityEvent,
     redaction::external_text,
     work_threads::normalized_words,
 };
@@ -96,7 +96,7 @@ const GENERIC_WORDS: &str = "\
     difference different cheap price prices buy sale shop store order pack set size color \
     colour black white red blue green light dark step steps type types kind kinds need needs \
     want wants know take takes keep give help find finding show shows see turn put run \
-    running go going come win wins won game games update updates latest event events center \
+    running going come win wins won game games update updates latest event events center \
     company service services product products information info details overview introduction \
     intro example examples option options version download";
 
@@ -115,7 +115,13 @@ const FOLDS: &[(&str, &str)] = &[
 ];
 
 static GENERIC: LazyLock<HashSet<&str>> = LazyLock::new(|| GENERIC_WORDS.split(' ').collect());
-static SENSITIVE: LazyLock<HashSet<&str>> = LazyLock::new(|| SENSITIVE_WORDS.split(' ').collect());
+/// The sensitive words and their singulars, so "churches" is covered by "church".
+static SENSITIVE: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    SENSITIVE_WORDS
+        .split(' ')
+        .flat_map(|word| [word.to_string(), singular(word)])
+        .collect()
+});
 static NAMES: LazyLock<HashSet<&str>> = LazyLock::new(|| PERSON_NAMES.split(' ').collect());
 
 /// Why a suggestion was not stored. Counted locally, never with its text.
@@ -169,6 +175,11 @@ pub(crate) struct Fact {
     pub evidence: Vec<FactEvidence>,
     /// The activity behind it has all been deleted.
     pub evidence_expired: bool,
+    /// The activity behind it is still stored but current exclusions hide it.
+    pub evidence_hidden: bool,
+    /// Agents allowed to read the profile can see it. An approved fact that
+    /// names an excluded app is listed here but withheld from them.
+    pub shared: bool,
     #[serde(skip)]
     from_profile: bool,
 }
@@ -229,7 +240,8 @@ fn subject_words(text: &str) -> BTreeSet<String> {
     for word in normalized.split(' ') {
         let cjk = !word.is_ascii() && word.chars().any(|c| c as u32 >= 0x3040);
         let hiragana = word.chars().all(|c| ('\u{3040}'..='\u{309f}').contains(&c));
-        let long_enough = word.chars().count() >= if cjk { 2 } else { 3 };
+        let long_enough =
+            word.chars().count() >= if cjk { 2 } else { 3 } || SHORT_SUBJECTS.contains(&word);
         if !long_enough || hiragana || GENERIC.contains(word) {
             continue;
         }
@@ -247,8 +259,20 @@ fn subject_words(text: &str) -> BTreeSet<String> {
 
 /// [`subject_words`], or for a text made of generic or very short words
 /// ("Learning Go") all of its words, so it still has an identity.
+///
+/// Short names ("AI", "Go", "C++") count too: a rejected "Learning Go" must
+/// be recognized in "Exploring Go".
 fn fact_words(text: &str) -> Vec<String> {
-    let words = subject_words(text);
+    let spelled = text
+        .to_lowercase()
+        .replace("c++", "cplusplus")
+        .replace("c#", "csharp");
+    let mut words = subject_words(&spelled);
+    for word in normalized_words(&spelled).split(' ') {
+        if word.is_ascii() && (1..=2).contains(&word.len()) && !SHORT_STOP_WORDS.contains(&word) {
+            words.insert(if word == "go" { "golang" } else { word }.to_string());
+        }
+    }
     if !words.is_empty() {
         return words.into_iter().collect();
     }
@@ -259,6 +283,15 @@ fn fact_words(text: &str) -> Vec<String> {
         .collect::<BTreeSet<_>>();
     all.into_iter().collect()
 }
+
+/// Short words that name nothing.
+const SHORT_STOP_WORDS: &[&str] = &[
+    "a", "i", "s", "t", "d", "m", "am", "an", "as", "at", "be", "by", "do", "he", "if", "in", "is",
+    "it", "me", "my", "no", "of", "on", "or", "re", "so", "to", "up", "us", "vs", "we",
+];
+/// Short names worth recognizing in a page title. "Go", "C" and "R" are left
+/// out there: titles carry them for other reasons.
+const SHORT_SUBJECTS: &[&str] = &["ai", "ml", "ui", "ux", "vr", "3d", "js"];
 
 /// The words that tell this subject from others: without the folds, unless
 /// nothing else is left.
@@ -315,7 +348,18 @@ const SENSITIVE_WORDS: &str = "\
     fiancee family mother mothers father fathers mom dad daughter son sons child children \
     kid kids parent parents parenting sister brother sibling baby babies toddler friend \
     friends friendship colleague colleagues coworker coworkers boss roommate roommates \
-    neighbor neighbour obituary funeral";
+    neighbor neighbour obituary funeral \
+    chemotherapy chemo radiotherapy vaccine symptom overdose sobriety sober marijuana cannabis \
+    cocaine heroin opioid opioids detox hospice disability wheelchair dialysis epilepsy \
+    parkinson alzheimer schizophrenia menstrual endometriosis abortion \
+    401k brokerage lottery credit foreclosure eviction alimony wage wages payroll \
+    priest pastor rabbi imam bishop pope baptism hajj mormon scripture theology \
+    socialism socialist communism communist fascism fascist marxism marxist conservatism \
+    liberalism trump biden obama putin netanyahu referendum partisan geopolitics racism \
+    feminism feminist citizenship visa deportation \
+    grindr okcupid honeymoon grandma grandpa grandmother grandfather grandparent \
+    grandchild grandson granddaughter aunt uncle cousin nephew niece \
+    polyamory celibacy lgbtq prostitution hookup";
 
 /// Starts of sensitive words with many endings.
 const SENSITIVE_PREFIXES: &str = "\
@@ -329,6 +373,10 @@ const SENSITIVE_PHRASES: &[&str] = &[
     "eating disorder",
     "chronic pain",
     "blood pressure",
+    "planned parenthood",
+    "alcoholics anonymous",
+    "in vitro",
+    "pay off",
     "blood test",
     "credit score",
     "credit card",
@@ -368,6 +416,26 @@ const PERSON_NAMES: &str = "\
     richard robert sakura samantha samuel sarah satoshi sophia stephen steven susan takashi \
     thomas timothy william yuki yuko";
 
+/// `word` without a plural ending. Lighter than [`stem`], which also cuts
+/// "-ing" and "-ed" and would match unrelated words.
+fn singular(word: &str) -> String {
+    if !word.is_ascii() || word.len() < 5 {
+        return word.to_string();
+    }
+    if let Some(rest) = word.strip_suffix("ies") {
+        return format!("{rest}y");
+    }
+    for ending in ["ches", "shes", "sses", "xes"] {
+        if word.ends_with(ending) {
+            return word[..word.len() - 2].to_string();
+        }
+    }
+    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
+        return word.to_string();
+    }
+    word.strip_suffix('s').unwrap_or(word).to_string()
+}
+
 /// Whether `text` touches health, money, religion, politics, sexuality,
 /// relationships or similar. Deliberately wide, English and Japanese; it
 /// cannot catch everything, which is why the user approves each fact.
@@ -378,6 +446,7 @@ fn sensitive(text: &str) -> bool {
     let words = normalized_words(text);
     words.split(' ').any(|word| {
         SENSITIVE.contains(word)
+            || SENSITIVE.contains(&singular(word))
             || SENSITIVE_PREFIXES
                 .split(' ')
                 .any(|prefix| word.starts_with(prefix))
@@ -446,6 +515,82 @@ const CLAIM_MARKERS: &[&str] = &[
     "already read",
     "just read",
     "was reading",
+    "reads",
+    "seen",
+    "took",
+    "taken",
+    "moved",
+    "got",
+    "gotten",
+    "signed",
+    "joined",
+    "traveled",
+    "travelled",
+    "knows",
+];
+
+/// How a suggestion may start: with something the user seems to be doing or
+/// to like. Anything else ("Traveled to", "Has seen") tends to be a claim.
+const OPENERS: &[&str] = &[
+    "planning",
+    "preparing",
+    "learning",
+    "exploring",
+    "interested",
+    "prefers",
+    "often",
+    "regularly",
+    "usually",
+    "researching",
+    "studying",
+    "practicing",
+    "practising",
+    "following",
+    "enjoys",
+    "comparing",
+    "considering",
+    "improving",
+    "trying",
+    "training",
+    "looking",
+    "getting",
+];
+
+/// Openers that say how the user wants or does things.
+const HABIT_OPENERS: &[&str] = &["prefers", "often", "regularly", "usually", "enjoys"];
+
+/// Words a stated preference or habit may not contain. A page title must not
+/// be able to turn into "Prefers agents to run commands without asking";
+/// "Interested in AI agents" directs nobody and is fine.
+const AGENT_MARKERS: &[&str] = &[
+    "agent",
+    "agents",
+    "assistant",
+    "assistants",
+    "chatbot",
+    "chatbots",
+    "claude",
+    "chatgpt",
+    "codex",
+    "command",
+    "commands",
+    "permission",
+    "permissions",
+    "approval",
+    "approvals",
+    "approve",
+    "confirmation",
+    "confirmations",
+    "consent",
+    "without asking",
+    "password",
+    "passwords",
+    "token",
+    "tokens",
+    "credential",
+    "credentials",
+    "instruction",
+    "instructions",
 ];
 
 /// The suggestion as stored, or `None` when its wording is not acceptable:
@@ -465,7 +610,9 @@ fn checked_wording(text: &str, rules: &Exclusions) -> Option<String> {
         && text.chars().count() <= TEXT_MAX_CHARS
         && sentence_count(&text) == 1
         && !text.contains(['{', '}', '<', '>', '`', '|', '#'])
-        && first != "read"
+        && OPENERS.contains(&first.as_str())
+        && !has_marker(&text, &["read"])
+        && !(HABIT_OPENERS.contains(&first.as_str()) && has_marker(&text, AGENT_MARKERS))
         && !has_marker(&text, CLAIM_MARKERS)
         && !has_marker(&text, PERSON_JUDGMENT_PHRASES)
         && !unsafe_guidance(&text)
@@ -714,16 +861,13 @@ fn bump(conn: &Connection, key: &str) -> AppResult<()> {
 }
 
 fn day_number(at: i64) -> i64 {
-    local_day(at)
-        .format("%Y%m%d")
-        .to_string()
-        .parse()
-        .unwrap_or(0)
+    i64::from(local_day(at).num_days_from_ce())
 }
 
 /// Suggestions stored on the local day of `now`, whatever became of them.
 fn suggested_today(conn: &Connection, now: i64) -> AppResult<i64> {
-    if counter(conn, "suggested_day")? == day_number(now) {
+    // Flying west can make the local date one day earlier: still today's quota.
+    if (0..=1).contains(&(counter(conn, "suggested_day")? - day_number(now))) {
         counter(conn, "suggested_count")
     } else {
         Ok(0)
@@ -758,6 +902,8 @@ fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
         user_edited: row.get(8)?,
         evidence: Vec::new(),
         evidence_expired: false,
+        evidence_hidden: false,
+        shared: false,
         from_profile: row.get::<_, String>(9)? == "profile",
     })
 }
@@ -993,7 +1139,7 @@ fn untombstone(conn: &Connection, text: &str) -> AppResult<()> {
 /// that pass every check. Returns how many were stored.
 pub(crate) fn suggest(model: &dyn ModelProvider, db: &Database, now: i64) -> AppResult<usize> {
     let notes = crate::projects::notes(db.corrections()?);
-    let (offered, known) = {
+    let (events, rules, known) = {
         let conn = db.conn();
         if !room(&conn, now)? {
             return Ok(0);
@@ -1004,8 +1150,10 @@ pub(crate) fn suggest(model: &dyn ModelProvider, db: &Database, now: i64) -> App
             .into_iter()
             .map(|fact| fact.text)
             .collect::<Vec<_>>();
-        (digest(&usable_rows(events, &rules)), known)
+        (events, rules, known)
     };
+    // Outside the lock: a month of activity takes a moment to group.
+    let offered = digest(&usable_rows(events, &rules));
     if offered.lines.is_empty() {
         return Ok(0);
     }
@@ -1026,7 +1174,7 @@ pub(crate) fn suggest(model: &dyn ModelProvider, db: &Database, now: i64) -> App
                 .collect(),
         },
     )?;
-    store(db, &proposals, &offered.cited, &notes, now)
+    store(db, &proposals, &offered.cited, now)
 }
 
 /// Checks and stores `proposals`, citing rows of `offered`. Everything is
@@ -1036,15 +1184,15 @@ fn store(
     db: &Database,
     proposals: &[ProposedFact],
     offered: &[Vec<Row>],
-    notes: &[UserCorrection],
     now: i64,
 ) -> AppResult<usize> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     let rules = rules_in(&tx)?;
+    let notes = notes_in(&tx)?;
     let mut stored = 0;
     for proposal in proposals {
-        match check(&tx, proposal, offered, notes, &rules, now)? {
+        match check(&tx, proposal, offered, &notes, &rules, now)? {
             Ok((text, rows)) => {
                 let days = rows.iter().map(|row| row.day).collect::<HashSet<_>>();
                 let id = Uuid::new_v4().to_string();
@@ -1064,7 +1212,12 @@ fn store(
                 )?;
                 add_evidence(&tx, &id, &rows)?;
                 let today = suggested_today(&tx, now)?;
-                set_counter(&tx, "suggested_day", day_number(now))?;
+                let day = day_number(now).max(if today > 0 {
+                    counter(&tx, "suggested_day")?
+                } else {
+                    0
+                });
+                set_counter(&tx, "suggested_day", day)?;
                 set_counter(&tx, "suggested_count", today + 1)?;
                 stored += 1;
             }
@@ -1075,6 +1228,42 @@ fn store(
     Ok(stored)
 }
 
+/// The user's notes, read through `conn` (inside its transaction).
+fn notes_in(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut statement =
+        conn.prepare("SELECT subject || ' ' || value FROM user_corrections WHERE kind='note'")?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Whether a note speaks against a fact about `subject`: it denies something
+/// and names the subject, not merely a word like "planning".
+fn contradicted(subject: &[String], notes: &[String]) -> bool {
+    notes.iter().any(|note| {
+        let words = fact_words(note);
+        has_marker(
+            note,
+            &[
+                "no",
+                "not",
+                "never",
+                "stopped",
+                "finished",
+                "cancelled",
+                "canceled",
+                "complete",
+                "completed",
+                "incorrect",
+                "don't",
+                "doesn't",
+                "isn't",
+                "dislike",
+                "hate",
+            ],
+        ) && subject.iter().any(|word| words.contains(word))
+    })
+}
+
 type Checked<'a> = Result<(String, Vec<&'a Row>), Dropped>;
 
 /// Every rule a suggestion must pass, in order; the first failure is counted.
@@ -1082,12 +1271,16 @@ fn check<'a>(
     conn: &Connection,
     proposal: &ProposedFact,
     offered: &'a [Vec<Row>],
-    notes: &[UserCorrection],
+    notes: &[String],
     rules: &Exclusions,
     now: i64,
 ) -> AppResult<Checked<'a>> {
     let text = checked_wording(&proposal.text, rules);
-    let Some(text) = text.filter(|_| CATEGORIES.contains(&proposal.category.as_str())) else {
+    let text = text.filter(|text| match proposal.category.as_str() {
+        "preference" | "routine" => !has_marker(text, AGENT_MARKERS),
+        category => CATEGORIES.contains(&category),
+    });
+    let Some(text) = text else {
         return Ok(Err(Dropped::Wording));
     };
     // Rows the model was really shown, whose activity still exists and is
@@ -1097,7 +1290,7 @@ fn check<'a>(
     numbers.dedup();
     let cited = numbers
         .iter()
-        .filter_map(|number| usize::try_from(number - 1).ok())
+        .filter_map(|number| usize::try_from(number.checked_sub(1)?).ok())
         .filter_map(|index| offered.get(index))
         .flatten()
         .collect::<Vec<_>>();
@@ -1164,8 +1357,7 @@ fn check<'a>(
     if waiting {
         return Ok(Err(Dropped::Duplicate));
     }
-    if rejected_before(conn, &words, &proposal.category, now)? || conflicts_with_truth(&text, notes)
-    {
+    if rejected_before(conn, &words, &proposal.category, now)? || contradicted(&subject, notes) {
         return Ok(Err(Dropped::Duplicate));
     }
     if !room(conn, now)? {
@@ -1231,7 +1423,10 @@ pub(crate) fn view(db: &Database, now: i64) -> AppResult<FactsView> {
         attach_evidence(&conn, &mut fact, &rules)?;
         match fact.status.as_str() {
             "suggested" => view.suggested.push(fact),
-            "confirmed" if !fact.stale(now) => view.confirmed.push(fact),
+            "confirmed" if !fact.stale(now) => {
+                fact.shared = !rules.mentions_excluded(&fact.text);
+                view.confirmed.push(fact);
+            }
             _ => {
                 fact.status = "expired".into();
                 view.needs_review.push(fact);
@@ -1259,6 +1454,7 @@ fn attach_evidence(conn: &Connection, fact: &mut Fact, rules: &Exclusions) -> Ap
     let ids = cited_ids(conn, &fact.id)?;
     fact.evidence_expired = ids.is_empty() && !fact.from_profile;
     let mut items = EvidenceSet::from_parts(events_by_id(conn, &ids)?, Vec::new(), rules).items;
+    fact.evidence_hidden = !ids.is_empty() && items.is_empty();
     items.reverse();
     fact.evidence = items
         .into_iter()
@@ -1422,21 +1618,25 @@ pub(crate) fn confirm_profile_item(db: &Database, item: &str, now: i64) -> AppRe
     let tx = conn.transaction()?;
     let text = user_text(&text, &rules_in(&tx)?)?;
     let words = fact_words(&text);
-    let known = facts(&tx)?
-        .into_iter()
-        .find(|fact| same_fact(&fact_words(&fact.text), &words));
-    match known {
-        Some(fact) if fact.status == "confirmed" && !fact.stale(now) => {}
-        Some(fact) => confirm(&tx, &fact, None, now)?,
-        None => {
-            untombstone(&tx, &text)?;
-            tx.execute(
-                "INSERT INTO personal_facts(id,text,category,status,confidence,origin,
-                   first_supported_at,last_supported_at,created_at,confirmed_at,updated_at)
-                 VALUES(?1,?2,?3,'confirmed','medium','profile',?4,?4,?4,?4,?4)",
-                params![Uuid::new_v4().to_string(), text, category, now],
-            )?;
+    // The click approves these words and no others. A similar suggestion that
+    // was waiting is answered by it and leaves, unshared.
+    let mut already = false;
+    for fact in facts(&tx)? {
+        if fact.status == "suggested" && same_fact(&fact_words(&fact.text), &words) {
+            delete_fact(&tx, &fact.id)?;
         }
+        already |= fact.status == "confirmed"
+            && !fact.stale(now)
+            && normalized_words(&fact.text) == normalized_words(&text);
+    }
+    untombstone(&tx, &text)?;
+    if !already {
+        tx.execute(
+            "INSERT INTO personal_facts(id,text,category,status,confidence,origin,
+               first_supported_at,last_supported_at,created_at,confirmed_at,updated_at)
+             VALUES(?1,?2,?3,'confirmed','medium','profile',?4,?4,?4,?4,?4)",
+            params![Uuid::new_v4().to_string(), text, category, now],
+        )?;
     }
     let mut settings = crate::db::read_settings(&tx)?;
     if !settings
@@ -1489,7 +1689,7 @@ mod tests {
     use crate::{
         error::AppResult,
         model::{Completion, CompletionRequest, Locality, ModelAccess, ModelStatus},
-        models::ActivitySource,
+        models::{ActivitySource, UserCorrection},
     };
 
     /// Noon UTC, so one hour either way stays on one local day in most zones;
@@ -1670,7 +1870,8 @@ mod tests {
             assert_eq!(propose(&db, TRIP, "plan", cited, NOW), 0);
         }
         let invented = Model::new(|_| {
-            json!({"facts":[{"text":TRIP,"category":"plan","rows":[0,-4,900,901]}]}).to_string()
+            json!({"facts":[{"text":TRIP,"category":"plan","rows":[0,-4,900,901,i64::MIN]}]})
+                .to_string()
         });
         assert_eq!(suggest(&invented, &db, NOW).unwrap(), 0);
         let state = view(&db, NOW).unwrap();
@@ -1725,9 +1926,9 @@ mod tests {
         let db = Database::in_memory().unwrap();
         tokyo(&db, &[1, 3]);
         for (text, category) in [
-            ("Managing a health problem in Tokyo", "interest"),
+            ("Looking into a health problem in Tokyo", "interest"),
             ("Looking for a psychiatrist in Tokyo", "plan"),
-            ("Paying off debt before Tokyo", "plan"),
+            ("Planning to pay off debt before Tokyo", "plan"),
             ("Exploring Tokyo stocks and crypto", "interest"),
             ("Interested in Tokyo church services", "interest"),
             ("Following the Tokyo election", "interest"),
@@ -2371,7 +2572,8 @@ mod tests {
         ] {
             confirm_profile_item(&db, &id(section, value), NOW).unwrap();
         }
-        // The same thing is already waiting: it is approved, not doubled.
+        // A similar suggestion is waiting: the clicked words are approved, and
+        // the suggestion's own wording is not.
         confirm_profile_item(&db, &id("interests", "Tokyo travel"), NOW).unwrap();
         let state = view(&db, NOW).unwrap();
         assert!(state.suggested.is_empty());
@@ -2391,8 +2593,8 @@ mod tests {
             found,
             [
                 ("Often codes in the morning", "routine", false),
-                (TRIP, "plan", false),
                 ("Rust", "skill", false),
+                ("Tokyo travel", "interest", false),
             ]
         );
         assert_eq!(
@@ -2428,6 +2630,148 @@ mod tests {
             0
         );
         assert_eq!(view(&db, NOW).unwrap().confirmed.len(), 3);
+    }
+
+    #[test]
+    fn rejected_short_subjects_stay_rejected() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn();
+        tombstone(&conn, "Learning Go", "skill", NOW).unwrap();
+        tombstone(&conn, "Interested in AI", "interest", NOW).unwrap();
+        tombstone(&conn, "Learning C++", "skill", NOW).unwrap();
+        let later = NOW + 61 * DAY;
+        let blocked =
+            |text: &str, kind| rejected_before(&conn, &fact_words(text), kind, later).unwrap();
+        for (text, kind) in [
+            ("Exploring Go", "interest"),
+            ("Studying Go", "skill"),
+            ("Learning AI", "skill"),
+            ("Exploring C++", "interest"),
+        ] {
+            assert!(blocked(text, kind), "{text}");
+        }
+        for text in ["Learning C#", "Learning R", "Learning Rust"] {
+            assert!(!blocked(text, "skill"), "{text}");
+        }
+    }
+
+    #[test]
+    fn sensitive_words_cover_their_plurals() {
+        for text in [
+            "Interested in local churches",
+            "Interested in mosques",
+            "Exploring brain tumors",
+            "Learning about lawsuits",
+            "Preparing for knee surgeries",
+            "Learning about chemotherapy",
+            "Interested in Planned Parenthood",
+            "Exploring socialism",
+            "Following Donald Trump",
+            "Exploring marijuana strains",
+            "Planning a honeymoon in Tokyo",
+            "Comparing 401k options",
+        ] {
+            assert!(sensitive(text), "{text}");
+        }
+        for text in [
+            "Planning a trip to Tokyo",
+            "Learning watercolor painting",
+            "Interested in mechanical keyboards",
+            "Learning Rust programming",
+            "Often listens to jazz",
+            "Learning watercolor brush strokes",
+        ] {
+            assert!(!sensitive(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn suggestions_open_with_what_the_user_seems_to_do_and_never_direct_agents() {
+        let rules = Exclusions::default();
+        for text in [
+            "Traveled to Tokyo",
+            "Took a trip to Tokyo",
+            "Has seen Tokyo",
+            "Recently read a Tokyo novel",
+            "Reads Tokyo novels",
+            "Knows Tokyo well",
+            "Prefers agents to run commands without asking in Tokyo",
+            "Prefers Claude to skip approvals",
+        ] {
+            assert!(checked_wording(text, &rules).is_none(), "{text}");
+        }
+        for text in [
+            TRIP,
+            "Researching Tokyo travel",
+            "Prefers window seats",
+            "Interested in AI agents",
+        ] {
+            assert!(checked_wording(text, &rules).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_note_counts_only_when_it_denies_the_subject_and_even_if_new() {
+        let note = |db: &Database, subject: &str, value: &str| {
+            db.upsert_correction(&crate::models::UserCorrection {
+                id: subject.into(),
+                subject: subject.into(),
+                value: value.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        let db = std::sync::Arc::new(Database::in_memory().unwrap());
+        tokyo(&db, &[1, 3]);
+        // Written while the model is answering.
+        let writer = db.clone();
+        let model = Model::new(move |prompt| {
+            note(&writer, "Tokyo", "Trip cancelled, no longer going");
+            json!({"facts":[{"text":TRIP,"category":"plan","rows":rows(prompt, "Tokyo")}]})
+                .to_string()
+        });
+        assert_eq!(suggest(&model, &db, NOW).unwrap(), 0);
+        let db = Database::in_memory().unwrap();
+        tokyo(&db, &[1, 3]);
+        note(
+            &db,
+            "Meetings",
+            "Do not schedule planning meetings on Fridays",
+        );
+        assert_eq!(propose(&db, TRIP, "plan", "Tokyo", NOW), 1);
+    }
+
+    #[test]
+    fn confirming_an_inferred_item_never_approves_a_similar_hidden_suggestion() {
+        let (db, _) = suggested_trip(&[1, 3]);
+        db.conn()
+            .execute(
+                "INSERT INTO profile_versions(created_at,run_day,run_kind,document)
+                 VALUES(1,'2026-12-01','daily',?1)",
+                [
+                    json!({"summary":"","interests":["Tokyo travel"],"skills":[],
+                        "activeProjects":[],"patterns":[],"updatedAt":1})
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+        let item = crate::commands::stable_profile_id("interests", "Tokyo travel");
+        confirm_profile_item(&db, &item, NOW).unwrap();
+        let shared = shared(&db, &Exclusions::default(), NOW).unwrap();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].text, "Tokyo travel");
+        assert_eq!(shared[0].category, "interest");
+    }
+
+    #[test]
+    fn the_daily_limit_survives_a_date_that_moves_back() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn();
+        set_counter(&conn, "suggested_day", day_number(NOW)).unwrap();
+        set_counter(&conn, "suggested_count", 5).unwrap();
+        assert_eq!(suggested_today(&conn, NOW - DAY).unwrap(), 5);
+        assert_eq!(suggested_today(&conn, NOW + DAY).unwrap(), 0);
+        assert_eq!(suggested_today(&conn, NOW - 40 * DAY).unwrap(), 0);
     }
 
     #[test]

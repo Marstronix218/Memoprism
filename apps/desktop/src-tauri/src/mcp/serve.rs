@@ -103,7 +103,7 @@ fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
     (!safe.is_empty()).then_some(safe)
 }
 /// Most facts, and most notes, one response carries.
-const PROFILE_MAX_FACTS: usize = 60;
+const PROFILE_MAX_FACTS: usize = 200;
 const PROFILE_MAX_NOTES: usize = 20;
 
 /// What this client may know about the user as a person: facts the user
@@ -756,8 +756,11 @@ pub fn serve_focused_at(
                 .facts
                 .iter()
                 .map(|fact| {
-                    let day = chrono::DateTime::from_timestamp(fact.confirmed_at, 0)
-                        .map(|at| at.format("%Y-%m-%d").to_string());
+                    let day = chrono::DateTime::from_timestamp(fact.confirmed_at, 0).map(|at| {
+                        at.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d")
+                            .to_string()
+                    });
                     json!({"text":fact.text,"category":fact.category,"confirmedOn":day})
                 })
                 .collect::<Vec<_>>();
@@ -1312,7 +1315,7 @@ mod tests {
             data.as_object().unwrap().keys().collect::<Vec<_>>(),
             ["facts", "notes"]
         );
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         assert_eq!(
             data["facts"],
             json!([{"text":"Learning watercolor painting","category":"skill","confirmedOn":today}])

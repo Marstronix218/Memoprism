@@ -1264,7 +1264,7 @@ pub(crate) fn sensitive_inference(value: &str) -> bool {
     .any(|term| normalized.contains(term))
 }
 
-pub(crate) fn conflicts_with_truth(value: &str, corrections: &[UserCorrection]) -> bool {
+fn conflicts_with_truth(value: &str, corrections: &[UserCorrection]) -> bool {
     let inferred = value.to_ascii_lowercase();
     corrections.iter().any(|correction| {
         let truth = format!("{} {}", correction.subject, correction.value).to_ascii_lowercase();
