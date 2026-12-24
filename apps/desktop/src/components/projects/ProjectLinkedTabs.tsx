@@ -8,7 +8,7 @@ import { errorMessage, ResourceState } from "../ui";
 import { relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
-import { requestSentence } from "../../pages/AgentsPage";
+import { RANGE_LABELS, requestSentence } from "../../pages/AgentsPage";
 import { useAppStatus } from "../../state/AppStatus";
 import type { AgentContextPreview, McpRequest, ProjectAgentAccess, ProjectRecord, ProjectWorkflow, Workflow } from "../../types";
 
@@ -18,28 +18,28 @@ import type { AgentContextPreview, McpRequest, ProjectAgentAccess, ProjectRecord
 function readBlockedText(access: ProjectAgentAccess): string | undefined {
   switch (access.readBlockedBy) {
     case "notApproved": return "Waiting for your approval";
-    case "sharingPaused": return "Agent sharing is paused";
+    case "sharingPaused": return "Sharing with AI apps is paused";
     case "archived": return "Archived projects aren't shared";
     case "notActive": return "Only active projects are shared";
-    case "notListed": return "Not in this agent's project list";
+    case "notListed": return "Not in this AI app's project list";
     default: return undefined;
   }
 }
 
 /** What an MCP refusal reason means for the preview. */
 const PREVIEW_REASONS: Record<string, string> = {
-  sharing_paused: "agent sharing is paused",
-  revoked: "this agent was revoked",
-  unknown_client: "this agent isn't approved yet",
-  first_connection: "this agent isn't approved yet",
-  identity_changed: "this agent's identity changed and needs your approval",
-  denied_by_user: "you denied this agent recent activity",
+  sharing_paused: "sharing with AI apps is paused",
+  revoked: "this AI app was revoked",
+  unknown_client: "this AI app isn't approved yet",
+  first_connection: "this AI app isn't approved yet",
+  identity_changed: "this AI app now calls itself something else and needs your approval",
+  denied_by_user: "you denied this AI app recent activity",
   recently_denied: "you recently denied this request",
-  not_granted: "this agent has no access to recent activity",
-  ask_each_time: "this agent must ask you each time",
-  range_exceeds_grant: "the range is wider than this agent may read",
-  projects_not_granted: "this agent has no access to projects",
-  project_not_shared: "this project isn't shared with this agent",
+  not_granted: "this AI app has no access to recent activity",
+  ask_each_time: "this AI app must ask you each time",
+  range_exceeds_grant: "the range is wider than this AI app may read",
+  projects_not_granted: "this AI app has no access to projects",
+  project_not_shared: "this project isn't shared with this AI app",
 };
 
 /** Which connected agents can read this project and report on it. Rules stay on Agents; reading is the agent's project list. */
@@ -66,8 +66,8 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
   return (
     <div className="project-linked">
       <p className="project-linked-intro">
-        Agents read a project only when you approved them, gave them access to projects in Agents, and this project is in their list.
-        {mcp.data?.sharingPaused && <strong> Agent sharing is paused, so no agent can read anything right now.</strong>}
+        AI apps read a project only when you approved them, let them read projects under AI apps, and this project is in their list.
+        {mcp.data?.sharingPaused && <strong> Sharing is paused, so no AI app can read anything right now.</strong>}
       </p>
       <ResourceState {...access}>
         {(agents) => agents.length ? (
@@ -75,7 +75,7 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
             {error && <p className="error-message" role="alert">{error}</p>}
             <table className="project-agents-table">
               <thead>
-                <tr><th scope="col">Agent</th><th scope="col">Read context</th><th scope="col">Report updates</th><th scope="col">Last requested</th></tr>
+                <tr><th scope="col">AI app</th><th scope="col">Read</th><th scope="col">Report progress</th><th scope="col">Last requested</th></tr>
               </thead>
               <tbody>
                 {agents.map((agent) => {
@@ -93,12 +93,12 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
                           onChange={(event) => void toggleRead(agent, event.target.checked)}
                         />
                         {agent.readBlockedBy === "needsPermission"
-                          ? <small><a href="#/agents">Needs permission in Agents</a></small>
+                          ? <small><a href="#/agents">Needs permission under AI apps</a></small>
                           : blocked && agent.readBlockedBy !== "notListed" && <small>{blocked}</small>}
                       </td>
                       <td>
                         {agent.canReport ? "Allowed"
-                          : agent.canRead ? <a href="#/agents">Set up in Agents</a>
+                          : agent.canRead ? <a href="#/agents">Set up under AI apps</a>
                           : <span className="project-agents-muted">Not without read access</span>}
                       </td>
                       <td>{agent.lastRequestedAt ? relativeSeconds(agent.lastRequestedAt) : <span className="project-agents-muted">Never</span>}</td>
@@ -108,7 +108,7 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
               </tbody>
             </table>
             <p className="project-agents-note">
-              Turning reading off for an agent that can read every project limits it to your other current projects. Projects you create later aren't shared with it until you add them in Agents.
+              Turning reading off for an AI app that can read every project limits it to your other current projects. Projects you create later aren't shared with it until you add them under AI apps.
             </p>
             {agents.some((agent) => agent.pendingRequests.length > 0) && (
               <section className="project-agents-requests" aria-label="Waiting for your approval">
@@ -129,10 +129,10 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
             <ContextPreviewPanel project={project} agents={agents} />
           </>
         ) : (
-          <p className="projects-empty">No agents are connected. <a className="now-link" href="#/agents">Connect an agent</a></p>
+          <p className="projects-empty">No AI apps are connected. <a className="now-link" href="#/agents">Connect an AI app</a></p>
         )}
       </ResourceState>
-      {Boolean(access.data?.length) && <a className="now-link project-linked-more" href="#/agents">Manage agent access <ChevronRight size={14} aria-hidden="true" /></a>}
+      {Boolean(access.data?.length) && <a className="now-link project-linked-more" href="#/agents">Choose what AI apps can read <ChevronRight size={14} aria-hidden="true" /></a>}
     </div>
   );
 }
@@ -147,7 +147,7 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
   useEffect(() => {
     if (!agents.some((agent) => agent.clientId === clientId)) setClientId(agents[0]?.clientId ?? "");
   }, [agents, clientId]);
-  const label = agents.find((agent) => agent.clientId === preview?.clientId)?.label ?? "This agent";
+  const label = agents.find((agent) => agent.clientId === preview?.clientId)?.label ?? "This AI app";
 
   const run = async () => {
     setLoading(true); setError("");
@@ -157,11 +157,11 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
   };
 
   return (
-    <section className="project-agent-preview" aria-label="Preview shared context">
-      <h3>Preview shared context</h3>
+    <section className="project-agent-preview" aria-label="Preview what it would get">
+      <h3>Preview what it would get</h3>
       <div className="project-agent-preview-form">
-        <Select size="sm" label="Agent" options={agents.map((agent) => ({ value: agent.clientId, label: agent.label }))} value={clientId} onChange={(value) => { setClientId(value); setPreview(undefined); }} />
-        <TextField size="sm" label="Task" optional maxLength={500} placeholder="What the agent is about to do" value={task} onChange={(event) => setTask(event.target.value)} />
+        <Select size="sm" label="AI app" options={agents.map((agent) => ({ value: agent.clientId, label: agent.label }))} value={clientId} onChange={(value) => { setClientId(value); setPreview(undefined); }} />
+        <TextField size="sm" label="Task" optional maxLength={500} placeholder="What the AI app is about to do" value={task} onChange={(event) => setTask(event.target.value)} />
         <Button size="sm" variant="secondary" loading={loading} disabled={!clientId || loading} onClick={() => void run()}>Preview</Button>
       </div>
       {error && <p className="error-message" role="alert">{error}</p>}
@@ -170,12 +170,12 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
           <p className="project-agent-preview-sent" role="status">Nothing was sent. This uses the same rules as a real request.</p>
           {preview.allowed ? (
             <>
-              <p className="project-agent-preview-scope">Range: last {preview.range} · Budget: about {preview.budgetTokens.toLocaleString()} tokens</p>
+              <p className="project-agent-preview-scope">Covers the last {RANGE_LABELS[preview.range] ?? preview.range}</p>
               <div className="project-agent-preview-lists">
                 <div><h4>Included</h4><ul>{preview.included.map((item) => <li key={item}>{item}</li>)}</ul></div>
                 <div><h4>Not included</h4><ul>{preview.excluded.map((item) => <li key={item}>{item}</li>)}</ul></div>
               </div>
-              <pre className="project-agent-preview-text" tabIndex={0} aria-label="Exact text the agent would receive">{preview.text}</pre>
+              <pre className="project-agent-preview-text" tabIndex={0} aria-label="Exact text the AI app would receive">{preview.text}</pre>
             </>
           ) : (
             <p className="project-agent-preview-denied">{label} would receive nothing: {PREVIEW_REASONS[preview.reason ?? ""] ?? "it isn't allowed to read this project"}.</p>

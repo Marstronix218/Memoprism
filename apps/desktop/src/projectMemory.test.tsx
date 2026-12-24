@@ -34,7 +34,7 @@ describe("Memory: projects", () => {
     expect(decisions).toHaveTextContent("Why: Capabilities are enforced by the runtime");
     const open = within(memoprism).getByRole("heading", { name: "Open items" }).parentElement!;
     expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
-    expect(open).toHaveTextContent("Inferred");
+    expect(open).toHaveTextContent("Memoprism's guess");
   });
 
   it("keeps superseded and resolved items in a collapsed history", async () => {
@@ -145,11 +145,11 @@ describe("Memory: projects", () => {
     await waitFor(() => expect(screen.queryByRole("form", { name: "Add to Memoprism website" })).not.toBeInTheDocument());
   });
 
-  it("lists agent reports as unverified and deletes one", async () => {
+  it("lists AI app reports as unverified and deletes one", async () => {
     vi.mocked(api.agentReports).mockResolvedValueOnce(clone(mockAgentReports)).mockResolvedValue(clone(mockAgentReports.slice(1)));
     render(<ProjectMemorySection />);
 
-    const reports = (await screen.findByRole("heading", { name: "Agent reports" })).closest("section")!;
+    const reports = (await screen.findByRole("heading", { name: "Updates from AI apps" })).closest("section")!;
     expect(reports).toHaveTextContent(/Unverified/);
     expect(await within(reports).findByText("Moved permission checks to Tauri capabilities.")).toBeInTheDocument();
     expect(reports).toHaveTextContent("Decisions: Use Tauri capabilities instead of a custom permission bridge");
@@ -170,15 +170,15 @@ describe("Memory: projects", () => {
     const links = (await screen.findByText("Memory in your projects")).closest("details")!;
     expect(links).toHaveTextContent("Each project keeps its own memory");
     expect(await within(links).findByRole("link", { name: "Memoprism", hidden: true })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
-    expect(screen.queryByRole("heading", { level: 2, name: "Agent reports" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 2, name: "Updates from AI apps" })).not.toBeInTheDocument();
   });
 
-  it("shows one project's memory and agent reports when scoped to it", async () => {
+  it("shows one project's memory and AI app reports when scoped to it", async () => {
     render(<ProjectMemorySection project={{ id: "prj_memoprism", name: "Memoprism", names: ["Memoprism", "Memoprism implementation"] }} />);
 
     expect(await screen.findByRole("heading", { level: 2, name: "What Memoprism has learned" })).toBeInTheDocument();
     expect(api.projectMemory).toHaveBeenCalledWith("prj_memoprism");
-    const reports = screen.getByRole("heading", { level: 2, name: "Agent-reported updates" }).closest("section")!;
+    const reports = screen.getByRole("heading", { level: 2, name: "Updates from AI apps" }).closest("section")!;
     expect(await within(reports).findByText("Moved permission checks to Tauri capabilities.")).toBeInTheDocument();
   });
 });

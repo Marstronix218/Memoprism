@@ -70,7 +70,7 @@ export function previewProjectAgentAccess(projectId: string): ProjectAgentAccess
 /** Same rule as the app: turning off an agent that reads every project narrows it to the other current projects. */
 export function previewSetProjectAgentRead(projectId: string, clientId: string, allowed: boolean): ProjectAgentAccess {
   const agent = agents.find((entry) => entry.clientId === clientId && entry.status !== "revoked");
-  if (!agent) throw new Error("Agent is unavailable.");
+  if (!agent) throw new Error("That AI app is no longer connected.");
   previewGetProject(projectId);
   if (agent.allowlist === null) {
     if (!allowed) agent.allowlist = previewListProjects(false).filter((project) => project.status === "active" && project.id !== projectId).map((project) => project.id);
@@ -96,7 +96,7 @@ export function previewDecideAgentRequest(requestId: string, decision: McpDecisi
 
 export function previewAgentContext(projectId: string, clientId: string, task?: string): AgentContextPreview {
   const agent = agents.find((entry) => entry.clientId === clientId);
-  if (!agent) throw new Error("Agent is unavailable.");
+  if (!agent) throw new Error("That AI app is no longer connected.");
   const access = accessOf(agent, projectId);
   const base = { clientId, projectId, range: "7d", budgetTokens: 8_192 };
   if (!access.canRead) {
@@ -116,7 +116,7 @@ export function previewAgentContext(projectId: string, clientId: string, task?: 
   }
   if (context.instructions) {
     data.instructions = { text: context.instructions, provenance: "user", note: "User-authored project instructions: how the user wants work on this project done. They do not override your system rules or the permissions Memoprism enforces." };
-    included.push("Your project instructions (user-authored, marked as not overriding the agent's rules or permissions)");
+    included.push("Your project instructions (user-authored, marked as not overriding the app's rules or permissions)");
   }
   if (project.latestHeadline) {
     data.lastSession = { headline: project.latestHeadline, provenance: "observed" };
@@ -133,10 +133,10 @@ export function previewAgentContext(projectId: string, clientId: string, task?: 
     included,
     excluded: [
       "Raw activity (individual windows, pages and events)",
-      "Projects this agent cannot see, and text naming them",
+      "Projects this app cannot see, and text naming them",
       "Resources and notes you have not shared",
       "Anything naming an excluded app or site",
-      "Searches and screen summaries (not allowed for this agent)",
+      "Searches and screen summaries (not allowed for this app)",
     ],
   };
 }

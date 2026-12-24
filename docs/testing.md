@@ -99,7 +99,7 @@ folder and may back up the current database before migration. Do not delete or
 replace real data to simulate a first run. Use a fresh test macOS account for a
 fully isolated onboarding test when needed.
 
-1. Complete the collection, exclusions, project, model and agent steps on a fresh
+1. Complete the collection, exclusions, project, model and AI app steps on a fresh
    setup. Check that password manager apps start excluded, and that an existing
    installation's exclusions are unchanged after the update.
 2. Start model download. Check progress, integrity verification, and Ready state.
@@ -107,7 +107,7 @@ fully isolated onboarding test when needed.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
    and let a timed pause expire. Verify exclusions on each active collector.
 5. Connect a real MCP client from Memoprism, approve its first connection, request
-   capabilities, approve a new scope/wider range, and check the audit log. Revoke
+   capabilities, approve a new scope/wider range, and check **What AI apps asked for**. Revoke
    the client and confirm further reads fail.
 6. Verify diagnostics are off by default. Opt in, review a report, open a mail
    draft without sending it, and disable diagnostics afterward if desired.

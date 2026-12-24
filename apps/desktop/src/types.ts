@@ -1111,6 +1111,14 @@ export interface ProjectAgentAccess {
   pendingRequests: McpRequest[];
 }
 
+/** What a connected app would get from the profile for a topic. */
+export interface AgentProfilePreview {
+  clientId: string;
+  allowed: boolean;
+  reason?: string;
+  text: string;
+}
+
 export interface AgentContextPreview {
   clientId: string;
   projectId: string;

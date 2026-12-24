@@ -200,14 +200,6 @@ export const mockDashboard: DashboardData = {
       evidence: "Tauri documentation, Xcode, and the Memoprism repository were your strongest recent cluster.",
       createdAt: minutesAgo(5),
     },
-    {
-      id: "recommendation-2",
-      kind: "behavioral",
-      title: "A short reset may help",
-      body: "You have been active for a sustained block. Consider stepping away before the next implementation pass.",
-      evidence: "1h 34m of continuous foreground activity with no idle period longer than five minutes.",
-      createdAt: minutesAgo(5),
-    },
   ],
 };
 

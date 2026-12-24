@@ -5,7 +5,8 @@ import { IconButton } from "@/components/ui/icon-button";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { CopyProfile } from "../components/CopyProfile";
-import { EarlierDecisions, FactCounts, SharedFacts, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
+import { ProfilePreviewButton } from "../components/ProfilePreview";
+import { EarlierDecisions, SharedFacts, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
 import { errorMessage, Modal, PageHeader, ResourceState } from "../components/ui";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
@@ -20,7 +21,7 @@ const PROJECTS_SECTION = "projects";
 /** Inferred sections whose items can become facts about the user. */
 const FACT_SECTIONS = new Set(["interests", "skills", "patterns"]);
 
-const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Memoprism's guess", observed: "Observed" };
+const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Memoprism's guess", observed: "Seen in your activity" };
 
 function ProvenanceBadge({ item }: { item: ProfileItem }) {
   return (
@@ -140,7 +141,7 @@ export function ProfilePage() {
               <section className="memory-section" aria-labelledby="profile-shared-title">
                 <div className="memory-section-head">
                   <h2 id="profile-shared-title">Shared with your AI apps</h2>
-                  <CopyProfile />
+                  <div className="inline-actions"><ProfilePreviewButton /><CopyProfile /></div>
                 </div>
                 <p className="memory-section-note">Apps you let read your profile get what fits their question from this list, never all of it at once. <a className="now-link" href="#/agents">See which apps</a></p>
                 <SharedFacts facts={facts} />
@@ -203,7 +204,7 @@ export function ProfilePage() {
                           {item.provenance === "inferred" ? (
                             <div className="row-actions">
                               {FACT_SECTIONS.has(section.id) && <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
-                              <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
+                              <IconButton variant="secondary" size="sm" label={`Hide ${item.label}`} title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
                             </div>
                           ) : <span />}
                         </article>
@@ -212,7 +213,6 @@ export function ProfilePage() {
                   </div>
                 )) : <p className="field-hint">Nothing yet. Refresh understanding once Memoprism has seen some of your work.</p>}
                 <EarlierDecisions facts={facts} />
-                {facts.data && <FactCounts facts={facts.data} />}
               </section>
 
               <ProjectMemoryLinks>
@@ -241,7 +241,7 @@ export function ProfilePage() {
         <Modal title={editingId ? "Edit your note" : "Add a note about you"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
             <TextField label="What should Memoprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
-            <TextArea label="More detail (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
+            <TextArea label="More detail (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This always wins over a guess." />
             <p className="field-hint">AI apps you let read your profile can read this.</p>
             {formError && <p className="error-message" role="alert">{formError}</p>}
             <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save</Button></div>

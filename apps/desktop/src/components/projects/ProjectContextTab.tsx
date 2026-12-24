@@ -21,7 +21,7 @@ export function SaveStatus({ editor }: { editor: ContextFieldEditor }) {
   if (state.kind === "failed") {
     return (
       <span className="context-save-state is-failed" role="alert">
-        Couldn't save: {state.message} <button type="button" className="now-link" onClick={() => void editor.save()}>Retry</button>
+        Couldn't save: {state.message} <button type="button" className="now-link" onClick={() => void editor.save()}>Try again</button>
       </span>
     );
   }
@@ -71,7 +71,7 @@ const FIELDS: { field: ProjectContextField; title: string; detail: string; empty
   {
     field: "about",
     title: "About this project",
-    detail: "What it is, who it's for, and anything an assistant should know. Written by you; Memoprism never rewrites it. Shared with agents that can read this project.",
+    detail: "What it is, who it's for, and anything an assistant should know. Written by you; Memoprism never rewrites it. Shared with AI apps that can read this project.",
     empty: "Nothing written yet.",
     markdown: true,
     hint: "Markdown. Up to 50,000 characters.",
@@ -79,7 +79,7 @@ const FIELDS: { field: ProjectContextField; title: string; detail: string; empty
   {
     field: "objective",
     title: "Current objective",
-    detail: "What you're trying to get done now. When set, it replaces Memoprism's inferred objective. Shared with agents that can read this project.",
+    detail: "What you're trying to get done now. When set, it replaces Memoprism's guess at the objective. Shared with AI apps that can read this project.",
     empty: "No objective set. Memoprism shows its own guess on Overview until you write one.",
     markdown: false,
     hint: "Plain text. Up to 2,000 characters.",
@@ -87,7 +87,7 @@ const FIELDS: { field: ProjectContextField; title: string; detail: string; empty
   {
     field: "instructions",
     title: "Project instructions",
-    detail: "How agents should work on this project. Delivered as your project instructions, below Memoprism's own permission rules. Shared with agents that can read this project.",
+    detail: "How AI apps should work on this project. Delivered as your project instructions, below Memoprism's own permission rules. Shared with AI apps that can read this project.",
     empty: "No instructions yet.",
     markdown: true,
     hint: "Markdown. Up to 20,000 characters.",
@@ -131,7 +131,7 @@ export function ProjectContextTab({ project, context }: { project: ProjectRecord
   return (
     <div className="project-context">
       {context.error && !context.data && (
-        <p className="notice error" role="alert">Couldn't load your notes for this project: {context.error} <Button variant="secondary" size="sm" onClick={() => void context.reload()}>Retry</Button></p>
+        <p className="notice error" role="alert">Couldn't load your notes for this project: {context.error} <Button variant="secondary" size="sm" onClick={() => void context.reload()}>Try again</Button></p>
       )}
       {context.loading && !context.data && <p className="field-hint" role="status">Loading…</p>}
       {FIELDS.map((config) => <ContextFieldSection key={config.field} projectId={project.id} context={context} config={config} />)}

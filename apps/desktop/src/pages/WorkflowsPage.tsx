@@ -31,7 +31,7 @@ export function WorkflowsPage() {
     finally { setBusy(false); }
   };
   return <div className="page">
-    <PageHeader eyebrow="Context" title="Workflows" description="Repeated patterns in your local activity." />
+    <PageHeader eyebrow="Labs" title="Workflows" description="Repeated patterns in your local activity." />
     <Button variant="secondary" disabled={busy} onClick={() => void rescan()}>Rescan now</Button>
     {error && <p role="alert" className="error-message">{error}</p>}
     <ResourceState {...workflows}>{(rows) => rows.length ? <div className="workflow-list">{rows.map((workflow) => <WorkflowCard key={workflow.id} workflow={workflow} busy={busy} onReview={(status, title) => void review(workflow, status, title)} />)}</div> : <EmptyState title="No workflows yet" detail="Patterns appear as you work with capture enabled." />}</ResourceState>

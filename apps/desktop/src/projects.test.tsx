@@ -60,14 +60,22 @@ describe("project routes", () => {
     expect(window.location.hash).toBe("#/dashboard");
   });
 
+  it("shows the Workflows section only with Labs on, or when its own link was opened", async () => {
+    await renderRoute("#/projects/prj_memoprism");
+    const tabs = await screen.findByRole("navigation", { name: "Project sections" });
+    expect(within(tabs).getAllByRole("link").map((link) => link.textContent)).toEqual(["Overview", "About", "History", "AI apps"]);
+    window.location.hash = "#/projects/prj_memoprism/workflows";
+    expect(await within(tabs).findByRole("link", { name: "Workflows" })).toHaveAttribute("aria-current", "page");
+  });
+
   it("keeps a section's state when switching tabs and back", async () => {
     await renderRoute("#/projects/prj_memoprism/context");
     fireEvent.click(await screen.findByRole("button", { name: "Edit project instructions" }));
     window.location.hash = "#/projects/prj_memoprism";
     expect(await screen.findByRole("region", { name: "Overview" })).toBeVisible();
     window.location.hash = "#/projects/prj_memoprism/context";
-    await waitFor(() => expect(screen.getByRole("region", { name: "Context" })).toBeVisible());
-    expect(within(screen.getByRole("region", { name: "Context" })).getByRole("textbox", { name: "Project instructions" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("region", { name: "About" })).toBeVisible());
+    expect(within(screen.getByRole("region", { name: "About" })).getByRole("textbox", { name: "Project instructions" })).toBeInTheDocument();
   });
 
   it("shows a calm message for a project that no longer exists", async () => {
@@ -378,20 +386,20 @@ describe("project ask", () => {
 });
 
 describe("AI context brief", () => {
-  const briefText = () => (screen.getByRole("textbox", { name: "Context brief" }) as HTMLTextAreaElement).value;
+  const briefText = () => (screen.getByRole("textbox", { name: "Brief for your AI" }) as HTMLTextAreaElement).value;
 
   it("prepares an editable brief with section, length and resource choices, and says nothing was sent", async () => {
     vi.mocked(api.projectBrief).mockRestore();
     const brief = vi.spyOn(api, "projectBrief");
     await renderRoute("#/projects/prj_memoprism");
-    fireEvent.click(await screen.findByRole("button", { name: "Prepare AI context" }));
-    await screen.findByRole("textbox", { name: "Context brief" });
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare an AI brief" }));
+    await screen.findByRole("textbox", { name: "Brief for your AI" });
     await waitFor(() => expect(briefText()).toContain("Keep capture metadata-only."));
     // Pinned resources are listed by default.
     expect(briefText()).toContain("Tauri capabilities guide");
     expect(briefText()).not.toContain("Release checklist");
     expect(screen.getByText(/Prepared locally\. Nothing has been sent anywhere\./)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "See what an agent can access" })).toHaveAttribute("href", "#/projects/prj_memoprism/agents");
+    expect(screen.getByRole("link", { name: "See what an AI app can access" })).toHaveAttribute("href", "#/projects/prj_memoprism/agents");
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Project instructions" }));
     await waitFor(() => expect(briefText()).not.toContain("Keep capture metadata-only."));
@@ -403,7 +411,7 @@ describe("AI context brief", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Compact" }));
     await waitFor(() => expect(brief).toHaveBeenLastCalledWith("prj_memoprism", expect.any(Array), 600, ["res-preview-1", "res-preview-2"]));
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Context brief" }), { target: { value: "Only this" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Brief for your AI" }), { target: { value: "Only this" } });
     expect(briefText()).toBe("Only this");
   });
 });

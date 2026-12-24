@@ -106,49 +106,49 @@ function hitsRegion() {
 describe("Now status line", () => {
   beforeEach(stubApi);
 
-  it("says capture is on and how fresh the context is", async () => {
+  it("says capture is on and when it last recorded", async () => {
     await renderNow();
 
     const status = screen.getByLabelText("Memoprism status");
     expect(within(status).getByText(/Capturing on this Mac/)).toBeInTheDocument();
-    expect(await within(status).findByText("Context from 12 minutes ago")).toBeInTheDocument();
+    expect(await within(status).findByText("Last recorded 12 minutes ago")).toBeInTheDocument();
   });
 
-  it("says no agents are connected and links to connect one", async () => {
+  it("says no AI apps are connected and links to connect one", async () => {
     await renderNow();
 
     const status = screen.getByLabelText("Memoprism status");
-    expect(within(status).getByText(/No agents connected/)).toBeInTheDocument();
+    expect(within(status).getByText(/No AI apps connected/)).toBeInTheDocument();
     expect(within(status).getByRole("link", { name: "Connect one" })).toHaveAttribute("href", "#/agents");
     expect(within(status).queryByText(/can use your context/)).not.toBeInTheDocument();
   });
 
-  it("names an approved agent and links to review its access", async () => {
+  it("names an approved AI app and links to review its access", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()] }));
     await renderNow();
 
     const status = screen.getByLabelText("Memoprism status");
     expect(await within(status).findByText(/Claude Code can use your context/)).toBeInTheDocument();
     expect(within(status).getByRole("link", { name: "Review access" })).toHaveAttribute("href", "#/agents");
-    expect(within(status).queryByText(/No agents connected/)).not.toBeInTheDocument();
+    expect(within(status).queryByText(/No AI apps connected/)).not.toBeInTheDocument();
   });
 
-  it("names an agent as the user knows it, not by its raw reported name", async () => {
+  it("names an AI app as the user knows it, not by its raw reported name", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client({ label: "Claude Code (setup)", reportedName: "claude-code" })] }));
     await renderNow();
 
     expect(await within(screen.getByLabelText("Memoprism status")).findByText(/Claude Code \(setup\) can use your context/)).toBeInTheDocument();
   });
 
-  it("does not count pending or revoked agents as connected", async () => {
+  it("does not count pending or revoked AI apps as connected", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client({ status: "pending" }), client({ id: "client-2", status: "revoked" })] }));
     await renderNow();
 
     const status = screen.getByLabelText("Memoprism status");
-    expect(await within(status).findByText(/No agents connected/)).toBeInTheDocument();
+    expect(await within(status).findByText(/No AI apps connected/)).toBeInTheDocument();
   });
 
-  it("summarises more than two agents", async () => {
+  it("summarises more than two AI apps", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [
       client({ id: "a", label: "Claude Code" }),
       client({ id: "b", label: "Cursor", kind: "cursor" }),
@@ -159,11 +159,11 @@ describe("Now status line", () => {
     expect(await within(screen.getByLabelText("Memoprism status")).findByText(/Claude Code, Cursor and 1 more can use your context/)).toBeInTheDocument();
   });
 
-  it("says agent sharing is paused", async () => {
+  it("says AI app sharing is paused", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()], sharingPaused: true }));
     await renderNow();
 
-    expect(await within(screen.getByLabelText("Memoprism status")).findByText(/Agent sharing paused/)).toBeInTheDocument();
+    expect(await within(screen.getByLabelText("Memoprism status")).findByText(/Sharing with AI apps paused/)).toBeInTheDocument();
   });
 
   it("offers to resume a paused capture from the status line", async () => {
@@ -267,14 +267,14 @@ describe("Now: continue working", () => {
   it("prepares AI context for one project with the existing brief, scoped to that project", async () => {
     await renderNow();
 
-    fireEvent.click(await within(section("Continue working")).findByRole("button", { name: "Prepare AI context for Research Copilot" }));
+    fireEvent.click(await within(section("Continue working")).findByRole("button", { name: "Prepare an AI brief for Research Copilot" }));
 
-    expect(await screen.findByRole("textbox", { name: "Context brief" })).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Brief for your AI" })).toBeInTheDocument();
     expect(api.projectBrief).toHaveBeenCalledWith("prj_research_copilot", undefined, 3000, undefined);
-    expect(screen.getByRole("button", { name: "Prepare AI context for Research Copilot" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Prepare an AI brief for Research Copilot" })).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("textbox", { name: "Context brief" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Brief for your AI" })).not.toBeInTheDocument();
   });
 
   it("offers to create a project, or review suggestions, when there are no projects", async () => {
@@ -342,7 +342,7 @@ describe("Now: needs your attention", () => {
     expect(screen.queryByRole("heading", { name: "Needs your attention" })).not.toBeInTheDocument();
   });
 
-  it("lists agent requests, suggested projects, memory conflicts and last week's agent updates, each linking to where to act", async () => {
+  it("lists AI app requests, suggested projects, memory conflicts and last week's AI app updates, each linking to where to act", async () => {
     const request = { id: "request-1", clientId: "client-1", kind: "connect" as const, status: "pending", createdAt: 1, expiresAt: 2 };
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client()], pending: [request, { ...request, id: "request-2" }] }));
     vi.mocked(api.listProjects).mockResolvedValue([
@@ -359,24 +359,24 @@ describe("Now: needs your attention", () => {
     await renderNow();
 
     const attention = (await screen.findByRole("heading", { level: 2, name: "Needs your attention" })).closest("section")!;
-    await within(attention).findByText("2 new agent updates for Atlas in the last 7 days");
+    await within(attention).findByText("2 new updates from your AI apps on Atlas in the last 7 days");
     const rows = within(attention).getAllByRole("listitem").map((row) => row.firstChild?.textContent);
     expect(rows).toEqual([
-      "2 agent requests waiting for your approval",
+      "2 AI app requests waiting for your approval",
       "Memoprism noticed 1 possible project",
       "1 memory item in Atlas conflicts with another",
-      "2 new agent updates for Atlas in the last 7 days",
+      "2 new updates from your AI apps on Atlas in the last 7 days",
     ]);
     const links = within(attention).getAllByRole("link").map((link) => link.getAttribute("href"));
     expect(links).toEqual(["#/agents", "#/projects", "#/projects/prj_atlas/context", "#/projects/prj_atlas/context"]);
   });
 
-  it("does not list agent requests in the status line as well", async () => {
+  it("does not list AI app requests in the status line as well", async () => {
     const request = { id: "request-1", clientId: "client-1", kind: "connect" as const, status: "pending", createdAt: 1, expiresAt: 2 };
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ pending: [request] }));
     await renderNow();
 
-    expect(await screen.findByText("1 agent request waiting for your approval")).toBeInTheDocument();
+    expect(await screen.findByText("1 AI app request waiting for your approval")).toBeInTheDocument();
     expect(within(screen.getByLabelText("Memoprism status")).queryByText(/waiting/)).not.toBeInTheDocument();
   });
 });
@@ -503,7 +503,7 @@ describe("asking from Now", () => {
     await ask("preferences");
 
     expect(await screen.findByText("You wrote this")).toBeInTheDocument();
-    expect(screen.getByText("Inferred by Memoprism")).toBeInTheDocument();
+    expect(screen.getByText("Memoprism's guess")).toBeInTheDocument();
   });
 
   it("finds the facts and decisions the user approved, and labels them", async () => {
@@ -794,14 +794,14 @@ describe("Now routing and command menu", () => {
     expect(within(screen.getByRole("navigation", { name: "Primary navigation" })).queryByRole("link", { name: "Ask" })).not.toBeInTheDocument();
   });
 
-  it("focuses the question box when 'Ask about your context' is chosen in the command menu", async () => {
+  it("focuses the question box when 'Ask about your work' is chosen in the command menu", async () => {
     await renderNow();
     (document.activeElement as HTMLElement).blur();
     expect(screen.getByRole("textbox", { name: "Ask about your work" })).not.toHaveFocus();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const palette = await screen.findByRole("dialog", { name: "Command menu" });
-    fireEvent.click(within(palette).getByRole("option", { name: /Ask about your context/ }));
+    fireEvent.click(within(palette).getByRole("option", { name: /Ask about your work/ }));
 
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveFocus());
     expect(window.location.hash).toBe("#/dashboard");
@@ -815,7 +815,7 @@ describe("Now routing and command menu", () => {
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const palette = await screen.findByRole("dialog", { name: "Command menu" });
     await act(async () => {
-      fireEvent.click(within(palette).getByRole("option", { name: /Ask about your context/ }));
+      fireEvent.click(within(palette).getByRole("option", { name: /Ask about your work/ }));
     });
 
     expect(await screen.findByRole("heading", { level: 1, name: "Now" })).toBeInTheDocument();

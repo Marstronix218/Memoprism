@@ -1,11 +1,14 @@
 import { Brain, ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { EmptyState as AffectEmptyState } from "@/components/ui/empty-state";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import type { RangeKey } from "../types";
+
+export { errorMessage } from "../lib/errors";
 
 export function PageHeader({
   eyebrow,
@@ -90,16 +93,19 @@ export function ResourceState<T>({
   data,
   error,
   loading,
+  reload,
   children,
 }: {
   data?: T;
   error?: string;
   loading: boolean;
+  /** Offers Try again when the view couldn't load. */
+  reload?: () => unknown;
   children: (data: T) => ReactNode;
 }) {
-  if (loading && !data) return <div className="loading-state"><Spinner size={16} /><span>Loading local context…</span></div>;
-  if (error && !data) return <EmptyState title="Couldn’t load this view" detail={error} />;
-  return data ? children(data) : <EmptyState title="Nothing here yet" detail="Complete setup to begin collecting local context." />;
+  if (loading && !data) return <div className="loading-state"><Spinner size={16} /><span>Loading…</span></div>;
+  if (error && !data) return <EmptyState title="Couldn’t load this" detail={error} action={reload && <Button variant="secondary" size="sm" onClick={() => void reload()}>Try again</Button>} />;
+  return data ? children(data) : <EmptyState title="Nothing here yet" detail="Finish setup and Memoprism starts filling this in." />;
 }
 
 export function EmptyState({ title, detail, action, icon }: { title: string; detail: string; action?: ReactNode; icon?: ReactNode }) {
@@ -130,6 +136,3 @@ export function Notice({ tone, children }: { tone: "ok" | "error" | "info"; chil
   return <p className={`notice ${tone}`} role={tone === "error" ? "alert" : "status"}>{children}</p>;
 }
 
-export function errorMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}

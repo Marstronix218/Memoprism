@@ -289,6 +289,8 @@ pub fn run() {
             commands::get_project_agent_access,
             commands::set_project_agent_read,
             commands::preview_agent_project_context,
+            commands::preview_agent_profile,
+            commands::choose_project_path,
             commands::list_project_resources,
             commands::get_project_resource,
             commands::add_project_resource,
@@ -378,8 +380,8 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
             .0
             .notification()
             .builder()
-            .title("Memoprism agent approval")
-            .body("An agent is requesting access to your context. Open Memoprism to review the request.")
+            .title("An AI app is waiting for your answer")
+            .body("Open Memoprism to see what it asked for and decide.")
             .show();
     }
 }

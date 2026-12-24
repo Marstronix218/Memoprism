@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "../lib/api";
 import type { DiagnosticReport, SettingsData } from "../types";
+import { useResource } from "../hooks/useResource";
+import { FactCounts } from "./PersonalFacts";
 import { errorMessage, Modal, SettingsHeading, Toggle } from "./ui";
 
 export function FeedbackButton() {
@@ -21,6 +23,7 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const facts = useResource(() => api.personalFacts(), []);
   const run = async (work: () => Promise<void>) => {
     setBusy(true); setError(""); setNotice("");
     try { await work(); }
@@ -28,18 +31,19 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
     finally { setBusy(false); }
   };
   return <section className="panel settings-card">
-    <SettingsHeading icon={<ShieldCheck />} title="Beta diagnostics" detail="Optional local crash counts and anonymous usage counts. Review a report before opening your mail app." />
-    <Toggle label="Keep crash reports" detail="Save a local timestamp when Memoprism panics. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
-    <Toggle label="Keep usage counts" detail="Count a few in-app interactions locally. No content or identifiers are included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
+    <SettingsHeading icon={<ShieldCheck />} title="Feedback report" detail="Counts that help fix problems. They stay on this Mac unless you choose to email them." />
+    <Toggle label="Keep crash reports" detail="Save the time when Memoprism stops unexpectedly. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
+    <Toggle label="Keep usage counts" detail="Count a few things you do in the app. No content is included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
     <div className="inline-actions">
-      <Button variant="secondary" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review diagnostic report</Button>
+      <Button variant="secondary" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review report</Button>
       <Button variant="secondary" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</Button>
     </div>
-    <p className="status-detail">Memoprism never uploads diagnostics automatically. Your mail app opens a draft when you choose to share a report.</p>
+    <p className="status-detail">Memoprism never sends this by itself. Your mail app opens a draft when you choose to share a report.</p>
+    {facts.data && <FactCounts facts={facts.data} />}
     {notice && <p role="status">{notice}</p>}
     {error && !report && <p role="alert" className="error-message">{error}</p>}
     {report && <Modal title="Review diagnostic report" onClose={() => setReport(undefined)} wide>
-      <p>This is the information that will appear in your email draft.</p>
+      <p>This is everything that will appear in your email draft.</p>
       <pre className="mcp-snippet" aria-label="Diagnostic report contents">{JSON.stringify(report, null, 2)}</pre>
       {error && <p role="alert" className="error-message">{error}</p>}
       <div className="modal-actions">

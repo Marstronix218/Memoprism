@@ -123,12 +123,12 @@ describe("facts on Now", () => {
   });
 
   it("keeps the suggestion and says why when an answer fails", async () => {
-    vi.spyOn(api, "personalFactAction").mockRejectedValue(new Error("The database is busy."));
+    vi.spyOn(api, "personalFactAction").mockRejectedValue("database error: database is locked");
     const section = await openNow();
 
     press(row(section, TOKYO), "Yes");
 
-    expect(await within(section).findByRole("alert")).toHaveTextContent("The database is busy.");
+    expect(await within(section).findByRole("alert")).toHaveTextContent("Memoprism is busy saving something. Try again in a moment.");
     expect(within(row(section, TOKYO)).getByRole("button", { name: "Yes" })).toBeEnabled();
     expect(within(section).getByRole("status")).toBeEmptyDOMElement();
   });
@@ -178,10 +178,10 @@ describe("facts on Now", () => {
   });
 
   it("says so when the facts can't be loaded", async () => {
-    vi.spyOn(api, "personalFacts").mockRejectedValue(new Error("The database is busy."));
+    vi.spyOn(api, "personalFacts").mockRejectedValue("database error: database is locked");
     const section = await openNow();
 
-    expect(within(section).getByRole("alert")).toHaveTextContent("The database is busy.");
+    expect(within(section).getByRole("alert")).toHaveTextContent("Memoprism is busy saving something. Try again in a moment.");
   });
 
   it("is absent when nothing waits", async () => {
@@ -435,10 +435,13 @@ describe("facts on About you", () => {
     await waitFor(() => expect(within(section).queryByText(TYPOGRAPHY)).not.toBeInTheDocument());
   });
 
-  it("shows local counts and why suggestions were dropped", async () => {
+  it("keeps the counts in Settings, not beside the facts", async () => {
     const facts: PersonalFacts = { ...clone(previewFacts()), counts: { approvedUnchanged: 7, approvedEdited: 3, rejected: 5 }, dropped: { evidence: 11, relevance: 12, sensitive: 13, duplicate: 14, limit: 15, wording: 16 } };
     vi.spyOn(api, "personalFacts").mockResolvedValue(facts);
-    const section = await openMemory();
+    window.location.hash = "#/settings";
+    render(<App />);
+    const section = (await screen.findByText("Feedback report")).closest("section")!;
+    await within(section).findByText("Approved unchanged");
     const value = (term: string) => within(section).getByText(term).parentElement!.querySelector("dd")!.textContent;
 
     expect(value("Approved unchanged")).toBe("7");
@@ -447,6 +450,6 @@ describe("facts on About you", () => {
     expect(within(section).getByText("81 dropped before you saw them")).toBeInTheDocument();
     expect(value("Not seen on at least two different days")).toBe("11");
     expect(value("The activity it cited didn't clearly match")).toBe("12");
-    expect(section).toHaveTextContent("These counts stay on this Mac");
+    expect(section).toHaveTextContent("These counts are never part of the report");
   });
 });

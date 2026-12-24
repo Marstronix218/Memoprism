@@ -14,14 +14,14 @@ const KIND_LABELS: Record<ProjectHistoryKind, string> = {
   objective: "Objective",
   blocker: "Blocker",
   resolved: "Resolved",
-  agentReport: "Agent report",
+  agentReport: "Update from an AI app",
   resource: "Resource",
   created: "Created",
   renamed: "Renamed",
   archived: "Archived",
   restored: "Restored",
   merged: "Merged",
-  contextEdited: "Context edited",
+  contextEdited: "About edited",
 };
 
 function dayLabel(seconds: number, now = new Date()): string {
@@ -75,7 +75,7 @@ export function ProjectHistoryTab({ project }: { project: ProjectRecord }) {
     <div className="project-history">
       {error && (
         <p className="notice error" role="alert">
-          Couldn't load history: {error} <Button variant="secondary" size="sm" onClick={() => void load(entries.length ? oldest : undefined)}>Retry</Button>
+          Couldn't load history: {error} <Button variant="secondary" size="sm" onClick={() => void load(entries.length ? oldest : undefined)}>Try again</Button>
         </p>
       )}
       {loading && !entries.length && <p className="field-hint" role="status">Loading history…</p>}

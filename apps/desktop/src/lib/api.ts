@@ -60,6 +60,7 @@ import type {
   ProjectResourceRecord,
   ProjectAgentAccess,
   AgentContextPreview,
+  AgentProfilePreview,
 } from "../types";
 import {
   mockActivity,
@@ -98,7 +99,7 @@ import {
   previewSetProjectStatus,
   previewUpdateProject,
 } from "./mockData";
-import { previewAddDecision, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile, previewSharedProfile, previewUndo } from "./factsPreview";
+import { previewAddDecision, previewAgentProfile, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile, previewSharedProfile, previewUndo } from "./factsPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -402,6 +403,11 @@ export const api = {
   },
   /** Every approved fact, decision and note an AI app could read (`clientId`: this one). Nothing is sent. */
   sharedProfile: (clientId?: string) => callPreview<SharedProfile>("preview_shared_profile", { clientId }, previewSharedProfile),
+  /** Exactly what the app would get from the profile for a topic; nothing is sent. */
+  previewAgentProfile: (clientId: string, topic?: string) =>
+    callPreview<AgentProfilePreview>("preview_agent_profile", { clientId, topic }, () => previewAgentProfile(clientId, topic)),
+  /** Opens the Mac's own window for choosing a file or folder; null when the user cancels. */
+  chooseProjectPath: (folder: boolean) => call<string | null>("choose_project_path", { folder }, folder ? "~/code/sample-project" : "~/Documents/sample-spec.md"),
   /** Takes back a one-click removal, by the `undoId` it returned. */
   undoChange: (undoId: string) => callPreview<void>("undo_change", { undoId }, () => previewUndo(undoId)),
   /** The first time the window is closed, the app asks this page to explain what that does. */
@@ -492,13 +498,13 @@ export const api = {
 
   mcpOverview: () => call<McpOverview>("get_mcp_overview", undefined, { clients: [], pending: [], projects: [], sharingPaused: false, serverRunning: false }),
   createMcpClient: async (kind: McpClientKind, label: string, grants: McpGrantInput[], clientId?: string) => {
-    if (!isTauri()) throw new Error("Connect agents in the Memoprism desktop app.");
+    if (!isTauri()) throw new Error("Connect AI apps in the Memoprism desktop app.");
     return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
   },
   /** Adds the connection to Claude Desktop's settings file, on the user's press; the rest of the file stays. */
   connectClaudeDesktop: (clientId: string, token: string) => call<void>("connect_claude_desktop", { clientId, token }),
   rotateMcpClientToken: async (clientId: string) => {
-    if (!isTauri()) throw new Error("Rotate agent tokens in the Memoprism desktop app.");
+    if (!isTauri()) throw new Error("Make a new key in the Memoprism desktop app.");
     return invoke<McpClientSetup>("rotate_mcp_client_token", { clientId });
   },
   revokeMcpClient: (clientId: string) => call<{ undoId?: string } | undefined>("revoke_mcp_client", { clientId }, undefined),

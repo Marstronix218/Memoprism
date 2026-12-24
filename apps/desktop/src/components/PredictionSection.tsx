@@ -5,6 +5,7 @@ import { Spinner } from "@/components/ui/spinner";
 import type { useResource } from "../hooks/useResource";
 import { reopenableWebUrl } from "../lib/activityDetails";
 import { api } from "../lib/api";
+import { errorMessage } from "../lib/errors";
 import { formatTime } from "../lib/format";
 import type { PredictionDashboard, PredictionFeedback, WorkPrediction, WorkThread } from "../types";
 
@@ -52,7 +53,7 @@ export function PredictionSection({
     return (
       <section className="prediction-state prediction-error" aria-label="Likely next">
         <Sparkles size={17} />
-        <span>Likely next is unavailable. Your current work context is still ready below.</span>
+        <span>Likely next is unavailable. Everything else on this page still works.</span>
       </section>
     );
   }
@@ -105,7 +106,7 @@ export function PredictionSection({
       if (thread) onSelectThread(thread.id);
       setMessage("Opened the predicted work resource.");
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Could not open the predicted work resource.");
+      setMessage(errorMessage(cause));
     }
   };
 

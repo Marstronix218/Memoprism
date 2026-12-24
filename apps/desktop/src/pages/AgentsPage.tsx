@@ -13,13 +13,23 @@ import { offerUndo, undo } from "../lib/undo";
 import { useAppStatus } from "../state/AppStatus";
 import type { McpAuditEntry, McpAuditFilter, McpClient, McpClientKind, McpClientSetup, McpDecision, McpGrantInput, McpProjectChoice, McpRange, McpRequest, McpScope } from "../types";
 
-export const CLIENT_NAMES: Record<McpClientKind, string> = { claude_desktop: "Claude Desktop", claude_code: "Claude Code", cursor: "Cursor", codex: "OpenAI Codex", other: "Other agent" };
-const plain = (values: string[]): SelectOption[] => values.map((value) => ({ value, label: value }));
+export const CLIENT_NAMES: Record<McpClientKind, string> = { claude_desktop: "Claude Desktop", claude_code: "Claude Code", cursor: "Cursor", codex: "OpenAI Codex", other: "Other AI app" };
+export const RANGE_LABELS: Record<string, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days" };
+const ranges = (values: string[]): SelectOption[] => values.map((value) => ({ value, label: RANGE_LABELS[value] }));
+const named = (words: Record<string, string>): SelectOption[] => Object.entries(words).map(([value, label]) => ({ value, label }));
+/** What each request asks for, in the record of requests. */
+const TOOL_WORDS: Record<string, string> = {
+  hello: "Connect", get_capabilities: "What it may read", get_profile: "Facts about you", get_projects: "Your projects", get_recent_activity: "Recent activity",
+  search_context: "Search", get_raw_activity: "Every page and window title", get_project_context: "Work on a project", report_project_update: "Report progress", project_access: "Project choice changed",
+};
+const DECISION_WORDS: Record<string, string> = { allowed: "Allowed", denied: "Denied", pending: "Waiting for you", error: "Failed", unavailable: "Unavailable" };
+const STATUS_WORDS: Record<string, string> = { approved: "connected", pending: "waiting for you", revoked: "revoked" };
+const MODE_WORDS: Record<string, string> = { allow: "allowed", ask: "asks each time", deny: "never" };
 const AGENT_OPTIONS: SelectOption[] = Object.entries(CLIENT_NAMES).filter(([value]) => value !== "other").map(([value, label]) => ({ value, label }));
-const RANGE_OPTIONS = plain(["24h", "7d", "30d"]);
-const AUDIT_RANGES = plain(["24h", "7d", "30d", "90d"]);
-const DECISION_FILTERS: SelectOption[] = [{ value: "", label: "All decisions" }, ...plain(["allowed", "denied", "pending", "error", "unavailable"])];
-const TOOL_FILTERS: SelectOption[] = [{ value: "", label: "All tools" }, ...plain(["hello", "get_capabilities", "get_profile", "get_projects", "get_recent_activity", "search_context", "get_raw_activity", "get_project_context", "report_project_update", "project_access"])];
+const RANGE_OPTIONS = ranges(["24h", "7d", "30d"]);
+const AUDIT_RANGES = ranges(["24h", "7d", "30d", "90d"]);
+const DECISION_FILTERS: SelectOption[] = [{ value: "", label: "All decisions" }, ...named(DECISION_WORDS)];
+const TOOL_FILTERS: SelectOption[] = [{ value: "", label: "Everything" }, ...named(TOOL_WORDS)];
 /** MCP `clientInfo.name` values each agent reports during initialize. */
 const REPORTED_CLIENTS: Record<string, { name: string; kind: McpClientKind }> = {
   "claude-code": { name: "Claude Code", kind: "claude_code" },
@@ -43,7 +53,7 @@ export function clientDisplayLabel(client: Pick<McpClient, "label" | "reportedNa
   if (reportedClient(client.label) || client.label === client.reportedName) return reportedClientName(client.reportedName) ?? reportedClientName(client.label) ?? client.label;
   return client.label;
 }
-export const SCOPE_NAMES: Record<McpScope, string> = { profile: "Profile", projects: "Projects", recent_activity: "Recent activity", search: "Search", raw_activity: "Raw activity", project_updates: "Project updates" };
+export const SCOPE_NAMES: Record<McpScope, string> = { profile: "Facts about you", projects: "Your projects", recent_activity: "Recent activity", search: "Search your activity", raw_activity: "Every page and window title", project_updates: "Report progress on projects" };
 const RANGE_WORDS: Record<McpRange, string> = { "1h": "the last hour", "24h": "the last 24 hours", "7d": "the last 7 days", "30d": "the last 30 days" };
 /** What a waiting request asks for, to follow the app's name: "wants to …". */
 export function requestSentence(request: McpRequest): string {
@@ -57,23 +67,23 @@ export function requestSentence(request: McpRequest): string {
     case "search": return `wants to search your activity${over}`;
     case "raw_activity": return `wants every page and window title${over}`;
     case "project_updates": return "wants to report progress on your projects";
-    default: return "wants access to your context";
+    default: return "wants to read something from Memoprism";
   }
 }
 const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, label]) => ({ value, label }));
 // Project updates are never part of setup: they are allowed per agent, later.
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
-const PROJECT_UPDATES_COPY = "Let this agent report project progress — stored as agent-reported, reviewable, never treated as confirmed.";
-const PROJECT_ACCESS_COPY = "Applies to everything this agent reads: project lists, project context and reports, and recent, search and raw activity, which include only activity Memoprism attributed to the selected projects (never unassigned activity). Anything that names another project is left out, including facts about you and your notes.";
-const PROFILE_COPY = "Profile covers the facts and decisions you approved and the notes you wrote in Memory. The agent gets what fits its question, not everything at once. What Memoprism only guessed is never included.";
-const RECENT_ACTIVITY_COPY = "Recent activity covers activity summaries and project context. Project context also needs the Projects permission.";
+const PROJECT_UPDATES_COPY = "It can write down progress on your projects. You can review and delete what it reports, and Memoprism never treats it as confirmed.";
+const PROJECT_ACCESS_COPY = "Applies to everything this AI app reads and reports. From your activity it gets only what Memoprism matched to the projects you select, never the rest. Anything that names another project is left out, including facts about you and your notes.";
+const PROFILE_COPY = "Facts about you are the ones you approved, your decisions and your notes. The app gets what fits its question, not everything at once, and never what Memoprism only guessed.";
+const RECENT_ACTIVITY_COPY = "Recent activity covers summaries of what you did and your work on projects. Work on projects also needs Your projects.";
 /** Current projects an allowlist covers, by current or earlier name. */
 const coveredProjects = (allowlist: string[], projects: McpProjectChoice[]) => projects.filter((project) => project.keys.some((key) => allowlist.includes(key)));
 /** Allowlist keys no current project has: they grant nothing and are dropped on save. */
 const staleKeys = (allowlist: string[], projects: McpProjectChoice[]) => allowlist.filter((key) => !projects.some((project) => project.keys.includes(key)));
 /** Longer than other offers, because the new token is shown at the same time. */
 const KEEP_TOKEN_MS = 45_000;
-const SHARING_COPY = "What you share goes to this agent and leaves your Mac through it. Claude, Cursor and Codex send it to their cloud models under their own terms. Revoking stops future reads; it can't recall what was already sent.";
+const SHARING_COPY = "What you share goes to that AI app and leaves your Mac through it. Claude, Cursor and Codex send it to their cloud models under their own terms. Revoking stops future reads; it can't recall what was already sent.";
 
 export function AgentsPage() {
   const { mcp } = useAppStatus();
@@ -90,27 +100,27 @@ export function AgentsPage() {
     finally { setBusy(false); }
   };
   return <div className="page">
-    <PageHeader eyebrow="Context sharing" title="Agents" description="Choose what each connected agent may read." />
+    <PageHeader eyebrow="Sharing" title="AI apps" description="Choose what each connected app may read." />
     <p className="sharing-copy">{SHARING_COPY}</p>
     <div className="copy-profile-row"><p>Using ChatGPT or another app that can't connect? Copy what you approved and paste it into your chat.</p><CopyProfile /></div>
     {error && <p className="error-message" role="alert">{error}</p>}
     <div className="agents-toolbar">
-      <Button variant="primary" onClick={() => setWizard({})}>Connect an agent</Button>
-      <Button variant="secondary" onClick={() => setGeneralGrant(true)}>Rules for all agents</Button>
-      <Toggle label="Pause all agents" detail="Stops context sharing immediately." checked={mcp.data?.sharingPaused ?? false} disabled={busy} onChange={(paused) => void run(() => api.setAgentSharingPaused(paused))} />
+      <Button variant="primary" onClick={() => setWizard({})}>Connect an AI app</Button>
+      <Button variant="secondary" onClick={() => setGeneralGrant(true)}>Rules for all AI apps</Button>
+      <Toggle label="Pause all AI apps" detail="Nothing can be read until you turn this off." checked={mcp.data?.sharingPaused ?? false} disabled={busy} onChange={(paused) => void run(() => api.setAgentSharingPaused(paused))} />
     </div>
     <ResourceState {...mcp}>{(overview) => <>
-      <p className="status-detail">{overview.serverRunning ? "Ready for local agent connections" : "Agent connection service unavailable"}</p>
-      {!overview.clients.length && <p>No agents connected yet.</p>}
+      <p className="status-detail">{overview.serverRunning ? "Ready to connect" : "Memoprism can't accept connections right now. Quit it and open it again."}</p>
+      {!overview.clients.length && <p>No AI apps connected yet.</p>}
       <div className="mcp-clients">{overview.clients.map((client) => <article className="panel mcp-client" key={client.id} aria-label={clientDisplayLabel(client)}>
-        <header><h2>{clientDisplayLabel(client)}</h2><span className={`status-chip ${client.status}`}>{client.status}</span></header>
+        <header><h2>{clientDisplayLabel(client)}</h2><span className={`status-chip ${client.status}`}>{STATUS_WORDS[client.status] ?? client.status}</span></header>
         <p>{client.reportedName ? `Connected as ${reportedClientName(client.reportedName)}` : `Set up for ${CLIENT_NAMES[client.kind]}`} · {client.lastSeenAt ? `Last access ${relativeTime(client.lastSeenAt)}` : "No access yet"}</p>
-        {client.reportedName && reportedClientName(client.reportedName) !== client.reportedName && <p className="status-detail">Reported name · {client.reportedName}</p>}
-        <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode}{grant.maxRange ? ` · ${grant.maxRange}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}{client.projectAllowlist && <span className="thread-chip">Projects · {coveredProjects(client.projectAllowlist, overview.projects ?? []).length} selected{staleKeys(client.projectAllowlist, overview.projects ?? []).length ? ` · ${staleKeys(client.projectAllowlist, overview.projects ?? []).length} no longer a project` : ""}</span>}</div>
+        {client.reportedName && reportedClientName(client.reportedName) !== client.reportedName && <p className="status-detail">It calls itself {client.reportedName}</p>}
+        <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {MODE_WORDS[grant.mode]}{grant.maxRange ? ` · last ${RANGE_LABELS[grant.maxRange]}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}{client.projectAllowlist && <span className="thread-chip">Projects · {coveredProjects(client.projectAllowlist, overview.projects ?? []).length} selected{staleKeys(client.projectAllowlist, overview.projects ?? []).length ? ` · ${staleKeys(client.projectAllowlist, overview.projects ?? []).length} no longer a project` : ""}</span>}</div>
         <div className="modal-actions">
-          {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={() => setWizard({ client })}>Set up this agent</Button>}
+          {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={() => setWizard({ client })}>Set up this AI app</Button>}
           {client.status !== "revoked" && <Button variant="destructive" size="sm" disabled={busy} onClick={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${clientDisplayLabel(client)}. It can no longer read anything.`, mcp.reload))}>Revoke</Button>}
-          {client.tokenHint && client.status !== "revoked" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}>Rotate token</Button>}
+          {client.tokenHint && client.status !== "revoked" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}>Make a new key</Button>}
           {client.status !== "revoked" && <Button variant="secondary" size="sm" onClick={() => setGrantClient(client)}>Edit sharing</Button>}
           <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${clientDisplayLabel(client)} and its rules.`, mcp.reload))}>Remove</Button>
         </div>
@@ -130,7 +140,7 @@ export function McpApprovals() {
   const client = mcp.data?.clients.find((entry) => entry.id === request?.clientId);
   // Anonymous callers must first be bound to a fresh token in the wizard.
   if (!request || !client?.tokenHint) return null;
-  if (deferred === request.id) return <Button variant="primary" className="mcp-review-request" onClick={() => setDeferred(undefined)}>Review agent request</Button>;
+  if (deferred === request.id) return <Button variant="primary" className="mcp-review-request" onClick={() => setDeferred(undefined)}>Review request</Button>;
   return <ApprovalModal key={request.id} request={request} client={client} onClose={() => setDeferred(request.id)} onDecided={() => void mcp.reload()} />;
 }
 
@@ -185,16 +195,16 @@ export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClie
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  return <Modal title="Connect an agent" onClose={onClose}>
+  return <Modal title="Connect an AI app" onClose={onClose}>
     {step === 1 ? <div className="stack-form">
-      <Select label="Agent" options={AGENT_OPTIONS} value={kind} onChange={(value) => { setKind(value as McpClientKind); setLabel(CLIENT_NAMES[value as McpClientKind]); }} />
+      <Select label="AI app" options={AGENT_OPTIONS} value={kind} onChange={(value) => { setKind(value as McpClientKind); setLabel(CLIENT_NAMES[value as McpClientKind]); }} />
       <Button variant="primary" onClick={() => setStep(2)}>Continue</Button>
     </div> : <form className="stack-form" onSubmit={(event) => void create(event)}>
-      <TextField label="Agent label" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />
-      <fieldset className="check-group"><legend>Share context</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
+      <TextField label="Name" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />
+      <fieldset className="check-group"><legend>What it can read</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
       <p>{PROFILE_COPY}</p>
-      <Select label="Maximum time range" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />
-      <Checkbox label="Include search queries" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />
+      <Select label="How far back" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />
+      <Checkbox label="Include what you searched for" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />
       <p>{SHARING_COPY}</p>
       {error && <p className="error-message" role="alert">{error}</p>}
       <Button type="submit" variant="primary" disabled={busy || !label.trim()}>Create connection</Button>
@@ -212,7 +222,7 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
     claude_code: "Run this command in your terminal, then reconnect Claude Code.",
     cursor: "Add this entry to ~/.cursor/mcp.json, then enable Memoprism in Cursor’s MCP settings.",
     codex: "Add this entry to ~/.codex/config.toml, then restart your Codex session.",
-    other: "Add this stdio server configuration to your agent’s MCP settings.",
+    other: "Add this to your AI app’s MCP settings.",
   }[setup.client.kind];
   const client = mcp.data?.clients.find((row) => row.id === setup.client.id);
   const copy = async () => {
@@ -222,16 +232,16 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
   const desktop = setup.client.kind === "claude_desktop";
   const byHand = <>
     <p>{destination}</p>
-    <p>The token is shown here once. Keep it private.</p>
+    <p>This includes a private key that is shown only once. Keep it to yourself.</p>
     <pre className="mcp-snippet">{snippet}</pre>
-    <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy configuration"}</Button>
+    <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy setup text"}</Button>
     {error && <p role="alert">{error}</p>}
   </>;
   return <Modal title={`Connect ${clientDisplayLabel(setup.client)}`} onClose={onClose} wide>
     {setup.undoId && <KeepOldToken undoId={setup.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
     {desktop && <AddToClaudeDesktop setup={setup} />}
     {desktop ? <details className="fact-why"><summary>Set it up by hand instead</summary>{byHand}</details> : byHand}
-    <p role="status" aria-label="Agent connection">{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
+    <p role="status" aria-label="Connection">{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
     <Button variant={desktop ? "secondary" : "primary"} onClick={onClose}>Done</Button>
   </Modal>;
 }
@@ -266,7 +276,7 @@ function KeepOldToken({ undoId, onUndone }: { undoId: string; onUndone: () => vo
   }, []);
   if (!shown) return null;
   return <div className="notice info undo-inline" role="status">
-    <span>{error || "The earlier token stopped working. Pressed this by mistake?"}</span>
+    <span>{error || "The earlier key stopped working. Pressed this by mistake?"}</span>
     {!error && <Button size="sm" variant="secondary" onClick={() => void undo({ undoId, onUndone }).catch((cause) => setError(errorMessage(cause)))}>Undo and keep the earlier one</Button>}
   </div>;
 }
@@ -299,16 +309,16 @@ function GrantEditor({ client, onClose, onSaved }: { client?: McpClient; onClose
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  return <Modal title={client ? `Sharing with ${clientDisplayLabel(client)}` : "Rules for all agents"} onClose={onClose}>
+  return <Modal title={client ? `Sharing with ${clientDisplayLabel(client)}` : "Rules for all AI apps"} onClose={onClose}>
     {client && <ProjectAccess client={client} projects={mcp.data?.projects ?? []} onSaved={() => { onSaved(); onClose(); }} />}
-    {grants.filter((grant) => !grant.revokedAt).map((grant) => <p key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode} {grant.maxRange}<Button variant="secondary" size="sm" disabled={busy} onClick={() => void revoke(grant.id)}>Remove rule</Button></p>)}
+    {grants.filter((grant) => !grant.revokedAt).map((grant) => <p key={grant.id}>{SCOPE_NAMES[grant.scope]} · {MODE_WORDS[grant.mode]}{grant.maxRange ? ` · last ${RANGE_LABELS[grant.maxRange]}` : ""} <Button variant="secondary" size="sm" disabled={busy} onClick={() => void revoke(grant.id)}>Remove rule</Button></p>)}
     <form className="stack-form" onSubmit={(event) => void save(event)}>
-      <Select label="Scope" options={SCOPE_OPTIONS} value={scope} onChange={(value) => setScope(value as McpScope)} />
+      <Select label="What it can read" options={SCOPE_OPTIONS} value={scope} onChange={(value) => setScope(value as McpScope)} />
       <Select label="Permission" options={modes.map((value) => ({ value, label: value === "ask" ? "Ask each time" : value === "allow" ? raw ? "Allow for 1 hour" : "Allow" : "Always deny" }))} value={chosen} onChange={(value) => setMode(value as McpGrantInput["mode"])} />
-      {!raw && ["recent_activity", "search"].includes(scope) && <Select label="Maximum time range" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />}
-      {!writes && <Checkbox label="Include search queries" checked={queries} onChange={(event) => setQueries(event.target.checked)} />}
-      {raw && <p>Raw access is explicit and expires after 1 hour.</p>}
-      {writes && <p>{PROJECT_UPDATES_COPY}{client ? "" : " Allow it for one agent from that agent’s sharing settings."}</p>}
+      {!raw && ["recent_activity", "search"].includes(scope) && <Select label="How far back" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />}
+      {!writes && <Checkbox label="Include what you searched for" checked={queries} onChange={(event) => setQueries(event.target.checked)} />}
+      {raw && <p>This ends by itself after 1 hour.</p>}
+      {writes && <p>{PROJECT_UPDATES_COPY}{client ? "" : " Allow it for one AI app from that AI app’s sharing settings."}</p>}
       {error && <p role="alert">{error}</p>}
       <Button type="submit" variant="primary" disabled={busy || (raw && !client && chosen === "allow")}>Save rule</Button>
     </form>
@@ -330,8 +340,8 @@ function ProjectAccess({ client, projects, onSaved }: { client: McpClient; proje
     finally { setBusy(false); }
   };
   return <section className="stack-form" aria-label="Project access">
-    <Select label="Projects this agent can see" options={[{ value: "all", label: "All projects" }, { value: "selected", label: "Only selected projects…" }]} value={mode} onChange={(value) => setMode(value as "all" | "selected")} />
-    {mode === "selected" && <fieldset className="check-group"><legend>Projects</legend>{projects.length ? projects.map((project) => <Checkbox key={project.key} label={project.name} checked={selected.includes(project.key)} onChange={(event) => setSelected(event.target.checked ? [...selected, project.key] : selected.filter((key) => key !== project.key))} />) : <p>No projects yet. This agent will see none until you select some.</p>}</fieldset>}
+    <Select label="Projects this AI app can see" options={[{ value: "all", label: "All projects" }, { value: "selected", label: "Only selected projects…" }]} value={mode} onChange={(value) => setMode(value as "all" | "selected")} />
+    {mode === "selected" && <fieldset className="check-group"><legend>Projects</legend>{projects.length ? projects.map((project) => <Checkbox key={project.key} label={project.name} checked={selected.includes(project.key)} onChange={(event) => setSelected(event.target.checked ? [...selected, project.key] : selected.filter((key) => key !== project.key))} />) : <p>No projects yet. This AI app will see none until you select some.</p>}</fieldset>}
     {mode === "selected" && stale.length > 0 && <p className="status-detail">No longer a project, so not shared: {stale.join(", ")}. Saving removes {stale.length === 1 ? "it" : "them"}.</p>}
     <p className="status-detail">{PROJECT_ACCESS_COPY}</p>
     {error && <p role="alert">{error}</p>}
@@ -365,17 +375,17 @@ function AuditLog() {
     try { setNotice(`Saved ${await api.exportMcpAudit(format)}`); }
     catch (cause) { setError(errorMessage(cause)); }
   };
-  return <section className="panel mcp-audit" aria-label="Agent audit log">
-    <h2>Audit log</h2>
+  return <section className="panel mcp-audit" aria-label="What AI apps asked for">
+    <h2>What AI apps asked for</h2>
     <div className="audit-filters">
-      <Select label="Agent" options={[{ value: "", label: "All agents" }, ...(mcp.data?.clients.map((client) => ({ value: client.id, label: clientDisplayLabel(client) })) ?? [])]} value={filter.clientId ?? ""} onChange={(value) => change({ clientId: value || undefined })} />
+      <Select label="AI app" options={[{ value: "", label: "All AI apps" }, ...(mcp.data?.clients.map((client) => ({ value: client.id, label: clientDisplayLabel(client) })) ?? [])]} value={filter.clientId ?? ""} onChange={(value) => change({ clientId: value || undefined })} />
       <Select label="Decision" options={DECISION_FILTERS} value={filter.decision ?? ""} onChange={(value) => change({ decision: value || undefined })} />
-      <Select label="Tool" options={TOOL_FILTERS} value={filter.tool ?? ""} onChange={(value) => change({ tool: value || undefined })} />
+      <Select label="Asked for" options={TOOL_FILTERS} value={filter.tool ?? ""} onChange={(value) => change({ tool: value || undefined })} />
       <Select label="Date" options={AUDIT_RANGES} value={filter.range} onChange={(value) => change({ range: value as McpAuditFilter["range"] })} />
       <Button variant="secondary" onClick={() => void exportLog("csv")}>Export CSV</Button><Button variant="secondary" onClick={() => void exportLog("json")}>Export JSON</Button>
     </div>
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    <ResourceState {...audit}>{() => rows.length ? <div className="audit-table"><table><thead><tr><th>Time</th><th>Agent</th><th>Tool</th><th>Scope</th><th>Decision</th><th>Items</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{new Date(row.at * 1000).toLocaleString()}</td><td>{clientDisplayLabel({ label: row.clientLabel, reportedName: row.reportedName })}</td><td>{row.tool}</td><td>{row.scope ? SCOPE_NAMES[row.scope] : "Connection"} {row.range}</td><td>{row.decision} · {row.reason}</td><td>{row.itemCount}</td></tr>)}</tbody></table></div> : <p>No agent access in this period.</p>}</ResourceState>
+    <ResourceState {...audit}>{() => rows.length ? <div className="audit-table"><table><thead><tr><th>Time</th><th>AI app</th><th>Asked for</th><th>From</th><th>Decision</th><th>Items</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{new Date(row.at * 1000).toLocaleString()}</td><td>{clientDisplayLabel({ label: row.clientLabel, reportedName: row.reportedName })}</td><td>{TOOL_WORDS[row.tool] ?? row.tool}</td><td>{row.scope ? SCOPE_NAMES[row.scope] : "Connection"}{row.range ? `, last ${RANGE_LABELS[row.range]}` : ""}</td><td>{DECISION_WORDS[row.decision] ?? row.decision}{row.reason ? ` · ${row.reason.replace(/_/g, " ")}` : ""}</td><td>{row.itemCount}</td></tr>)}</tbody></table></div> : <p>Nothing was asked for in this period.</p>}</ResourceState>
     {rows.length >= 200 && !exhausted && <Button variant="secondary" disabled={busy} onClick={() => void more()}>Load more</Button>}
   </section>;
 }

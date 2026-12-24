@@ -19,10 +19,10 @@ it("keeps diagnostics off by default and requires review before opening mail", a
   render(<Settings />);
   expect(screen.getByRole("switch", { name: /Keep crash reports/ })).not.toBeChecked();
   expect(screen.getByRole("switch", { name: /Keep usage counts/ })).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Review report" })).toBeDisabled();
   fireEvent.click(screen.getByRole("switch", { name: /Keep crash reports/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Review diagnostic report" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Review report" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Review report" }));
   expect(await screen.findByRole("dialog", { name: "Review diagnostic report" })).toBeInTheDocument();
   expect(screen.getByLabelText("Diagnostic report contents")).toHaveTextContent('"crashes": 1');
   expect(mail).not.toHaveBeenCalled();

@@ -27,10 +27,10 @@ export function relativeSeconds(seconds: number, now = new Date()): string {
 /** Where a memory item came from, in words: Observed, Inferred, You confirmed, Reported by <agent>. */
 export function provenanceWords(provenance: MemoryProvenance, agentName?: string | null): string {
   switch (provenance) {
-    case "observed": return "Observed";
-    case "inferred": return "Inferred";
+    case "observed": return "Seen in your activity";
+    case "inferred": return "Memoprism's guess";
     case "user_confirmed": return "You confirmed";
-    case "agent_reported": return `Reported by ${agentName || "an agent"}`;
+    case "agent_reported": return `Reported by ${agentName || "an AI app"}`;
   }
 }
 
@@ -40,7 +40,7 @@ export function provenanceWords(provenance: MemoryProvenance, agentName?: string
  */
 export function claimMark(provenance: MemoryProvenance, agentName?: string | null): string | undefined {
   if (provenance === "inferred") return "Memoprism's guess";
-  if (provenance === "agent_reported") return `reported by ${agentName || "an agent"}`;
+  if (provenance === "agent_reported") return `reported by ${agentName || "an AI app"}`;
   return undefined;
 }
 
@@ -300,13 +300,13 @@ export function ProjectMemorySection({ project }: { project?: ScopedProject } = 
               <p>Objectives, decisions and open items Memoprism keeps for this project. Each says where it came from; correct anything that's wrong.</p>
             </div>
           </div>
-          {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Retry</Button></p>}
+          {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
           {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
           {memory.data && (entries.length
             ? entries.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} bare />)
             : <ProjectMemoryCard entry={{ project: { id: project.id, key: project.name.toLowerCase(), name: project.name, aliases: [] }, items: [] }} onChanged={refresh} bare />)}
         </section>
-        <AgentReports resource={scopedReports} onChanged={refresh} title="Agent-reported updates" />
+        <AgentReports resource={scopedReports} onChanged={refresh} title="Updates from AI apps" />
       </div>
     );
   }
@@ -320,7 +320,7 @@ export function ProjectMemorySection({ project }: { project?: ScopedProject } = 
             <p>Objectives, decisions and open items Memoprism keeps per project. Each says where it came from; correct anything that's wrong.</p>
           </div>
         </div>
-        {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Retry</Button></p>}
+        {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
         {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
         {memory.data && (memory.data.length
           ? memory.data.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} />)
@@ -429,7 +429,7 @@ const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" 
   { key: "constraints", label: "Constraints" },
 ];
 
-function AgentReports({ resource, onChanged, title = "Agent reports" }: {
+function AgentReports({ resource, onChanged, title = "Updates from AI apps" }: {
   resource: Pick<ReturnType<typeof useResource<AgentProjectReport[]>>, "data" | "error">;
   onChanged: () => Promise<void>;
   title?: string;
@@ -455,14 +455,14 @@ function AgentReports({ resource, onChanged, title = "Agent reports" }: {
         <div>
           <h2 id="agent-reports-title">{title}</h2>
           <p>
-            Unverified. Connected agents you allowed to post project updates sent these; Memoprism hasn't checked them against your activity,
+            Unverified. Connected AI apps you allowed to report progress sent these; Memoprism hasn't checked them against your activity,
             so what they say shows as “reported by” until you confirm it. Deleting a report also removes anything only it supported.
           </p>
         </div>
       </div>
       {resource.error && <p className="notice error" role="alert">{resource.error}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      {resource.data && !reports.length && <p className="field-hint">No agent has reported on a project.</p>}
+      {resource.data && !reports.length && <p className="field-hint">No AI app has reported on a project.</p>}
       {reports.length > 0 && (
         <ul className="agent-reports">
           {reports.map((report) => (

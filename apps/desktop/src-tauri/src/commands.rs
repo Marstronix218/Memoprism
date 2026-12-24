@@ -164,7 +164,6 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     let editor_workspace_changes =
         editor_workspace_changes_by_app(db, &thread_history, thread_start);
     let palette = ["#bdaaff", "#79dbd4", "#f5aad9", "#ffc77a", "#9393a0"];
-    let behavioral_guidance_enabled = settings.behavioral_guidance_enabled;
     let usage = |values: Vec<crate::models::UsageItem>| {
         values
             .into_iter()
@@ -180,7 +179,8 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     let recommendations = dashboard
         .recommendations
         .into_iter()
-        .filter(|item| behavioral_guidance_enabled || item.kind != "behavioral")
+        // Break and focus suggestions stored by earlier versions are no longer shown.
+        .filter(|item| item.kind != "behavioral")
         .collect::<Vec<_>>();
     let threads = dashboard_threads(
         db,
@@ -1769,7 +1769,7 @@ pub fn rotate_mcp_client_token(client_id: String, state: State<'_, AppState>) ->
     let client = state
         .db
         .mcp_client(&client_id)?
-        .ok_or_else(|| AppError::InvalidInput("Agent not found".into()))?;
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))?;
     let undo = replaced.map(|token| state.undo.keep(Change::Token(token)));
     with_undo(
         json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}),
@@ -4186,6 +4186,25 @@ pub async fn preview_agent_project_context(
         crate::project_agents::preview_context(&db, &project_id, &client_id, task.as_deref())
     })
     .await
+}
+
+/// What the agent would receive from `get_profile` for a topic; nothing is sent.
+#[tauri::command]
+pub async fn preview_agent_profile(
+    client_id: String,
+    topic: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::AgentProfilePreview> {
+    let db = state.db.clone();
+    blocking(move || crate::project_agents::preview_profile(&db, &client_id, topic.as_deref()))
+        .await
+}
+
+/// Opens the Mac's own window for choosing a file or folder and returns its
+/// path, or `None` when the user cancels. Nothing is read or attached here.
+#[tauri::command]
+pub async fn choose_project_path(folder: bool) -> AppResult<Option<String>> {
+    blocking(move || crate::platform::choose_path(folder)).await
 }
 
 /// The project's attached resources, without their stored text.

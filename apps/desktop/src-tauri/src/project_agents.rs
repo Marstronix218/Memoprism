@@ -281,7 +281,7 @@ pub(crate) fn set_agent_read(
     let status = project_status(db, project_id)?;
     if !matches!(status.as_str(), "active" | "archived") {
         return Err(AppError::InvalidInput(
-            "Only your projects can be shared with agents.".into(),
+            "Only your projects can be shared with AI apps.".into(),
         ));
     }
     // Ids of deleted or merged projects grant nothing; drop them first so
@@ -290,7 +290,7 @@ pub(crate) fn set_agent_read(
     let client = db
         .mcp_client(client_id)?
         .filter(|client| client.status != "revoked")
-        .ok_or_else(|| AppError::InvalidInput("Agent is unavailable.".into()))?;
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))?;
     let next = match (client.project_allowlist.clone(), allowed) {
         (None, true) => None,
         (None, false) => {
@@ -322,7 +322,7 @@ pub(crate) fn set_agent_read(
     agent_access(db, project_id)?
         .into_iter()
         .find(|access| access.client_id == client_id)
-        .ok_or_else(|| AppError::InvalidInput("Agent is unavailable.".into()))
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))
 }
 
 // ------------------------------------------------------------ preview
@@ -342,7 +342,7 @@ fn included_of(data: &Value, range: Range) -> Vec<String> {
     }
     if has("/instructions") {
         included.push(
-            "Your project instructions (user-authored, marked as not overriding the agent's rules or permissions)"
+            "Your project instructions (user-authored, marked as not overriding the app's rules or permissions)"
                 .into(),
         );
     }
@@ -366,7 +366,7 @@ fn included_of(data: &Value, range: Range) -> Vec<String> {
         ));
     }
     if has("/attachedResources/items") {
-        included.push("Resources you chose to share with agents".into());
+        included.push("Resources you chose to share with AI apps".into());
     }
     if has("/resources") {
         included.push("Labels of resources seen in this project's work".into());
@@ -378,7 +378,7 @@ fn included_of(data: &Value, range: Range) -> Vec<String> {
         included.push("Items matching the task".into());
     }
     if has("/otherRecentProjects") {
-        included.push("Names of other recently active projects this agent may see".into());
+        included.push("Names of other recently active projects this app may see".into());
     }
     included
 }
@@ -386,12 +386,12 @@ fn included_of(data: &Value, range: Range) -> Vec<String> {
 fn excluded_of(data: &Value, search_queries: bool, truncated: bool) -> Vec<String> {
     let mut excluded = vec![
         "Raw activity (individual windows, pages and events)".to_string(),
-        "Projects this agent cannot see, and text naming them".into(),
+        "Projects this app cannot see, and text naming them".into(),
         "Resources and notes you have not shared".into(),
         "Anything naming an excluded app or site".into(),
     ];
     if !search_queries {
-        excluded.push("Searches and screen summaries (not allowed for this agent)".into());
+        excluded.push("Searches and screen summaries (not allowed for this app)".into());
     }
     if truncated || data.get("truncated").is_some_and(|value| value == true) {
         excluded.push("Lower-priority items that did not fit the budget".into());
@@ -423,7 +423,7 @@ pub(crate) fn preview_context_at(
     project_status(db, project_id)?;
     let client = db
         .mcp_client(client_id)?
-        .ok_or_else(|| AppError::InvalidInput("Agent is unavailable.".into()))?;
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))?;
     let range = Policy::read(db, now)?
         .widest_range(&client)
         .unwrap_or(Range::D7);
@@ -490,6 +490,67 @@ pub(crate) fn preview_context_at(
     Ok(preview)
 }
 
+/// What an agent would receive from `get_profile` for one topic.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentProfilePreview {
+    pub client_id: String,
+    pub allowed: bool,
+    /// Why the call would not be served (the MCP reason code).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The exact text the agent would receive; empty when not allowed.
+    pub text: String,
+}
+
+/// What `client_id` would receive from `get_profile` right now, asking about
+/// `topic` (or nothing in particular). Like [`preview_context`], it runs the
+/// real call up to the answer and sends, records and uses up nothing.
+pub(crate) fn preview_profile(
+    db: &Database,
+    client_id: &str,
+    topic: Option<&str>,
+) -> AppResult<AgentProfilePreview> {
+    let client = db
+        .mcp_client(client_id)?
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))?;
+    let mut arguments = json!({});
+    if let Some(topic) = topic.map(str::trim).filter(|topic| !topic.is_empty()) {
+        if !(2..=200).contains(&topic.chars().count()) {
+            return Err(AppError::InvalidInput(
+                "Write a topic of 2 to 200 characters.".into(),
+            ));
+        }
+        arguments["query"] = json!(topic);
+    }
+    let args = parse_arguments(ToolName::GetProfile, &arguments).map_err(AppError::InvalidInput)?;
+    let prepared = prepare_call(
+        db,
+        Some(&client),
+        client.approved_name.as_deref().unwrap_or(""),
+        &call_ask(ToolName::GetProfile, &args),
+        Some(&args),
+        Utc::now().timestamp(),
+    )?;
+    let mut preview = AgentProfilePreview {
+        client_id: client.id,
+        allowed: false,
+        reason: None,
+        text: String::new(),
+    };
+    match (prepared.verdict, prepared.outcome) {
+        (Verdict::Deny { reason } | Verdict::Pending { reason, .. }, _) => {
+            preview.reason = Some(reason.as_str().into());
+        }
+        (_, Some(WireOutcome::Ok { content, .. })) => {
+            preview.allowed = true;
+            preview.text = serde_json::to_string_pretty(&content)?;
+        }
+        _ => preview.reason = Some("unavailable".into()),
+    }
+    Ok(preview)
+}
+
 #[cfg(test)]
 mod tests {
     //! Scenarios F and J: per-project agent access through the real MCP
@@ -528,6 +589,60 @@ mod tests {
             include_search_queries: false,
             expires_at: None,
         }
+    }
+
+    #[test]
+    fn a_profile_preview_is_the_exact_answer_and_uses_nothing_up() {
+        let hub = hub();
+        let claude = connect(&hub, "claude_code", "claude-code");
+        let now = Utc::now().timestamp();
+        for (text, category) in [
+            ("Planning a trip to Tokyo", "plan"),
+            ("Learning watercolor painting", "skill"),
+        ] {
+            crate::intelligence::personal_facts::insert_for_test(
+                &hub.db,
+                text,
+                category,
+                "confirmed",
+                now,
+            );
+        }
+        crate::intelligence::personal_facts::insert_for_test(
+            &hub.db,
+            "Collecting maps of Tokyo",
+            "interest",
+            "suggested",
+            now,
+        );
+
+        // No permission for the profile: the preview says so and shows nothing.
+        let denied = preview_profile(&hub.db, &claude.id, Some("Tokyo hotels")).unwrap();
+        assert!(!denied.allowed && denied.text.is_empty());
+        assert!(denied.reason.is_some());
+        assert!(hub
+            .db
+            .mcp_requests()
+            .unwrap()
+            .iter()
+            .all(|request| request.status != "pending"));
+
+        hub.set_grant(Some(&claude.id), &rule(Scope::Profile, "allow", None))
+            .unwrap();
+        for topic in [Some("Tokyo hotels"), None] {
+            let audited = allowed_rows(&hub, &claude.id);
+            let preview = preview_profile(&hub.db, &claude.id, topic).unwrap();
+            assert!(preview.allowed);
+            assert_eq!(allowed_rows(&hub, &claude.id), audited);
+            assert!(!preview.text.contains("Collecting maps"));
+            assert!(!preview.text.contains("watercolor"));
+            assert_eq!(preview.text.contains("trip to Tokyo"), topic.is_some());
+            let arguments = topic.map_or(json!({}), |topic| json!({"query": topic}));
+            let served = ok(call(&hub, &claude, "get_profile", arguments));
+            assert_eq!(serde_json::to_string_pretty(&served).unwrap(), preview.text);
+        }
+        assert!(preview_profile(&hub.db, &claude.id, Some("x")).is_err());
+        assert!(preview_profile(&hub.db, "nobody", None).is_err());
     }
 
     /// An approved agent with `projects`, `recent_activity` (7d) and

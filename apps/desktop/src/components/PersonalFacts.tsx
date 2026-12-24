@@ -487,7 +487,7 @@ export function FactCounts({ facts }: { facts: PersonalFacts }) {
         <summary>{total} dropped before you saw {total === 1 ? "it" : "them"}</summary>
         <dl>{DROP_REASONS.map(([reason, words]) => <div key={reason}><dt>{words}</dt><dd>{dropped[reason]}</dd></div>)}</dl>
       </details>
-      <p className="memory-section-note">These counts stay on this Mac and hold no fact text.</p>
+      <p className="memory-section-note">These counts are never part of the report, and hold no fact text.</p>
     </div>
   );
 }

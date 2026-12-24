@@ -1037,6 +1037,51 @@ pub(crate) fn open_native_application(_app_name: &str) -> AppResult<std::process
     ))
 }
 
+/// Shows the Mac's own window for choosing a file or folder. `None` when the
+/// user cancels. The path is only returned: nothing here opens it.
+#[cfg(target_os = "macos")]
+pub(crate) fn choose_path(folder: bool) -> AppResult<Option<String>> {
+    let choose = if folder {
+        "POSIX path of (choose folder with prompt \"Choose a folder for this project\")"
+    } else {
+        "POSIX path of (choose file with prompt \"Choose a file to add to this project\")"
+    };
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", "tell current application to activate", "-e", choose])
+        .output()?;
+    chosen_path(output.status.success(), &output.stdout, &output.stderr)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn choose_path(_folder: bool) -> AppResult<Option<String>> {
+    Err(AppError::InvalidInput(
+        "Type the path instead. Choosing a file is available only on macOS.".into(),
+    ))
+}
+
+/// Reads what the chooser printed: a path, or AppleScript error -128, which
+/// is the user pressing Cancel.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn chosen_path(success: bool, stdout: &[u8], stderr: &[u8]) -> AppResult<Option<String>> {
+    if !success {
+        return if String::from_utf8_lossy(stderr).contains("-128") {
+            Ok(None)
+        } else {
+            Err(AppError::InvalidInput(
+                "The window for choosing didn't open. Type the path instead.".into(),
+            ))
+        };
+    }
+    let printed = String::from_utf8_lossy(stdout);
+    let path = printed.strip_suffix('\n').unwrap_or(&printed);
+    // A folder comes back with a slash at the end.
+    let path = match path.trim_end_matches('/') {
+        "" => path,
+        trimmed => trimmed,
+    };
+    Ok((!path.is_empty()).then(|| path.to_string()))
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn open_external_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
     Command::new("/usr/bin/open").arg(url).status()
@@ -1933,6 +1978,21 @@ pub(crate) fn nonempty(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_chosen_path_is_read_as_printed_and_cancel_is_nothing() {
+        let path = |out: &str| chosen_path(true, out.as_bytes(), b"").unwrap();
+        assert_eq!(
+            path("/Users/me/My notes.md\n").as_deref(),
+            Some("/Users/me/My notes.md")
+        );
+        assert_eq!(path("/Users/me/code/\n").as_deref(), Some("/Users/me/code"));
+        assert_eq!(path("/\n").as_deref(), Some("/"));
+        assert_eq!(path("\n"), None);
+        let cancelled = b"execution error: User canceled. (-128)";
+        assert_eq!(chosen_path(false, b"", cancelled).unwrap(), None);
+        assert!(chosen_path(false, b"", b"no window server").is_err());
+    }
+
     #[test]
     fn every_browser_has_its_own_history_files_and_host_folder() {
         use super::{browser_for_profile_id, HistoryFormat};

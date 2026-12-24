@@ -127,7 +127,7 @@ function ContinueWorking() {
       {projects.loading && !projects.data ? (
         <p className="now-quiet" role="status"><Spinner size={14} /> Loading your projects…</p>
       ) : projects.error && !projects.data ? (
-        <p className="now-error" role="alert">Couldn't load your projects: {projects.error}</p>
+        <p className="now-error" role="alert">Couldn't load your projects: {projects.error} <Button variant="secondary" size="sm" onClick={() => void projects.reload()}>Try again</Button></p>
       ) : list.length === 0 ? (
         <div className="home-empty">
           <p>No projects yet. Create one for work you want Memoprism to keep together{suggested > 0 ? ", or review the ones it noticed" : ""}.</p>
@@ -154,10 +154,10 @@ function ContinueWorking() {
                     type="button"
                     className="home-project-brief"
                     aria-expanded={briefFor === project.id}
-                    aria-label={`Prepare AI context for ${project.name}`}
+                    aria-label={`Prepare an AI brief for ${project.name}`}
                     onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
                   >
-                    <Copy size={14} aria-hidden="true" />Prepare AI context
+                    <Copy size={14} aria-hidden="true" />Prepare an AI brief
                   </button>
                 </div>
                 {briefFor === project.id && (
@@ -222,7 +222,7 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (pending.length) {
-    items.push({ id: "agent-requests", text: `${count(pending.length, "agent request")} waiting for your approval`, href: "#/agents", action: "Review" });
+    items.push({ id: "agent-requests", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
   }
   const suggested = projects.filter((project) => project.status === "suggested").length;
   if (suggested) {
@@ -244,7 +244,7 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
     updates.set(project.id, { project, count: (updates.get(project.id)?.count ?? 0) + 1 });
   }
   for (const { project, count: value } of updates.values()) {
-    items.push({ id: `updates-${project.id}`, text: `${count(value, "new agent update")} for ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
+    items.push({ id: `updates-${project.id}`, text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
   }
   return items;
 }
@@ -342,13 +342,13 @@ function TrustLine() {
         {capture.mode === "paused" && <button type="button" className="now-link" onClick={() => void setCapturePause("resume")}>Resume</button>}
         {capture.mode === "off" && <a className="now-link" href="#/settings">Turn on</a>}
       </span>
-      {latest > 0 && <span>Context from {relativeSeconds(latest, now)}</span>}
+      {latest > 0 && <span>Last recorded {relativeSeconds(latest, now)}</span>}
       <span>
         {mcp.data?.sharingPaused
-          ? "Agent sharing paused"
+          ? "Sharing with AI apps paused"
           : names.length
             ? `${listNames(names)} can use your context`
-            : "No agents connected"}
+            : "No AI apps connected"}
         {" "}<a className="now-link" href="#/agents">{names.length ? "Review access" : "Connect one"}</a>
       </span>
     </div>
@@ -572,7 +572,7 @@ function ExchangeView({ exchange }: { exchange: Exchange }) {
   );
 }
 
-const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Memory" };
+const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Remembered" };
 
 /** Hits from one search; `title` replaces "Found in …" when Search groups them. */
 export function SearchHits({ result, title }: { result: WorkSearchResult; title?: string }) {
@@ -596,7 +596,7 @@ export function SearchHits({ result, title }: { result: WorkSearchResult; title?
           const attached = hit.kind === "memory" && hit.source === "resource";
           const fact = hit.source === "fact" || hit.source === "decision";
           const where = [
-            attached ? "You attached this" : fact ? "You approved this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Memoprism") : url ? domainFromUrl(url) : hit.appName,
+            attached ? "You attached this" : fact ? "You approved this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
             hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
             hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
           ].filter(Boolean).join(" · ");
@@ -811,11 +811,11 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
     <div className="now-brief-editor">
       {onClose && (
         <p className="now-agent-note">
-          {mcp.data?.sharingPaused ? "Agent sharing is paused." : agents.length
+          {mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
             ? remote.data
-              ? <>{listNames(agents)} can also fetch this with <code>get_project_context</code> if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
-              : <>{listNames(agents)} can request context within the access you approved.</>
-            : <a className="now-link" href="#/agents">Connect an agent</a>}
+              ? <>{listNames(agents)} can also read this if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
+              : <>{listNames(agents)} can ask Memoprism for this within the access you approved.</>
+            : <a className="now-link" href="#/agents">Connect an AI app</a>}
         </p>
       )}
       {remote.data && (
@@ -879,7 +879,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
         </fieldset>
       )}
       {preparing && <p className="now-quiet" role="status"><Spinner size={14} /> Preparing the brief…</p>}
-      <label htmlFor={textId} className="sr-only">Context brief</label>
+      <label htmlFor={textId} className="sr-only">Brief for your AI</label>
       <textarea
         id={textId}
         ref={textRef}
@@ -904,7 +904,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
       {projectId && (
         <p className="now-muted now-brief-local">
           Prepared locally. Nothing has been sent anywhere. Briefs can include your private pinned resources, so review before pasting.{" "}
-          <a className="now-link" href={projectHref(projectId, "agents")}>See what an agent can access</a>
+          <a className="now-link" href={projectHref(projectId, "agents")}>See what an AI app can access</a>
         </p>
       )}
     </div>

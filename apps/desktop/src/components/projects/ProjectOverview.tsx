@@ -95,16 +95,16 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
           {lastActive && <small>Last active {relativeSeconds(lastActive, now)}</small>}
         </div>
         {understanding.loading && !understanding.data && <p className="field-hint" role="status">Reading this project's recent work…</p>}
-        {understanding.error && !understanding.data && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error}</p>}
+        {understanding.error && !understanding.data && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
         {data?.recap && <p className="overview-lede">{data.recap.text}</p>}
-        {data?.narrative && <p className="overview-likely"><span>Inferred:</span> {data.narrative.text}</p>}
+        {data?.narrative && <p className="overview-likely"><span>Memoprism's guess:</span> {data.narrative.text}</p>}
         {!data?.recap && !data?.narrative && understanding.data !== undefined && (
           <p className="overview-lede is-quiet">
             {project.latestHeadline ?? "Memoprism hasn't seen work for this project yet. As you work, the files, pages and decisions it notices show up here."}
           </p>
         )}
         <div className="overview-actions">
-          <Button variant={briefOpen ? "secondary" : "primary"} icon={<Copy size={15} />} aria-expanded={briefOpen} onClick={() => setBriefOpen((open) => !open)}>Prepare AI context</Button>
+          <Button variant={briefOpen ? "secondary" : "primary"} icon={<Copy size={15} />} aria-expanded={briefOpen} onClick={() => setBriefOpen((open) => !open)}>Prepare an AI brief</Button>
           <a className="ghost-button" href={projectHref(project.id, "history")}><History size={15} aria-hidden="true" /> View history</a>
           <a className="ghost-button" href={searchHref({ projectId: project.id })}><Search size={15} aria-hidden="true" /> Search this project</a>
         </div>
@@ -184,7 +184,7 @@ function ObjectiveSection({ project, context, inferred, onCorrected }: {
       )}
     >
       {editor.editing ? (
-        <ContextFieldForm editor={editor} label="Current objective" hint="When set, this replaces Memoprism's inferred objective. Shared with agents that can read this project." minRows={2} />
+        <ContextFieldForm editor={editor} label="Current objective" hint="When set, this replaces Memoprism's guess at the objective. Shared with AI apps that can read this project." minRows={2} />
       ) : own ? (
         <div className="overview-objective">
           <p>{own}</p>
@@ -197,7 +197,7 @@ function ObjectiveSection({ project, context, inferred, onCorrected }: {
           <SaveStatus editor={editor} />
         </div>
       ) : (
-        <p className="projects-empty">No objective yet. Set one so Memoprism and your agents know what you're aiming for.</p>
+        <p className="projects-empty">No objective yet. Set one so Memoprism and your AI apps know what you're aiming for.</p>
       )}
     </Section>
   );

@@ -23,7 +23,7 @@ private windows are recognized by their "Private Browsing" title suffix. Safari,
 Arc, Vivaldi and Opera do not reveal private windows, so their private windows
 are recorded like normal ones; exclude those apps if that matters to you.
 
-Git commits are a separate opt-in (Settings → Collection → Git commits, off by
+Git commits are a separate opt-in (Settings → Recording → Git commits, off by
 default). When on, Memoprism reads only the repositories behind workspaces the
 editor integration already detected, never other folders, and only commits
 whose author email matches that repository's `user.email` (compared in memory,
@@ -214,6 +214,9 @@ approve it.
   Mac, without the model, so it can miss a fact that is worded differently or
   include one that shares a word. It limits what is off topic; it is not a
   permission. An agent with the profile scope can ask about any topic.
+- **You can check.** **See what an app gets** under About you shows the exact
+  text one connected app would get for a topic. It runs the same permission and
+  matching rules as a real request, and sends, records and approves nothing.
 - **Confirming a guess** under About you turns exactly that text into a
   confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
   not apply.
@@ -274,7 +277,9 @@ them.
   scanned before import: one holding a private key, an issued token (GitHub,
   Anthropic, OpenAI, Slack, AWS, Memoprism) or a password or token assigned
   a literal value is refused. A note or pasted text holding one stays
-  private: it cannot be shared with agents. Folders are associations used
+  private: it cannot be shared with agents. **Choose a file** opens the Mac's own
+  window; Memoprism gets the path you pick and nothing else, and the same checks
+  run before anything is imported. Folders are associations used
   for attribution and are never scanned; a folder or repository matches
   activity by its full path, by its name alone only when the activity shows
   no path and no other known folder has that name. Domain associations on

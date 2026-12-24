@@ -112,14 +112,14 @@ const navigation = [
   { to: "/profile", label: "About you", icon: UserRound, group: "Home" },
   { to: "/search", label: "Search", icon: Search, group: "Home" },
   { to: "/projects", label: "Projects", icon: FolderOpen, group: "Projects" },
-  { to: "/agents", label: "Agents", icon: Share2, group: "Context" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Context" },
+  { to: "/agents", label: "AI apps", icon: Share2, group: "Context" },
   { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Labs", labs: true },
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
 const UNLABELED_GROUPS = new Set(["Home", "Context", "System"]);
-const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
+const LABS_ROUTES = new Set(["/workflows", "/discovery", "/knowledge"]);
 
 function visibleNavigation(labs: boolean) {
   return navigation.filter((item) => labs || !item.labs);
@@ -214,7 +214,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
       <Sidebar route={path} onOpenPalette={() => setPaletteOpen(true)} />
       <main className="main-stage" id="main">
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
-        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
+        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Turn on Labs in Settings, under Advanced, to use this." /> : page}
       </main>
       <McpApprovals />
       <UndoBar />
@@ -266,7 +266,7 @@ function useCommands(): PaletteCommand[] {
     })),
     {
       id: "ask",
-      label: "Ask about your context",
+      label: "Ask about your work",
       group: "Context",
       keywords: "chat question ai search find",
       run: () => {
@@ -294,17 +294,17 @@ function useCommands(): PaletteCommand[] {
       keywords: "pause recording stop break",
       run: () => setCapturePause("1h"),
     }]),
-    {
+    ...(settings.data?.labsEnabled ? [{
       id: "rescan",
       label: "Rescan workflows",
-      group: "Context",
+      group: "Labs",
       keywords: "mine discover patterns",
       run: async () => {
         await api.rescanWorkflows();
         await refreshContext();
         window.location.hash = "/workflows";
       },
-    },
+    }] : []),
   ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled, activeProjects]);
 }
 
@@ -389,7 +389,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
   useScrollToTop(step);
 
-  const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect agent"];
+  const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect AI app"];
   const PROJECT_STEP = 2;
 
   // Optional: a project the user names now; Skip moves on without one.
@@ -478,7 +478,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               selected={selectedProfiles}
               onChange={(next) => setSelectedProfiles(next)}
               renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
-              renderDescription={(profile) => profile.support === "required" || profile.note ? undefined : profile.support}
+              renderDescription={(profile) => profile.note ? undefined : SUPPORT_WORDS[profile.support]}
             />
           </div>}</ResourceState>
         </div>}
@@ -489,7 +489,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         {step === PROJECT_STEP && <div className="setup-content narrow">
           <div className="setup-icon"><FolderOpen size={30} /></div>
           <h1>Create your first project.</h1>
-          <p>A project keeps related work together, so you can pick it back up and give an AI the right context. Memoprism also suggests projects as it notices your work.</p>
+          <p>A project keeps related work together, so you can pick it back up and give an AI the background it needs. Memoprism also suggests projects as it notices your work.</p>
           {firstProject ? (
             <p className="setup-permission-note" role="status"><Check size={14} aria-hidden="true" /> Created {firstProject}. You'll find it under Projects.</p>
           ) : (
@@ -504,15 +504,15 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         {step === 3 && <ModelSetupStep />}
         {step === 4 && <div className="setup-content narrow">
           <div className="setup-icon"><Inbox size={30} /></div>
-          <h1>Connect an AI agent.</h1>
-          <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
-          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an agent</Button>
-          <p className="setup-skip">Optional. You can connect one later from Agents.</p>
+          <h1>Connect an AI app.</h1>
+          <p>Choose what Claude Desktop, Claude Code, Cursor or Codex may read. Every AI app needs your approval to connect, and you can revoke access at any time.</p>
+          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an AI app</Button>
+          <p className="setup-skip">Optional. You can connect one later from AI apps.</p>
           <div className="setup-review">
             <h2>Ready to start</h2>
             <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
             {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
-            <Checkbox label="Start collecting app activity" description="Build context as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
+            <Checkbox label="Start collecting app activity" description="Memoprism learns as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
             <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, Memoprism links it to your projects and suggests new ones." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
           </div>
           {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
@@ -552,7 +552,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
         <LogoMark />
         <div>
           <div className="brand-name">Memoprism <span className="beta-badge">Beta</span></div>
-          <div className="brand-caption">Your context, your rules.</div>
+          <div className="brand-caption">Gets to know you, privately.</div>
         </div>
       </div>
 
@@ -564,7 +564,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
               <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={activeRoute === to ? "page" : undefined}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{label}</span>
-                {badges[to] !== undefined && <span className="nav-badge" title="Agent requests waiting">{badges[to]}</span>}
+                {badges[to] !== undefined && <span className="nav-badge" title="Requests waiting for you">{badges[to]}</span>}
               </a>
             ))}
           </div>
@@ -623,13 +623,13 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
     <section className="recommendation-section" aria-label="Suggestions">
       <div className="section-title-row">
         <div><div className="eyebrow">Suggestions</div><h2>From your recent activity</h2></div>
-        <small>Cautious inferences, not conclusions · dismiss anything that doesn’t fit</small>
+        <small>Guesses, not conclusions · dismiss anything that doesn’t fit</small>
       </div>
       <div className="recommendation-grid">
         {visible.map((recommendation) => (
           <article className={`recommendation-card ${recommendation.kind}`} key={recommendation.id}>
             <div className="recommendation-top">
-              <span><Sparkles size={13} />{recommendation.kind === "continuity" ? "Next step" : "Break & focus"}</span>
+              <span><Sparkles size={13} />Next step</span>
               <button disabled={pendingId === recommendation.id} aria-label={`Dismiss ${recommendation.title}`} title="Dismiss" onClick={() => void dismiss(recommendation)}><X size={15} /></button>
             </div>
             <h3>{recommendation.title}</h3>
@@ -703,7 +703,7 @@ function EvidenceRail({ events }: { events: ActivityEvent[] }) {
     <div className="evidence-rail">
       <EditorChangeSummary events={events} />
       <details open>
-        <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Observed locally</small><ChevronRight size={15} /></summary>
+        <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Seen on this Mac</small><ChevronRight size={15} /></summary>
         {events.length ? events.slice(0, 4).map((event, index) => {
           const appContext = codeActivityContext(event, events);
           return (
@@ -717,7 +717,7 @@ function EvidenceRail({ events }: { events: ActivityEvent[] }) {
               <time>{activityMeasure(event)}</time>
             </article>
           );
-        }) : <p className="evidence-empty">This topic is inferred from aggregate signals; no detailed event is available in this range.</p>}
+        }) : <p className="evidence-empty">This topic is Memoprism's guess from several signals. There is no single moment to show for these dates.</p>}
       </details>
     </div>
   );
@@ -819,7 +819,7 @@ function ActivityPage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Observed activity"
+        eyebrow="What was recorded"
         title="Your local timeline"
         description="Exactly what Memoprism recorded—no hidden content, no reconstructed stories."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
@@ -836,13 +836,13 @@ function ActivityPage() {
         <ScreenContextView />
       ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
-          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
+          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where your time went · not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
               <>
               <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="attention-grid">
-                <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
+                <section className="panel"><PanelHeader title="Application attention" subtitle="Time in front of you" /><UsageBars items={data.appUsage} /></section>
                 <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
               </div>
               </>
@@ -1151,7 +1151,7 @@ function SettingsPage() {
       setHistoryImportMessage("Browser history imported.");
     } catch (cause) {
       setHistoryImportError(true);
-      setHistoryImportMessage(cause instanceof Error ? cause.message : String(cause));
+      setHistoryImportMessage(errorMessage(cause));
     } finally {
       setHistoryImporting(false);
     }
@@ -1159,49 +1159,33 @@ function SettingsPage() {
 
   return (
     <div className="page">
-      <PageHeader eyebrow="Control & transparency" title="Settings" description="Every permission, data source, and external request remains visible and reversible." />
+      <PageHeader eyebrow="Your choices" title="Settings" description="What Memoprism records, what stays private, and the rest." />
       <ResourceState {...resource}>
         {(settings) => (
           <div className="settings-grid">
-            <ModelStatusPanel />
-            <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
-
-            <section className="panel settings-card">
-              <SettingsHeading icon={<Eye />} title="Collection" detail="Foreground app, window title, selected browser history, and editor workspace-change metadata." />
-              <Toggle label="Collection active" detail="Collect local foreground activity and backfill selected browser and editor metadata." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
+            <h2 className="settings-group">Recording</h2>
+            <section className="panel settings-card full-width">
+              <SettingsHeading icon={<Eye />} title="What gets recorded" detail="App names, window titles, times, and the browser history you choose. It all stays on this Mac." />
+              <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
               <div className="permission-row capture-pause-row">
                 <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
                 <CapturePauseControls />
               </div>
-              <Toggle label="Behavioral guidance" detail="Break and focus suggestions; work-continuity guidance stays on." checked={settings.behavioralGuidanceEnabled} onChange={(behavioralGuidanceEnabled) => void patch({ behavioralGuidanceEnabled })} />
-              <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
+              <Toggle label="Launch at login" detail="Start recording again after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
               <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
               <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
               <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
               <div className="permission-row">
-                <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
+                <div><strong>Accessibility permission</strong><p>Needed only for window titles.</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
                 {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
               {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
-              <p className="status-detail">While collection is active, Memoprism backfills new visits from selected browser profiles and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
-              {settings.collectionStatus.dataPath && <p className="status-detail">Local database: {settings.collectionStatus.dataPath}</p>}
+              <p className="status-detail">While recording is on, Memoprism also notes which files you saved in VS Code, Cursor and Cortex Code, and which files changed in Git. It never opens the files themselves.</p>
             </section>
-
-            <section className="panel settings-card">
-              <SettingsHeading icon={<Inbox />} title="Agents" detail="Control the context connected agents may read." />
-              <a className="ghost-button" href="#/agents">Sharing permissions and audit log <ChevronRight size={14} /></a>
-              <Toggle label="Labs" detail="Show experimental Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
-            </section>
-
-            {settings.labsEnabled && <PredictionSettings
-              enabled={settings.predictionExperimentEnabled}
-              collectionEnabled={settings.collectionStatus.enabled}
-              onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
-            />}
 
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari profiles for history import and continuous backfill." />
+              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Choose which browsers Memoprism reads page visits from: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari." />
               <ResourceState {...browsers}>
                 {(profiles) => (
                   <>
@@ -1221,7 +1205,7 @@ function SettingsPage() {
                         {historyImporting ? "Re-importing…" : "Re-import browser history"}
                       </Button>
                     </div>
-                    <p className="status-detail">Manual re-import reads the last 30 days and rebuilds your profile. While collection is active, new visits are also backfilled approximately every 30 seconds. Foreground app time still comes from live local collection because browser history durations are not reliable screen-time data.</p>
+                    <p className="status-detail">Re-importing reads the last 30 days and updates what Memoprism knows about you. While recording is on, new visits are added about every 30 seconds.</p>
                     {historyImportMessage && (
                       <p className={historyImportError ? "error-message" : "success-message"}>
                         {!historyImportError && <Check size={14} />}
@@ -1233,22 +1217,43 @@ function SettingsPage() {
               </ResourceState>
             </section>
 
+            <h2 className="settings-group">Privacy</h2>
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Checked before anything is written: in live collection, browser history import, editor activity, and the browser extension." />
+              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Apps, sites and times Memoprism never records. Checked before anything is saved." />
               <ExclusionsSettings settings={settings} onSaved={resource.setData} />
             </section>
 
+            <section className="panel settings-card full-width">
+              <SettingsHeading icon={<Inbox />} title="AI apps" detail="Choose what each connected app may read." />
+              <a className="ghost-button" href="#/agents">What AI apps can read, and what they asked for <ChevronRight size={14} /></a>
+            </section>
+
             <section className="panel settings-card full-width danger-card">
-              <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
+              <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes everything Memoprism stored: your activity, profile, facts, decisions, notes, projects and settings, and any API keys earlier versions stored in Keychain." />
               <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
             </section>
-            {settingsError && <p className="notice error full-width" role="alert">{settingsError}</p>}
+
+            <h2 className="settings-group">Advanced</h2>
+            <ModelStatusPanel />
+            <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
+
+            <section className="panel settings-card full-width">
+              <SettingsHeading icon={<FlaskConical />} title="Experiments" detail="Unfinished features. They can change or disappear." />
+              <Toggle label="Labs" detail="Show unfinished features: Workflows, Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
+            </section>
+
+            {settings.labsEnabled && <PredictionSettings
+              enabled={settings.predictionExperimentEnabled}
+              collectionEnabled={settings.collectionStatus.enabled}
+              onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
+            />}
+            {settingsError && <p className="notice error full-width settings-error" role="alert">{settingsError}</p>}
           </div>
         )}
       </ResourceState>
       {confirmDelete && (
         <Modal title="Delete everything?" onClose={() => setConfirmDelete(false)}>
-          <p className="modal-copy">This cannot be undone from within Memoprism. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
+          <p className="modal-copy">This cannot be undone from within Memoprism. Local app data, learned workflows, sharing permissions, the record of what AI apps asked for, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
           {deleteError && <p className="error-message" role="alert">{deleteError}</p>}
           <div className="modal-actions"><Button variant="secondary" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={deleting} loading={deleting} icon={deleting ? <Trash2 size={14} /> : undefined} onClick={() => void deleteEverything()}>Delete permanently</Button></div>
         </Modal>
@@ -1283,7 +1288,7 @@ function PredictionSettings({
       await Promise.all([dashboard.reload(), history.reload()]);
       setMessage("Prediction set generated and stored locally.");
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Could not generate predictions.");
+      setMessage(errorMessage(cause));
     } finally {
       setGenerating(false);
     }
@@ -1324,7 +1329,7 @@ function PredictionSettings({
       {dashboard.loading || history.loading ? (
         <div className="prediction-inline-state"><Spinner size={16} /> Loading local prediction history…</div>
       ) : dashboard.error || history.error ? (
-        <div className="prediction-inline-state prediction-error">Couldn’t load prediction history: {dashboard.error || history.error}</div>
+        <div className="prediction-inline-state prediction-error">Couldn’t load prediction history: {dashboard.error || history.error} <Button variant="secondary" size="sm" onClick={() => { void dashboard.reload(); void history.reload(); }}>Try again</Button></div>
       ) : dashboard.data && history.data ? (
         <>
           <div className="prediction-stats" aria-label="Prediction statistics">
@@ -1394,6 +1399,9 @@ function ProfileAvatar({ profile }: { profile: BrowserProfile }) {
   );
 }
 
+/** Only what limits a profile is worth saying. */
+const SUPPORT_WORDS: Partial<Record<BrowserProfile["support"], string>> = { "best-effort": "May miss some pages", unavailable: "Not available" };
+
 function BrowserProfileList({
   profiles,
   savedIds,
@@ -1446,13 +1454,12 @@ function BrowserProfileList({
           selected={selected}
           disabled={saving}
           onChange={change}
-          renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></span>}
-          renderDescription={(profile) => <>{profile.path}<code className="profile-id">ID: {profile.id}</code></>}
+          renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}{SUPPORT_WORDS[profile.support] && <span className="support-badge">{SUPPORT_WORDS[profile.support]}</span>}</span>}
         />
       </div>
       {missing.length > 0 && (
         <div className="missing-profiles" role="note">
-          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser ({missing.join(", ")}). Memoprism skips {missing.length === 1 ? "it" : "them"}.</span>
+          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser. Memoprism skips {missing.length === 1 ? "it" : "them"}.</span>
           {selected.length > 0 && (
             <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in their browser.")}>Clear missing</Button>
           )}

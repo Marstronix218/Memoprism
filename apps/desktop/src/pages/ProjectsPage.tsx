@@ -104,7 +104,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
               </ProjectSection>
             )}
             {show("suggested") && (suggested.length > 0 || filter === "suggested") && (
-              <ProjectSection id="suggested" title="Suggested" detail="Work Memoprism noticed that may be a project. Nothing is shared with agents until you add it.">
+              <ProjectSection id="suggested" title="Suggested" detail="Work Memoprism noticed that may be a project. Nothing is shared with AI apps until you add it.">
                 {suggested.length ? suggested.map((project) => (
                   <ProjectRow key={project.id} project={project} reason={project.suggestionReason}>
                     <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>
