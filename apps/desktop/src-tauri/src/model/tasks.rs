@@ -960,10 +960,10 @@ pub(crate) fn propose_personal_facts(
             system: PERSONAL_FACTS_SYSTEM.into(),
             messages: user_turn(format!(
                 "ALREADY KNOWN (do not repeat):\n{}\n\nTHE PERSON'S OWN NOTES (always true):\n{}\n\n\
-                 ACTIVITY ROWS (number | dates | title | site or app):\n{}",
+                 ACTIVITY ROWS (number | dates | title | site or app), grouped by a shared word:\n{}",
                 list(&input.known),
                 list(&input.notes),
-                input.topics.join("\n")
+                input.topics.join("\n\n")
             )),
             max_tokens: PERSONAL_FACTS_MAX_TOKENS,
             json_schema: Some(personal_facts_schema()),
