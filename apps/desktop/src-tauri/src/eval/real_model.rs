@@ -1153,7 +1153,7 @@ fn changes(deterministic: &Shown, real: &Shown) -> Vec<ContextChange> {
 
 // ------------------------------------------------------------ running
 
-fn start_model(model_path: &Path, dir: &Path) -> LlamaServerModel {
+pub(super) fn start_model(model_path: &Path, dir: &Path) -> LlamaServerModel {
     let manifest = crate::model::manifest::default_manifest();
     assert_eq!(
         model_path.file_name().unwrap_or_default().to_string_lossy(),

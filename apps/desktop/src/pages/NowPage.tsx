@@ -5,6 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
+import { FactsToReview } from "../components/PersonalFacts";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
 import { requestCreateProject } from "../components/projects/projectShared";
@@ -81,6 +82,8 @@ export function NowPage() {
       </header>
       <AskPanel />
       <ContinueWorking />
+      {/* A chat keeps the page; the questions wait until it is cleared. */}
+      {!chatting && <FactsToReview />}
       <HomeMemory />
       <LabsPrediction />
     </div>

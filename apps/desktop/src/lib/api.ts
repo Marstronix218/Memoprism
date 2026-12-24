@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearResourceCache } from "../hooks/useResource";
-import { FORGET_MEMORY_EVENT } from "./privacyEvents";
+import { FORGET_FACT_EVENT, FORGET_MEMORY_EVENT } from "./privacyEvents";
 import type {
   GraphRevision,
   ScreenContextData,
@@ -23,6 +23,8 @@ import type {
   ExclusionSpec,
   ModelInfo,
   ModelStatus,
+  PersonalFactAction,
+  PersonalFacts,
   ProfileData,
   PredictionDashboard,
   PredictionFeedback,
@@ -64,7 +66,6 @@ import {
   mockBrowsers,
   mockDashboard,
   mockModelInfo,
-  mockProfile,
   mockPredictionDashboard,
   mockPredictions,
   mockSettings,
@@ -95,6 +96,7 @@ import {
   previewSetProjectStatus,
   previewUpdateProject,
 } from "./mockData";
+import { previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile } from "./factsPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -122,7 +124,7 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|personal_fact_action$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
 export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction)$/;
@@ -233,7 +235,7 @@ export const api = {
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
   activity: (range: ActivityRange, query = "") =>
     call<ActivityEvent[]>("get_activity_history", { range, query }, mockActivity),
-  profile: () => call<ProfileData>("get_profile", undefined, mockProfile),
+  profile: () => call<ProfileData>("get_profile", undefined, previewProfile()),
   settings: () => call<SettingsData>("get_settings", undefined, mockSettings),
   predictionsDashboard: () =>
     call<PredictionDashboard>("get_predictions_dashboard", undefined, mockPredictionDashboard),
@@ -371,18 +373,30 @@ export const api = {
       message: "Local context is ready.",
     }),
   reimportChromeHistory: () =>
-    call<ProfileData>("reimport_chrome_history", undefined, mockProfile),
-  refreshProfile: () => call<ProfileData>("refresh_profile", undefined, mockProfile),
+    call<ProfileData>("reimport_chrome_history", undefined, previewProfile()),
+  refreshProfile: () => call<ProfileData>("refresh_profile", undefined, previewProfile()),
   saveCorrection: (label: string, description?: string, id?: string) =>
-    call<ProfileData>("save_profile_correction", { id, label, description }, mockProfile),
+    call<ProfileData>("save_profile_correction", { id, label, description }, previewProfile()),
   saveProjectCorrection: (kind: ProjectCorrectionKind, name: string, target?: string, id?: string) =>
-    call<ProfileData>("save_project_correction", { kind, name, target, id }, mockProfile),
+    call<ProfileData>("save_project_correction", { kind, name, target, id }, previewProfile()),
   removeCorrection: (id: string) =>
-    call<ProfileData>("remove_profile_correction", { id }, mockProfile),
+    call<ProfileData>("remove_profile_correction", { id }, previewProfile()),
   dismissInference: (id: string) =>
-    call<ProfileData>("dismiss_profile_inference", { id }, mockProfile),
+    call<ProfileData>("dismiss_profile_inference", { id }, previewProfile()),
+  /** Facts about you: suggestions, approved facts, plans to re-check, and local counts. */
+  personalFacts: () => callPreview<PersonalFacts>("get_personal_facts", undefined, previewFacts),
+  /** Approve (with `text`: approve that wording), edit, reject or delete a fact, or answer "Still true?". */
+  personalFactAction: async (id: string, action: PersonalFactAction, text?: string) => {
+    const facts = await callPreview<PersonalFacts>("personal_fact_action", { id, action, text }, () => previewFactAction(id, action, text));
+    // Answers already shown may rest on what was just removed.
+    if (action === "reject" || action === "delete" || action === "no_longer_true") clearResourceCache(FORGET_FACT_EVENT);
+    return facts;
+  },
+  /** Turns something Memoprism inferred (an interest, skill or pattern) into an approved fact. */
+  confirmProfileItem: (id: string) =>
+    callPreview<ProfileData>("confirm_profile_item", { id }, () => previewConfirmProfileItem(id)),
   saveProfileSummary: (summary: string) =>
-    call<ProfileData>("save_profile_summary", { summary }, { ...mockProfile, summary }),
+    call<ProfileData>("save_profile_summary", { summary }, { ...previewProfile(), summary }),
   modelStatus: () => call<ModelStatus>("get_model_status", undefined, { state: "notInstalled" }),
   modelInfo: () => call<ModelInfo>("get_model_info", undefined, mockModelInfo),
   downloadModel: () => call<ModelInfo>("download_model", undefined, mockModelInfo),

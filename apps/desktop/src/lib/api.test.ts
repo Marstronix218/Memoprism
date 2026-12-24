@@ -112,4 +112,29 @@ describe("browser preview API", () => {
     expect((await api.agentReports())[0].clientName).toBe("Claude Code");
     await expect(api.deleteAgentReport("report-preview-1")).resolves.toBe(true);
   });
+
+  it("keeps facts in the preview and clears cached answers after one is removed", async () => {
+    const reasons: (string | undefined)[] = [];
+    const stop = onResourceCacheClear((command) => reasons.push(command));
+    const approved = await api.personalFactAction("fact-tokyo", "approve");
+    expect(approved.confirmed.map((fact) => fact.id)).toContain("fact-tokyo");
+    expect(reasons).toContain("personal_fact_action");
+    expect(reasons).not.toContain("forget_personal_fact");
+    for (const [id, action] of [["fact-guitar", "reject"], ["fact-tokyo", "delete"], ["fact-marathon", "no_longer_true"]] as const) {
+      reasons.length = 0;
+      await api.personalFactAction(id, action);
+      expect(reasons).toContain("forget_personal_fact");
+    }
+    const facts = await api.personalFacts();
+    expect(facts.counts).toEqual({ approvedUnchanged: 2, approvedEdited: 1, rejected: 3 });
+    expect([...facts.suggested, ...facts.needsReview]).toHaveLength(0);
+    stop();
+  });
+
+  it("moves a confirmed inference out of the preview profile and into facts", async () => {
+    const profile = await api.confirmProfileItem("skill-ts");
+    expect(profile.sections.flatMap((section) => section.items).some((item) => item.id === "skill-ts")).toBe(false);
+    expect((await api.personalFacts()).confirmed[0]).toMatchObject({ text: "TypeScript & React", category: "skill" });
+    await expect(api.confirmProfileItem("skill-ts")).rejects.toThrow();
+  });
 });

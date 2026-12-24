@@ -106,17 +106,17 @@ because the two cannot be told apart.
 | `get_project_context` | Hidden projects do not exist for the call: naming one gives the unknown-project error; the default project and `otherRecentProjects` come from covered projects only |
 | `report_project_update` | A hidden project is rejected with the same message as an unknown one, before a one-time approval is consumed |
 | `get_recent_activity`, `search_context`, `get_raw_activity` | Only events that work sessions attribute to a covered project (direct or contextual, as for project context) and to no other project's session; unassigned activity is excluded; an event whose app, title, URL or search query names a hidden project is dropped. Aggregates, matches and search memories are computed from what is left |
-| `get_profile`, `search_context` (memories) | Profile projects are the covered ones; interests, skills, patterns and notes naming a hidden project are dropped; `summary` is always `""` |
+| `get_profile`, `search_context` (memories) | Approved facts and notes naming a hidden project are dropped |
 
-The profile summary is one model-written paragraph about all of the user's
-work, so it can describe a hidden project without naming it; an agent with an
-allowlist gets an empty summary (the field stays, so the response shape is
-unchanged). The scope checks are unchanged: `get_project_context` is still
+`get_profile` returns `facts` (text, category and confirmation date) and `notes`:
+only facts the user approved and notes they wrote, for every agent. It no longer
+returns `summary`, `interests`, `skills`, `patterns` or `preferences`. The
+`search_context` memories follow the same rule and no longer include project
+names; use the project tools for those. The scope checks are unchanged: `get_project_context` is still
 approved as `recent_activity`, and the approval dialog names it "project
 context" and says that recent activity also covers activity summaries. With
 an allowlist that grant reveals only the covered projects' activity. Agents
-without an allowlist get exactly what they got before. The tool catalog and
-MCP schemas are unchanged.
+without an allowlist are not filtered by project.
 
 ### Agent reports (write scope)
 

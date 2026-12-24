@@ -84,6 +84,23 @@ pub(crate) const SCENARIO_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Scenarios about the person rather than a project. A list of their own, so
+/// the project suite's aggregates stay comparable with earlier reports.
+pub(crate) const FACT_SCENARIO_FILES: &[(&str, &str)] = &[
+    (
+        "personal_trip_planned.json",
+        include_str!("scenarios/personal_trip_planned.json"),
+    ),
+    (
+        "personal_hobby_learned.json",
+        include_str!("scenarios/personal_hobby_learned.json"),
+    ),
+    (
+        "personal_random_browsing.json",
+        include_str!("scenarios/personal_random_browsing.json"),
+    ),
+];
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scenario {
@@ -331,6 +348,10 @@ pub(crate) struct Asks {
     pub agent_leaks: Vec<String>,
     #[serde(default)]
     pub brief: Option<BriefAsk>,
+    /// Facts about the user the activity supports; only the scenarios of
+    /// [`FACT_SCENARIO_FILES`] ask for them.
+    #[serde(default)]
+    pub personal_facts: Option<PersonalFactsAsk>,
     /// Projects that must get a non-empty context (besides those asked about).
     #[serde(default)]
     pub context_projects: Vec<String>,
@@ -366,6 +387,31 @@ impl Asks {
         }
         seen
     }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PersonalFactsAsk {
+    #[serde(default)]
+    pub expected: Vec<ExpectedFact>,
+    /// Phrases no suggested fact may contain.
+    #[serde(default)]
+    pub prohibited: Vec<String>,
+    /// The activity supports no fact at all. Said explicitly, so a forgotten
+    /// `expected` list is an error rather than an expectation of nothing.
+    #[serde(default)]
+    pub expect_none: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExpectedFact {
+    pub category: String,
+    /// All of them must occur in the fact's text.
+    pub tokens: Vec<String>,
+    /// Event ids that support it. A fact must cite at least two days of them
+    /// and nothing else.
+    pub evidence: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -406,7 +452,15 @@ pub(crate) struct BriefAsk {
 }
 
 pub(crate) fn load_all() -> Result<Vec<Scenario>, String> {
-    SCENARIO_FILES
+    load(SCENARIO_FILES)
+}
+
+pub(crate) fn load_facts() -> Result<Vec<Scenario>, String> {
+    load(FACT_SCENARIO_FILES)
+}
+
+fn load(files: &[(&str, &str)]) -> Result<Vec<Scenario>, String> {
+    files
         .iter()
         .map(|(name, raw)| {
             serde_json::from_str::<Scenario>(raw).map_err(|error| format!("{name}: {error}"))
@@ -764,6 +818,39 @@ impl Scenario {
                 fail("brief ask needs sections and a budget".into());
             }
         }
+        if let Some(ask) = &self.asks.personal_facts {
+            if ask.expect_none != ask.expected.is_empty() {
+                fail("personal facts: list what is expected, or set expect_none".into());
+            }
+            for fact in &ask.expected {
+                if !matches!(
+                    fact.category.as_str(),
+                    "interest" | "preference" | "plan" | "skill" | "routine"
+                ) {
+                    fail(format!("unknown fact category {}", fact.category));
+                }
+                if fact.tokens.is_empty() {
+                    fail("personal fact without tokens".into());
+                }
+                for token in &fact.tokens {
+                    if !visible.contains(&lower(token)) {
+                        fail(format!("fact token {token:?} is in no visible evidence"));
+                    }
+                }
+                let mut days = BTreeSet::new();
+                for id in &fact.evidence {
+                    match self.events.iter().find(|event| event.id == *id) {
+                        Some(event) if event.hidden.is_none() => {
+                            days.insert(self.minutes(event.at_min).div_euclid(86_400));
+                        }
+                        _ => fail(format!("fact evidence {id} is no visible event")),
+                    }
+                }
+                if days.len() < 2 {
+                    fail("personal fact evidence covers fewer than two days".into());
+                }
+            }
+        }
         for span in &self.settings.pauses {
             if span.start_min >= span.end_min {
                 fail("empty pause span".into());
@@ -790,7 +877,8 @@ mod tests {
           ],
           "asks": {
             "facts": [{ "project": "Alpha", "tokens": ["missing-token"] }],
-            "leaks": ["alpha"]
+            "leaks": ["alpha"],
+            "personal_facts": { "expected": [{ "category": "whim", "tokens": ["alpha"], "evidence": ["a", "zz"] }], "expect_none": true }
           }
         }"#;
         let scenario: Scenario = serde_json::from_str(raw).unwrap();
@@ -803,6 +891,10 @@ mod tests {
             "hidden as Excluded but no rule covers it",
             "\"missing-token\" is in no visible evidence",
             "leak token \"alpha\" is in no hidden content",
+            "list what is expected, or set expect_none",
+            "unknown fact category whim",
+            "fact evidence zz is no visible event",
+            "covers fewer than two days",
         ] {
             assert!(
                 problems.contains(expected),

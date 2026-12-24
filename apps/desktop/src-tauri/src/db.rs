@@ -393,6 +393,46 @@ CREATE INDEX IF NOT EXISTS project_events_project_idx ON project_events(project_
 "#;
 const MIGRATION_PROJECT_RESOURCES_ASSOCIATION: &str =
     "ALTER TABLE project_resources ADD COLUMN association_id TEXT;";
+/// v22: short facts about the user, kept apart from project memory because
+/// they belong to no project. Evidence links name activity events by id. A
+/// rejected fact keeps its dates and category but not its text or evidence;
+/// `personal_fact_tombstones` holds keyed hashes of its words. Counters are
+/// numbers only: the daily limit, review outcomes and why suggestions were
+/// dropped. Schema repair re-creates the tables when missing.
+const MIGRATION_PERSONAL_FACTS: &str = r#"
+CREATE TABLE IF NOT EXISTS personal_facts (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  category TEXT NOT NULL CHECK(category IN ('interest','preference','plan','skill','routine')),
+  status TEXT NOT NULL CHECK(status IN ('suggested','confirmed','rejected','expired')),
+  confidence TEXT NOT NULL CHECK(confidence IN ('low','medium','high')),
+  origin TEXT NOT NULL CHECK(origin IN ('suggestion','profile')),
+  first_supported_at INTEGER NOT NULL,
+  last_supported_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  confirmed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  user_edited INTEGER NOT NULL DEFAULT 0 CHECK(user_edited IN (0,1)),
+  CHECK(status<>'rejected' OR text='')
+);
+CREATE INDEX IF NOT EXISTS personal_facts_status_idx ON personal_facts(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS personal_fact_evidence (
+  fact_id TEXT NOT NULL REFERENCES personal_facts(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL,
+  PRIMARY KEY(fact_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS personal_fact_evidence_event_idx ON personal_fact_evidence(event_id);
+CREATE TABLE IF NOT EXISTS personal_fact_tombstones (
+  words TEXT NOT NULL,
+  category TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(words, category)
+);
+CREATE TABLE IF NOT EXISTS personal_fact_counters (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+"#;
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -680,6 +720,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_MCP_AUDIT_PROJECT,
     MIGRATION_PROJECT_RESOURCES_EVENTS,
     MIGRATION_PROJECT_RESOURCES_ASSOCIATION,
+    MIGRATION_PERSONAL_FACTS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -896,6 +937,7 @@ impl Database {
         if !resource_association {
             conn.execute_batch(MIGRATION_PROJECT_RESOURCES_ASSOCIATION)?;
         }
+        conn.execute_batch(MIGRATION_PERSONAL_FACTS)?;
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -986,7 +1028,11 @@ impl Database {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> AppResult<()> {
-        self.set_setting("settings", settings)
+        self.set_setting("settings", settings)?;
+        crate::intelligence::personal_facts::drop_excluded(
+            &self.conn(),
+            &Exclusions::from_settings(settings),
+        )
     }
 
     /// Read-modify-write of the settings document under the connection lock,
@@ -999,16 +1045,29 @@ impl Database {
     ) -> AppResult<R> {
         let mut conn = self.conn();
         let mut settings = read_settings(&conn)?;
-        let dismissed = settings.suppressed_profile_items.clone();
+        let before = settings.clone();
         let result = change(&mut settings)?;
-        if settings.suppressed_profile_items == dismissed {
+        let dismissed = settings.suppressed_profile_items != before.suppressed_profile_items;
+        let excluded = settings.excluded_apps != before.excluded_apps
+            || settings.excluded_domains != before.excluded_domains
+            || settings.excluded_time_windows != before.excluded_time_windows;
+        if !dismissed && !excluded {
             write_settings(&conn, &settings)?;
             return Ok(result);
         }
-        // A dismissed model project changes the registry in the same transaction.
         let tx = conn.transaction()?;
         write_settings(&tx, &settings)?;
-        crate::project_registry::sync_in(&tx)?;
+        if dismissed {
+            // A dismissed model project changes the registry in the same transaction.
+            crate::project_registry::sync_in(&tx)?;
+        }
+        if excluded {
+            // A suggested fact from activity excluded now is gone for good.
+            crate::intelligence::personal_facts::drop_excluded(
+                &tx,
+                &Exclusions::from_settings(&settings),
+            )?;
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -1202,6 +1261,7 @@ impl Database {
             "DELETE FROM activity_events WHERE occurred_at < ?1 AND is_bootstrap=0"
         };
         let conn = self.conn();
+        crate::intelligence::personal_facts::before_expiry(&conn, cutoff)?;
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
@@ -1353,6 +1413,7 @@ impl Database {
             )?;
         }
         if let Some(cutoff) = bootstrap_cutoff {
+            crate::intelligence::personal_facts::before_expiry(&tx, cutoff)?;
             let deleted = tx.execute(
                 "DELETE FROM activity_events WHERE is_bootstrap=1 AND occurred_at < ?1",
                 [cutoff],
@@ -1828,6 +1889,10 @@ impl Database {
             "project_memory_items",
             "project_memory_tombstones",
             "agent_project_reports",
+            "personal_fact_evidence",
+            "personal_facts",
+            "personal_fact_tombstones",
+            "personal_fact_counters",
             "work_session_overrides",
             "project_events",
             "project_resources",
@@ -2009,7 +2074,7 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
         .unwrap_or_default())
 }
 
-fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
+pub(crate) fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
     conn.execute(
         "INSERT INTO settings(key,value) VALUES('settings',?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -3270,6 +3335,119 @@ mod tests {
             .is_err());
         db.delete_all_local_data().unwrap();
         assert!(db.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn personal_facts_migration_backs_up_a_v21_database_and_keeps_every_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        build_v9_fixture(&path);
+        {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..21]).unwrap();
+            db.sync_project_registry().unwrap();
+        }
+        for file in backup_files(directory.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        {
+            // Exactly v21: schema repair already made the new tables.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE personal_fact_evidence; DROP TABLE personal_facts;
+                 DROP TABLE personal_fact_tombstones; DROP TABLE personal_fact_counters;
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('m1','atlas','decision','Use SQLite','sqlite','observed','current','high',1,1,1);",
+            )
+            .unwrap();
+            let version: usize = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 21);
+        }
+        // Every row of every table, not only counts.
+        let dump = |conn: &Connection| {
+            let tables: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
+                       AND name NOT LIKE 'personal_fact%' ORDER BY name",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            tables
+                .into_iter()
+                .map(|table| {
+                    let mut statement = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                    let columns = statement.column_count();
+                    let rows = statement
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    (table, format!("{rows:?}"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = dump(&Connection::open(&path).unwrap());
+        let db = Database::open(&path).unwrap();
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        for table in [
+            "personal_facts",
+            "personal_fact_evidence",
+            "personal_fact_tombstones",
+            "personal_fact_counters",
+        ] {
+            let count: i64 = db
+                .conn()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        drop(db);
+        drop(Database::open(&path).unwrap());
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn delete_everything_covers_every_table_in_the_schema() {
+        let db = Database::in_memory().unwrap();
+        let source = include_str!("db.rs");
+        let list = source
+            .split_once("pub fn delete_all_local_data")
+            .and_then(|(_, rest)| rest.split_once("] {"))
+            .unwrap()
+            .0;
+        let tables: Vec<String> = db
+            .conn()
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in tables {
+            assert!(
+                list.contains(&format!("\"{table}\"")),
+                "{table} is not deleted"
+            );
+        }
     }
 
     #[test]

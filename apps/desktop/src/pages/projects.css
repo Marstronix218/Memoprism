@@ -263,6 +263,33 @@
 .project-memory-link-list li a { flex: 1; min-width: 0; border-bottom: 0; }
 .project-memory-review { flex: none; color: var(--text-3); font-size: var(--text-xs); }
 
+/* Facts about you (Now and Memory) */
+#home-facts-title:focus, #memory-facts-title:focus { outline: none; }
+.fact-list { margin: 0; padding: 0; list-style: none; }
+.fact-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--surface-tint-strong); }
+.fact-body { min-width: 0; }
+.fact-text { color: var(--text); font-size: var(--text-md); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.fact-body small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); }
+.fact-actions { display: flex; align-items: center; gap: var(--space-1); }
+.fact-edit { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
+.fact-edit > :first-child { flex: 1 1 260px; }
+.fact-row > .now-error, .fact-why { grid-column: 1 / -1; margin: 0; }
+.fact-why { color: var(--text-2); font-size: var(--text-sm); }
+.fact-why summary { width: fit-content; color: var(--text-3); cursor: pointer; }
+.fact-why summary:hover { color: var(--text); }
+.fact-why ul { margin: var(--space-2) 0 0; padding: 0 0 0 var(--space-3); border-left: 2px solid var(--line-strong); list-style: none; }
+.fact-why li { padding: var(--space-1) 0; overflow-wrap: anywhere; }
+.fact-why li small { display: block; color: var(--text-3); font-size: var(--text-xs); }
+.fact-why p { margin: var(--space-2) 0 0; color: var(--text-3); line-height: var(--leading-normal); }
+.fact-status { margin: var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-sm); }
+.fact-status:empty { margin: 0; }
+.fact-counts dl { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-8); margin: var(--space-2) 0; }
+.fact-counts dl div { display: flex; align-items: baseline; gap: var(--space-2); }
+.fact-counts dt { color: var(--text-2); font-size: var(--text-sm); }
+.fact-counts dd { order: -1; margin: 0; color: var(--text); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
+.fact-counts .fact-why dl { display: grid; gap: var(--space-1); }
+.fact-counts .fact-why dd { min-width: 2ch; text-align: right; }
+
 /* Onboarding ---------------------------------------------------------------- */
 .setup-footer-actions { display: flex; justify-self: end; gap: var(--space-2); }
 
@@ -275,6 +302,8 @@
   .home-project-row { flex-direction: column; gap: var(--space-1); }
   .home-project-brief { margin-left: calc(-1 * var(--space-2)); }
   .search-page-actions { flex: 1 1 100%; }
+  .fact-row { grid-template-columns: minmax(0, 1fr); }
+  .fact-actions { margin-left: calc(-1 * var(--space-1)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

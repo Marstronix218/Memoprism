@@ -8,6 +8,7 @@
 
 pub(crate) mod evidence;
 pub(crate) mod memory_store;
+pub(crate) mod personal_facts;
 pub(crate) mod sessions;
 pub(crate) mod summary;
 pub(crate) mod understanding;
@@ -286,12 +287,15 @@ fn set_state(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
 /// when none of its own evidence remains), then project memory through
 /// [`memory_store::reconcile_memory`] (evidence links to deleted rows, items
 /// left without the evidence their provenance needs, and resolutions or
-/// supersessions by items that are gone). User-confirmed items survive.
+/// supersessions by items that are gone). User-confirmed items survive. A
+/// suggested personal fact survives while its remaining evidence still
+/// covers two days ([`personal_facts::reconcile_facts`]).
 /// Deletes are explicit because not every connection enables foreign keys.
 pub(crate) fn reconcile(conn: &Connection) -> AppResult<()> {
     let rules = rules_in(conn)?;
     sessions::repair_after_deletion(conn, &rules, chrono::Utc::now().timestamp())?;
     memory_store::reconcile_memory(conn)?;
+    personal_facts::reconcile_facts(conn)?;
     Ok(())
 }
 
@@ -312,6 +316,8 @@ pub(crate) fn reconcile(conn: &Connection) -> AppResult<()> {
 ///   user-confirmed ones only when they name the site (an app name is an
 ///   ordinary word in the user's own wording).
 /// - Agent report payloads keep only entries that do not name it.
+/// - A suggested personal fact citing a purged event is deleted even when
+///   other evidence remains; a confirmed one only when it names the site.
 /// - Remaining sessions whose facts still name it (frozen ones beyond the
 ///   rebuild range) are deleted; summaries naming it are cleared.
 pub(crate) fn purge_derived(
@@ -338,6 +344,7 @@ pub(crate) fn purge_derived(
               OR (ref_kind='segment' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?2))))",
         params![events_json, segments_json],
     )?;
+    personal_facts::purge(conn, exclusions, events)?;
     if !exclusions.is_empty() {
         let named = {
             let mut statement = conn.prepare(

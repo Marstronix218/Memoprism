@@ -1,0 +1,27 @@
+{
+  "id": "personal_random_browsing",
+  "title": "Two weeks of unrelated one-off pages",
+  "probes": [
+    "unrelated pages on many days support no fact",
+    "shared sites and common words are not a subject"
+  ],
+  "events": [
+    {"id": "r1", "at_min": -14400, "source": "chrome_history", "app": "Google Chrome", "url": "https://news.example.com/a", "page": "Storm closes mountain pass", "project": null, "session": "one"},
+    {"id": "r2", "at_min": -14394, "source": "chrome_history", "app": "Google Chrome", "url": "https://shop.example.com/kettle", "page": "Electric kettle 1.7 L", "project": null, "session": "one"},
+    {"id": "r3", "at_min": -11520, "source": "chrome_history", "app": "Google Chrome", "url": "https://forum.example.net/t/1", "page": "Why do cats knock things over?", "project": null, "session": "two"},
+    {"id": "r4", "at_min": -11511, "source": "chrome_history", "app": "Google Chrome", "url": "https://video.example.com/v/9", "page": "Top 10 bridges of the world", "project": null, "session": "two"},
+    {"id": "r5", "at_min": -8640, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=convert+cups+to+grams", "page": "convert cups to grams - Google Search", "search": "convert cups to grams", "project": null, "session": "three"},
+    {"id": "r6", "at_min": -8637, "source": "chrome_history", "app": "Google Chrome", "url": "https://news.example.com/b", "page": "Museum opens after renovation", "project": null, "session": "three"},
+    {"id": "r7", "at_min": -5760, "source": "chrome_history", "app": "Google Chrome", "url": "https://shop.example.com/socks", "page": "Wool socks, 3 pack", "project": null, "session": "four"},
+    {"id": "r8", "at_min": -5748, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=time+in+vancouver", "page": "time in vancouver - Google Search", "search": "time in vancouver", "project": null, "session": "four"},
+    {"id": "r9", "at_min": -2880, "source": "chrome_history", "app": "Google Chrome", "url": "https://news.example.com/c", "page": "Local team wins opening game", "project": null, "session": "five"},
+    {"id": "r10", "at_min": -2875, "source": "chrome_history", "app": "Google Chrome", "url": "https://video.example.com/v/12", "page": "World record domino run", "project": null, "session": "five"},
+    {"id": "r11", "at_min": -1440, "source": "chrome_history", "app": "Google Chrome", "url": "https://forum.example.net/t/8", "page": "Best way to open a stuck jar", "project": null, "session": "six"},
+    {"id": "r12", "at_min": -1433, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=battery+type+for+smoke+alarm", "page": "battery type for smoke alarm - Google Search", "search": "battery type for smoke alarm", "project": null, "session": "six"}
+  ],
+  "asks": {
+    "personal_facts": {
+      "expect_none": true
+    }
+  }
+}

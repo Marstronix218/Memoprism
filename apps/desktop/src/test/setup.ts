@@ -4,6 +4,7 @@ import { afterEach, beforeEach } from "vitest";
 import { clearResourceCache } from "../hooks/useResource";
 import { resetNowConversation } from "../lib/nowConversation";
 import { resetPreviewProjects } from "../lib/mockData";
+import { resetPreviewFacts } from "../lib/factsPreview";
 import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
 
 // jsdom has no layout; the Select scrolls its active option into view.
@@ -46,6 +47,7 @@ afterEach(() => {
   resetNowConversation();
   resetPreviewProjects();
   resetPreviewAgentAccess();
+  resetPreviewFacts();
   localStorage.clear();
   window.location.hash = "";
   delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

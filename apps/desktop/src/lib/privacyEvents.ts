@@ -5,3 +5,5 @@
  * each other.
  */
 export const FORGET_MEMORY_EVENT = "forget_project_memory";
+/** Cache-clear reason sent after a fact about the user is rejected, deleted or no longer true. */
+export const FORGET_FACT_EVENT = "forget_personal_fact";

@@ -246,7 +246,7 @@ it("lets each agent see all projects by default or only selected ones", async ()
   const access = within(editor).getByRole("region", { name: "Project access" });
   expect(within(access).getByRole("combobox", { name: "Projects this agent can see" })).toHaveTextContent("All projects");
   expect(within(access).getByText(/recent, search and raw activity, which include only activity Memoprism attributed to the selected projects \(never unassigned activity\)/)).toBeInTheDocument();
-  expect(within(access).getByText(/the profile summary is not shared/)).toBeInTheDocument();
+  expect(within(access).getByText(/including facts about you and your notes/)).toBeInTheDocument();
   expect(within(access).queryByRole("checkbox", { name: "Memoprism" })).not.toBeInTheDocument();
   await chooseOption(within(access).getByRole("combobox", { name: "Projects this agent can see" }), "Only selected projects…");
   fireEvent.click(within(access).getByRole("checkbox", { name: "Memoprism" }));

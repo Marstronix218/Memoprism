@@ -59,6 +59,12 @@ start with your Mac, turn on **Settings → Launch at login**.
 - **If you connected an agent:** ask it about your current project without
   explaining the background, and note what you still had to explain.
 - **When it's wrong:** open **Memory** and correct it.
+- **Facts about you:** after a few days, **Now** may suggest something like
+  "Planning a trip to Tokyo". Answer **Yes**, **Edit** or **No**, and check **Why
+  this?** if it surprises you. Tell us about suggestions that were wrong or felt
+  too personal. **Memory** also counts what you approved and rejected, and the
+  suggestions Memoprism dropped before you saw them. Those numbers stay on your
+  Mac, so include them in your feedback if you're happy to.
 
 A line or two a day about those moments is the most useful feedback you can give.
 
@@ -88,6 +94,9 @@ anything sensitive. If this is a work Mac, check that your employer allows it.
 
 - Your activity and the AI model stay on your Mac. Detailed activity is normally
   deleted after 30 days.
+- An agent never sees a suggested fact about you. It gets only the ones you said
+  **Yes** to, and notes you wrote, if you let it read your profile. It can still
+  see activity or projects if you allowed those.
 - An agent sees only what you approve, but it may send that to its own cloud
   service. You can revoke access in **Agents**. That stops new reads and can't
   recall what the agent already has.

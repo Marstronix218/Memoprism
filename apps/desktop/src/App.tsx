@@ -79,6 +79,7 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { NowPage, requestAskFocus } from "./pages/NowPage";
 import { ActivityLogo } from "./components/ActivityLogo";
 import { formatPredictionTime } from "./components/PredictionSection";
+import { PersonalFactsSection, usePersonalFacts } from "./components/PersonalFacts";
 import { ThreadRecapLine } from "./components/ProjectMemory";
 import { AlertDialog } from "@/components/ui/dialog";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
@@ -1091,6 +1092,9 @@ function threadMeasure(thread: WorkThread): string {
 /** Profile sections are personal; the projects section holds only older name-based project corrections. */
 const PROJECTS_SECTION = "projects";
 
+/** Inferred sections whose items can become facts about the user. */
+const FACT_SECTIONS = new Set(["interests", "skills", "patterns"]);
+
 const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Inferred", observed: "Observed" };
 
 function ProvenanceBadge({ item }: { item: ProfileItem }) {
@@ -1104,11 +1108,13 @@ function ProvenanceBadge({ item }: { item: ProfileItem }) {
 
 /**
  * Memory: what Memoprism keeps about the person, not a project. About you,
- * what you told it, what it inferred (confirm or hide), and links to each
+ * facts you approved for agents, what you told it, what it inferred (confirm
+ * into a fact, or hide), and links to each
  * project's own memory, which lives on the project's Context tab.
  */
 function ProfilePage() {
   const resource = useResource(() => api.profile(), [], "profile");
+  const facts = usePersonalFacts();
   const [showForm, setShowForm] = useState(false);
   const [label, setLabel] = useState("");
   const [description, setDescription] = useState("");
@@ -1127,7 +1133,7 @@ function ProfilePage() {
     setRefreshMessage("Updating what Memoprism understands…");
     try {
       await api.refreshProfile();
-      await resource.reload();
+      await Promise.all([resource.reload(), facts.reload()]);
       setRefreshMessage("Updated from recent activity.");
     } catch (cause) {
       setRefreshMessage(errorMessage(cause));
@@ -1141,8 +1147,8 @@ function ProfilePage() {
     void work.then(resource.setData).catch((cause) => setError(errorMessage(cause)));
   };
 
-  // Confirming an inference keeps it as the user's own statement, then hides the inferred copy.
-  const confirm = (item: ProfileItem) => mutate(api.saveCorrection(item.label, item.description).then(() => api.dismissInference(item.id)));
+  // Confirming an inference moves it to Facts about you, the one place facts are approved.
+  const confirm = (item: ProfileItem) => mutate(api.confirmProfileItem(item.id).then(async (profile) => { await facts.reload(); return profile; }));
 
   const openForm = (item?: ProfileItem) => {
     setEditingId(item?.id);
@@ -1177,7 +1183,7 @@ function ProfilePage() {
       <PageHeader
         eyebrow="Personal memory"
         title="What Memoprism remembers about you"
-        description="Who you are and how you work, from what you told Memoprism and what it noticed. It stays on this Mac. Each project keeps its own memory."
+        description="Who you are and how you work, from what you told Memoprism and what it noticed. Agents you allow see only the facts you approve and the notes you wrote. Each project keeps its own memory."
         actions={(
           <div className="inline-actions">
             <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
@@ -1206,13 +1212,16 @@ function ProfilePage() {
                   </div>
                 </div>
                 <p className={`memory-summary${profile.summary ? "" : " is-quiet"}`}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
+                <p className="memory-section-note">Not shared with agents.</p>
               </section>
+
+              <PersonalFactsSection facts={facts} />
 
               <section className="memory-section" aria-labelledby="memory-told-title">
                 <div className="memory-section-head">
                   <h2 id="memory-told-title">Things you've told Memoprism</h2>
                 </div>
-                <p className="memory-section-note">Always treated as true, and never overwritten by inference.</p>
+                <p className="memory-section-note">Always treated as true, and never overwritten by inference. Agents you allow to read your profile can read these notes.</p>
                 {told.length || projectCorrections.length ? (
                   <div className="profile-items">
                     {told.map((item) => (
@@ -1248,7 +1257,7 @@ function ProfilePage() {
                 <div className="memory-section-head">
                   <h2 id="memory-learned-title">What Memoprism has learned</h2>
                 </div>
-                <p className="memory-section-note">Noticed from your activity. Confirm what's right and hide what isn't.</p>
+                <p className="memory-section-note">Not shared with agents. Confirm what's right to add it to Facts about you, which shares it with agents you allow to read your profile. Hide what isn't.</p>
                 {learned.length ? learned.map((section) => (
                   <div key={section.id} className="memory-group">
                     <h3>{section.title}</h3>
@@ -1262,7 +1271,7 @@ function ProfilePage() {
                           <ProvenanceBadge item={item} />
                           {item.provenance === "inferred" ? (
                             <div className="row-actions">
-                              <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />
+                              {FACT_SECTIONS.has(section.id) && <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
                               <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
                             </div>
                           ) : <span />}
@@ -1282,6 +1291,7 @@ function ProfilePage() {
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
             <TextField label="What should Memoprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
             <TextArea label="Optional context" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
+            <p className="field-hint">Agents you allow to read your profile can read this.</p>
             {formError && <p className="error-message" role="alert">{formError}</p>}
             <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save as truth</Button></div>
           </form>
