@@ -21,6 +21,7 @@ hosted backend.
 | `bin/memoprism-mcp.rs` | Separate binary | MCP stdio server, forwarding to Memoprism on its protected Unix socket |
 | `undo.rs` | Rust core | What it takes to reverse a removal, in memory for up to 60 seconds; the removal itself is committed first |
 | `tray.rs`, window handling in `lib.rs` | Rust core | Menu bar status, pause and quit; closing the window hides it and capture goes on |
+| `mcp/claude_desktop.rs` | Rust core | Adds the one `memoprism` entry to Claude Desktop's settings on the user's press; atomic, with the previous file kept |
 | `diagnostics.rs` | Rust core | Opt-in local crash counts, aggregate usage and mail draft creation |
 | `discovery/`, `prediction/` | Rust core | Optional Labs workflow interviews and prediction evaluation |
 | `apps/extension` | Optional Chrome extension | Active-tab timing and desktop policy synchronization |
@@ -154,7 +155,7 @@ Agents read the same understanding through `get_project_context` (range from
 with the grant's flag) and may report progress through
 `report_project_update` with a separate, client-specific `project_updates`
 grant. Reports are stored as agent-reported, never promoted to confirmed, and
-reviewable/deletable in Memory. See [evaluation](evaluation.md) for measured
+reviewable/deletable in the project. See [evaluation](evaluation.md) for measured
 quality.
 
 ### Facts about you
@@ -181,7 +182,10 @@ exclusions, purges, plans going quiet, deletion and the sharing rule need no
 second implementation. Project decisions stay in project memory: they are
 observed, inferred or reported by agents, belong to one project, and reach
 agents only through `get_project_context`. A personal decision is never copied
-into a project or the other way round.
+into a project or the other way round. Project decisions keep the user's reason
+and what was ruled out in `project_decision_details`. One the user changed their
+mind about stays history: it is left out of agent context, and neither new
+evidence nor deleting its successor revives it.
 
 `intelligence/relevance.rs` picks what fits a topic by shared words, without the
 model: the same question gives the same answer, and it works before the model
@@ -210,7 +214,7 @@ work while the model is absent. The child process exits on app shutdown.
 
 SQLite holds raw event metadata, work sessions, the project registry
 (projects, names, associations, resources, events, session overrides),
-project memory (items, evidence links, tombstones), personal facts and decisions (same three parts, plus counts), agent project reports, retained profiles and corrections, workflows
+project memory (items, evidence links, tombstones, and what the user says about decisions), personal facts and decisions (same three parts, plus counts), agent project reports, retained profiles and corrections, workflows
 and goal reviews, prediction/Discovery state, configuration, agent client
 hashes/grants/requests/audit and optional local usage events. App-data schema
 changes have a protected consistent backup before migration or repair.

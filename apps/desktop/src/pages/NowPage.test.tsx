@@ -183,7 +183,7 @@ describe("Now status line", () => {
 describe("Now layout", () => {
   beforeEach(stubApi);
 
-  it("has a visible Now heading and orders ask, continue working, facts to review, attention, then recently remembered", async () => {
+  it("has a visible Now heading and puts facts to review first, then ask, continue working, attention and recently remembered", async () => {
     await renderNow();
 
     const ask = screen.getByRole("region", { name: "Ask about your work" });
@@ -194,8 +194,8 @@ describe("Now layout", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Now" })).not.toHaveClass("sr-only");
     expect(follows(ask, continuing)).toBe(true);
     const facts = await screen.findByRole("region", { name: "Is this right about you?" });
-    expect(follows(continuing, facts)).toBe(true);
-    expect(follows(facts, attention)).toBe(true);
+    expect(follows(facts, ask)).toBe(true);
+    expect(follows(continuing, attention)).toBe(true);
     expect(follows(attention, remembered)).toBe(true);
   });
 

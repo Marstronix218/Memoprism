@@ -84,20 +84,20 @@ describe("application navigation", () => {
     expect(window.location.hash).toBe("#/dashboard");
   });
 
-  it("orders the sidebar from Now and Search, through projects, to what Memoprism knows, and keeps Threads, Knowledge and Ask out of it", async () => {
+  it("orders the sidebar from Now, the profile and Search, through projects, to what is shared, and keeps Threads, Knowledge and Ask out of it", async () => {
     await renderRoute("#/dashboard");
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
     const labels = within(nav).getAllByRole("link").filter((link) => !link.closest(".sidebar-projects")).map((link) => link.textContent);
-    expect(labels).toEqual(["Now", "Search", "Memory", "Agents", "Workflows", "Activity", "Settings"]);
+    expect(labels).toEqual(["Now", "About you", "Search", "Agents", "Workflows", "Activity", "Settings"]);
   });
 
   it("maps ⌘ number shortcuts to the on-screen order", async () => {
     await renderRoute("#/dashboard");
 
     fireEvent.keyDown(window, { key: "2", metaKey: true });
-    await waitFor(() => expect(window.location.hash).toBe("#/search"));
-    fireEvent.keyDown(window, { key: "3", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/profile"));
+    fireEvent.keyDown(window, { key: "4", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/projects"));
     fireEvent.keyDown(window, { key: "5", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/agents"));
@@ -652,7 +652,7 @@ describe("profile corrections", () => {
         "Do not infer that it is active.",
       ),
     );
-    const told = screen.getByRole("heading", { level: 2, name: "Things you've told Memoprism" }).closest("section")!;
+    const told = screen.getByRole("heading", { level: 3, name: "Your notes" }).closest(".memory-group") as HTMLElement;
     expect(await within(told).findByText("Project Atlas is complete")).toBeInTheDocument();
     expect(within(told).getAllByText("Added by you").length).toBeGreaterThan(0);
   });

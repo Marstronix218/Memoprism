@@ -199,7 +199,7 @@ approve it.
   their reasons and your notes, chosen by the same word matching as for agents.
   This happens on your Mac and gives agents nothing more: suggestions stay out,
   and a plan waiting for "Still true?" is not used as current.
-- **Decisions you enter** in Memory are facts in your own words, so the
+- **Decisions you enter** under About you are facts in your own words, so the
   sensitive-topic filter does not apply to them. The on-device model is shown
   what you chose, so that it does not suggest it again, but never your reason or
   what you ruled out.
@@ -214,7 +214,7 @@ approve it.
   Mac, without the model, so it can miss a fact that is worded differently or
   include one that shares a word. It limits what is off topic; it is not a
   permission. An agent with the profile scope can ask about any topic.
-- **Confirming an inferred item** in Memory turns exactly that text into a
+- **Confirming a guess** under About you turns exactly that text into a
   confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
   not apply.
 - **Plans go stale.** A confirmed plan with no supporting activity for 30 days
@@ -227,9 +227,18 @@ approve it.
   gone, unless it names an excluded site, in its text, its reason or what was
   ruled out. The same holds for decisions, earlier ones included. `Delete
   everything` clears all facts, decisions, hashes and counts.
-- **Local counts.** Memory shows how many suggestions you approved unchanged,
+- **Local counts.** About you shows how many suggestions you approved unchanged,
   approved after editing or rejected, and how many were dropped before you saw
   them and why. These are numbers only, with no fact text, and are never sent.
+- **Copy my profile** is for AI apps that can't connect. It opens a window with
+  exactly the text that will be copied: the facts and decisions you approved and
+  the notes you wrote, without anything naming an excluded app or site. You can
+  take lines out. Nothing is copied until you press **Copy**, and nothing is sent;
+  what you paste elsewhere is then under that app's terms. macOS clipboard
+  managers may keep a copy.
+
+About you shows this as three parts: **Waiting for you** (not shared), **Shared with
+your AI apps**, and **Only on this Mac**.
 
 ## Projects, your context and attached resources
 
@@ -286,6 +295,12 @@ them.
   preview runs the same authorization code as a real request, but sends
   nothing, writes no audit row and uses no one-time approval.
 
+- **Project decisions** can hold why you decided and what you ruled out, in your
+  words only. An agent allowed to read the project gets both with the decision.
+  **Changed my mind** stores the new decision and keeps the old one, with its
+  reason, in the project's history on your Mac: agents never get it, and neither
+  new activity nor deleting the new decision brings it back.
+
 ## Local processing and network paths
 
 | Activity | Data handling |
@@ -305,7 +320,9 @@ attempts to remove legacy provider credentials from macOS Keychain.
 
 The app stores a SHA-256 hash and a short hint for each separately generated
 agent token. Snippets show plaintext tokens once for configuration in client
-software. First connection, reported-name changes, new scopes, and wider
+software. **Add to Claude Desktop** writes the token into Claude Desktop's own
+settings file, only when you press it, and saves the previous version of that
+file next to it. Both are readable only by your macOS account. First connection, reported-name changes, new scopes, and wider
 ranges require approval. A deny rule overrides an allow rule. A user can pause
 all agents or revoke a client or rule; final authorization is checked before
 writing a response. See [MCP consent](autonomous-agent.md) for the protocol and
@@ -431,7 +448,7 @@ project in 24 hours, counting items later replaced or resolved, so repeated
 rewording cannot grow memory without bound. A report about
 an unknown project fails with the same error as a malformed one. The residual
 signal is that a stored report confirms the project exists; storing one also
-puts it in front of you in Memory, and the daily limit bounds such probing.
+puts it in front of you in the project, and the daily limit bounds such probing.
 
 When a connection is approved, context leaves Memoprism for that agent's process.
 Claude, Cursor and Codex may send it to their cloud models. Their own terms

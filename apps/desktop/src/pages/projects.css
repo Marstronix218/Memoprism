@@ -119,8 +119,9 @@
 .overview-actions .ghost-button { display: inline-flex; align-items: center; gap: var(--space-1-5); padding: 6px var(--space-3); border-radius: var(--radius-md); font-size: var(--text-sm); }
 .overview-leftoff .now-brief-editor { margin-top: var(--space-4); }
 .overview-list { margin: 0; padding: 0; list-style: none; }
-.overview-claim, .overview-resource { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--surface-tint-strong); }
+.overview-claim, .overview-resource { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--surface-tint-strong); }
 .overview-claim > div, .overview-resource > div { flex: 1; min-width: 0; }
+.overview-claim > .memory-actions > :is(.fact-edit, .memory-edit, .memory-action-row) { flex: 1 0 100%; }
 .overview-claim span { color: var(--text); line-height: var(--leading-normal); }
 .overview-claim small, .overview-resource small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); }
 .overview-resource code, .overview-resource span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -257,6 +258,13 @@
 .memory-section-note { margin: var(--space-2) 0 var(--space-1); color: var(--text-3); font-size: var(--text-sm); }
 .memory-summary { margin: var(--space-3) 0 0; max-width: 680px; color: var(--text); font-size: var(--text-md); line-height: var(--leading-relaxed); }
 .memory-summary.is-quiet { color: var(--text-3); }
+.memory-group.is-nested h4 { margin: var(--space-3) 0 0; color: var(--text-3); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.profile-copy textarea { font-size: var(--text-sm); line-height: var(--leading-normal); }
+details.project-memory-links > summary { padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); color: var(--text-2); font-size: var(--text-md); cursor: pointer; }
+.copy-profile-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin: 0 0 var(--space-5); }
+.copy-profile-row p { margin: 0; color: var(--text-2); font-size: var(--text-sm); }
+.connect-now { display: grid; justify-items: start; gap: var(--space-3); margin: 0 0 var(--space-4); }
+.connect-now p { margin: 0; }
 .memory-group h3 { margin: var(--space-4) 0 0; color: var(--text-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .memory-page .profile-items article { border-bottom-color: var(--surface-tint-strong); }
 .project-memory-link-list li { display: flex; align-items: center; gap: var(--space-3); border-bottom: 1px solid var(--surface-tint-strong); }

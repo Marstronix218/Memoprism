@@ -683,6 +683,8 @@ const mockMemoryItems: ProjectMemoryItem[] = [
 const item = (memory: ProjectMemoryItem) => ({
   id: memory.id, kind: memory.kind, text: memory.text, provenance: memory.provenance, status: memory.status, certainty: memory.certainty,
   ...(memory.reasoning ? { reasoning: memory.reasoning } : {}),
+  ...(memory.reason ? { reason: memory.reason } : {}),
+  ...(memory.ruledOut ? { ruledOut: memory.ruledOut } : {}),
   ...(memory.sourceAgentName ? { sourceAgentName: memory.sourceAgentName } : {}),
   createdAt: memory.createdAt, lastSupportedAt: memory.lastSupportedAt, updatedAt: memory.updatedAt,
   evidence: memory.evidence.flatMap((ref) => (ref.label ? [ref.label] : [])),

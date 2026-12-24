@@ -102,6 +102,11 @@ pub(crate) struct UnderstandingItem {
     pub certainty: Certainty,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    /// The user's own reason for a decision, and what they ruled out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ruled_out: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +117,22 @@ pub(crate) struct UnderstandingItem {
     /// Short labels of what supports it (app only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+}
+
+impl UnderstandingItem {
+    /// The user's own reason, else what the model gave.
+    fn why(&self) -> Option<&str> {
+        self.reason.as_deref().or(self.reasoning.as_deref())
+    }
+
+    /// What the user said about it, as "reason: …; ruled out: …".
+    fn user_words(&self) -> Option<String> {
+        let words = [("reason", &self.reason), ("ruled out", &self.ruled_out)]
+            .into_iter()
+            .filter_map(|(name, value)| Some(format!("{name}: {}", value.as_ref()?)))
+            .collect::<Vec<_>>();
+        (!words.is_empty()).then(|| words.join("; "))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -510,6 +531,11 @@ fn load_data(
                     .is_none_or(|since| item.last_supported_at >= since)
         })
         .collect::<Vec<_>>();
+    if bounds.shared_resources_only {
+        // An agent gets the decision the user holds now, not the one they
+        // changed their mind about.
+        items.retain(|item| item.changed_at.is_none());
+    }
     if !bounds.search_queries {
         let searched = memory_store::items_citing_searches(db, &items)?;
         items.retain(|item| !searched.contains(&item.id));
@@ -601,6 +627,8 @@ fn note_item(note: &Note) -> UnderstandingItem {
         status: if blocker { "open" } else { "recorded" }.into(),
         certainty: Certainty::High,
         reasoning: Some("you wrote it in a note".into()),
+        reason: None,
+        ruled_out: None,
         source_agent_name: None,
         conflicts_with: None,
         created_at: note.at,
@@ -681,6 +709,14 @@ fn to_item(rules: &Exclusions, item: &MemoryItem, purpose: Purpose) -> Option<Un
             .reasoning
             .as_deref()
             .and_then(|reasoning| clean(rules, reasoning, TEXT_MAX_CHARS)),
+        reason: item
+            .reason
+            .as_deref()
+            .and_then(|reason| clean_user(rules, reason, TEXT_MAX_CHARS)),
+        ruled_out: item
+            .ruled_out
+            .as_deref()
+            .and_then(|other| clean_user(rules, other, TEXT_MAX_CHARS)),
         source_agent_name: item
             .source_agent_name
             .as_deref()
@@ -1217,6 +1253,8 @@ fn build_understanding(
                 status: "current".into(),
                 certainty: Certainty::High,
                 reasoning: None,
+                reason: None,
+                ruled_out: None,
                 source_agent_name: None,
                 conflicts_with: None,
                 created_at: context.updated_at,
@@ -1976,11 +2014,8 @@ fn collect_memory(
                 _ => 0.0,
             };
         }
-        let tokens = significant_tokens(&format!(
-            "{} {}",
-            item.text,
-            item.reasoning.as_deref().unwrap_or_default()
-        ));
+        let tokens =
+            significant_tokens(&format!("{} {}", item.text, item.why().unwrap_or_default()));
         let label = match item.provenance {
             Provenance::UserConfirmed => "confirmed".to_string(),
             Provenance::AgentReported => format!(
@@ -1991,7 +2026,9 @@ fn collect_memory(
             Provenance::Inferred => "inferred".into(),
         };
         let mut detail = format!("{} · {} · {}", kind_noun(item.kind), item.status, label);
-        if let Some(reasoning) = &item.reasoning {
+        if let Some(words) = item.user_words() {
+            detail.push_str(&format!(" · {words}"));
+        } else if let Some(reasoning) = &item.reasoning {
             detail.push_str(&format!(" · because {reasoning}"));
         }
         out.push(Candidate {
@@ -2780,7 +2817,9 @@ fn item_line(item: &UnderstandingItem, with_reasoning: bool) -> String {
         item.text
     );
     if with_reasoning {
-        if let Some(reasoning) = &item.reasoning {
+        if let Some(words) = item.user_words() {
+            line.push_str(&format!(" ({words})"));
+        } else if let Some(reasoning) = &item.reasoning {
             line.push_str(&format!(" — because {reasoning}"));
         }
     }
@@ -3129,8 +3168,11 @@ fn item_json(item: &UnderstandingItem) -> Value {
     if let Some(name) = &item.source_agent_name {
         value["reportedBy"] = json!(name);
     }
-    if let Some(reasoning) = &item.reasoning {
-        value["reasoning"] = json!(reasoning);
+    if let Some(why) = item.why() {
+        value["reasoning"] = json!(why);
+    }
+    if let Some(other) = &item.ruled_out {
+        value["ruledOut"] = json!(other);
     }
     value
 }
@@ -4237,6 +4279,71 @@ mod tests {
         );
         assert!(chosen.markdown.contains("## Open items"));
         assert!(!chosen.markdown.contains("## Decisions"));
+    }
+
+    #[test]
+    fn agents_get_the_current_decision_with_its_reason_and_never_the_changed_one() {
+        let db = busy();
+        let words = |reason: &str, ruled_out: &str| memory_store::DecisionWords {
+            reason: Some(reason.into()),
+            ruled_out: Some(ruled_out.into()),
+        };
+        let old = memory_store::add_user_item_with(
+            &db,
+            "Ledger API",
+            MemoryKind::Decision,
+            "Host the ledger on Heroku",
+            &words("Quickest to set up", ""),
+            NOW - 2 * HOUR,
+        )
+        .unwrap();
+        memory_store::change_decision(
+            &db,
+            &old.id,
+            "Host the ledger on Render",
+            &words("Fixed monthly price", "Kubernetes"),
+            NOW - HOUR,
+        )
+        .unwrap();
+        let context = agent_context_for(
+            &db,
+            &rules(&db),
+            None,
+            Some("Ledger API"),
+            Some("where is the ledger hosted, Heroku?"),
+            NOW - DAY,
+            true,
+            NOW,
+            1 << 20,
+        )
+        .unwrap();
+        let decision = context["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["text"] == "Host the ledger on Render")
+            .unwrap();
+        assert_eq!(decision["reasoning"], "Fixed monthly price");
+        assert_eq!(decision["ruledOut"], "Kubernetes");
+        let sent = context["decisions"].to_string()
+            + &context["changesSince"].to_string()
+            + &context["matches"].to_string();
+        assert!(!sent.contains("Heroku"), "{sent}");
+        assert!(!sent.contains("Quickest"), "{sent}");
+        // The user still sees it in the app, and copies only the current one.
+        let changes = changes_since(&db, &rules(&db), "Ledger API", NOW - DAY, NOW)
+            .unwrap()
+            .unwrap();
+        assert!(changes.superseded.iter().any(|item| item.id == old.id));
+        let brief = render_brief(&understand(&db, "Ledger API", Purpose::Brief), None, 8_000);
+        assert!(
+            brief.markdown.contains(
+                "Host the ledger on Render (reason: Fixed monthly price; ruled out: Kubernetes)"
+            ),
+            "{}",
+            brief.markdown
+        );
+        assert!(!brief.markdown.contains("Heroku"), "{}", brief.markdown);
     }
 
     #[test]

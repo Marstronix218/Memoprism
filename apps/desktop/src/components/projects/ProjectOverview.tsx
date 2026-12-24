@@ -3,7 +3,7 @@ import { FormEvent, ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "../ui";
-import { MemoryActions, relativeSeconds } from "../ProjectMemory";
+import { DecisionWhy, MemoryActions, relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
@@ -48,7 +48,8 @@ function Claim({ item, onChanged, note }: { item: UnderstandingItem; onChanged: 
   return (
     <li className="overview-claim">
       <div>
-        <span title={item.reasoning ? `Why: ${item.reasoning}` : undefined}>{item.text}</span>
+        <span title={item.reasoning && !item.reason ? `Why: ${item.reasoning}` : undefined}>{item.text}</span>
+        {(item.reason || item.ruledOut) && <DecisionWhy item={item} />}
         <small>{meta}</small>
       </div>
       <MemoryActions item={item} onChanged={onChanged} />

@@ -1,4 +1,5 @@
 pub mod catalog;
+pub(crate) mod claude_desktop;
 pub mod config;
 pub mod consent;
 pub mod hub;

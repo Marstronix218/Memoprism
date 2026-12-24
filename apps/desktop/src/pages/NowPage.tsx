@@ -5,7 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
-import { FactsToReview } from "../components/PersonalFacts";
+import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
 import { requestCreateProject } from "../components/projects/projectShared";
@@ -69,8 +69,8 @@ export function requestAskFocus() {
 }
 
 /**
- * Now, across every project: ask about any of your work, pick a project back up,
- * see what needs you, and what Memoprism recently remembered. One project's
+ * Now, across every project: what Memoprism asks about you, then ask about any
+ * of your work, pick a project back up, and what it recently remembered. One project's
  * detail (where you left off, objective, decisions) lives on its Overview.
  */
 export function NowPage() {
@@ -81,10 +81,11 @@ export function NowPage() {
         <h1>Now</h1>
         <TrustLine />
       </header>
+      {/* The profile comes first. A chat keeps the page; the questions wait until it is cleared. */}
+      {!chatting && <FactsToReview />}
       <AskPanel />
       <ContinueWorking />
-      {/* A chat keeps the page; the questions wait until it is cleared. */}
-      {!chatting && <FactsToReview />}
+      {!chatting && <FirstFactsNote />}
       <HomeMemory />
       <LabsPrediction />
     </div>

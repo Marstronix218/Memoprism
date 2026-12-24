@@ -389,6 +389,12 @@ impl Database {
             )
             .optional()?)
     }
+    /// Whether `token` is the one agent `id` uses now.
+    pub fn mcp_token_matches(&self, id: &str, token: &str) -> AppResult<bool> {
+        Ok(self
+            .mcp_current_token(id)?
+            .is_some_and(|current| current.hash == token_hash(token)))
+    }
     /// Puts the earlier token back; the one that replaced it stops working.
     pub fn mcp_restore_token(&self, token: &ReplacedToken) -> AppResult<()> {
         if self.conn().execute(

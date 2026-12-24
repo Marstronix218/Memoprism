@@ -103,7 +103,7 @@ fully isolated onboarding test when needed.
    setup. Check that password manager apps start excluded, and that an existing
    installation's exclusions are unchanged after the update.
 2. Start model download. Check progress, integrity verification, and Ready state.
-3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** on Memory.
+3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** under About you.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
    and let a timed pause expire. Verify exclusions on each active collector.
 5. Connect a real MCP client from Memoprism, approve its first connection, request
@@ -118,9 +118,13 @@ fully isolated onboarding test when needed.
    and **Quit Memoprism** both quit.
 8. Revoke an agent and confirm its next read fails while **Undo** is still showing.
    Press **Undo** and confirm it reads again without a new token.
-9. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
+9. With Claude Desktop installed, press **Add to Claude Desktop**, reopen Claude
+   Desktop and confirm Memoprism connects after approval, other connections still
+   work, and the previous settings file is next to the new one. macOS may ask to
+   allow access to another app's data.
+10. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
    helper should list its local tools and report that the app is closed on calls.
-10. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
+11. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
     policy updates, excluded domains and automatic pause/resume.
 
 Browser preview and unit tests do not establish native permission, menu bar,

@@ -76,6 +76,63 @@ describe("Memory: projects", () => {
     await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-blocker", "confirm", undefined));
   });
 
+  it("adds why and what was ruled out to a project decision", async () => {
+    render(<ProjectMemorySection />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Correct “Use Tauri capabilities/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add why" }));
+    const form = screen.getByRole("form", { name: "Why you decided this" });
+    // Memoprism's or an agent's reason is never put in the user's mouth.
+    expect(within(form).getByRole("textbox", { name: /Why/ })).toHaveValue("");
+    fireEvent.change(within(form).getByRole("textbox", { name: /Ruled out/ }), { target: { value: " A custom bridge " } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-decision", "explain", undefined, { reason: "", ruledOut: "A custom bridge" }));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Why you decided this" })).not.toBeInTheDocument());
+  });
+
+  it("changes a project decision for a new one, and shows the old one as history", async () => {
+    render(<ProjectMemorySection />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Correct “Use Tauri capabilities/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Changed my mind" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "What did you decide instead?" }), { target: { value: "Write our own bridge" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /Why/ }), { target: { value: "Fewer prompts" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save new decision" }));
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-decision", "change", "Write our own bridge", { reason: "Fewer prompts", ruledOut: "" }));
+  });
+
+  it("shows the user's reason, what was ruled out, and which decisions they changed", async () => {
+    const [entry] = clone(mockProjectMemory);
+    const decision = entry.items.find((item) => item.id === "mem-decision")!;
+    vi.mocked(api.projectMemory).mockResolvedValue([{ ...entry, items: [
+      { ...decision, provenance: "user_confirmed", reason: "The runtime enforces them", ruledOut: "A custom bridge" },
+      { ...decision, id: "old", text: "Write our own bridge", status: "superseded", changedAt: 1, supersededBy: "mem-decision" },
+    ] }]);
+    render(<ProjectMemorySection />);
+
+    const row = (await screen.findByText("Use Tauri capabilities instead of a custom permission bridge", { selector: "strong" })).closest("li")!;
+    expect(row).toHaveTextContent("Why: The runtime enforces them");
+    expect(row).toHaveTextContent("Ruled out: A custom bridge");
+    const history = screen.getByText(/^History/).closest("details")!;
+    expect(history).toHaveTextContent("You changed your mind; AI apps don't get it");
+    // Only a current decision can be changed.
+    fireEvent.click(within(history).getByRole("button", { name: /^Correct/, hidden: true }));
+    expect(within(history).queryByRole("button", { name: "Changed my mind", hidden: true })).not.toBeInTheDocument();
+  });
+
+  it("adds a decision with why and what was ruled out", async () => {
+    render(<ProjectMemorySection />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add to Memoprism website" }));
+    const form = screen.getByRole("form", { name: "Add to Memoprism website" });
+    fireEvent.change(within(form).getByRole("textbox", { name: "What should Memoprism keep?" }), { target: { value: "Launch page stays static" } });
+    fireEvent.change(within(form).getByRole("textbox", { name: /Why/ }), { target: { value: "Nothing to run" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(api.addProjectMemory).toHaveBeenCalledWith("memoprism-website", "decision", "Launch page stays static", { reason: "Nothing to run", ruledOut: "" }));
+  });
+
   it("adds something the user states about a project", async () => {
     render(<ProjectMemorySection />);
 
@@ -110,10 +167,9 @@ describe("Memory: projects", () => {
     window.location.hash = "#/profile";
     render(<App />);
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Project memory" })).toBeInTheDocument();
-    expect(screen.getByText(/Project memory now lives in each project/)).toBeInTheDocument();
-    const links = screen.getByRole("heading", { level: 2, name: "Project memory" }).closest("section")!;
-    expect(await within(links).findByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
+    const links = (await screen.findByText("Memory in your projects")).closest("details")!;
+    expect(links).toHaveTextContent("Each project keeps its own memory");
+    expect(await within(links).findByRole("link", { name: "Memoprism", hidden: true })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
     expect(screen.queryByRole("heading", { level: 2, name: "Agent reports" })).not.toBeInTheDocument();
   });
 

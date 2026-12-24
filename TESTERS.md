@@ -62,19 +62,21 @@ start with your Mac, turn on **Settings → Launch at login**.
   **Now** before you start. Did it help you pick up the thread? What was missing?
 - **Ask it something:** on **Now**, try "What have I been working on this week?"
   Answers need the model to have finished downloading.
+- **If your AI app can't connect** (ChatGPT, for example): press **Copy my profile**
+  under **About you**, check the text and paste it into a chat. Did it help?
 - **If you connected an agent:** ask it about your current project without
   explaining the background, and note what you still had to explain.
-- **When it's wrong:** open **Memory** and correct it. If you press something by
+- **When it's wrong:** open **About you** and correct it. If you press something by
   mistake, look for **Undo** at the bottom of the window: it stays for about ten
   seconds.
 - **Facts about you:** after a few days, **Now** may suggest something like
   "Planning a trip to Tokyo". Answer **Yes**, **Edit** or **No**, and check **Why
   this?** if it surprises you. Tell us about suggestions that were wrong or felt
-  too personal. **Memory** also counts what you approved and rejected, and the
+  too personal. **About you** also counts what you approved and rejected, and the
   suggestions Memoprism dropped before you saw them. Those numbers stay on your
   Mac, so include them in your feedback if you're happy to.
 - **Decisions:** after some Yes answers, Memoprism asks what made you pick it and
-  what you ruled out. Skip it whenever you like. In **Memory** you can also add a
+  what you ruled out. Skip it whenever you like. In **About you** you can also add a
   decision yourself, or say **Changed my mind**. If an agent you connected
   suggests something you ruled out, or brings up a fact that has nothing to do
   with your question, tell us what you had asked.

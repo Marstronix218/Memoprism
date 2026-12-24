@@ -16,7 +16,7 @@ import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCat
 const FACT_MAX_CHARS = 120;
 /** Longest reason or ruled-out text. */
 const DETAIL_MAX_CHARS = 300;
-/** Facts Now asks about at once; the rest wait in Memory. */
+/** Facts Now asks about at once; the rest wait under About you. */
 const NOW_LIMIT = 3;
 
 const CATEGORY_WORDS: Record<PersonalFactCategory, string> = {
@@ -135,7 +135,7 @@ function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
 }
 
 /** The two things only the user can say about a choice. */
-function DetailFields({ details, onChange, autoFocus = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean }) {
+export function DetailFields({ details, onChange, autoFocus = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean }) {
   return (
     <>
       <TextField size="sm" label="Why (optional)" autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
@@ -145,7 +145,7 @@ function DetailFields({ details, onChange, autoFocus = false }: { details: Decis
 }
 
 /** Edits a wording and, with `initial.details`, why it was chosen and what was ruled out. */
-function FactForm({ label, initial, submitLabel, busy, onSubmit, onCancel }: {
+export function FactForm({ label, initial, submitLabel, busy, onSubmit, onCancel }: {
   label: string;
   initial: { text: string; details?: DecisionDetails };
   submitLabel: string;
@@ -210,7 +210,7 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
         <Details fact={fact} />
         <small>
           {stale
-            ? `Still true? Nothing since ${day(fact.lastSupportedAt)}, so agents no longer see it`
+            ? `Still true? Nothing since ${day(fact.lastSupportedAt)}, so AI apps no longer get it`
             : `${CATEGORY_WORDS[fact.category]} · Memoprism's guess from ${supportedDays(fact)}`}
         </small>
       </div>
@@ -254,7 +254,7 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
         <span className="fact-text">{fact.text}</span>
         <Details fact={fact} />
         <small>
-          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined, fact.shared ? undefined : "not shared with agents: it names something you exclude"].filter(Boolean).join(" · ")}
+          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined].filter(Boolean).join(" · ")}
         </small>
       </div>
       {!form && (
@@ -298,8 +298,8 @@ function DeleteDialog({ fact, noun, open, onOpenChange, onConfirm }: { fact: Per
       onOpenChange={onOpenChange}
       title={`Delete this ${noun}?`}
       description={fact.status === "replaced"
-        ? `“${fact.text}” is removed from Memoprism. Agents that read it while it was current may keep a copy.`
-        : `“${fact.text}” is removed from Memoprism, agents stop seeing it, and it won't be suggested again. Agents that already read it may keep a copy.`}
+        ? `“${fact.text}” is removed from Memoprism. An app that read it while it was current may keep a copy.`
+        : `“${fact.text}” is removed from Memoprism, AI apps stop getting it, and it won't be suggested again. An app that already read it may keep a copy.`}
       confirmLabel={`Delete ${noun}`}
       danger
       onConfirm={onConfirm}
@@ -358,12 +358,12 @@ function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: 
 function doneMessage(outcome: PersonalFactAction | "gone", fact: PersonalFact): string {
   switch (outcome) {
     case "gone": return `“${fact.text}” is no longer available, so nothing was changed.`;
-    case "approve": return "Added to Facts about you. Agents allowed to read your profile can now see it when it fits what they ask.";
-    case "still_true": return `Kept “${fact.text}”. Agents allowed to read your profile can see it again.`;
+    case "approve": return "Added to About you. AI apps you let read your profile get it when it fits what they ask.";
+    case "still_true": return `Kept “${fact.text}”. AI apps you let read your profile can get it again.`;
     case "reject": return "Got it. Memoprism deleted that suggestion and won't make it again.";
     case "no_longer_true": return `Removed “${fact.text}”.`;
     case "edit": return "Saved.";
-    case "change": return `Saved. Agents no longer get “${fact.text}”; it's under Earlier decisions.`;
+    case "change": return `Saved. AI apps no longer get “${fact.text}”; it's under Earlier decisions.`;
     case "delete": return isDecision(fact) ? "Decision deleted." : "Fact deleted.";
   }
 }
@@ -398,7 +398,7 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
       fact={asking}
       act={act}
       onSaved={(outcome, fact) => { setMessage(outcome === "gone" ? doneMessage("gone", fact) : "Saved with why you chose it."); stopAsking(); }}
-      onSkip={() => { setMessage("Skipped. You can add why in Memory at any time."); stopAsking(); }}
+      onSkip={() => { setMessage("Skipped. You can add why under About you at any time."); stopAsking(); }}
     />
   );
   return { heading, message, setMessage, onDone, question };
@@ -411,11 +411,12 @@ function noFactsYet(facts: PersonalFacts): boolean {
     && counts.approvedUnchanged + counts.approvedEdited + counts.rejected === 0;
 }
 
-/** Now, before the first fact: what will appear here, when, and what it depends on. */
-function FirstFactsNote() {
+/** Now, before the first fact: what will appear, when, and what it depends on. */
+export function FirstFactsNote() {
+  const { data } = usePersonalFacts();
   const { settings } = useAppStatus();
   const model = useModelStatus();
-  if (!settings.data) return null;
+  if (!settings.data || !data || !noFactsYet(data)) return null;
   const titles = settings.data.collectionStatus.accessibilityGranted;
   const history = settings.data.selectedBrowserProfileIds.length > 0;
   const waitingForModel = isDesktopRuntime() && !model.loading && model.status?.state !== "ready";
@@ -423,7 +424,7 @@ function FirstFactsNote() {
     <section className="home-section" aria-labelledby="home-facts-title">
       <div className="home-section-head"><h2 id="home-facts-title">Facts about you</h2></div>
       <div className="home-empty">
-        <p>Memoprism will suggest short facts about you here, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with AI apps you let read your profile.</p>
+        <p>Memoprism will suggest short facts about you at the top of this page, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with AI apps you let read your profile.</p>
         <p className="now-muted">
           The first ones can appear once related activity shows up on two different days{history ? ", and the browser history you imported counts" : ""}. Memoprism looks once a day.
           {waitingForModel && " It also needs the on-device model, which isn't ready yet."}
@@ -436,23 +437,22 @@ function FirstFactsNote() {
   );
 }
 
-/** Now's card: plans to re-check first, then new suggestions, at most three. */
+/** First on Now while something waits: plans to re-check, then new suggestions, at most three. */
 export function FactsToReview() {
   const { data, error, act } = usePersonalFacts();
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);
   const waiting = data ? [...data.needsReview, ...data.suggested] : [];
   const failed = !data && error;
-  if (data && !waiting.length && !message && noFactsYet(data)) return <FirstFactsNote />;
   if (!waiting.length && !message && !failed) return null;
   const more = waiting.length - NOW_LIMIT;
   return (
     <section className="home-section" aria-labelledby="home-facts-title">
       <div className="home-section-head">
         <h2 id="home-facts-title" ref={heading} tabIndex={-1}>Is this right about you?</h2>
-        {more > 0 && <a className="now-link" href="#/profile">{more} more in Memory</a>}
+        {more > 0 && <a className="now-link" href="#/profile">{more} more under About you</a>}
       </div>
       {failed && <p className="now-error" role="alert">{error}</p>}
-      {waiting.length > 0 && <p className="memory-section-note">These aren't shared with agents. Yes shares that fact with every agent you allow to read your profile.</p>}
+      {waiting.length > 0 && <p className="memory-section-note">AI apps don't get these. Yes shares that fact with every app you let read your profile.</p>}
       <ul className="fact-list">
         {waiting.slice(0, NOW_LIMIT).map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
       </ul>
@@ -472,7 +472,7 @@ function FactGroup({ title, note, action, children }: { title: string; note?: st
   );
 }
 
-function FactCounts({ facts }: { facts: PersonalFacts }) {
+export function FactCounts({ facts }: { facts: PersonalFacts }) {
   const { counts, dropped } = facts;
   const total = DROP_REASONS.reduce((sum, [reason]) => sum + dropped[reason], 0);
   return (
@@ -492,8 +492,8 @@ function FactCounts({ facts }: { facts: PersonalFacts }) {
   );
 }
 
-/** What the user chose, why and what they ruled out, with the ones they changed since folded below. */
-function Decisions({ facts, act, add, onDone, onAdded }: { facts: PersonalFacts; act: Act; add: ReturnType<typeof usePersonalFacts>["add"]; onDone: OnDone; onAdded: () => void }) {
+/** What the user chose, why and what they ruled out. */
+function Decisions({ current, act, add, onDone, onAdded }: { current: PersonalFact[]; act: Act; add: Facts["add"]; onDone: OnDone; onAdded: () => void }) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -516,12 +516,11 @@ function Decisions({ facts, act, add, onDone, onAdded }: { facts: PersonalFacts;
       setBusy(false);
     }
   };
-  const current = facts.confirmed.filter(isDecision);
   return (
     <>
       <FactGroup
         title="Decisions"
-        note="What you chose, why, and what you ruled out, so agents don't suggest it again. A project's own decisions stay on its page in Projects."
+        note="What you chose, why, and what you ruled out, so an app doesn't suggest it again. A project's own decisions stay on its page in Projects."
         action={!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
       >
         {adding && (
@@ -533,55 +532,84 @@ function Decisions({ facts, act, add, onDone, onAdded }: { facts: PersonalFacts;
         {current.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
       </FactGroup>
       {!current.length && !adding && <p className="field-hint">No decisions yet. Add one, or say why when you approve a fact.</p>}
-      {facts.earlier.length > 0 && (
-        <details className="fact-why">
-          <summary>Earlier decisions ({facts.earlier.length})</summary>
-          <p>You changed these. Agents don't get them.</p>
-          <ul className="fact-list">{facts.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
-        </details>
-      )}
     </>
   );
 }
 
-/** Memory's section: what waits for an answer, what agents can read, and the local counts. */
-export function PersonalFactsSection({ facts }: { facts: ReturnType<typeof usePersonalFacts> }) {
-  const { data, error, act, add } = facts;
-  const { heading, message, setMessage, onDone, question } = useAnswerFeedback(data, act);
-  const plain = data?.confirmed.filter((fact) => !isDecision(fact)) ?? [];
+type Facts = ReturnType<typeof usePersonalFacts>;
+
+/** About you, part one: every question Memoprism has, plans gone quiet first. Nothing here is shared. */
+export function WaitingFacts({ facts }: { facts: Facts }) {
+  const { data, error, act } = facts;
+  const { heading, message, onDone, question } = useAnswerFeedback(data, act);
+  const waiting = data ? [...data.needsReview, ...data.suggested] : [];
   return (
-    <section className="memory-section" aria-labelledby="memory-facts-title">
+    <section className="memory-section" aria-labelledby="profile-waiting-title">
       <div className="memory-section-head">
-        <h2 id="memory-facts-title" ref={heading} tabIndex={-1}>Facts about you</h2>
+        <h2 id="profile-waiting-title" ref={heading} tabIndex={-1}>Waiting for you</h2>
       </div>
-      <p className="memory-section-note">Agents you allow to read your profile see only what you approve here and the notes you wrote. They get what fits their question, not everything at once.</p>
+      <p className="memory-section-note">AI apps don't get these. Yes moves a fact to the shared list below.</p>
       <p className="fact-status" role="status">{message}</p>
       {question}
       {error && <p className="now-error" role="alert">{error}</p>}
-      {data && (
-        <>
-          {data.needsReview.length > 0 && (
-            <FactGroup title="Plans gone quiet" note="These plans had no matching activity for 30 days. Agents don't see them until you say Yes.">
-              {data.needsReview.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
-            </FactGroup>
-          )}
-          {data.suggested.length > 0 && (
-            <FactGroup title="Waiting for your answer" note="Not shared. Yes shares that fact with every agent you allow to read your profile.">
-              {data.suggested.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
-            </FactGroup>
-          )}
-          {plain.length > 0 && (
-            <FactGroup title="Approved by you">
-              {plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
-            </FactGroup>
-          )}
-          {!data.needsReview.length && !data.suggested.length && !plain.length && (
-            <p className="field-hint">No facts yet. Memoprism suggests one when related activity shows up on different days.</p>
-          )}
-          <Decisions facts={data} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. Agents allowed to read your profile can now see it when it fits what they ask.")} />
-          <FactCounts facts={data} />
-        </>
-      )}
+      {waiting.length > 0 && <ul className="fact-list">{waiting.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
+      {data && !waiting.length && <p className="field-hint">Nothing right now. Memoprism suggests a fact when related activity shows up on different days.</p>}
     </section>
+  );
+}
+
+/** About you, part two: approved facts, then decisions. */
+export function SharedFacts({ facts }: { facts: Facts }) {
+  const { data, act, add } = facts;
+  const { heading, message, setMessage, onDone } = useAnswerFeedback(data, act);
+  if (!data) return null;
+  const shared = data.confirmed.filter((fact) => fact.shared);
+  const plain = shared.filter((fact) => !isDecision(fact));
+  return (
+    <>
+      <p className="fact-status" role="status">{message}</p>
+      <div className="memory-group">
+        <h3 ref={heading} tabIndex={-1}>Facts</h3>
+        {plain.length > 0
+          ? <ul className="fact-list">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+          : <p className="field-hint">No facts yet. The ones you say Yes to appear here.</p>}
+      </div>
+      <Decisions current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
+    </>
+  );
+}
+
+/** Approved, but kept from AI apps because it names something the user excludes. */
+export function UnsharedFacts({ facts }: { facts: Facts }) {
+  const { data, act } = facts;
+  const { heading, message, onDone } = useAnswerFeedback(data, act);
+  const unshared = data?.confirmed.filter((fact) => !fact.shared) ?? [];
+  if (!unshared.length && !message) return null;
+  return (
+    <div className="memory-group">
+      <h3 ref={heading} tabIndex={-1}>Approved, but not shared</h3>
+      <p className="memory-section-note">These name an app or site you exclude.</p>
+      <p className="fact-status" role="status">{message}</p>
+      <ul className="fact-list">{unshared.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+    </div>
+  );
+}
+
+/** Decisions the user has changed since: history only, folded. */
+export function EarlierDecisions({ facts }: { facts: Facts }) {
+  const { data, act } = facts;
+  const { message, onDone } = useAnswerFeedback(data, act);
+  if (!data?.earlier.length && !message) return null;
+  return (
+    <div className="memory-group">
+      <p className="fact-status" role="status">{message}</p>
+      {data && data.earlier.length > 0 && (
+        <details className="fact-why">
+          <summary>Earlier decisions ({data.earlier.length})</summary>
+          <p>You changed your mind about these.</p>
+          <ul className="fact-list">{data.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+        </details>
+      )}
+    </div>
   );
 }

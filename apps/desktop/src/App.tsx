@@ -2,7 +2,6 @@ import {
   Activity,
   ArrowUpRight,
   BarChart3,
-  Brain,
   Check,
   ChevronRight,
   Clock3,
@@ -15,9 +14,6 @@ import {
   LayoutDashboard,
   LockKeyhole,
   Pause,
-  Pencil,
-  Plus,
-  RefreshCw,
   ScanText,
   Search,
   Settings,
@@ -25,6 +21,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserRound,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
@@ -35,7 +32,6 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BrowserProfileGroups, type BrowserGroup } from "@/components/BrowserProfileGroups";
-import { IconButton } from "@/components/ui/icon-button";
 import { Kbd } from "@/components/ui/kbd";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
@@ -79,14 +75,13 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { NowPage, requestAskFocus } from "./pages/NowPage";
 import { ActivityLogo } from "./components/ActivityLogo";
 import { formatPredictionTime } from "./components/PredictionSection";
-import { PersonalFactsSection, usePersonalFacts } from "./components/PersonalFacts";
 import { ThreadRecapLine } from "./components/ProjectMemory";
 import { AlertDialog } from "@/components/ui/dialog";
 import { CloseNotice } from "./components/CloseNotice";
 import { UndoBar } from "./components/UndoBar";
-import { offerUndo } from "./lib/undo";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
 import { SidebarProjects } from "./components/projects/SidebarProjects";
+import { ProfilePage } from "./pages/ProfilePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectWorkspace } from "./pages/ProjectWorkspace";
 import { SearchPage } from "./pages/SearchPage";
@@ -99,8 +94,6 @@ import type {
   BrowserProfile,
   DashboardData,
   McpClientSetup,
-  ProfileData,
-  ProfileItem,
   RangeKey,
   ActivityRange,
   ScreenSegment,
@@ -112,13 +105,13 @@ import type {
 } from "./types";
 
 // Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
-// point, to the user's projects, to what Memoprism knows and shares, Labs and settings.
-// The Projects entry renders as the sidebar's project list; ⌘3 opens All projects.
+// point and the profile, to the user's projects, to what is shared, Labs and settings.
+// The Projects entry renders as the sidebar's project list; ⌘4 opens All projects.
 const navigation = [
   { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
+  { to: "/profile", label: "About you", icon: UserRound, group: "Home" },
   { to: "/search", label: "Search", icon: Search, group: "Home" },
   { to: "/projects", label: "Projects", icon: FolderOpen, group: "Projects" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "Context" },
   { to: "/agents", label: "Agents", icon: Share2, group: "Context" },
   { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Context" },
   { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
@@ -1109,280 +1102,6 @@ function threadMeasure(thread: WorkThread): string {
   return thread.events.length > 0 && thread.events.every((event) => event.source === "editor")
     ? `${thread.editorSaves} saves`
     : formatDuration(thread.totalSeconds);
-}
-
-/** Profile sections are personal; the projects section holds only older name-based project corrections. */
-const PROJECTS_SECTION = "projects";
-
-/** Inferred sections whose items can become facts about the user. */
-const FACT_SECTIONS = new Set(["interests", "skills", "patterns"]);
-
-const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Inferred", observed: "Observed" };
-
-function ProvenanceBadge({ item }: { item: ProfileItem }) {
-  return (
-    <span className={`provenance ${item.provenance}`}>
-      {item.provenance === "user" ? <LockKeyhole size={13} /> : item.provenance === "observed" ? <Eye size={13} /> : <Sparkles size={13} />}
-      {PROVENANCE_WORDS[item.provenance]}
-    </span>
-  );
-}
-
-/**
- * Memory: what Memoprism keeps about the person, not a project. About you,
- * facts you approved for agents, what you told it, what it inferred (confirm
- * into a fact, or hide), and links to each
- * project's own memory, which lives on the project's Context tab.
- */
-function ProfilePage() {
-  const resource = useResource(() => api.profile(), [], "profile");
-  const facts = usePersonalFacts();
-  const [showForm, setShowForm] = useState(false);
-  const [label, setLabel] = useState("");
-  const [description, setDescription] = useState("");
-  const [editingId, setEditingId] = useState<string>();
-  const [summaryDraft, setSummaryDraft] = useState("");
-  const [showSummaryForm, setShowSummaryForm] = useState(false);
-  const [error, setError] = useState("");
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshMessage, setRefreshMessage] = useState("");
-
-  // Re-derives the summary and inferences with the on-device model; corrections stay authoritative.
-  const refresh = async () => {
-    setRefreshing(true);
-    setRefreshMessage("Updating what Memoprism understands…");
-    try {
-      await api.refreshProfile();
-      await Promise.all([resource.reload(), facts.reload()]);
-      setRefreshMessage("Updated from recent activity.");
-    } catch (cause) {
-      setRefreshMessage(errorMessage(cause));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const mutate = (work: Promise<ProfileData>) => {
-    setError("");
-    void work.then(resource.setData).catch((cause) => setError(errorMessage(cause)));
-  };
-
-  /** A removal that can be taken back for a few seconds. */
-  const remove = (work: Promise<ProfileData>, message: string) => {
-    mutate(work.then((profile) => {
-      offerUndo(profile.undoId, message, resource.reload);
-      return profile;
-    }));
-  };
-
-  // Confirming an inference moves it to Facts about you, the one place facts are approved.
-  const confirm = (item: ProfileItem) => mutate(api.confirmProfileItem(item.id).then(async (profile) => { await facts.reload(); return profile; }));
-
-  const openForm = (item?: ProfileItem) => {
-    setEditingId(item?.id);
-    setLabel(item?.label ?? "");
-    setDescription(item?.description ?? "");
-    setFormError("");
-    setShowForm(true);
-  };
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    setFormError("");
-    try {
-      const profile = editingId
-        ? await api.saveCorrection(label, description || undefined, editingId)
-        : await api.saveCorrection(label, description || undefined);
-      resource.setData(profile);
-      setLabel("");
-      setDescription("");
-      setEditingId(undefined);
-      setShowForm(false);
-    } catch (cause) {
-      setFormError(errorMessage(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="page memory-page">
-      <PageHeader
-        eyebrow="Personal memory"
-        title="What Memoprism remembers about you"
-        description="Who you are and how you work, from what you told Memoprism and what it noticed. Agents you allow see only the facts and decisions you approve and the notes you wrote. Each project keeps its own memory."
-        actions={(
-          <div className="inline-actions">
-            <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add a note about you</Button>
-          </div>
-        )}
-      />
-      {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <ResourceState {...resource}>
-        {(profile) => {
-          const personal = profile.sections.filter((section) => section.id !== PROJECTS_SECTION);
-          const told = personal.flatMap((section) => section.items.filter((item) => item.provenance === "user"));
-          const projectCorrections = profile.sections.find((section) => section.id === PROJECTS_SECTION)?.items.filter((item) => item.correctionId) ?? [];
-          const learned = personal
-            .map((section) => ({ ...section, items: section.items.filter((item) => item.provenance !== "user") }))
-            .filter((section) => section.items.length);
-          return (
-            <div className="memory-layout">
-              <section className="memory-section" aria-labelledby="memory-about-title">
-                <div className="memory-section-head">
-                  <h2 id="memory-about-title">About you</h2>
-                  <div className="inline-actions">
-                    <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={() => { setSummaryDraft(profile.summary); setFormError(""); setShowSummaryForm(true); }}>Edit summary</Button>
-                    {profile.summary && <Button variant="ghost" size="sm" onClick={() => remove(api.saveProfileSummary(""), "Cleared your summary.")}>Clear</Button>}
-                  </div>
-                </div>
-                <p className={`memory-summary${profile.summary ? "" : " is-quiet"}`}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
-                <p className="memory-section-note">Not shared with agents.</p>
-              </section>
-
-              <PersonalFactsSection facts={facts} />
-
-              <section className="memory-section" aria-labelledby="memory-told-title">
-                <div className="memory-section-head">
-                  <h2 id="memory-told-title">Things you've told Memoprism</h2>
-                </div>
-                <p className="memory-section-note">Always treated as true, and never overwritten by inference. Agents you allow to read your profile can read these notes.</p>
-                {told.length || projectCorrections.length ? (
-                  <div className="profile-items">
-                    {told.map((item) => (
-                      <article key={item.id}>
-                        <div>
-                          <strong>{item.label}</strong>
-                          {item.description && <p>{item.description}</p>}
-                        </div>
-                        <ProvenanceBadge item={item} />
-                        <div className="row-actions">
-                          <IconButton variant="secondary" size="sm" label={`Edit note: ${item.label}`} title="Edit" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
-                          <IconButton variant="secondary" size="sm" label={`Remove note: ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.id), `Removed “${item.label}”.`)} />
-                        </div>
-                      </article>
-                    ))}
-                    {projectCorrections.map((item) => (
-                      <article key={item.id}>
-                        <div>
-                          <strong>{item.label}</strong>
-                          <p>{item.description ?? "Project you named"}. Rename, archive or merge it in <a className="now-link" href="#/projects">Projects</a>.</p>
-                        </div>
-                        <ProvenanceBadge item={item} />
-                        <div className="row-actions">
-                          <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.correctionId!), `Removed “${item.label}”.`)} />
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                ) : <p className="field-hint">Nothing yet. Add a note to tell Memoprism something it should always treat as true.</p>}
-              </section>
-
-              <section className="memory-section" aria-labelledby="memory-learned-title">
-                <div className="memory-section-head">
-                  <h2 id="memory-learned-title">What Memoprism has learned</h2>
-                </div>
-                <p className="memory-section-note">Not shared with agents. Confirm what's right to add it to Facts about you, which shares it with agents you allow to read your profile. Hide what isn't.</p>
-                {learned.length ? learned.map((section) => (
-                  <div key={section.id} className="memory-group">
-                    <h3>{section.title}</h3>
-                    <div className="profile-items">
-                      {section.items.map((item) => (
-                        <article key={item.id}>
-                          <div>
-                            <strong>{item.label}</strong>
-                            {item.description && <p>{item.description}</p>}
-                          </div>
-                          <ProvenanceBadge item={item} />
-                          {item.provenance === "inferred" ? (
-                            <div className="row-actions">
-                              {FACT_SECTIONS.has(section.id) && <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
-                              <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
-                            </div>
-                          ) : <span />}
-                        </article>
-                      ))}
-                    </div>
-                  </div>
-                )) : <p className="field-hint">Nothing inferred yet. Refresh understanding once Memoprism has seen some of your work.</p>}
-              </section>
-            </div>
-          );
-        }}
-      </ResourceState>
-      <ProjectMemoryLinks />
-      {showForm && (
-        <Modal title={editingId ? "Edit your note" : "Add a note about you"} onClose={() => setShowForm(false)}>
-          <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <TextField label="What should Memoprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
-            <TextArea label="More detail (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
-            <p className="field-hint">Agents you allow to read your profile can read this.</p>
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save</Button></div>
-          </form>
-        </Modal>
-      )}
-      {showSummaryForm && (
-        <Modal title="Edit profile summary" onClose={() => setShowSummaryForm(false)}>
-          <form className="stack-form" onSubmit={(event) => {
-            event.preventDefault();
-            setFormError("");
-            void api.saveProfileSummary(summaryDraft).then((profile) => {
-              resource.setData(profile);
-              setShowSummaryForm(false);
-            }).catch((cause) => setFormError(errorMessage(cause)));
-          }}>
-            <TextArea label="Summary" maxLength={600} value={summaryDraft} onChange={(event) => setSummaryDraft(event.target.value)} />
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowSummaryForm(false)}>Cancel</Button><Button type="submit" variant="primary">Save summary</Button></div>
-          </form>
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-/** Project memory lives in each project's Context tab; Memory links there and says where something needs review. */
-function ProjectMemoryLinks() {
-  const { projects } = useAppStatus();
-  const memory = useResource(() => api.projectMemory(), [], "project-memory");
-  const active = (projects.data ?? []).filter((project) => project.status === "active").sort((a, b) => a.name.localeCompare(b.name));
-  const conflicts = (project: { name: string; aliases: string[] }) => {
-    const names = new Set([project.name, ...project.aliases].map((name) => name.trim().toLowerCase()));
-    return (memory.data ?? [])
-      .filter((entry) => [entry.project.name, ...entry.project.aliases].some((name) => names.has(name.trim().toLowerCase())))
-      .flatMap((entry) => entry.items)
-      .filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
-  };
-  return (
-    <section className="memory-section project-memory-links" aria-labelledby="project-memory-links-title">
-      <div className="memory-section-head">
-        <h2 id="project-memory-links-title">Project memory</h2>
-      </div>
-      <p className="memory-section-note">Project memory now lives in each project. Open a project's Context tab to review and correct what Memoprism learned and what agents reported.</p>
-      {active.length ? (
-        <ul className="project-memory-link-list">
-          {active.map((project) => {
-            const review = conflicts(project);
-            return (
-              <li key={project.id}>
-                <a href={projectHref(project.id, "context")} title={project.name}>
-                  <span>{project.name}</span>
-                  <ChevronRight size={15} aria-hidden="true" />
-                </a>
-                {review > 0 && <small className="project-memory-review">{review} to review</small>}
-              </li>
-            );
-          })}
-        </ul>
-      ) : <p className="field-hint">No projects yet. <a className="now-link" href="#/projects">Open All projects</a></p>}
-    </section>
-  );
 }
 
 function SettingsPage() {

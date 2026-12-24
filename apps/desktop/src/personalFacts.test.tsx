@@ -9,7 +9,7 @@ const TOKYO = "Planning a trip to Tokyo";
 const GUITAR = "Learning to play fingerstyle guitar";
 const MARATHON = "Planning to run a half marathon in the spring";
 const TYPOGRAPHY = "Interested in editorial typography";
-const SHARED = "Added to Facts about you. Agents allowed to read your profile can now see it when it fits what they ask.";
+const SHARED = "Added to About you. AI apps you let read your profile get it when it fits what they ask.";
 
 const HOSTING = "Host client sites on one small server";
 const EARLIER = "Host client sites on shared hosting";
@@ -23,9 +23,11 @@ async function openSection(hash: string, name: string) {
 }
 const openNow = () => openSection("#/dashboard", "Is this right about you?");
 async function openMemory() {
-  const section = await openSection("#/profile", "Facts about you");
-  await within(section).findByText(TYPOGRAPHY);
-  return section;
+  window.location.hash = "#/profile";
+  render(<App />);
+  await screen.findByText(TYPOGRAPHY);
+  // The three parts, without the page header.
+  return screen.getByRole("region", { name: "Waiting for you" }).parentElement as HTMLElement;
 }
 const row = (section: HTMLElement, text: string) => within(section).getByText(text).closest("li") as HTMLElement;
 const press = (scope: HTMLElement, name: string) => fireEvent.click(within(scope).getByRole("button", { name }));
@@ -36,7 +38,7 @@ describe("facts on Now", () => {
 
     const rows = within(section).getAllByRole("listitem").filter((item) => item.classList.contains("fact-row"));
     expect(rows.map((item) => item.querySelector(".fact-text")?.textContent)).toEqual([MARATHON, TOKYO, GUITAR]);
-    expect(section).toHaveTextContent("Yes shares that fact with every agent you allow to read your profile.");
+    expect(section).toHaveTextContent("Yes shares that fact with every app you let read your profile.");
     expect(rows[0]).toHaveTextContent("Still true?");
     expect(within(rows[0]).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
   });
@@ -148,7 +150,9 @@ describe("facts on Now", () => {
     vi.spyOn(api, "personalFacts").mockResolvedValue({ ...facts, confirmed: [{ ...facts.confirmed[0], shared: false, evidence: [], evidenceHidden: true }] });
     const section = await openMemory();
 
-    expect(row(section, TYPOGRAPHY)).toHaveTextContent("not shared with agents: it names something you exclude");
+    const local = within(section).getByRole("region", { name: "Only on this Mac" });
+    expect(within(local).getByRole("heading", { level: 3, name: "Approved, but not shared" }).parentElement).toHaveTextContent(TYPOGRAPHY);
+    expect(within(section).getByRole("region", { name: "Shared with your AI apps" })).not.toHaveTextContent(TYPOGRAPHY);
     expect(row(section, TYPOGRAPHY)).toHaveTextContent("hidden by your exclusions");
   });
 
@@ -170,7 +174,7 @@ describe("facts on Now", () => {
     const section = await openNow();
 
     expect(within(section).getAllByRole("button", { name: "Yes" })).toHaveLength(3);
-    expect(within(section).getByRole("link", { name: "2 more in Memory" })).toHaveAttribute("href", "#/profile");
+    expect(within(section).getByRole("link", { name: "2 more under About you" })).toHaveAttribute("href", "#/profile");
   });
 
   it("says so when the facts can't be loaded", async () => {
@@ -271,7 +275,7 @@ describe("why you chose it", () => {
   });
 });
 
-describe("decisions on Memory", () => {
+describe("decisions on About you", () => {
   const group = (section: HTMLElement, name: string) => within(section).getByRole("heading", { level: 3, name }).closest(".memory-group") as HTMLElement;
   const fill = (scope: HTMLElement, values: Record<string, string>) => {
     for (const [name, value] of Object.entries(values)) fireEvent.change(within(scope).getByRole("textbox", { name: new RegExp(name) }), { target: { value } });
@@ -283,7 +287,7 @@ describe("decisions on Memory", () => {
     const decision = row(group(section, "Decisions"), HOSTING);
     expect(decision).toHaveTextContent("Why: One predictable bill when traffic jumps");
     expect(decision).toHaveTextContent("Ruled out: Serverless hosting");
-    expect(within(group(section, "Approved by you")).queryByText(HOSTING)).not.toBeInTheDocument();
+    expect(within(group(section, "Facts")).queryByText(HOSTING)).not.toBeInTheDocument();
     expect(group(section, "Decisions")).toHaveTextContent("A project's own decisions stay on its page in Projects.");
   });
 
@@ -297,7 +301,7 @@ describe("decisions on Memory", () => {
 
     await waitFor(() => expect(row(group(section, "Decisions"), "Bill by the project")).toHaveTextContent("Ruled out: Hourly billing"));
     expect(add).toHaveBeenCalledWith("Bill by the project", { reason: "Clients like a fixed price", ruledOut: "Hourly billing" });
-    expect(within(section).getByRole("status")).toHaveTextContent("Decision saved.");
+    expect(within(section).getByText(/^Decision saved\./)).toBeInTheDocument();
     expect(within(section).queryByRole("textbox")).not.toBeInTheDocument();
   });
 
@@ -316,9 +320,9 @@ describe("decisions on Memory", () => {
     expect(act).toHaveBeenCalledWith("fact-hosting", "change", "Host client sites with a managed service", { reason: "No server upkeep", ruledOut: "" });
     expect(within(group(section, "Decisions")).queryByText(HOSTING)).not.toBeInTheDocument();
     const earlier = within(section).getByText("Earlier decisions (2)").closest("details")!;
-    expect(earlier).toHaveTextContent("Agents don't get them.");
+    expect(earlier.closest("section")).toHaveAccessibleName("Only on this Mac");
     expect(within(earlier).getByText(HOSTING)).toBeInTheDocument();
-    expect(within(section).getByRole("status")).toHaveTextContent(`Agents no longer get “${HOSTING}”`);
+    expect(within(section).getByText(new RegExp(`AI apps no longer get “${HOSTING}”`))).toBeInTheDocument();
   });
 
   it("edits or clears the reason, and adds one to a fact approved without it", async () => {
@@ -356,15 +360,46 @@ describe("decisions on Memory", () => {
   });
 });
 
-describe("facts on Memory", () => {
+describe("facts on About you", () => {
   it("lists plans to re-check, suggestions and approved facts", async () => {
     const section = await openMemory();
 
-    for (const [title, text] of [["Plans gone quiet", MARATHON], ["Waiting for your answer", TOKYO], ["Approved by you", TYPOGRAPHY]]) {
-      const group = within(section).getByRole("heading", { level: 3, name: title }).parentElement!;
-      expect(within(group).getByText(text)).toBeInTheDocument();
+    for (const [title, text] of [["Waiting for you", MARATHON], ["Waiting for you", TOKYO], ["Shared with your AI apps", TYPOGRAPHY]]) {
+      expect(within(within(section).getByRole("region", { name: title })).getByText(text)).toBeInTheDocument();
     }
     expect(row(section, MARATHON)).toHaveTextContent(/Based on activity from .+ to .+\. That activity has been deleted, because Memoprism keeps detailed activity for 30 days\./);
+  });
+
+  it("has three parts, each with one sharing rule", async () => {
+    const page = await openMemory();
+
+    expect(within(page).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Waiting for you", "Shared with your AI apps", "Only on this Mac"]);
+    expect(within(page).getByRole("region", { name: "Waiting for you" })).toHaveTextContent("AI apps don't get these.");
+    expect(within(page).getByRole("region", { name: "Shared with your AI apps" })).toHaveTextContent("get what fits their question from this list");
+    const local = within(page).getByRole("region", { name: "Only on this Mac" });
+    expect(local).toHaveTextContent("AI apps never get these.");
+    for (const text of ["Summary", "What Memoprism has learned", "Earlier decisions"]) expect(local).toHaveTextContent(text);
+  });
+
+  it("copies the profile only on the press, exactly as shown, after the user trims it", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: write } });
+    const page = await openMemory();
+
+    press(page, "Copy my profile");
+    const dialog = await screen.findByRole("dialog", { name: "Copy my profile" });
+    const text = (await within(dialog).findByRole("textbox", { name: "What will be copied" })) as HTMLTextAreaElement;
+    expect(text.value).toContain(`- ${TYPOGRAPHY}`);
+    expect(text.value).toContain(`- ${HOSTING} (reason: One predictable bill when traffic jumps; ruled out: Serverless hosting)`);
+    // Nothing waiting for an answer, changed or guessed.
+    for (const kept of [TOKYO, MARATHON, EARLIER, "TypeScript & React"]) expect(text.value).not.toContain(kept);
+    expect(write).not.toHaveBeenCalled();
+    const trimmed = text.value.replace(`- ${TYPOGRAPHY}\n`, "");
+    fireEvent.change(text, { target: { value: trimmed } });
+    press(dialog, "Copy");
+    await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(trimmed));
+    expect(await within(dialog).findByText(/Nothing was sent anywhere/)).toBeInTheDocument();
+    Reflect.deleteProperty(navigator, "clipboard");
   });
 
   it("moves an approved suggestion to the approved facts", async () => {

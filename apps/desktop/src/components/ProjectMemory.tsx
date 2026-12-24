@@ -4,11 +4,13 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "./ui";
+import { DetailFields, FactForm } from "./PersonalFacts";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
 import type {
   AgentProjectReport,
+  DecisionDetails,
   MemoryKind,
   MemoryProvenance,
   ProjectMemory,
@@ -51,11 +53,27 @@ export interface CorrectableItem {
   text: string;
   status: string;
   provenance: MemoryProvenance;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string | null;
+  ruledOut?: string | null;
+}
+
+/** Why it was decided and what was ruled out: the user's words, else Memoprism's guess at why. */
+export function DecisionWhy({ item }: { item: Pick<CorrectableItem, "reason" | "ruledOut"> & { reasoning?: string | null } }) {
+  const why = item.reason ?? item.reasoning;
+  if (!why && !item.ruledOut) return null;
+  return (
+    <p className="fact-details">
+      {why && <span>Why: {why}</span>}
+      {item.ruledOut && <span>Ruled out: {item.ruledOut}</span>}
+    </p>
+  );
 }
 
 /**
  * Compact corrections for one memory item: a "more" button that reveals
- * That's right, Edit, Resolved/Reopen, Not right and Forget in place.
+ * That's right, Edit, Resolved/Reopen, Not right and Forget in place. A current
+ * decision can also be changed for a new one, or be given a reason.
  * `onChanged` runs after the backend accepted the change, so the caller can refresh.
  */
 export function MemoryActions({ item, onChanged, hide = [] }: {
@@ -66,18 +84,20 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
 }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState<"change" | "explain">();
   const [draft, setDraft] = useState(item.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const groupId = useId();
   const short = item.text.length > 60 ? `${item.text.slice(0, 57)}…` : item.text;
 
-  const run = async (action: ProjectMemoryAction, text?: string) => {
+  const run = async (action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
     setBusy(true);
     setError("");
     try {
-      await api.projectMemoryAction(item.id, action, text);
+      await (details ? api.projectMemoryAction(item.id, action, text, details) : api.projectMemoryAction(item.id, action, text));
       setEditing(false);
+      setForm(undefined);
       setOpen(false);
       await onChanged(action);
     } catch (cause) {
@@ -98,12 +118,13 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
   if (item.id.startsWith("note:")) {
     return (
       <div className="memory-actions">
-        <a className="now-link" href="#/profile" title="This comes from your note in Memory">Edit note</a>
+        <a className="now-link" href="#/profile" title="This comes from your note under About you">Edit note</a>
       </div>
     );
   }
 
   const openKind = OPEN_KINDS.has(item.kind);
+  const decision = item.kind === "decision" && item.status === "current";
   const actions: { action: ProjectMemoryAction; label: string }[] = [
     ...(item.provenance !== "user_confirmed" && item.status !== "disputed" ? [{ action: "confirm" as const, label: "That's right" }] : []),
     ...(openKind && (item.status === "open" || item.status === "stale") ? [{ action: "resolve" as const, label: "Mark resolved" }] : []),
@@ -122,11 +143,24 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
         title="Correct this"
         aria-expanded={open}
         aria-controls={groupId}
-        onClick={() => { setOpen((value) => !value); setEditing(false); setError(""); }}
+        onClick={() => { setOpen((value) => !value); setEditing(false); setForm(undefined); setError(""); }}
       >
         <MoreHorizontal size={15} aria-hidden="true" />
       </button>
-      {open && (
+      {open && form === "change" && (
+        <FactForm
+          label="What did you decide instead?"
+          initial={{ text: "", details: { reason: "", ruledOut: "" } }}
+          submitLabel="Save new decision"
+          busy={busy}
+          onSubmit={(text, details) => void run("change", text, details)}
+          onCancel={() => setForm(undefined)}
+        />
+      )}
+      {open && form === "explain" && (
+        <ExplainForm item={item} busy={busy} onSubmit={(details) => void run("explain", undefined, details)} onCancel={() => setForm(undefined)} />
+      )}
+      {open && !form && (
         editing ? (
           <form id={groupId} className="memory-edit" onSubmit={submitEdit}>
             <TextField
@@ -148,6 +182,8 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
               <button key={action} type="button" className="now-link" disabled={busy} onClick={() => void run(action)}>{label}</button>
             ))}
             <button type="button" className="now-link" disabled={busy} onClick={() => { setDraft(item.text); setEditing(true); }}>Edit</button>
+            {decision && <button type="button" className="now-link" disabled={busy} onClick={() => setForm("explain")}>{item.reason || item.ruledOut ? "Edit why" : "Add why"}</button>}
+            {decision && <button type="button" className="now-link" disabled={busy} onClick={() => setForm("change")}>Changed my mind</button>}
             {actions.slice(1).map(({ action, label }) => (
               <button key={`${action}-${label}`} type="button" className="now-link" disabled={busy} onClick={() => void run(action)}>{label}</button>
             ))}
@@ -156,6 +192,25 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
       )}
       {error && <p className="now-error" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** Why a decision was made and what was ruled out. Starts from the user's own words only. */
+function ExplainForm({ item, busy, onSubmit, onCancel }: { item: CorrectableItem; busy: boolean; onSubmit: (details: DecisionDetails) => void; onCancel: () => void }) {
+  const [details, setDetails] = useState<DecisionDetails>({ reason: item.reason ?? "", ruledOut: item.ruledOut ?? "" });
+  return (
+    <form
+      className="fact-edit has-details"
+      aria-label="Why you decided this"
+      onSubmit={(event) => { event.preventDefault(); onSubmit({ reason: details.reason.trim(), ruledOut: details.ruledOut.trim() }); }}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onCancel(); } }}
+    >
+      <DetailFields autoFocus details={details} onChange={setDetails} />
+      <div className="fact-form-actions">
+        <Button type="submit" size="sm" variant="primary" disabled={busy}>Save</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </form>
   );
 }
 
@@ -309,14 +364,14 @@ function MemoryRow({ item, onChanged, historical = false }: { item: ProjectMemor
   const badge = item.provenance === "user_confirmed" ? "user" : item.provenance === "agent_reported" ? "agent" : item.provenance;
   const meta = [
     historical ? KIND_LABELS[item.kind] : item.kind === "blocker" ? "Blocker" : undefined,
-    historical ? HISTORY_STATUS[item.status] ?? item.status : undefined,
+    historical ? item.changedAt ? "You changed your mind; AI apps don't get it" : HISTORY_STATUS[item.status] ?? item.status : undefined,
     `last seen ${relativeSeconds(item.lastSupportedAt)}`,
   ].filter(Boolean).join(" · ");
   return (
     <li className="project-memory-item">
       <div>
         <strong>{item.text}</strong>
-        {item.reasoning && <p>Why: {item.reasoning}</p>}
+        <DecisionWhy item={item} />
         <small>{meta}</small>
       </div>
       <span className={`provenance ${badge}`}>
@@ -333,6 +388,7 @@ const ADD_KINDS: MemoryKind[] = ["decision", "blocker", "open_question", "object
 function AddMemoryForm({ project, name, onDone }: { project: string; name: string; onDone: (added: boolean) => Promise<void> | void }) {
   const [kind, setKind] = useState<MemoryKind>("decision");
   const [text, setText] = useState("");
+  const [details, setDetails] = useState<DecisionDetails>({ reason: "", ruledOut: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
@@ -341,7 +397,10 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
     setBusy(true);
     setError("");
     try {
-      await api.addProjectMemory(project, kind, text.trim());
+      const why = { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() };
+      await (kind === "decision" && (why.reason || why.ruledOut)
+        ? api.addProjectMemory(project, kind, text.trim(), why)
+        : api.addProjectMemory(project, kind, text.trim()));
       await onDone(true);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -352,6 +411,7 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
     <form className="project-memory-add" aria-label={`Add to ${name}`} onSubmit={(event) => void submit(event)}>
       <Select size="sm" label="Kind" options={ADD_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }))} value={kind} onChange={(value) => setKind(value as MemoryKind)} />
       <TextField size="sm" label="What should Memoprism keep?" required autoFocus maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
+      {kind === "decision" && <div className="fact-edit has-details"><DetailFields details={details} onChange={setDetails} /></div>}
       <div className="inline-actions">
         <Button variant="ghost" size="sm" onClick={() => void onDone(false)}>Cancel</Button>
         <Button type="submit" variant="primary" size="sm" disabled={busy || !text.trim()}>Save</Button>

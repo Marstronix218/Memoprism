@@ -105,7 +105,12 @@ relay or tunnel in the beta.
   Dependencies and model/server releases are pinned or verified where
   applicable, but independent penetration testing is not claimed.
 - **Deletion.** Clearing live rows does not erase backups, exported files,
-  other application configurations, WAL/free pages or downstream copies.
+  other application configurations, WAL/free pages or downstream copies. That
+  includes the entry **Add to Claude Desktop** wrote and the previous settings file
+  it kept; a revoked token in either is useless.
+- **Claude Desktop's settings.** Memoprism changes them only on the user's press,
+  only for the connection whose token was just shown, and only the `memoprism`
+  entry. The file is replaced in one step, and one it can't parse is left alone.
 - **Diagnostics.** Opt-in reports contain only fixed metadata and aggregate
   counts. The user reviews and sends the email themselves. No automatic upload
   or diagnostics server exists.
