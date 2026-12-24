@@ -61,7 +61,8 @@ const TITLE_MAX_CHARS: usize = 120;
 const CATEGORIES: &[&str] = &["interest", "preference", "plan", "skill", "routine"];
 
 /// Words that say how or that something is done, not what it is about, and
-/// words any web page may carry.
+/// words any page title may carry: two pages sharing one of these have no
+/// subject in common.
 const GENERIC_WORDS: &str = "\
     plan plans planning learn learning learns research researching researches explore \
     explores exploring interest interested interests enjoy enjoys enjoying like likes prefer \
@@ -73,19 +74,31 @@ const GENERIC_WORDS: &str = "\
     builds building make makes making get getting seem seems appear appears often regularly \
     usually frequently daily weekly every day days week weeks weekend morning mornings \
     evening evenings night nights currently recently possibly likely skill skills basics \
-    techniques topic topics thing things hobby someone person user \
-    the and for with from into onto about around over under that this these those their your \
-    you our are was were has have had not but can will may all any more most some other its \
-    his her how what when where which who why out off per via between through during while \
-    within \
-    home homepage page pages site website web online official search results result google \
-    bing duckduckgo yahoo youtube video videos wikipedia reddit amazon facebook instagram \
-    twitter blog article articles news post posts best top new free guide guides tips review \
-    reviews tutorial tutorials lesson lessons course courses easy simple complete ultimate \
-    full part list tab untitled login sign account dashboard settings welcome com www http \
-    https org net app chrome safari firefox browser window inbox mail message messages file \
-    files document documents 2024 2025 2026 2027 month year years today time first last one \
-    two three good great way ways について する こと";
+    techniques topic topics thing things hobby someone person user the and for with from \
+    into onto about around over under that this these those their your you our are was were \
+    has have had not but can will may all any more most some other its his her how what when \
+    where which who why out off per via between through during while within home homepage \
+    page pages site website web online official search results result google bing duckduckgo \
+    yahoo youtube video videos wikipedia reddit amazon facebook instagram twitter blog \
+    article articles news post posts best top new free guide guides tips review reviews \
+    tutorial tutorials lesson lessons course courses easy simple complete ultimate full part \
+    list tab untitled login sign account dashboard settings welcome com www http https org \
+    net app chrome safari firefox browser window inbox mail message messages file files \
+    document documents 2024 2025 2026 2027 month year years today time first last one two \
+    three good great way ways について する こと world record records local national global team \
+    teams open opens opening close closes closed closing big small old young high low long \
+    short fast slow real right wrong true ultra super famous popular amazing awesome perfect \
+    life live lives people man men woman women city town place places house room food water \
+    back down again after before next still ever never always many much each both only just \
+    also than then there here now minute minutes hour hours second seconds number numbers \
+    parts series episode episodes season trailer story stories picture pictures photo photos \
+    image images idea ideas question questions answer answers explained explain explains \
+    difference different cheap price prices buy sale shop store order pack set size color \
+    colour black white red blue green light dark step steps type types kind kinds need needs \
+    want wants know take takes keep give help find finding show shows see turn put run \
+    running go going come win wins won game games update updates latest event events center \
+    company service services product products information info details overview introduction \
+    intro example examples option options version download";
 
 /// Words folded into one, so a reworded fact is recognized. The fold itself
 /// is not distinctive: a Paris trip is not about the same thing as a Tokyo one.
@@ -1140,6 +1153,17 @@ fn check<'a>(
         }
         return Ok(Err(Dropped::Duplicate));
     }
+    // One question per subject at a time: another fact about it can be
+    // suggested once the user has answered the one that is waiting.
+    let waiting = facts(conn)?.into_iter().any(|fact| {
+        fact.status == "suggested"
+            && distinctive(&fact_words(&fact.text))
+                .iter()
+                .any(|word| subject.contains(word))
+    });
+    if waiting {
+        return Ok(Err(Dropped::Duplicate));
+    }
     if rejected_before(conn, &words, &proposal.category, now)? || conflicts_with_truth(&text, notes)
     {
         return Ok(Err(Dropped::Duplicate));
@@ -2085,6 +2109,16 @@ mod tests {
         assert_eq!(texts(&state.suggested), [TRIP]);
         assert_eq!(state.suggested[0].last_supported_at, day(1));
         assert_eq!(state.dropped.duplicate, 1);
+    }
+
+    #[test]
+    fn a_subject_has_one_waiting_suggestion_at_a_time() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        let other = "Learning about Tokyo architecture";
+        assert_eq!(propose(&db, other, "interest", "Tokyo", NOW), 0);
+        assert_eq!(view(&db, NOW).unwrap().dropped.duplicate, 1);
+        act(&db, &id, "approve", None, NOW).unwrap();
+        assert_eq!(propose(&db, other, "interest", "Tokyo", NOW), 1);
     }
 
     #[test]
