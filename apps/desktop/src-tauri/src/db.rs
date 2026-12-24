@@ -2275,7 +2275,7 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
         page_title: row.get(7)?,
         search_query: row.get(8)?,
         browser_profile_id: row.get(9)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         is_bootstrap: row.get(11)?,
     })
 }
@@ -2328,7 +2328,7 @@ fn map_fact_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactEvent> {
         occurred_at: row.get(0)?,
         ended_at: row.get(1)?,
         duration_seconds: row.get(2)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         searchable_text: row.get(4)?,
         app_name: row.get(5)?,
         window_title: row.get(6)?,

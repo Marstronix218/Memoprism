@@ -130,7 +130,11 @@ pub fn change_pause(app: &AppHandle, db: &Database, request: &str) -> AppResult<
 pub(crate) fn apply_pause_request(db: &Database, request: &str) -> AppResult<()> {
     let action = match request {
         "resume" => None,
-        other => Some(PauseDuration::try_from(other).map_err(AppError::InvalidInput)?),
+        other => Some(
+            other
+                .parse::<PauseDuration>()
+                .map_err(AppError::InvalidInput)?,
+        ),
     };
     db.update_settings(|settings| {
         match action {
