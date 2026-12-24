@@ -913,8 +913,8 @@ const PERSONAL_FACTS_SYSTEM: &str = "You suggest short personal facts about one 
     about the subject as a whole and not about a single page: for rows on sewing patterns, seams and \
     fabric write only \"Learning to sew\", not a second fact about choosing fabric. \
     text: one plain English sentence fragment of at most 10 words that says what the person seems to be \
-    doing or interested in, starting with a word like Planning, Learning, Exploring, Interested in, \
-    Prefers or Often. Name the concrete subject from the rows. \
+    doing or interested in, starting with exactly one of: Planning, Learning, Exploring, Interested in, \
+    Practicing, Following, Enjoys, Prefers, Often. Name the concrete subject from the rows. \
     category: plan (preparing something upcoming, such as a trip, a move or an event), skill (lessons, \
     tutorials, techniques or how-to pages about one craft or subject), interest (a topic followed without \
     learning or planning it), preference (the same choice made again and again), routine (the same thing \

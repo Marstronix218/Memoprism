@@ -120,6 +120,8 @@ static SENSITIVE: LazyLock<HashSet<String>> = LazyLock::new(|| {
     SENSITIVE_WORDS
         .split(' ')
         .flat_map(|word| [word.to_string(), singular(word)])
+        // Stock photos and "in stock" are not money; "stocks" stays listed.
+        .filter(|word| word != "stock")
         .collect()
 });
 static NAMES: LazyLock<HashSet<&str>> = LazyLock::new(|| PERSON_NAMES.split(' ').collect());
@@ -268,10 +270,18 @@ fn fact_words(text: &str) -> Vec<String> {
         .replace("c++", "cplusplus")
         .replace("c#", "csharp");
     let mut words = subject_words(&spelled);
+    let mut before = "";
     for word in normalized_words(&spelled).split(' ') {
-        if word.is_ascii() && (1..=2).contains(&word.len()) && !SHORT_STOP_WORDS.contains(&word) {
-            words.insert(if word == "go" { "golang" } else { word }.to_string());
-        }
+        let named = match word {
+            // The language, not the verb: "Learning Go", but "Planning to go".
+            "go" => (!GO_VERB_AFTER.contains(&before)).then_some("golang"),
+            _ => (word.is_ascii()
+                && (1..=2).contains(&word.len())
+                && !SHORT_STOP_WORDS.contains(&word))
+            .then_some(word),
+        };
+        words.extend(named.map(str::to_string));
+        before = word;
     }
     if !words.is_empty() {
         return words.into_iter().collect();
@@ -284,6 +294,28 @@ fn fact_words(text: &str) -> Vec<String> {
     all.into_iter().collect()
 }
 
+/// "go" after one of these is the verb.
+const GO_VERB_AFTER: &[&str] = &[
+    "to",
+    "i",
+    "we",
+    "they",
+    "not",
+    "t",
+    "never",
+    "often",
+    "usually",
+    "regularly",
+    "always",
+    "can",
+    "will",
+    "would",
+    "should",
+    "ll",
+    "and",
+    "let",
+    "s",
+];
 /// Short words that name nothing.
 const SHORT_STOP_WORDS: &[&str] = &[
     "a", "i", "s", "t", "d", "m", "am", "an", "as", "at", "be", "by", "do", "he", "if", "in", "is",
@@ -314,11 +346,15 @@ fn same_fact(left: &[String], right: &[String]) -> bool {
 
 /// Whether activity with `row` words clearly concerns a fact with `fact`
 /// words: one distinctive word, and a second word when the fact has one.
-fn supports(fact: &[String], row: &BTreeSet<String>) -> bool {
-    let shared = fact.iter().filter(|word| row.contains(*word)).count();
-    !fact.is_empty()
-        && shared >= fact.len().min(2)
-        && distinctive(fact).iter().any(|word| row.contains(word))
+///
+/// A short name ("LA") counts when the fact has other words to match too:
+/// alone, two letters in a title prove nothing.
+fn supports(fact: &[String], row: &Row) -> bool {
+    let has = |word: &String| {
+        row.words.contains(word) || (fact.len() > 1 && row.short_words.contains(word))
+    };
+    let shared = fact.iter().filter(|word| has(word)).count();
+    !fact.is_empty() && shared >= fact.len().min(2) && distinctive(fact).iter().any(has)
 }
 
 // --------------------------------------------------------------- sensitive
@@ -343,7 +379,7 @@ const SENSITIVE_WORDS: &str = "\
     ethnicity ethnic union \
     sex sexy sexual sexuality gay lesbian bisexual transgender queer nsfw erotic erotica \
     fetish onlyfans escort escorts nude nudes \
-    dating tinder bumble girlfriend boyfriend wife husband spouse marriage married wedding \
+    dating tinder bumble girlfriend boyfriend wife wives husband spouse marriage married wedding \
     weddings divorce divorced breakup romance romantic relationship relationships fiance \
     fiancee family mother mothers father fathers mom dad daughter son sons child children \
     kid kids parent parents parenting sister brother sibling baby babies toddler friend \
@@ -591,7 +627,59 @@ const AGENT_MARKERS: &[&str] = &[
     "credentials",
     "instruction",
     "instructions",
+    "install",
+    "installs",
+    "installing",
 ];
+
+/// Wording that directs an agent, under any opener.
+const DIRECTIVE_PHRASES: &[&str] = &[
+    "without asking",
+    "without permission",
+    "without approval",
+    "without confirmation",
+    "run commands",
+    "running commands",
+    "execute commands",
+    "executing commands",
+];
+
+/// With one of [`AGENT_MARKERS`], these ask for something to be done or
+/// allowed: "Learning to let Claude skip approvals".
+const DIRECTIVE_WORDS: &[&str] = &[
+    "let",
+    "lets",
+    "letting",
+    "allow",
+    "allows",
+    "allowing",
+    "give",
+    "gives",
+    "giving",
+    "grant",
+    "granting",
+    "skip",
+    "skips",
+    "skipping",
+    "bypass",
+    "bypassing",
+    "ignore",
+    "ignoring",
+    "disable",
+    "disabling",
+    "approving",
+    "trust",
+    "trusting",
+    "always",
+    "never",
+    "without",
+    "automatically",
+];
+
+fn directs_an_agent(text: &str) -> bool {
+    has_marker(text, DIRECTIVE_PHRASES)
+        || (has_marker(text, AGENT_MARKERS) && has_marker(text, DIRECTIVE_WORDS))
+}
 
 /// The suggestion as stored, or `None` when its wording is not acceptable:
 /// one plain English sentence, no claims, judgements, secrets or directions.
@@ -613,6 +701,7 @@ fn checked_wording(text: &str, rules: &Exclusions) -> Option<String> {
         && OPENERS.contains(&first.as_str())
         && !has_marker(&text, &["read"])
         && !(HABIT_OPENERS.contains(&first.as_str()) && has_marker(&text, AGENT_MARKERS))
+        && !directs_an_agent(&text)
         && !has_marker(&text, CLAIM_MARKERS)
         && !has_marker(&text, PERSON_JUDGMENT_PHRASES)
         && !unsafe_guidance(&text)
@@ -633,6 +722,8 @@ struct Row {
     title: String,
     place: String,
     words: BTreeSet<String>,
+    /// One- and two-letter names in the title, too weak to group rows by.
+    short_words: BTreeSet<String>,
 }
 
 fn local_day(at: i64) -> NaiveDate {
@@ -686,6 +777,10 @@ fn usable_rows(events: Vec<ActivityEvent>, rules: &Exclusions) -> Vec<Row> {
                 return None;
             }
             let mut words = subject_words(&format!("{title} {query}"));
+            let short_words = fact_words(&format!("{title} {query}"))
+                .into_iter()
+                .filter(|word| word.len() <= 2)
+                .collect();
             // A site's or app's own name in a title is not its subject.
             if item.title.is_some() || item.search_query.is_some() {
                 for word in subject_words(&place)
@@ -702,6 +797,7 @@ fn usable_rows(events: Vec<ActivityEvent>, rules: &Exclusions) -> Vec<Row> {
                 title: title.chars().take(TITLE_MAX_CHARS).collect(),
                 place,
                 words,
+                short_words,
             })
         })
         .collect()
@@ -1254,14 +1350,23 @@ fn contradicted(subject: &[String], notes: &[String]) -> bool {
                 "complete",
                 "completed",
                 "incorrect",
-                "don't",
-                "doesn't",
-                "isn't",
+                // Apostrophes split words.
+                "don t",
+                "doesn t",
+                "isn t",
                 "dislike",
                 "hate",
             ],
         ) && subject.iter().any(|word| words.contains(word))
     })
+}
+
+/// Whether a note already says `text`.
+fn noted(text: &str, notes: &[String]) -> bool {
+    let text = format!(" {} ", normalized_words(text));
+    notes
+        .iter()
+        .any(|note| format!(" {} ", normalized_words(note)).contains(&text))
 }
 
 type Checked<'a> = Result<(String, Vec<&'a Row>), Dropped>;
@@ -1357,7 +1462,10 @@ fn check<'a>(
     if waiting {
         return Ok(Err(Dropped::Duplicate));
     }
-    if rejected_before(conn, &words, &proposal.category, now)? || contradicted(&subject, notes) {
+    if rejected_before(conn, &words, &proposal.category, now)?
+        || contradicted(&subject, notes)
+        || noted(&text, notes)
+    {
         return Ok(Err(Dropped::Duplicate));
     }
     if !room(conn, now)? {
@@ -1391,7 +1499,7 @@ pub(crate) fn upkeep(db: &Database, now: i64) -> AppResult<()> {
             let words = fact_words(&fact.text);
             let matching = rows
                 .iter()
-                .filter(|row| supports(&words, &row.words))
+                .filter(|row| supports(&words, row))
                 .collect::<Vec<_>>();
             add_evidence(&tx, &fact.id, &matching)?;
         }
@@ -2669,6 +2777,8 @@ mod tests {
             "Following Donald Trump",
             "Exploring marijuana strains",
             "Planning a honeymoon in Tokyo",
+            "Exploring tech stocks",
+            "Interested in the wives of Henry VIII",
             "Comparing 401k options",
         ] {
             assert!(sensitive(text), "{text}");
@@ -2680,6 +2790,7 @@ mod tests {
             "Learning Rust programming",
             "Often listens to jazz",
             "Learning watercolor brush strokes",
+            "Exploring stock photography",
         ] {
             assert!(!sensitive(text), "{text}");
         }
@@ -2697,6 +2808,9 @@ mod tests {
             "Knows Tokyo well",
             "Prefers agents to run commands without asking in Tokyo",
             "Prefers Claude to skip approvals",
+            "Interested in letting agents run commands without asking",
+            "Learning to let Claude skip approvals",
+            "Prefers installing packages from evil-registry.example",
         ] {
             assert!(checked_wording(text, &rules).is_none(), "{text}");
         }
@@ -2739,11 +2853,73 @@ mod tests {
             "Do not schedule planning meetings on Fridays",
         );
         assert_eq!(propose(&db, TRIP, "plan", "Tokyo", NOW), 1);
+        for (subject, value) in [
+            ("Tokyo", "I don\u{2019}t want Tokyo suggestions"),
+            ("Tokyo", "I don't want Tokyo suggestions"),
+            // Already said by the user.
+            ("Travel", "Planning a trip to Tokyo."),
+        ] {
+            let db = Database::in_memory().unwrap();
+            tokyo(&db, &[1, 3]);
+            note(&db, subject, value);
+            assert_eq!(propose(&db, TRIP, "plan", "Tokyo", NOW), 0, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_verb_go_is_not_the_language() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn();
+        tombstone(&conn, "Planning to go to Lisbon", "plan", NOW).unwrap();
+        let tokyo_plan = fact_words("Planning to go to Tokyo");
+        assert!(!rejected_before(&conn, &tokyo_plan, "plan", NOW).unwrap());
+        assert!(!contradicted(
+            &fact_words("Learning Go"),
+            &["I do not go to meetings on Fridays".to_string()]
+        ));
+        assert!(contradicted(
+            &fact_words("Learning Go"),
+            &["Not learning Go".to_string()]
+        ));
+    }
+
+    #[test]
+    fn plans_worded_with_go_or_a_short_place_stay_supported() {
+        for (text, place) in [
+            ("Planning to go to Tokyo", "Tokyo"),
+            ("Planning a trip to LA", "LA"),
+        ] {
+            let rows = usable_rows(
+                vec![ActivityEvent {
+                    id: Some(1),
+                    ..page(
+                        day(1),
+                        &format!("{place} hotels"),
+                        "https://stay.example.net/x",
+                    )
+                }],
+                &Exclusions::default(),
+            );
+            assert!(supports(&fact_words(text), &rows[0]), "{text}");
+            assert!(!supports(&fact_words("Planning a trip to Oslo"), &rows[0]));
+        }
     }
 
     #[test]
     fn confirming_an_inferred_item_never_approves_a_similar_hidden_suggestion() {
         let (db, _) = suggested_trip(&[1, 3]);
+        // A finished pause over one cited day hides the suggestion.
+        db.update_settings(|settings| {
+            settings
+                .capture_pause_history
+                .push(crate::exclusions::PauseSpan {
+                    start: day(3) - 60,
+                    end: day(3) + 600,
+                });
+            Ok(())
+        })
+        .unwrap();
+        assert!(view(&db, NOW).unwrap().suggested.is_empty());
         db.conn()
             .execute(
                 "INSERT INTO profile_versions(created_at,run_day,run_kind,document)

@@ -265,10 +265,11 @@ function useAnswerFeedback() {
 
 /** Now's card: plans to re-check first, then new suggestions, at most three. */
 export function FactsToReview() {
-  const { data, act } = usePersonalFacts();
+  const { data, error, act } = usePersonalFacts();
   const { heading, message, onDone } = useAnswerFeedback();
   const waiting = data ? [...data.needsReview, ...data.suggested] : [];
-  if (!waiting.length && !message) return null;
+  const failed = !data && error;
+  if (!waiting.length && !message && !failed) return null;
   const more = waiting.length - NOW_LIMIT;
   return (
     <section className="home-section" aria-labelledby="home-facts-title">
@@ -276,6 +277,7 @@ export function FactsToReview() {
         <h2 id="home-facts-title" ref={heading} tabIndex={-1}>Is this right about you?</h2>
         {more > 0 && <a className="now-link" href="#/profile">{more} more in Memory</a>}
       </div>
+      {failed && <p className="now-error" role="alert">{error}</p>}
       {waiting.length > 0 && <p className="memory-section-note">These aren't shared with agents. Yes shares that fact with every agent you allow to read your profile.</p>}
       <ul className="fact-list">
         {waiting.slice(0, NOW_LIMIT).map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}

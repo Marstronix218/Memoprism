@@ -161,9 +161,10 @@ approve it.
   no further prompt.
 - **Checks run in code, not only in the prompt.** Every suggestion must cite
   real activity on at least two different days, and activity on two of those
-  days must share a distinctive word with the fact or with each other. A
-  suggested preference or habit that mentions agents, commands or permissions is
-  dropped, so a web page cannot turn itself into an instruction. There
+  days must share a distinctive word with the fact or with each other. Wording
+  that directs an agent, such as running commands without asking, is dropped.
+  That is a word list and can miss a rephrased instruction, so read a suggestion
+  before you approve it. There
   are at most 5 new suggestions a day and 15 waiting.
 - **Sensitive topics are filtered.** Suggestions about health, money, religion,
   politics, sexuality, relationships or other people are dropped, based on the

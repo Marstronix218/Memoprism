@@ -146,6 +146,13 @@ describe("facts on Now", () => {
     expect(within(section).getByRole("link", { name: "2 more in Memory" })).toHaveAttribute("href", "#/profile");
   });
 
+  it("says so when the facts can't be loaded", async () => {
+    vi.spyOn(api, "personalFacts").mockRejectedValue(new Error("The database is busy."));
+    const section = await openNow();
+
+    expect(within(section).getByRole("alert")).toHaveTextContent("The database is busy.");
+  });
+
   it("is absent when nothing waits", async () => {
     vi.spyOn(api, "personalFacts").mockResolvedValue({ ...clone(previewFacts()), suggested: [], needsReview: [] });
     window.location.hash = "#/dashboard";
