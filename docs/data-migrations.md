@@ -140,5 +140,10 @@ Restoring loses any data recorded after the backup was taken.
   `project_resources.association_id`: the folder association a folder
   resource created, removed with the resource. Schema repair re-applies v20
   and v21 when their effect is missing.
+- **v22** (`MIGRATION_PERSONAL_FACTS`) adds `personal_facts`,
+  `personal_fact_evidence`, `personal_fact_tombstones` and
+  `personal_fact_counters` for Facts about you. It only creates tables, and
+  existing rows, including notes and the inferred profile, are untouched.
+  Schema repair re-creates the tables when they are missing.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

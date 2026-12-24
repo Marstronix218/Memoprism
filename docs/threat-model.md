@@ -11,7 +11,7 @@ analysis, and an agent's downstream cloud retention are material residual risks.
 ## Assets
 
 - Activity metadata, including titles, URL paths and search queries
-- Inferred profile, goals, workflows, corrections and optional Labs data
+- Inferred profile, suggested and confirmed personal facts, goals, workflows, corrections and optional Labs data
 - Agent token hashes, scope grants, pending requests and access audits
 - Plaintext per-agent tokens in each MCP client's configuration
 - Extension pairing material, optional diagnostics and migration backups
@@ -75,6 +75,15 @@ relay or tunnel in the beta.
   The extension intentionally observes only the active tab. The development-only
   loopback HTTP ingestion path has no TLS; Native Messaging is the intended
   extension transport. That lane is distinct from MCP.
+- **Personal facts.** A wrong or sensitive inference about the user is harmful
+  even when it is accurate. Agents receive only facts the user approved; the
+  filter is applied where the payload is built, so a suggested, rejected or
+  expired fact cannot be served by a missed cleanup. Activity titles are
+  untrusted and could try to steer a suggestion, so evidence, wording and
+  sensitive topics are checked in Rust and the user reviews each one. The
+  sensitive-topic list is best-effort. An approved fact is text derived from
+  activity, so `get_profile` tells agents to treat it as data, not
+  instructions.
 - **Downstream agents.** An external agent or its cloud provider may disclose,
   incorrectly interpret, or retain approved context. Local inference avoids
   remote provider exposure inside Memoprism itself.

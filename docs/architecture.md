@@ -155,6 +155,26 @@ grant. Reports are stored as agent-reported, never promoted to confirmed, and
 reviewable/deletable in Memory. See [evaluation](evaluation.md) for measured
 quality.
 
+### Facts about you
+
+`intelligence/personal_facts.rs` owns personal facts, stored apart from project
+memory because they belong to no project. It runs after a profile refresh with
+its own numbered, dated digest of the last 30 days; a failure there never fails
+the profile refresh.
+
+```text
+activity_events → digest by topic and day → local model proposals
+  → checks in Rust: wording, evidence on 2+ days, relevance, sensitive topics,
+                    duplicates and rejected facts, limits (drops are counted)
+  → suggested ── user: Yes / Edit ──► confirmed ──► get_profile, search_context
+              └─ user: No ──► rejected (text erased, hashed tombstone)
+confirmed plan, 30 days without support → "Still true?" (not shared)
+```
+
+The sharing rule is applied where the MCP payload is built, including the
+30-day check for plans, so it does not depend on scheduled upkeep. In-app chat
+and work search still use the local inferred profile.
+
 ## Local inference
 
 `ModelProvider` isolates inference tasks from runtime implementation. The only
@@ -169,7 +189,7 @@ work while the model is absent. The child process exits on app shutdown.
 
 SQLite holds raw event metadata, work sessions, the project registry
 (projects, names, associations, resources, events, session overrides),
-project memory (items, evidence links, tombstones), agent project reports, retained profiles and corrections, workflows
+project memory (items, evidence links, tombstones), personal facts (same three parts, plus counts), agent project reports, retained profiles and corrections, workflows
 and goal reviews, prediction/Discovery state, configuration, agent client
 hashes/grants/requests/audit and optional local usage events. App-data schema
 changes have a protected consistent backup before migration or repair.

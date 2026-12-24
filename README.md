@@ -183,7 +183,10 @@ ranges prompt for approval in Memoprism.
 An agent limited to some projects (**Edit sharing → Projects this agent can
 see**) reads only those projects in every tool: activity tools return only
 activity attributed to them (no unassigned activity), text naming any other
-project is left out, and the profile summary is not shared.
+project is left out.
+
+`get_profile` returns only facts you approved under **Facts about you** and notes
+you wrote. Suggestions and the inferred profile stay on your Mac.
 
 Raw activity requires explicit time-boxed approval. Project updates are off
 until you allow them for one agent; reports are stored as agent-reported, never

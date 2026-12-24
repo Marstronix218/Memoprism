@@ -147,6 +147,52 @@ and passes the current exclusions. Screen summaries are attached to a
 project's session only when one of its own events was in the same app at the
 time and no unrelated interruption in that app overlaps them.
 
+## Facts about you
+
+After a profile refresh, the local model can suggest short personal facts, such
+as "Planning a trip to Tokyo". Nothing new is collected for this: suggestions
+use activity Memoprism already keeps. A suggestion stays on your Mac until you
+approve it.
+
+- **You decide what agents see.** Agents allowed to read your profile get only
+  facts you approved and notes you wrote. Suggestions, facts you rejected, the
+  inferred summary, interests, skills and patterns are never sent to them.
+  Approving a fact shares it with every agent that has the profile scope, with
+  no further prompt.
+- **Checks run in code, not only in the prompt.** Every suggestion must cite
+  real activity on at least two different days, and activity on two of those
+  days must share a distinctive word with the fact or with each other. A
+  suggested preference or habit that mentions agents, commands or permissions is
+  dropped, so a web page cannot turn itself into an instruction. There
+  are at most 5 new suggestions a day and 15 waiting.
+- **Sensitive topics are filtered.** Suggestions about health, money, religion,
+  politics, sexuality, relationships or other people are dropped, based on the
+  fact and on the activity it cites. The filter is a list of English and
+  Japanese words and cannot recognize every sensitive detail; your approval is
+  the final check. It does not apply to text you write or confirm yourself.
+- **No means no.** A rejected fact's text and evidence links are deleted. Memoprism
+  keeps keyed hashes of its distinctive words so it does not suggest the same
+  fact, or a reworded one, again. Other facts of the same kind that share those
+  words are held back for 60 days.
+- **Rewording is matched by words, not meaning.** Memoprism recognizes a rejected
+  fact by its distinctive words, so the same idea in entirely different words
+  can still be suggested.
+- **Confirming an inferred item** in Memory turns exactly that text into a
+  confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
+  not apply.
+- **Plans go stale.** A confirmed plan with no supporting activity for 30 days
+  stops being shared and asks "Still true?". Other confirmed facts stay until
+  you remove them.
+- **Deletion.** Purging activity, or adding an exclusion that matches it, removes
+  every suggestion citing that activity. When activity reaches its 30-day limit,
+  a suggestion stays only while its remaining evidence covers two different
+  days. A confirmed fact is your own statement: it stays when its evidence is
+  gone, unless its text names an excluded site. `Delete everything` clears all
+  facts, hashes and counts.
+- **Local counts.** Memory shows how many suggestions you approved unchanged,
+  approved after editing or rejected, and how many were dropped before you saw
+  them and why. These are numbers only, with no fact text, and are never sent.
+
 ## Projects, your context and attached resources
 
 Projects you create, and suggested projects you accept, are stored locally in
@@ -229,10 +275,10 @@ scope details.
 
 | Scope | Typical returned content |
 | --- | --- |
-| profile | Inferred summary, interests, skills, patterns and user corrections |
+| profile | Facts about you that you approved, and notes you wrote; never suggestions or the inferred profile |
 | projects | Active projects (only those the agent may see, below), workflow titles and step summaries, goals |
 | recent_activity | Counts and durations by app and domain, editor counts |
-| search | Query-matched aggregates, and relevant memories only when profile is allowed |
+| search | Query-matched aggregates, plus approved facts and your notes only when profile is allowed |
 | raw_activity | Individual event times, app, sanitized title, and sanitized URL; with Git commits on, commit subjects as titles |
 | recent_activity + projects (`get_project_context`) | Per-project sessions, objectives, decisions, open items and completed work with provenance and dates, within the granted range; without projects, nothing project-specific |
 
@@ -260,8 +306,9 @@ anything in the request:
   from selected projects only.
 - `report_project_update` to a hidden project is refused with the same error
   as an unknown project, before any one-time approval is used.
-- `search_context` memories and `get_profile` entries come only from selected
-  projects, and an entry naming a hidden project (as whole words) is left out.
+- `get_profile` and `search_context` leave out an approved fact or note naming a
+  hidden project (as whole words). A fact that describes a hidden project
+  without naming it is still shared.
 
 A selection is stored as project ids, so it follows a renamed project.
 Changes to the project change agent access as follows:
@@ -281,7 +328,7 @@ Changes to the project change agent access as follows:
 The limit covers project-shaped data only. **Recent activity, search and raw
 activity are separate permissions and are not filtered by project**: their
 app, site and title aggregates or events can still show work on a hidden
-project. Narrow or deny those scopes, or use exclusions, if that matters.
+project, or activity behind a fact you rejected. Narrow or deny those scopes, or use exclusions, if that matters.
 Changes to an agent's project selection are recorded in the audit log as
 `project_access` with the number of projects, never their names.
 
@@ -352,7 +399,7 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 - Normal detailed activity is kept for a rolling 30 days. Up to 90 days of
   selected history can be used temporarily for a first profile when the local
   model is ready. Older bootstrap events are purged on successful profiling.
-- Profiles, corrections, workflows and other derived documents remain until
+- Profiles, confirmed facts, corrections, workflows and other derived documents remain until
   changed, purged or deleted. Workflow mining follows the recent activity
   window and preserves user reviews.
 - Agent reports, and memory items only they support, are kept for the same
