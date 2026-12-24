@@ -244,6 +244,44 @@ pub struct Settings {
     /// subjects, branch and changed file names (your own commits only) from
     /// Git repositories the editor integration already found. Off by default.
     pub git_context_enabled: bool,
+    /// The user was told that closing the window keeps Memoprism running in
+    /// the menu bar.
+    pub close_notice_seen: bool,
+}
+
+/// The exclusion groups Settings and setup offer, shared with the interface.
+const EXCLUSION_PRESETS: &str = include_str!("../../src/lib/exclusionPresets.json");
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ExclusionPreset {
+    #[cfg(test)]
+    pub id: String,
+    pub apps: Vec<String>,
+    pub sites: Vec<String>,
+    /// Excluded from the start on a new installation.
+    pub default: bool,
+}
+
+pub(crate) fn exclusion_presets() -> Vec<ExclusionPreset> {
+    serde_json::from_str(EXCLUSION_PRESETS).expect("exclusion presets are valid JSON")
+}
+
+impl Settings {
+    /// Settings for a database that has none yet: a new installation, or one
+    /// after "Delete everything". Apart from [`Settings::default`], which also
+    /// fills fields missing from stored settings and so must never exclude
+    /// anything the user did not choose.
+    pub fn for_new_installation() -> Self {
+        let mut settings = Self::default();
+        for preset in exclusion_presets()
+            .into_iter()
+            .filter(|preset| preset.default)
+        {
+            settings.excluded_apps.extend(preset.apps);
+            settings.excluded_domains.extend(preset.sites);
+        }
+        settings
+    }
 }
 
 impl Default for Settings {
@@ -276,6 +314,7 @@ impl Default for Settings {
             screen_context_enabled: false,
             screen_context_all_displays: false,
             git_context_enabled: false,
+            close_notice_seen: false,
         }
     }
 }
@@ -386,5 +425,52 @@ mod tests {
         assert!(!serde_json::to_string(&settings)
             .unwrap()
             .contains("selectedProvider"));
+    }
+    #[test]
+    fn only_a_new_installation_starts_with_password_managers_excluded() {
+        let fresh = Settings::for_new_installation();
+        assert!(fresh.excluded_apps.iter().any(|app| app == "1Password"));
+        assert!(fresh.excluded_domains.is_empty());
+        // Stored settings are read with the plain default, so a field an older
+        // version never wrote stays empty.
+        let stored: Settings = serde_json::from_str(r#"{"collectionEnabled":true}"#).unwrap();
+        assert!(stored.excluded_apps.is_empty());
+        assert!(!stored.close_notice_seen);
+    }
+
+    #[test]
+    fn exclusion_presets_are_valid_and_never_name_an_everyday_word() {
+        // A site also hides browser titles that hold its name as a word, so a
+        // site such as discover.com would hide far more than itself.
+        let everyday = [
+            "ally",
+            "apple",
+            "bank",
+            "discover",
+            "drugs",
+            "google",
+            "health",
+            "healthcare",
+            "passwords",
+            "proton",
+            "simple",
+            "wise",
+        ];
+        for preset in exclusion_presets() {
+            let (apps, sites, _) =
+                crate::exclusions::normalize_exclusion_lists(&preset.apps, &preset.sites, &[])
+                    .unwrap();
+            assert_eq!(apps, preset.apps, "{}", preset.id);
+            assert_eq!(sites, preset.sites, "{}", preset.id);
+            let rules = crate::exclusions::Exclusions::new(&apps, &sites, &[]);
+            for word in everyday {
+                assert!(!rules.mentions_excluded(word), "{} hides {word}", preset.id);
+                assert!(
+                    !rules.mentions_excluded_site(word),
+                    "{} hides {word}",
+                    preset.id
+                );
+            }
+        }
     }
 }

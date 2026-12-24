@@ -154,7 +154,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
 
   return (
     <div className="page project-page search-page">
-      <PageHeader eyebrow="Find past work" title="Search" description="Window and page titles, files, searches, on-screen summaries and memory. Nothing leaves this Mac." />
+      <PageHeader eyebrow="Find past work" title="Search" description="Window and page titles, files, searches, on-screen summaries, and what Memoprism knows about you. Nothing leaves this Mac." />
       <form className="search-page-form" role="search" onSubmit={submit}>
         <TextField
           className="search-field"
@@ -204,7 +204,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
       {searched?.error && <p className="error-message" role="alert">Couldn't search: {searched.error}</p>}
       {searched && nothing && (
         <p className="search-empty" role="status">
-          Nothing in {scopeName} matched “{searched.query}”. Memoprism searches window and page titles, files, searches, on-screen summaries and memory; try other words.
+          Nothing in {scopeName} matched “{searched.query}”. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.
         </p>
       )}
       {searched && !nothing && (projectHits.length > 0 || result) && (

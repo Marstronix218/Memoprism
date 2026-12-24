@@ -99,7 +99,9 @@ folder and may back up the current database before migration. Do not delete or
 replace real data to simulate a first run. Use a fresh test macOS account for a
 fully isolated onboarding test when needed.
 
-1. Complete the collection, exclusions, model and agent steps on a fresh setup.
+1. Complete the collection, exclusions, project, model and agent steps on a fresh
+   setup. Check that password manager apps start excluded, and that an existing
+   installation's exclusions are unchanged after the update.
 2. Start model download. Check progress, integrity verification, and Ready state.
 3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** on Memory.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
@@ -109,10 +111,17 @@ fully isolated onboarding test when needed.
    the client and confirm further reads fail.
 6. Verify diagnostics are off by default. Opt in, review a report, open a mail
    draft without sending it, and disable diagnostics afterward if desired.
-7. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
+7. Close the window with the red button on a fresh setup. The notice appears once;
+   **Close window** hides the window, the Dock icon and menu bar item stay, and
+   activity keeps being recorded. Open it again from the menu bar and from the
+   Dock, close it again (no notice), and close it from full screen. Check that ⌘Q
+   and **Quit Memoprism** both quit.
+8. Revoke an agent and confirm its next read fails while **Undo** is still showing.
+   Press **Undo** and confirm it reads again without a new token.
+9. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
    helper should list its local tools and report that the app is closed on calls.
-8. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
-   policy updates, excluded domains and automatic pause/resume.
+10. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
+    policy updates, excluded domains and automatic pause/resume.
 
 Browser preview and unit tests do not establish native permission, menu bar,
 real download progress or external client setup behavior. Record any native

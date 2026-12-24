@@ -182,13 +182,7 @@ impl Personal {
                     subject: note.clone(),
                     ..Default::default()
                 },
-                Item::Fact(fact) => Entry {
-                    subject: format!("{}\n{}", fact.text, fact.ruled_out.as_deref().unwrap_or("")),
-                    detail: fact.reason.as_deref().unwrap_or(""),
-                    kinds: std::iter::once(fact.category.as_str())
-                        .chain(fact.is_decision().then_some(personal_facts::DECISION))
-                        .collect(),
-                },
+                Item::Fact(fact) => fact.entry(),
             })
             .collect::<Vec<_>>();
         let chosen = topic.matching(&entries, limit);
@@ -216,6 +210,61 @@ impl Personal {
     }
 }
 
+/// The facts, decisions and notes an agent with the profile scope can get,
+/// all of them, as the app shows them to the user. Nothing here is sent.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SharedProfile {
+    pub facts: Vec<SharedEntry>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SharedEntry {
+    pub text: String,
+    /// `decision` when the user said why or what they ruled out.
+    pub category: String,
+    pub reason: Option<String>,
+    pub ruled_out: Option<String>,
+}
+
+/// Built by the same code as `get_profile`, for one agent with its project
+/// limits, or for an agent without any. Writes nothing.
+pub(crate) fn shared_profile(
+    db: &Database,
+    client: Option<&ClientView>,
+    now: i64,
+) -> AppResult<SharedProfile> {
+    let rules = Exclusions::from_settings(&db.settings()?);
+    let view = match client {
+        Some(client) => projects(db, &rules, client)?,
+        None => ProjectView {
+            shared: Vec::new(),
+            allowed: None,
+            hidden: Vec::new(),
+        },
+    };
+    let personal = personal(db, &rules, &view, now)?;
+    Ok(SharedProfile {
+        facts: personal
+            .facts
+            .into_iter()
+            .map(|fact| SharedEntry {
+                category: if fact.is_decision() {
+                    personal_facts::DECISION.into()
+                } else {
+                    fact.category
+                },
+                text: fact.text,
+                reason: fact.reason,
+                ruled_out: fact.ruled_out,
+            })
+            .collect(),
+        notes: personal.notes,
+    })
+}
+
 /// One entry an agent gets.
 enum Item {
     Fact(SharedFact),
@@ -227,18 +276,7 @@ impl Item {
     fn line(self) -> String {
         match self {
             Self::Note(note) => note,
-            Self::Fact(fact) => {
-                let details = [
-                    fact.reason.map(|reason| format!("reason: {reason}")),
-                    fact.ruled_out.map(|other| format!("ruled out: {other}")),
-                ];
-                let details = details.into_iter().flatten().collect::<Vec<_>>();
-                if details.is_empty() {
-                    fact.text
-                } else {
-                    format!("{} ({})", fact.text, details.join("; "))
-                }
-            }
+            Self::Fact(fact) => fact.line(),
         }
     }
 }
@@ -1522,6 +1560,43 @@ mod tests {
         let tea = profile(&db, Some("tea"));
         assert_eq!(tea["facts"].as_array().unwrap().len(), 10);
         assert_eq!(tea["selection"]["notShown"], 54);
+    }
+
+    #[test]
+    fn the_shared_profile_shown_to_the_user_is_what_agents_can_get() {
+        let db = Database::in_memory().unwrap();
+        confirmed(&db, "Planning a trip to Tokyo", "plan");
+        decide(&db, "Host on Hetzner", "Cheaper", "Vercel");
+        note(&db, "n", "Answer in metric units", "");
+        let now = Utc::now().timestamp();
+        personal_facts::insert_for_test(&db, "Learning Rust", "skill", "suggested", now);
+        let shown = shared_profile(&db, None, now).unwrap();
+        assert_eq!(shown.notes, ["Answer in metric units"]);
+        let facts = shown
+            .facts
+            .iter()
+            .map(|fact| (fact.text.as_str(), fact.category.as_str()))
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            facts,
+            HashSet::from([
+                ("Planning a trip to Tokyo", "plan"),
+                ("Host on Hetzner", "decision"),
+            ])
+        );
+        let served = [Some("Tokyo"), Some("Vercel host"), None]
+            .map(|query| profile(&db, query).to_string())
+            .concat();
+        for text in facts.iter().map(|(text, _)| *text).chain(["metric units"]) {
+            assert!(served.contains(text), "{text}");
+        }
+        // Naming an excluded app hides it here as it does from agents.
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Vercel".into()];
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(shared_profile(&db, None, now).unwrap().facts.len(), 1);
     }
 
     #[test]

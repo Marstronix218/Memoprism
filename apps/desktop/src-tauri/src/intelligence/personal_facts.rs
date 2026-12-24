@@ -26,6 +26,7 @@ use uuid::Uuid;
 use super::{
     evidence::{clean_text, EvidenceKind, EvidenceSet},
     memory_store::{hashed_tokens, jaccard, tombstone_secret, user_text},
+    relevance::{Entry, Topic},
     rules_in,
     summary::{has_marker, looks_like_instruction, sentence_count, stem, PERSON_JUDGMENT_PHRASES},
 };
@@ -252,6 +253,9 @@ pub(crate) struct FactsView {
     pub earlier: Vec<Fact>,
     pub counts: ReviewCounts,
     pub dropped: DroppedCounts,
+    /// Takes back the answer this view follows, for a short time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_id: Option<String>,
 }
 
 /// A confirmed fact as agents may read it, before per-client filtering.
@@ -269,6 +273,39 @@ impl SharedFact {
     /// it as a decision.
     pub(crate) fn is_decision(&self) -> bool {
         self.category == DECISION || self.reason.is_some() || self.ruled_out.is_some()
+    }
+
+    /// What a question is matched against.
+    pub(crate) fn entry(&self) -> Entry<'_> {
+        Entry {
+            subject: format!("{}\n{}", self.text, self.ruled_out.as_deref().unwrap_or("")),
+            detail: self.reason.as_deref().unwrap_or(""),
+            kinds: std::iter::once(self.category.as_str())
+                .chain(self.is_decision().then_some(DECISION))
+                .collect(),
+        }
+    }
+
+    /// The reason and what was ruled out, or nothing.
+    pub(crate) fn details(&self) -> Option<String> {
+        let details = [
+            self.reason
+                .as_ref()
+                .map(|reason| format!("reason: {reason}")),
+            self.ruled_out
+                .as_ref()
+                .map(|other| format!("ruled out: {other}")),
+        ];
+        let details = details.into_iter().flatten().collect::<Vec<_>>();
+        (!details.is_empty()).then(|| details.join("; "))
+    }
+
+    /// Everything it says, as one line.
+    pub(crate) fn line(&self) -> String {
+        match self.details() {
+            Some(details) => format!("{} ({details})", self.text),
+            None => self.text.clone(),
+        }
     }
 }
 
@@ -1666,6 +1703,34 @@ pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<V
     Ok(shared)
 }
 
+/// Approved facts and decisions that fit a question the user asks Memoprism
+/// itself, best first. The same facts agents could get ([`shared`]) and the
+/// same matching; a question that names nothing ("what do you know about me")
+/// gets the most recent ones. Stays on this Mac.
+pub(crate) fn for_question(
+    db: &Database,
+    rules: &Exclusions,
+    question: &str,
+    limit: usize,
+    now: i64,
+) -> AppResult<Vec<SharedFact>> {
+    let mut facts = shared(db, rules, now)?;
+    facts.retain(|fact| !rules.mentions_excluded(&fact.line()));
+    let Some(topic) = Topic::of(question) else {
+        facts.truncate(limit);
+        return Ok(facts);
+    };
+    let chosen = topic.matching(
+        &facts.iter().map(SharedFact::entry).collect::<Vec<_>>(),
+        limit,
+    );
+    let mut facts = facts.into_iter().map(Some).collect::<Vec<_>>();
+    Ok(chosen
+        .into_iter()
+        .filter_map(|index| facts[index].take())
+        .collect())
+}
+
 // ----------------------------------------------------------------- actions
 
 fn gone() -> AppError {
@@ -1791,6 +1856,61 @@ pub(crate) fn act(
         }
         _ => return Err(AppError::InvalidInput("Unknown action.".into())),
     }
+    tx.commit()?;
+    Ok(())
+}
+
+/// A suggestion as it was before the user said No, so that they can take the
+/// answer back. Held in memory only (see [`crate::undo`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Rejected {
+    id: String,
+    text: String,
+    evidence: Vec<i64>,
+}
+
+/// What [`restore_rejected`] needs; `None` unless `id` is a waiting suggestion.
+pub(crate) fn before_rejecting(db: &Database, id: &str) -> AppResult<Option<Rejected>> {
+    let conn = db.conn();
+    let Some(fact) = facts(&conn)?
+        .into_iter()
+        .find(|fact| fact.id == id && fact.status == "suggested")
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Rejected {
+        evidence: cited_ids(&conn, id)?,
+        id: fact.id,
+        text: fact.text,
+    }))
+}
+
+/// Takes a No back: the suggestion waits for an answer again. It comes back
+/// only if its activity still supports it and no exclusion added meanwhile
+/// hides it.
+pub(crate) fn restore_rejected(db: &Database, rejected: &Rejected, now: i64) -> AppResult<()> {
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    let restored = tx.execute(
+        "UPDATE personal_facts SET status='suggested',text=?2,updated_at=?3
+         WHERE id=?1 AND status='rejected'",
+        params![rejected.id, rejected.text, now],
+    )?;
+    if restored == 0 {
+        return Err(gone());
+    }
+    for event in &rejected.evidence {
+        tx.execute(
+            "INSERT OR IGNORE INTO personal_fact_evidence(fact_id,event_id) VALUES(?1,?2)",
+            params![rejected.id, event],
+        )?;
+    }
+    untombstone(&tx, &rejected.text)?;
+    set_counter(&tx, "rejected", (counter(&tx, "rejected")? - 1).max(0))?;
+    // Links to activity deleted meanwhile go, and the suggestion with them
+    // when what is left no longer covers two days.
+    reconcile_facts(&tx)?;
+    drop_excluded(&tx, &rules_in(&tx)?)?;
     tx.commit()?;
     Ok(())
 }
@@ -2252,6 +2372,64 @@ mod tests {
         assert_eq!(
             view(&db, NOW).unwrap().dropped.wording,
             bad.len() as i64 + 1
+        );
+    }
+
+    #[test]
+    fn taking_a_no_back_restores_the_suggestion_and_forgets_the_no() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        let before = view(&db, NOW).unwrap().suggested[0].evidence.len();
+        let rejected = before_rejecting(&db, &id).unwrap().unwrap();
+        act(&db, &id, "reject", None, NOW).unwrap();
+        // The No itself is complete: no text stays in the database.
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM personal_facts WHERE text<>''"),
+            0
+        );
+        assert!(shared(&db, &Default::default(), NOW).unwrap().is_empty());
+
+        restore_rejected(&db, &rejected, NOW + 5).unwrap();
+        let state = view(&db, NOW + 5).unwrap();
+        assert_eq!(texts(&state.suggested), [TRIP]);
+        assert_eq!(state.suggested[0].evidence.len(), before);
+        assert_eq!(state.counts.rejected, 0);
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM personal_fact_tombstones"),
+            0
+        );
+        // Still only a suggestion: AI apps get nothing until a Yes.
+        assert!(shared(&db, &Default::default(), NOW + 5)
+            .unwrap()
+            .is_empty());
+        act(&db, &id, "approve", None, NOW + 6).unwrap();
+        assert!(before_rejecting(&db, &id).unwrap().is_none());
+        assert!(restore_rejected(&db, &rejected, NOW + 7).is_err());
+    }
+
+    #[test]
+    fn a_no_is_not_taken_back_over_a_new_exclusion_or_deleted_activity() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        let rejected = before_rejecting(&db, &id).unwrap().unwrap();
+        act(&db, &id, "reject", None, NOW).unwrap();
+        db.conn()
+            .execute("DELETE FROM activity_events", [])
+            .unwrap();
+        restore_rejected(&db, &rejected, NOW + 1).unwrap();
+        assert!(view(&db, NOW + 1).unwrap().suggested.is_empty());
+
+        let (db, id) = suggested_trip(&[1, 3]);
+        let rejected = before_rejecting(&db, &id).unwrap().unwrap();
+        act(&db, &id, "reject", None, NOW).unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Tokyo".into()];
+            Ok(())
+        })
+        .unwrap();
+        restore_rejected(&db, &rejected, NOW + 1).unwrap();
+        assert!(view(&db, NOW + 1).unwrap().suggested.is_empty());
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM personal_facts WHERE text<>''"),
+            0
         );
     }
 

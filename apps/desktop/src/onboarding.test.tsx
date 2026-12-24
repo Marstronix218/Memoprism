@@ -11,6 +11,45 @@ beforeEach(() => {
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
 });
 
+it("opens on what Memoprism is for and says how much history it reads and keeps", async () => {
+  render(<App />);
+  expect(await screen.findByRole("heading", { level: 1, name: "Memoprism gets to know you. You decide what it shares." })).toBeInTheDocument();
+  expect(screen.getByText(/only a yes is shared with the AI apps you let read your profile/)).toBeInTheDocument();
+  expect(screen.getByText(/reads up to 90 days of history to build your first profile, then keeps only the last 30/)).toBeInTheDocument();
+  // Page and document contents stay out unless the user turns on Screen context.
+  expect(screen.getByText(/unless you turn on Screen context in Settings/)).toBeInTheDocument();
+});
+
+it("says few facts will come when both sources are off, and not once one is chosen", async () => {
+  vi.mocked(api.settings).mockResolvedValue({ ...structuredClone(mockSettings), selectedBrowserProfileIds: [], collectionStatus: { ...mockSettings.collectionStatus, accessibilityGranted: false } });
+  const finish = async (choose: boolean) => {
+    const { unmount } = render(<App />);
+    const [profile] = await screen.findAllByRole("checkbox");
+    if (choose) fireEvent.click(profile);
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByRole("heading", { name: "Choose what stays out." });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
+    await screen.findByRole("heading", { name: /Downloading the local model/ });
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByRole("button", { name: /Finish setup/ });
+    const shown = screen.queryByText(/expect few facts about you/) !== null;
+    unmount();
+    return shown;
+  };
+  expect(await finish(false)).toBe(true);
+  expect(await finish(true)).toBe(false);
+});
+
+it("starts each step at the top", async () => {
+  render(<App />);
+  await screen.findAllByRole("checkbox");
+  document.documentElement.scrollTop = 400;
+  fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  await screen.findByRole("heading", { name: "Choose what stays out." });
+  expect(document.documentElement.scrollTop).toBe(0);
+});
+
 it("explains a permission failure and lets the user continue setup", async () => {
   vi.spyOn(api, "requestAccessibility").mockRejectedValue(new Error("System Settings unavailable"));
   render(<App />);

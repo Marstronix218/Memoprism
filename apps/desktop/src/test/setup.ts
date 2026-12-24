@@ -6,6 +6,7 @@ import { resetNowConversation } from "../lib/nowConversation";
 import { resetPreviewProjects } from "../lib/mockData";
 import { resetPreviewFacts } from "../lib/factsPreview";
 import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
+import { resetUndo } from "../lib/undo";
 
 // jsdom has no layout; the Select scrolls its active option into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -47,6 +48,7 @@ afterEach(() => {
   resetNowConversation();
   resetPreviewProjects();
   resetPreviewAgentAccess();
+  resetUndo();
   resetPreviewFacts();
   localStorage.clear();
   window.location.hash = "";

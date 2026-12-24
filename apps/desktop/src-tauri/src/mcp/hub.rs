@@ -1,7 +1,7 @@
 use super::{
     catalog::{parse_arguments, ProjectReport, ToolArguments, ToolName},
     consent::{evaluate, CallAsk, ClientView, GrantView, RequestView, Verdict},
-    store::{AuditRow, GrantInput},
+    store::{AuditRow, GrantInput, RemovedClient, ReplacedToken, RevokedClient},
     wire::{WireErrorCode, WireOp, WireOutcome, WireRequest, WireResponse, WIRE_VERSION},
 };
 use crate::{
@@ -127,26 +127,28 @@ impl ConsentHub {
             project_id: None,
         })
     }
-    pub fn rotate_client_token(&self, id: &str) -> AppResult<String> {
+    /// The new token, and the one it replaced for undo.
+    pub fn rotate_client_token(&self, id: &str) -> AppResult<(String, Option<ReplacedToken>)> {
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
+        let replaced = self.db.mcp_current_token(id)?;
         let token = self.db.mcp_rotate_token(id, Utc::now().timestamp())?;
         self.notify();
-        Ok(token)
+        Ok((token, replaced))
     }
-    pub fn revoke_client(&self, id: &str) -> AppResult<()> {
+    pub fn revoke_client(&self, id: &str) -> AppResult<Option<RevokedClient>> {
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
-        self.db.mcp_revoke_client(id, Utc::now().timestamp())?;
+        let revoked = self.db.mcp_revoke_client(id, Utc::now().timestamp())?;
         self.notify();
-        Ok(())
+        Ok(revoked)
     }
-    pub fn remove_client(&self, id: &str) -> AppResult<()> {
+    pub fn remove_client(&self, id: &str) -> AppResult<Option<RemovedClient>> {
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
-        self.db.mcp_remove_client(id)?;
+        let removed = self.db.mcp_remove_client(id)?;
         self.notify();
-        Ok(())
+        Ok(removed)
     }
     pub fn set_grant(&self, client_id: Option<&str>, input: &GrantInput) -> AppResult<GrantView> {
         let _guard = self.policy_lock.write().unwrap_or_else(|e| e.into_inner());
@@ -1022,7 +1024,7 @@ mod tests {
         let (client, token) = approved(&hub);
         let writer_hub = hub.clone();
         *hub.before_write.lock().unwrap() = Some(Box::new(move || {
-            writer_hub.revoke_client(&client.id).unwrap()
+            writer_hub.revoke_client(&client.id).unwrap();
         }));
         let response = hub.handle(request(Some(&token), "get_profile"));
         assert!(matches!(response.outcome,WireOutcome::Denied{ref reason,..} if reason=="revoked"));
@@ -1445,8 +1447,9 @@ mod tests {
             .unwrap();
         let writer_hub = hub.clone();
         let id = client.id.clone();
-        *hub.before_write.lock().unwrap() =
-            Some(Box::new(move || writer_hub.revoke_client(&id).unwrap()));
+        *hub.before_write.lock().unwrap() = Some(Box::new(move || {
+            writer_hub.revoke_client(&id).unwrap();
+        }));
         assert!(
             matches!(hub.handle(report_request(&token, "r1", report_args())).outcome,WireOutcome::Denied{ref reason,..} if reason=="revoked")
         );

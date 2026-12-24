@@ -22,6 +22,28 @@ pub struct GrantInput {
     pub include_search_queries: bool,
     pub expires_at: Option<i64>,
 }
+/// What undoing a revocation restores: the agent's state and the rules that
+/// were in force. Ids only.
+#[derive(Debug, Clone)]
+pub struct RevokedClient {
+    pub id: String,
+    pub status: String,
+    grants: Vec<String>,
+}
+/// A removed agent and its rules, as stored (the token only as its hash).
+#[derive(Debug, Clone)]
+pub struct RemovedClient {
+    client: Vec<Row>,
+    grants: Vec<Row>,
+}
+/// A token that was replaced, as stored: its hash, never the token.
+#[derive(Debug, Clone)]
+pub struct ReplacedToken {
+    pub id: String,
+    hash: String,
+    hint: Option<String>,
+    created_at: Option<i64>,
+}
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuditFilter {
@@ -291,9 +313,25 @@ impl Database {
         )?;
         Ok(())
     }
-    pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<()> {
+    /// Stops an agent's access. Returns what it takes to give it back, or
+    /// `None` when it was already revoked.
+    pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<Option<RevokedClient>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let status = tx
+            .query_row(
+                "SELECT status FROM mcp_clients WHERE id=?1 AND status<>'revoked'",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let grants = tx
+            .prepare("SELECT id FROM mcp_grants WHERE client_id=?1 AND revoked_at IS NULL")?
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if status.is_none() {
+            return Ok(None);
+        }
         tx.execute(
             "UPDATE mcp_clients SET status='revoked',revoked_at=?2 WHERE id=?1",
             params![id, now],
@@ -304,6 +342,63 @@ impl Database {
         )?;
         tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
         tx.commit()?;
+        Ok(status.map(|status| RevokedClient {
+            id: id.into(),
+            status,
+            grants,
+        }))
+    }
+    /// Gives a just revoked agent back the access it had, and no more.
+    /// Requests it had waiting stay cancelled.
+    pub fn mcp_restore_revoked_client(&self, client: &RevokedClient) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(
+            "UPDATE mcp_clients SET status=?2,revoked_at=NULL WHERE id=?1 AND status='revoked'",
+            params![client.id, client.status],
+        )? != 1
+        {
+            return Err(invalid("This AI app is no longer here."));
+        }
+        for grant in &client.grants {
+            tx.execute(
+                "UPDATE mcp_grants SET revoked_at=NULL WHERE id=?1 AND client_id=?2",
+                params![grant, client.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// The hash of the token an agent uses now, to put back after
+    /// [`Self::mcp_rotate_token`].
+    pub fn mcp_current_token(&self, id: &str) -> AppResult<Option<ReplacedToken>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT token_hash,token_hint,token_created_at FROM mcp_clients
+                 WHERE id=?1 AND token_hash IS NOT NULL",
+                [id],
+                |row| {
+                    Ok(ReplacedToken {
+                        id: id.into(),
+                        hash: row.get(0)?,
+                        hint: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+    /// Puts the earlier token back; the one that replaced it stops working.
+    pub fn mcp_restore_token(&self, token: &ReplacedToken) -> AppResult<()> {
+        if self.conn().execute(
+            "UPDATE mcp_clients SET token_hash=?2,token_hint=?3,token_created_at=?4
+             WHERE id=?1 AND status<>'revoked'",
+            params![token.id, token.hash, token.hint, token.created_at],
+        )? != 1
+        {
+            return Err(invalid("This AI app is no longer here."));
+        }
         Ok(())
     }
     /// Sets which projects an agent may see: `None` = every project (the
@@ -347,9 +442,45 @@ impl Database {
     pub fn mcp_prune_project_allowlists(&self) -> AppResult<usize> {
         prune_project_allowlists(&self.conn())
     }
-    pub fn mcp_remove_client(&self, id: &str) -> AppResult<()> {
-        self.conn()
-            .execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+    /// Removes an agent with its rules and requests, and returns them.
+    pub fn mcp_remove_client(&self, id: &str) -> AppResult<Option<RemovedClient>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let removed = RemovedClient {
+            client: rows(&tx, "mcp_clients", "id", id)?,
+            grants: rows(&tx, "mcp_grants", "client_id", id)?,
+        };
+        tx.execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+        tx.commit()?;
+        Ok((!removed.client.is_empty()).then_some(removed))
+    }
+    /// Puts a just removed agent and its rules back as they were. Requests it
+    /// had waiting are gone.
+    pub fn mcp_restore_removed_client(&self, removed: &RemovedClient) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (table, rows) in [
+            ("mcp_clients", &removed.client),
+            ("mcp_grants", &removed.grants),
+        ] {
+            for row in rows {
+                let columns = row
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>();
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {table}({}) VALUES({})",
+                        columns.join(","),
+                        vec!["?"; columns.len()].join(",")
+                    ),
+                    rusqlite::params_from_iter(row.iter().map(|(_, value)| value)),
+                )?;
+            }
+        }
+        // A project deleted meanwhile must not come back into its list.
+        prune_project_allowlists(&tx)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn mcp_requests(&self) -> AppResult<Vec<RequestView>> {
@@ -473,6 +604,26 @@ impl Database {
         )?)
     }
 }
+type Row = Vec<(String, rusqlite::types::Value)>;
+
+/// Every column of the rows of `table` where `column` is `id`.
+fn rows(conn: &rusqlite::Connection, table: &str, column: &str, id: &str) -> AppResult<Vec<Row>> {
+    let mut statement = conn.prepare(&format!("SELECT * FROM {table} WHERE {column}=?1"))?;
+    let names = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let rows = statement.query_map([id], |row| {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Ok((name.clone(), row.get(index)?)))
+            .collect::<rusqlite::Result<Row>>()
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 fn put_grant(
     conn: &rusqlite::Connection,
     client_id: Option<&str>,
@@ -766,6 +917,76 @@ mod tests {
         db.mcp_remove_client(&client.id).unwrap();
         assert!(db.mcp_client(&client.id).unwrap().is_none());
         assert!(db.mcp_requests().unwrap().is_empty());
+    }
+    #[test]
+    fn a_revoked_agent_reads_nothing_until_undo_gives_back_the_same_access() {
+        let db = Database::in_memory().unwrap();
+        let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        connect(&db, &client);
+        db.mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        db.mcp_put_grant(Some(&client.id), &profile("ask"), "user", NOW + 1)
+            .unwrap();
+        let allowed = || {
+            let client = db.mcp_lookup_token(&token).unwrap();
+            super::super::consent::evaluate(
+                client.as_ref(),
+                "codex",
+                &ask(Scope::Profile),
+                &db.mcp_grants().unwrap(),
+                &[],
+                false,
+                NOW + 5,
+            )
+        };
+        let before = format!("{:?}", allowed());
+        let revoked = db.mcp_revoke_client(&client.id, NOW + 2).unwrap().unwrap();
+        assert!(db.mcp_grants().unwrap().is_empty());
+        assert_ne!(format!("{:?}", allowed()), before);
+        // A second press has nothing to take back.
+        assert!(db.mcp_revoke_client(&client.id, NOW + 3).unwrap().is_none());
+
+        db.mcp_restore_revoked_client(&revoked).unwrap();
+        assert_eq!(format!("{:?}", allowed()), before);
+        // Only the rule in force came back, not the one it had replaced.
+        let grants = db.mcp_grants().unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].mode, "ask");
+        assert!(db.mcp_restore_revoked_client(&revoked).is_err());
+    }
+    #[test]
+    fn undoing_a_new_token_puts_the_earlier_one_back() {
+        let db = Database::in_memory().unwrap();
+        let (client, old) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        let replaced = db.mcp_current_token(&client.id).unwrap().unwrap();
+        let new = db.mcp_rotate_token(&client.id, NOW + 1).unwrap();
+        assert!(db.mcp_lookup_token(&old).unwrap().is_none());
+        db.mcp_restore_token(&replaced).unwrap();
+        assert!(db.mcp_lookup_token(&new).unwrap().is_none());
+        let restored = db.mcp_lookup_token(&old).unwrap().unwrap();
+        assert_eq!(restored.token_hint, client.token_hint);
+    }
+    #[test]
+    fn a_removed_agent_comes_back_with_its_rules_and_project_limits() {
+        let db = Database::in_memory().unwrap();
+        let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        connect(&db, &client);
+        db.mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        db.mcp_set_project_allowlist(&client.id, Some(&[]), NOW)
+            .unwrap();
+        let before = format!("{:?}", db.mcp_clients().unwrap());
+        let removed = db.mcp_remove_client(&client.id).unwrap().unwrap();
+        assert!(db.mcp_clients().unwrap().is_empty() && db.mcp_grants().unwrap().is_empty());
+        assert!(db.mcp_lookup_token(&token).unwrap().is_none());
+        db.mcp_restore_removed_client(&removed).unwrap();
+        assert_eq!(format!("{:?}", db.mcp_clients().unwrap()), before);
+        // Seeing no project is a limit, and it holds.
+        assert_eq!(
+            db.mcp_clients().unwrap()[0].project_allowlist,
+            Some(Vec::new())
+        );
+        assert!(db.mcp_remove_client("unknown").unwrap().is_none());
     }
     #[test]
     fn audit_filters_paginate_retention_and_delete_all() {

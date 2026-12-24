@@ -155,7 +155,7 @@ svg { flex-shrink: 0; }
 .setup-shell { min-height: 100vh; display: grid; place-items: center; padding: var(--space-8); background: var(--bg); }
 .setup-panel { width: min(860px, 100%); min-height: 660px; display: grid; grid-template-rows: auto auto 1fr auto; padding: var(--space-6) var(--space-8) var(--space-6); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--panel); }
 .setup-brand { display: flex; gap: var(--space-2); align-items: center; font-size: var(--text-md); }
-.setup-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--space-2); margin: var(--space-6) 0 var(--space-7); }
+.setup-progress { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); margin: var(--space-6) 0 var(--space-7); }
 .setup-progress > div { display: grid; grid-template-columns: 22px 1fr; align-items: center; gap: var(--space-1-5); position: relative; color: var(--text-3); }
 .setup-progress > div::after { content: ""; position: absolute; left: 28px; right: 5px; top: 10px; height: 1px; background: var(--line); }
 .setup-progress > div:last-child::after { display: none; }
@@ -1291,3 +1291,25 @@ fieldset:disabled { color: var(--text-disabled); }
 .day-picker-popover footer { display: flex; align-items: center; justify-content: space-between; margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .day-picker-popover footer small { font-size: 12.5px; color: var(--text-3); }
 .day-picker .day-picker-today { height: 26px; padding: 0 var(--space-2); font-size: 14px; color: var(--accent); }
+
+/* Exclusions: groups added in one step */
+.exclusion-presets { display: grid; margin: 0; padding: 0; list-style: none; }
+.exclusion-presets li { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
+.exclusion-presets li:first-child { border-top: 0; padding-top: 0; }
+.exclusion-presets li > div { min-width: 0; }
+.exclusion-presets strong { font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.exclusion-presets p { margin: 2px 0 var(--space-1); color: var(--text-3); font-size: var(--text-xs); }
+
+/* Undo: what was just removed */
+.undo-bar { position: fixed; right: var(--space-6); bottom: var(--space-6); z-index: 90; display: grid; justify-items: end; gap: var(--space-2); }
+.undo-offer { display: flex; align-items: center; gap: var(--space-3); max-width: 460px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); color: var(--text); background: var(--surface-raised); box-shadow: var(--shadow-overlay); font-size: var(--text-sm); }
+.undo-offer > span { min-width: 0; overflow-wrap: anywhere; }
+.undo-inline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+
+/* What an AI app could read */
+.approval-ask { color: var(--text); font-size: var(--text-lg); }
+.shared-profile { max-height: 260px; margin: var(--space-3) 0; padding: var(--space-3) var(--space-4); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-inset); }
+.shared-profile p { margin: 0 0 var(--space-2); color: var(--text-2); font-size: var(--text-sm); }
+.shared-profile ul { display: grid; gap: var(--space-1-5); margin: 0; padding-left: var(--space-4); }
+.shared-profile li { color: var(--text); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.shared-profile small { color: var(--text-3); font-size: var(--text-xs); }

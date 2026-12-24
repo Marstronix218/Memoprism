@@ -133,11 +133,11 @@ describe("Now status line", () => {
     expect(within(status).queryByText(/No agents connected/)).not.toBeInTheDocument();
   });
 
-  it("prefers the name an agent reports about itself", async () => {
+  it("names an agent as the user knows it, not by its raw reported name", async () => {
     vi.mocked(api.mcpOverview).mockResolvedValue(mcp({ clients: [client({ label: "Claude Code (setup)", reportedName: "claude-code" })] }));
     await renderNow();
 
-    expect(await within(screen.getByLabelText("Memoprism status")).findByText(/claude-code can use your context/)).toBeInTheDocument();
+    expect(await within(screen.getByLabelText("Memoprism status")).findByText(/Claude Code \(setup\) can use your context/)).toBeInTheDocument();
   });
 
   it("does not count pending or revoked agents as connected", async () => {
@@ -504,6 +504,20 @@ describe("asking from Now", () => {
 
     expect(await screen.findByText("You wrote this")).toBeInTheDocument();
     expect(screen.getByText("Inferred by Memoprism")).toBeInTheDocument();
+  });
+
+  it("finds the facts and decisions the user approved, and labels them", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [
+      { kind: "memory", title: "Building a coffee tracking app", source: "fact", userConfirmed: true },
+      { kind: "memory", title: "Client sites run on one server", source: "decision", userConfirmed: true },
+    ] }));
+    await renderNow();
+    ask("What app am I building?");
+
+    const fact = (await screen.findByText("Building a coffee tracking app")).closest("li")!;
+    expect(fact).toHaveTextContent("About you");
+    expect(fact).toHaveTextContent("You approved this");
+    expect(screen.getByText("Client sites run on one server").closest("li")).toHaveTextContent("Your decision");
   });
 
   it("says when nothing matched and what Memoprism searches", async () => {

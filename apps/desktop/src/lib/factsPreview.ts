@@ -2,7 +2,7 @@
  * Sample "Facts about you" for the browser preview and tests. Stateful, so
  * Yes, Edit, No and delete behave as they do in the app. All made up.
  */
-import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData } from "../types";
+import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData, SharedProfile } from "../types";
 import { mockProfile } from "./mockData";
 
 const DAY = 86_400;
@@ -92,11 +92,30 @@ function seedFacts(): PersonalFacts {
 
 let facts = seedFacts();
 let confirmedItems = new Set<string>();
+/** The sample facts before the last No, for its Undo. */
+let beforeReject: { undoId: string; facts: PersonalFacts } | undefined;
 
 /** Restores the sample facts; tests call it between cases. */
 export function resetPreviewFacts() {
   facts = seedFacts();
   confirmedItems = new Set();
+  beforeReject = undefined;
+}
+
+export function previewUndo(undoId: string) {
+  if (beforeReject?.undoId !== undoId) throw new Error("It's too late to undo that.");
+  facts = beforeReject.facts;
+  beforeReject = undefined;
+}
+
+/** Approved facts and notes, as an AI app could read them. */
+export function previewSharedProfile(): SharedProfile {
+  return {
+    facts: facts.confirmed.map(({ text, category, reason, ruledOut }) => ({ text, category: reason || ruledOut ? "decision" : category, reason, ruledOut })),
+    notes: mockProfile.sections.filter((section) => section.id !== "projects").flatMap((section) => section.items)
+      .filter((item) => item.provenance === "user")
+      .map((item) => (item.description ? `${item.label} — ${item.description}` : item.label)),
+  };
 }
 
 export function previewFacts(): PersonalFacts {
@@ -140,6 +159,9 @@ export function previewFactAction(id: string, action: PersonalFactAction, text?:
     rest.confirmed = [fact(`${id}-next`, wording ?? "", current.category, { status: "confirmed", confirmedAt: nowSeconds(), ...stored(details) }), ...rest.confirmed];
   } else if (action === "reject") {
     rest.counts = { ...facts.counts, rejected: facts.counts.rejected + 1 };
+    beforeReject = { undoId: `preview-${id}`, facts };
+    facts = rest;
+    return { ...rest, undoId: beforeReject.undoId };
   }
   facts = rest;
   return facts;

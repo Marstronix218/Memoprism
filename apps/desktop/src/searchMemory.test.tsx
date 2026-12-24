@@ -223,8 +223,8 @@ describe("Memory", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh understanding" }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole("button", { name: "Edit correction" }));
-    expect(screen.getByRole("dialog", { name: "Edit authoritative correction" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Edit note: Memoprism is local-first" }));
+    expect(screen.getByRole("dialog", { name: "Edit your note" })).toBeInTheDocument();
     expect(screen.getByLabelText("What should Memoprism know?")).toHaveValue("Memoprism is local-first");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
@@ -233,6 +233,32 @@ describe("Memory", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Edit summary" }));
     expect(screen.getByRole("dialog", { name: "Edit profile summary" })).toBeInTheDocument();
+  });
+
+  it("offers Undo after removing a note, clearing the summary and hiding a guess", async () => {
+    const undone = vi.spyOn(api, "undoChange").mockResolvedValue(undefined);
+    const reads = vi.spyOn(api, "profile").mockResolvedValue(clone(mockProfile));
+    vi.spyOn(api, "removeCorrection").mockResolvedValue({ ...clone(mockProfile), undoId: "note" });
+    vi.spyOn(api, "saveProfileSummary").mockResolvedValue({ ...clone(mockProfile), summary: "", undoId: "summary" });
+    vi.spyOn(api, "dismissInference").mockResolvedValue({ ...clone(mockProfile), undoId: "guess" });
+    await renderAt("#/profile", "What Memoprism remembers about you");
+    await screen.findByText(mockProfile.summary);
+    const bar = screen.getByRole("status", { name: "Undo" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove note: Memoprism is local-first" }));
+    expect(await within(bar).findByText("Removed “Memoprism is local-first”.")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Hide inference" })[0]);
+    expect(await within(bar).findByRole("button", { name: /^Undo: Hid/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(screen.queryByText(mockProfile.summary)).not.toBeInTheDocument());
+
+    const before = reads.mock.calls.length;
+    fireEvent.click(await within(bar).findByRole("button", { name: "Undo: Cleared your summary." }));
+    expect(await screen.findByText(mockProfile.summary)).toBeInTheDocument();
+    expect(undone.mock.calls).toEqual([["summary"]]);
+    expect(reads.mock.calls.length).toBeGreaterThan(before);
+    expect(within(bar).queryByText("Cleared your summary.")).not.toBeInTheDocument();
+    expect(within(bar).getByText("Removed “Memoprism is local-first”.")).toBeInTheDocument();
   });
 
   it("says which projects have memory to review", async () => {

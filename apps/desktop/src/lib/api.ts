@@ -26,6 +26,7 @@ import type {
   DecisionDetails,
   PersonalFactAction,
   PersonalFacts,
+  SharedProfile,
   ProfileData,
   PredictionDashboard,
   PredictionFeedback,
@@ -97,7 +98,7 @@ import {
   previewSetProjectStatus,
   previewUpdateProject,
 } from "./mockData";
-import { previewAddDecision, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile } from "./factsPreview";
+import { previewAddDecision, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile, previewSharedProfile, previewUndo } from "./factsPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -125,10 +126,10 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
-export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction)$/;
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|undo_change)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -396,6 +397,17 @@ export const api = {
     if (action === "reject" || action === "delete" || action === "no_longer_true" || action === "change") clearResourceCache(FORGET_FACT_EVENT);
     return facts;
   },
+  /** Every approved fact, decision and note an AI app could read (`clientId`: this one). Nothing is sent. */
+  sharedProfile: (clientId?: string) => callPreview<SharedProfile>("preview_shared_profile", { clientId }, previewSharedProfile),
+  /** Takes back a one-click removal, by the `undoId` it returned. */
+  undoChange: (undoId: string) => callPreview<void>("undo_change", { undoId }, () => previewUndo(undoId)),
+  /** The first time the window is closed, the app asks this page to explain what that does. */
+  onCloseNotice: async (handler: () => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen("close-notice", () => handler());
+  },
+  confirmWindowClose: () => call<void>("confirm_window_close"),
+  quitApp: () => call<void>("quit_app"),
   /** Stores a decision the user entered themselves. */
   addPersonalDecision: (choice: string, details: DecisionDetails) =>
     callPreview<PersonalFacts>("add_personal_decision", { choice, ...details }, () => previewAddDecision(choice, details)),
@@ -484,8 +496,8 @@ export const api = {
     if (!isTauri()) throw new Error("Rotate agent tokens in the Memoprism desktop app.");
     return invoke<McpClientSetup>("rotate_mcp_client_token", { clientId });
   },
-  revokeMcpClient: (clientId: string) => call<void>("revoke_mcp_client", { clientId }, undefined),
-  removeMcpClient: (clientId: string) => call<void>("remove_mcp_client", { clientId }, undefined),
+  revokeMcpClient: (clientId: string) => call<{ undoId?: string } | undefined>("revoke_mcp_client", { clientId }, undefined),
+  removeMcpClient: (clientId: string) => call<{ undoId?: string } | undefined>("remove_mcp_client", { clientId }, undefined),
   setMcpGrant: (clientId: string | undefined, input: McpGrantInput) => call<void>("set_mcp_grant", { clientId, input }, undefined),
   /** `null` = every project; `[]` = none; otherwise project keys. */
   setMcpProjectAllowlist: (clientId: string, projects: string[] | null) => call<void>("set_mcp_project_allowlist", { clientId, projects }, undefined),

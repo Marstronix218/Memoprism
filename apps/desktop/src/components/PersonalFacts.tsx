@@ -6,7 +6,10 @@ import { IconButton } from "@/components/ui/icon-button";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "./ui";
 import { useResource } from "../hooks/useResource";
-import { api } from "../lib/api";
+import { api, isDesktopRuntime } from "../lib/api";
+import { offerUndo } from "../lib/undo";
+import { useModelStatus } from "../hooks/useModelStatus";
+import { useAppStatus } from "../state/AppStatus";
 import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactDropReason, PersonalFactEvidence, PersonalFacts } from "../types";
 
 /** Longest wording a fact can be given. */
@@ -56,7 +59,9 @@ export function usePersonalFacts() {
   const act: Act = (fact, action, text, details) => {
     const answer = queue.current.then(async () => {
       try {
-        resource.setData(await (details ? api.personalFactAction(fact.id, action, text, details) : api.personalFactAction(fact.id, action, text)));
+        const next = await (details ? api.personalFactAction(fact.id, action, text, details) : api.personalFactAction(fact.id, action, text));
+        resource.setData(next);
+        offerUndo(next.undoId, `You said No to “${fact.text}”.`, resource.reload);
         return true;
       } catch (cause) {
         // Expired, excluded or answered meanwhile: show what is there now.
@@ -179,7 +184,7 @@ function Details({ fact }: { fact: PersonalFact }) {
   if (!fact.reason && !fact.ruledOut) return null;
   return (
     <p className="fact-details">
-      {fact.reason && <span>Because {fact.reason.replace(/^because\s+/i, "")}</span>}
+      {fact.reason && <span>Why: {fact.reason}</span>}
       {fact.ruledOut && <span>Ruled out: {fact.ruledOut}</span>}
     </p>
   );
@@ -336,7 +341,7 @@ function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: 
   };
   return (
     <form className="fact-ask" aria-label="Why you chose this" onSubmit={submit}>
-      <p className="fact-text">“{fact.text}”: what made you pick this one?</p>
+      <p className="fact-text">“{fact.text}”. Want to add why?</p>
       <div className="fact-edit has-details">
         <DetailFields details={details} onChange={setDetails} />
         <div className="fact-form-actions">
@@ -355,7 +360,7 @@ function doneMessage(outcome: PersonalFactAction | "gone", fact: PersonalFact): 
     case "gone": return `“${fact.text}” is no longer available, so nothing was changed.`;
     case "approve": return "Added to Facts about you. Agents allowed to read your profile can now see it when it fits what they ask.";
     case "still_true": return `Kept “${fact.text}”. Agents allowed to read your profile can see it again.`;
-    case "reject": return "Got it. Memoprism won't suggest that again.";
+    case "reject": return "Got it. Memoprism deleted that suggestion and won't make it again.";
     case "no_longer_true": return `Removed “${fact.text}”.`;
     case "edit": return "Saved.";
     case "change": return `Saved. Agents no longer get “${fact.text}”; it's under Earlier decisions.`;
@@ -399,12 +404,45 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
   return { heading, message, setMessage, onDone, question };
 }
 
+/** Nothing suggested, approved or turned down so far. */
+function noFactsYet(facts: PersonalFacts): boolean {
+  const { counts } = facts;
+  return ![facts.suggested, facts.needsReview, facts.confirmed, facts.earlier].some((list) => list.length)
+    && counts.approvedUnchanged + counts.approvedEdited + counts.rejected === 0;
+}
+
+/** Now, before the first fact: what will appear here, when, and what it depends on. */
+function FirstFactsNote() {
+  const { settings } = useAppStatus();
+  const model = useModelStatus();
+  if (!settings.data) return null;
+  const titles = settings.data.collectionStatus.accessibilityGranted;
+  const history = settings.data.selectedBrowserProfileIds.length > 0;
+  const waitingForModel = isDesktopRuntime() && !model.loading && model.status?.state !== "ready";
+  return (
+    <section className="home-section" aria-labelledby="home-facts-title">
+      <div className="home-section-head"><h2 id="home-facts-title">Facts about you</h2></div>
+      <div className="home-empty">
+        <p>Memoprism will suggest short facts about you here, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with AI apps you let read your profile.</p>
+        <p className="now-muted">
+          The first ones can appear once related activity shows up on two different days{history ? ", and the browser history you imported counts" : ""}. Memoprism looks once a day.
+          {waitingForModel && " It also needs the on-device model, which isn't ready yet."}
+        </p>
+        {!titles && !history && (
+          <p className="now-muted">Most facts come from window titles and browser history, and both are off. <a className="now-link" href="#/settings">Turn one on in Settings</a></p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /** Now's card: plans to re-check first, then new suggestions, at most three. */
 export function FactsToReview() {
   const { data, error, act } = usePersonalFacts();
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);
   const waiting = data ? [...data.needsReview, ...data.suggested] : [];
   const failed = !data && error;
+  if (data && !waiting.length && !message && noFactsYet(data)) return <FirstFactsNote />;
   if (!waiting.length && !message && !failed) return null;
   const more = waiting.length - NOW_LIMIT;
   return (

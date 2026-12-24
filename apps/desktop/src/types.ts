@@ -146,6 +146,8 @@ export interface ProfileData {
   savedCorrectionId?: string;
   /** Set when adding a retired project restored it. */
   restoredProject?: string;
+  /** Takes back the removal this follows, for a short time. */
+  undoId?: string;
 }
 
 export type PersonalFactCategory = "interest" | "preference" | "plan" | "skill" | "routine" | "decision";
@@ -205,6 +207,21 @@ export interface PersonalFacts {
   earlier: PersonalFact[];
   counts: { approvedUnchanged: number; approvedEdited: number; rejected: number };
   dropped: Record<PersonalFactDropReason, number>;
+  /** Takes back the No this follows, for a short time. */
+  undoId?: string;
+}
+
+/** A fact or decision as an AI app with the Profile permission could read it. */
+export interface SharedProfileFact {
+  text: string;
+  category: PersonalFactCategory;
+  reason: string | null;
+  ruledOut: string | null;
+}
+
+export interface SharedProfile {
+  facts: SharedProfileFact[];
+  notes: string[];
 }
 
 export interface BrowserProfile {
@@ -669,6 +686,8 @@ export interface McpClientSetup {
   client: McpClient;
   token: string;
   snippets: Record<McpClientKind, string>;
+  /** Puts back the key this one replaced, for a short time. */
+  undoId?: string;
 }
 export interface McpAuditFilter {
   clientId?: string;

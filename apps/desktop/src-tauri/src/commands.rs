@@ -36,6 +36,7 @@ use crate::{
     db::{Database, PurgeCounts},
     error::{AppError, AppResult},
     exclusions::{self, Exclusions, TimeWindow},
+    intelligence::personal_facts::{self, SharedFact},
     legacy_keys,
     memory::safe_local_search,
     model::{
@@ -54,6 +55,7 @@ use crate::{
     },
     prediction::{self, PredictionDashboard, PredictionHistoryItem},
     threading::semantic_topics,
+    undo::Change,
 };
 
 pub struct AppState {
@@ -66,6 +68,8 @@ pub struct AppState {
     pub prediction_lock: Arc<AtomicBool>,
     pub mcp: Arc<crate::mcp::hub::ConsentHub>,
     pub mcp_running: bool,
+    /// What the last few one-click removals took away.
+    pub undo: crate::undo::UndoStore,
 }
 
 fn acquire_prediction(lock: &Arc<AtomicBool>) -> AppResult<RefreshPermit> {
@@ -1219,26 +1223,54 @@ fn save_project_correction_in(
 
 #[tauri::command]
 pub fn remove_profile_correction(id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    let removed = state.mcp.with_policy_write(|| {
+        let removed = state
+            .db
+            .corrections()?
+            .into_iter()
+            .find(|item| item.id == id);
+        state.db.remove_correction(&id)?;
+        Ok(removed)
+    })?;
+    let undo = removed.map(|item| state.undo.keep(Change::Correction(item)));
+    with_undo(profile_to_ui(&state.db)?, undo)
+}
+
+/// `value` with the id that takes the change back.
+fn with_undo(mut value: Value, undo: Option<String>) -> AppResult<Value> {
+    if let Some(id) = undo {
+        value["undoId"] = json!(id);
+    }
+    Ok(value)
+}
+
+/// Takes back one of the last few one-click removals, by the `undoId` its
+/// command returned. Under the policy lock, like the removal.
+#[tauri::command]
+pub fn undo_change(undo_id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let change = state.undo.take(&undo_id)?;
     state
         .mcp
-        .with_policy_write(|| state.db.remove_correction(&id))?;
-    profile_to_ui(&state.db)
+        .with_policy_write(|| crate::undo::restore(&state.db, &change, unix_now()))
 }
 
 #[tauri::command]
 pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.with_policy_write(|| {
-        state.db.update_settings(|settings| {
-            if !settings.suppressed_profile_items.contains(&id) {
-                settings.suppressed_profile_items.push(id);
+    let hidden = state.mcp.with_policy_write(|| {
+        let hidden = state.db.update_settings(|settings| {
+            let new = !settings.suppressed_profile_items.contains(&id);
+            if new {
+                settings.suppressed_profile_items.push(id.clone());
             }
-            Ok(())
+            Ok(new)
         })?;
         // A dismissed suggestion is ignored and a dismissed project
         // archived; the registry prunes agents' allowlists.
-        state.db.sync_project_registry()
+        state.db.sync_project_registry()?;
+        Ok(hidden)
     })?;
-    profile_to_ui(&state.db)
+    let undo = hidden.then(|| state.undo.keep(Change::Inference(id)));
+    with_undo(profile_to_ui(&state.db)?, undo)
 }
 
 #[tauri::command]
@@ -1262,8 +1294,7 @@ pub async fn personal_fact_action(
     ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
-    use crate::intelligence::personal_facts;
-    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    let (db, mcp, undo) = (state.db.clone(), state.mcp.clone(), state.undo.clone());
     blocking(move || {
         let now = unix_now();
         let words = personal_facts::Words {
@@ -1271,8 +1302,17 @@ pub async fn personal_fact_action(
             reason: reason.as_deref(),
             ruled_out: ruled_out.as_deref(),
         };
-        mcp.with_policy_write(|| personal_facts::act(&db, &id, &action, words, now))?;
-        personal_facts::view(&db, now)
+        let rejected = mcp.with_policy_write(|| {
+            let rejected = match action.as_str() {
+                "reject" => personal_facts::before_rejecting(&db, &id)?,
+                _ => None,
+            };
+            personal_facts::act(&db, &id, &action, words, now)?;
+            Ok(rejected)
+        })?;
+        let mut view = personal_facts::view(&db, now)?;
+        view.undo_id = rejected.map(|fact| undo.keep(Change::Fact(fact)));
+        Ok(view)
     })
     .await
 }
@@ -1286,7 +1326,6 @@ pub async fn add_personal_decision(
     ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
-    use crate::intelligence::personal_facts;
     let (db, mcp) = (state.db.clone(), state.mcp.clone());
     blocking(move || {
         let now = unix_now();
@@ -1304,7 +1343,6 @@ pub async fn add_personal_decision(
 /// Confirms an inferred interest, skill or pattern as a fact about the user.
 #[tauri::command]
 pub async fn confirm_profile_item(id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    use crate::intelligence::personal_facts;
     let (db, mcp) = (state.db.clone(), state.mcp.clone());
     blocking(move || {
         mcp.with_policy_write(|| personal_facts::confirm_profile_item(&db, &id, unix_now()))?;
@@ -1321,11 +1359,13 @@ pub fn save_profile_summary(summary: String, state: State<'_, AppState>) -> AppR
         ));
     }
     let mut profile = state.db.profile()?;
-    profile.summary = summary.trim().into();
+    let before = std::mem::replace(&mut profile.summary, summary.trim().into());
     state
         .mcp
         .with_policy_write(|| state.db.update_latest_profile(&profile))?;
-    profile_to_ui(&state.db)
+    let cleared = profile.summary.is_empty() && !before.is_empty();
+    let undo = cleared.then(|| state.undo.keep(Change::Summary(before)));
+    with_undo(profile_to_ui(&state.db)?, undo)
 }
 
 #[tauri::command]
@@ -1725,22 +1765,63 @@ pub fn create_mcp_client(
 #[tauri::command]
 pub fn rotate_mcp_client_token(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
     let path = crate::mcp::config::mcp_binary_path()?;
-    let token = state.mcp.rotate_client_token(&client_id)?;
+    let (token, replaced) = state.mcp.rotate_client_token(&client_id)?;
     let client = state
         .db
         .mcp_client(&client_id)?
         .ok_or_else(|| AppError::InvalidInput("Agent not found".into()))?;
-    Ok(json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}))
+    let undo = replaced.map(|token| state.undo.keep(Change::Token(token)));
+    with_undo(
+        json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}),
+        undo,
+    )
 }
 #[tauri::command]
 pub fn revoke_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.revoke_client(&client_id)?;
-    mcp_overview(&state)
+    let revoked = state.mcp.revoke_client(&client_id)?;
+    let undo = revoked.map(|client| state.undo.keep(Change::Revoked(client)));
+    with_undo(mcp_overview(&state)?, undo)
 }
 #[tauri::command]
 pub fn remove_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.remove_client(&client_id)?;
-    mcp_overview(&state)
+    let removed = state.mcp.remove_client(&client_id)?;
+    let undo = removed.map(|client| state.undo.keep(Change::Removed(client)));
+    with_undo(mcp_overview(&state)?, undo)
+}
+/// Every fact, decision and note an AI app could get from the profile: this
+/// one, with its project limits, or any without. Local and read-only: nothing
+/// is sent, no request is recorded.
+#[tauri::command]
+pub async fn preview_shared_profile(
+    client_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::mcp::serve::SharedProfile> {
+    let db = state.db.clone();
+    blocking(move || {
+        let client = client_id
+            .map(|id| {
+                db.mcp_client(&id)?
+                    .ok_or_else(|| AppError::InvalidInput("This AI app is no longer here.".into()))
+            })
+            .transpose()?;
+        crate::mcp::serve::shared_profile(&db, client.as_ref(), unix_now())
+    })
+    .await
+}
+/// The user read that closing the window keeps Memoprism running: closes it
+/// now, and without asking from here on.
+#[tauri::command]
+pub fn confirm_window_close(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    state.db.update_settings(|settings| {
+        settings.close_notice_seen = true;
+        Ok(())
+    })?;
+    crate::tray::hide_window(&app);
+    Ok(())
+}
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
 }
 #[tauri::command]
 pub fn set_mcp_grant(
@@ -2016,11 +2097,14 @@ pub async fn chat(
     }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
+    let approved =
+        personal_facts::for_question(&state.db, &rules, &memory_query, MAX_CHAT_FACTS, now)?;
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = chat_memories(
         &state.db,
         &profile,
         &corrections,
+        &approved,
         &memory_query,
         scoped.as_ref(),
     )?;
@@ -2140,6 +2224,9 @@ const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
 const MAX_WORK_SEARCH_ACTIVITY_HITS: usize = 12;
 const MAX_WORK_SEARCH_SCREEN_HITS: usize = 4;
 const MAX_WORK_SEARCH_MEMORY_HITS: usize = 4;
+const MAX_WORK_SEARCH_FACT_HITS: usize = 6;
+/// Approved facts and decisions one Ask answer can draw on.
+const MAX_CHAT_FACTS: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2331,7 +2418,11 @@ pub(crate) fn search_work_local(
         profile.summary.clear();
     }
     if !states_time {
-        let memories = safe_local_search(&profile, &corrections, query, 8);
+        let facts =
+            personal_facts::for_question(db, &exclusions, query, MAX_WORK_SEARCH_FACT_HITS, now)?;
+        hits.extend(facts.iter().map(fact_hit));
+        let mut memories = safe_local_search(&profile, &corrections, query, 8);
+        memories.retain(|memory| !facts.iter().any(|fact| same_text(&fact.text, &memory.text)));
         hits.extend(memory_hits(&memories, &terms, &exclusions));
         // Resources attached to projects (undated, like Memory).
         hits.extend(
@@ -2671,6 +2762,35 @@ fn screen_hits(
         .collect()
 }
 
+/// A fact or decision the user approved, in their words, with why and what
+/// they ruled out.
+fn fact_hit(fact: &SharedFact) -> WorkSearchHit {
+    WorkSearchHit {
+        kind: "memory",
+        title: fact.text.clone(),
+        detail: fact.details().map(|details| {
+            let mut characters = details.chars();
+            characters
+                .next()
+                .map(|first| first.to_uppercase().chain(characters).collect())
+                .unwrap_or_default()
+        }),
+        url: None,
+        app_name: None,
+        source: Some(
+            if fact.is_decision() {
+                "decision"
+            } else {
+                "fact"
+            }
+            .into(),
+        ),
+        last_seen_at: Some(timestamp(fact.confirmed_at)),
+        occurrences: None,
+        user_confirmed: Some(true),
+    }
+}
+
 /// Memory records that share a query term, in `safe_local_search` order.
 fn memory_hits(
     memories: &[crate::memory::MemoryRecord],
@@ -2792,6 +2912,7 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
     let keys_removed = blocking(|| Ok(legacy_keys::purge())).await?;
     let db = state.db.clone();
     let mcp = state.mcp.clone();
+    state.undo.clear();
     let drafts = db
         .path()
         .parent()
@@ -3526,20 +3647,43 @@ fn chat_project_scope(
         })
 }
 
-/// Approved memories for a chat answer. Scoped to a project, the profile's
+fn same_text(left: &str, right: &str) -> bool {
+    crate::work_threads::normalized_words(left) == crate::work_threads::normalized_words(right)
+}
+
+/// Approved memories for a chat answer: the facts and decisions the user
+/// approved that fit the question, then the user's notes and the inferred
+/// profile. Scoped to a project, the profile's
 /// project list is left out, and so is every memory (profile summary,
-/// interest, pattern or user note) that names another project, current or
+/// interest, pattern, fact or user note) that names another project, current or
 /// retired, by name or earlier name; memories naming no other project stay.
 fn chat_memories(
     db: &Database,
     profile: &crate::models::ProfileDocument,
     corrections: &[UserCorrection],
+    approved: &[SharedFact],
     query: &str,
     scoped: Option<&crate::intelligence::understanding::ProjectUnderstanding>,
 ) -> AppResult<Vec<crate::memory::MemoryRecord>> {
     const LIMIT: usize = 8;
+    // What the user approved leads. The inferred profile can still hold the
+    // item a fact was confirmed from; it is not said twice.
+    let mut memories = approved
+        .iter()
+        .map(crate::memory::approved_fact)
+        .collect::<Vec<_>>();
+    memories.extend(
+        safe_local_search(profile, corrections, query, usize::MAX)
+            .into_iter()
+            .filter(|memory| {
+                !approved
+                    .iter()
+                    .any(|fact| same_text(&fact.text, &memory.text))
+            }),
+    );
     let Some(understanding) = scoped else {
-        return Ok(safe_local_search(profile, corrections, query, LIMIT));
+        memories.truncate(LIMIT);
+        return Ok(memories);
     };
     let own = std::iter::once(&understanding.project.name)
         .chain(&understanding.project.aliases)
@@ -3554,7 +3698,6 @@ fn chat_memories(
         .filter(|name| !own.contains(&crate::projects::project_key(name)))
         .cloned()
         .collect::<Vec<_>>();
-    let mut memories = safe_local_search(profile, corrections, query, usize::MAX);
     memories.retain(|memory| {
         memory.memory_type != "project"
             && !others
@@ -4266,6 +4409,119 @@ mod tests {
         assert_eq!(hits[0].app_name.as_deref(), Some("Slack"));
         assert_eq!(hits[0].last_seen_at, Some(timestamp(500)));
         assert!(screen_hits(&segments, &[], &Exclusions::default()).is_empty());
+    }
+
+    fn decide(db: &Database, choice: &str, reason: &str, ruled_out: &str) {
+        let words = personal_facts::Words {
+            text: Some(choice),
+            reason: Some(reason),
+            ruled_out: Some(ruled_out),
+        };
+        personal_facts::add_decision(db, words, unix_now()).unwrap();
+    }
+
+    fn searched(db: &Database, query: &str) -> Vec<WorkSearchHit> {
+        search_work_local(db, query, 0, unix_now()).unwrap().hits
+    }
+
+    #[test]
+    fn search_finds_approved_facts_and_decisions_with_their_reasons_only() {
+        let db = Database::in_memory().unwrap();
+        let now = unix_now();
+        let add = |text: &str, category: &str, status: &str| {
+            personal_facts::insert_for_test(&db, text, category, status, now)
+        };
+        add("Planning a trip to Tokyo", "plan", "confirmed");
+        add("Researching Kyoto temples", "interest", "suggested");
+        decide(&db, "Host on Hetzner", "One predictable bill", "Vercel");
+
+        let trip = searched(&db, "tokyo trip");
+        assert_eq!(trip.len(), 1);
+        assert_eq!(trip[0].title, "Planning a trip to Tokyo");
+        assert_eq!(trip[0].source.as_deref(), Some("fact"));
+        assert_eq!(trip[0].user_confirmed, Some(true));
+
+        // By what was ruled out, and by the reason.
+        for query in ["why not vercel", "predictable bill"] {
+            let hits = searched(&db, query);
+            assert_eq!(hits[0].title, "Host on Hetzner", "{query}");
+            assert_eq!(hits[0].source.as_deref(), Some("decision"));
+            assert_eq!(
+                hits[0].detail.as_deref(),
+                Some("Reason: One predictable bill; ruled out: Vercel")
+            );
+        }
+        // A suggestion is not yet something the user said.
+        assert!(searched(&db, "kyoto temples").is_empty());
+        assert_eq!(searched(&db, "what do you know about me").len(), 2);
+
+        // An excluded app or site named in it hides it, as elsewhere.
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Hetzner".into()];
+            Ok(())
+        })
+        .unwrap();
+        assert!(searched(&db, "why not vercel").is_empty());
+    }
+
+    #[test]
+    fn confirming_an_inferred_item_keeps_it_findable_and_says_it_once() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument {
+                interests: vec!["Fermentation at home".into()],
+                updated_at: 1,
+                ..Default::default()
+            },
+            &[],
+            "2026-12-24",
+            "manual",
+            None,
+        )
+        .unwrap();
+        assert_eq!(searched(&db, "fermentation").len(), 1);
+        let id = stable_profile_id("interests", "Fermentation at home");
+        personal_facts::confirm_profile_item(&db, &id, unix_now()).unwrap();
+        let hits = searched(&db, "fermentation");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].user_confirmed, Some(true));
+
+        // Ask reads the same fact, ahead of the inferred profile.
+        let (profile, corrections) = crate::projects::ask_profile(&db).unwrap();
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        let approved =
+            personal_facts::for_question(&db, &rules, "fermentation", 6, unix_now()).unwrap();
+        let memories =
+            chat_memories(&db, &profile, &corrections, &approved, "fermentation", None).unwrap();
+        assert_eq!(memories[0].source, "approved_by_user");
+        assert_eq!(
+            memories
+                .iter()
+                .filter(|memory| memory.text.contains("Fermentation"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn ask_gets_the_decision_with_why_and_what_was_ruled_out() {
+        let db = Database::in_memory().unwrap();
+        decide(&db, "Host on Hetzner", "One predictable bill", "Vercel");
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        let question = "Where did I decide to host the site, and why not Vercel?";
+        let approved = personal_facts::for_question(&db, &rules, question, 6, unix_now()).unwrap();
+        let memories =
+            chat_memories(&db, &Default::default(), &[], &approved, question, None).unwrap();
+        let package = build_scoped_context_package(&memories, &[], None, None, 2_000);
+        assert!(package
+            .text
+            .contains("Host on Hetzner (reason: One predictable bill; ruled out: Vercel)"));
+        // A question about something else does not bring it up.
+        assert!(
+            personal_facts::for_question(&db, &rules, "fix the printer", 6, unix_now())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -5562,13 +5818,14 @@ mod tests {
         let question = "What did I do on Alpha Ledger and payments, answers in short?";
 
         // Unscoped, the profile, its project list and every note qualify.
-        let unscoped = chat_memories(&db, &profile, &corrections, question, None).unwrap();
+        let unscoped = chat_memories(&db, &profile, &corrections, &[], question, None).unwrap();
         assert!(unscoped.iter().any(|memory| memory.text.contains("Beta")));
 
         let scoped = chat_project_scope(&db, &rules, Some("Alpha Ledger"), now)
             .unwrap()
             .expect("named project");
-        let memories = chat_memories(&db, &profile, &corrections, question, Some(&scoped)).unwrap();
+        let memories =
+            chat_memories(&db, &profile, &corrections, &[], question, Some(&scoped)).unwrap();
         let texts = memories
             .iter()
             .map(|memory| memory.text.as_str())

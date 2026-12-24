@@ -47,7 +47,7 @@ describe("project agents tab", () => {
     const decide = vi.spyOn(api, "decideMcpRequest");
     await renderAgentsTab();
     const requests = screen.getByRole("region", { name: "Waiting for your approval" });
-    expect(within(requests).getByText(/wants projects/)).toBeInTheDocument();
+    expect(within(requests).getByText(/wants to see your list of projects/)).toBeInTheDocument();
     fireEvent.click(within(requests).getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(decide).toHaveBeenCalledWith("preview-request-1", "allow"));

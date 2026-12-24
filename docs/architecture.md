@@ -17,8 +17,10 @@ hosted backend.
 | `project_agents.rs` | Rust core | Per-project agent access (read and report), allowlist edits, and the side-effect-free preview of what an agent would receive |
 | `intelligence/` | Rust core | Evidence loading, work sessions, validated session summaries, project memory lifecycle, project understanding, scoped search, briefs and agent context |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
-| `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
+| `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries, approved facts and decisions, and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
 | `bin/memoprism-mcp.rs` | Separate binary | MCP stdio server, forwarding to Memoprism on its protected Unix socket |
+| `undo.rs` | Rust core | What it takes to reverse a removal, in memory for up to 60 seconds; the removal itself is committed first |
+| `tray.rs`, window handling in `lib.rs` | Rust core | Menu bar status, pause and quit; closing the window hides it and capture goes on |
 | `diagnostics.rs` | Rust core | Opt-in local crash counts, aggregate usage and mail draft creation |
 | `discovery/`, `prediction/` | Rust core | Optional Labs workflow interviews and prediction evaluation |
 | `apps/extension` | Optional Chrome extension | Active-tab timing and desktop policy synchronization |
@@ -190,7 +192,9 @@ an empty answer says that nothing matched.
 
 The sharing rule is applied where the MCP payload is built, including the
 30-day check for plans, so it does not depend on scheduled upkeep. In-app chat
-and work search still use the local inferred profile.
+and work search use the same approved facts and decisions (`for_question`), before
+the inferred profile. They run on the Mac only and do not change what an agent
+gets.
 
 ## Local inference
 

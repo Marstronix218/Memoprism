@@ -1,0 +1,34 @@
+[
+  {
+    "id": "password-managers",
+    "label": "Password managers",
+    "detail": "Password manager apps on this Mac.",
+    "default": true,
+    "apps": ["1Password", "Bitwarden", "Dashlane", "Enpass", "KeePassXC", "Keeper Password Manager", "Keychain Access", "LastPass", "MacPass", "NordPass", "com.apple.Passwords", "Proton Pass", "RoboForm", "Strongbox"],
+    "sites": []
+  },
+  {
+    "id": "password-sites",
+    "label": "Password manager sites",
+    "detail": "The same password managers when you open them in a browser.",
+    "default": false,
+    "apps": [],
+    "sites": ["1password.com", "bitwarden.com", "dashlane.com", "keepersecurity.com", "lastpass.com", "nordpass.com", "roboform.com"]
+  },
+  {
+    "id": "banking",
+    "label": "Banking",
+    "detail": "Well-known banks, cards, brokers and payment sites. Add your own bank below if it isn't listed.",
+    "default": false,
+    "apps": [],
+    "sites": ["americanexpress.com", "bankofamerica.com", "barclays.co.uk", "capitalone.com", "chase.com", "citi.com", "coinbase.com", "etrade.com", "fidelity.com", "hsbc.com", "jp-bank.japanpost.jp", "lloydsbank.com", "mizuhobank.co.jp", "monzo.com", "mufg.jp", "natwest.com", "navyfederal.org", "paypal.com", "paypay-bank.co.jp", "pnc.com", "rakuten-bank.co.jp", "resonabank.co.jp", "revolut.com", "robinhood.com", "schwab.com", "smbc.co.jp", "tdbank.com", "usbank.com", "vanguard.com", "venmo.com", "wellsfargo.com"]
+  },
+  {
+    "id": "health",
+    "label": "Health",
+    "detail": "Well-known patient portals, clinics, pharmacies and health sites. Add your own provider below if it isn't listed.",
+    "default": false,
+    "apps": [],
+    "sites": ["athenahealth.com", "betterhelp.com", "clevelandclinic.org", "followmyhealth.com", "goodrx.com", "healthline.com", "kaiserpermanente.org", "labcorp.com", "mayoclinic.org", "medicare.gov", "mychart.com", "mychart.org", "nhs.uk", "onemedical.com", "plannedparenthood.org", "psychologytoday.com", "questdiagnostics.com", "talkspace.com", "teladoc.com", "webmd.com", "zocdoc.com"]
+  }
+]

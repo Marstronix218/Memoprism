@@ -82,8 +82,32 @@ describe("facts on Now", () => {
 
     await waitFor(() => expect(within(section).queryByText(TOKYO)).not.toBeInTheDocument());
     expect(act).toHaveBeenCalledWith("fact-tokyo", "reject", undefined);
-    expect(within(section).getByRole("status")).toHaveTextContent("Memoprism won't suggest that again.");
+    expect(within(section).getByRole("status")).toHaveTextContent("Memoprism deleted that suggestion and won't make it again.");
     expect(previewFacts().confirmed.some((fact) => fact.id === "fact-tokyo")).toBe(false);
+  });
+
+  it("brings a suggestion back with Undo after No", async () => {
+    const section = await openNow();
+
+    press(row(section, TOKYO), "No");
+    await waitFor(() => expect(within(section).queryByText(TOKYO)).not.toBeInTheDocument());
+    fireEvent.click(await screen.findByRole("button", { name: `Undo: You said No to “${TOKYO}”.` }));
+
+    expect(await screen.findByText(TOKYO)).toBeInTheDocument();
+    expect(previewFacts().suggested.some((fact) => fact.id === "fact-tokyo")).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Undo:/ })).not.toBeInTheDocument();
+  });
+
+  it("says what will appear, and when, before the first fact", async () => {
+    vi.spyOn(api, "personalFacts").mockResolvedValue({
+      ...previewFacts(), suggested: [], needsReview: [], confirmed: [], earlier: [],
+      counts: { ...previewFacts().counts, approvedUnchanged: 0, approvedEdited: 0, rejected: 0 },
+    });
+    const section = await openSection("#/dashboard", "Facts about you");
+
+    expect(section).toHaveTextContent("only a yes is shared with AI apps you let read your profile");
+    expect(section).toHaveTextContent("on two different days");
+    expect(within(section).queryByRole("button")).not.toBeInTheDocument();
   });
 
   it.each([["Yes", "still_true"], ["No", "no_longer_true"]])("answers Still true? with %s", async (label, action) => {
@@ -179,7 +203,7 @@ describe("why you chose it", () => {
     press(row(section, TOKYO), "Yes");
 
     const question = await asked(section);
-    expect(question).toHaveTextContent(`“${TOKYO}”: what made you pick this one?`);
+    expect(question).toHaveTextContent(`“${TOKYO}”. Want to add why?`);
     expect(field(question, "Why")).toHaveValue("");
     expect(field(question, "Ruled out")).toHaveValue("");
     expect(within(question).getByRole("button", { name: "Save" })).toBeDisabled();
@@ -211,7 +235,7 @@ describe("why you chose it", () => {
     fireEvent.change(within(section).getByRole("textbox", { name: /Edit the wording/ }), { target: { value: "Going to Osaka" } });
     press(row(section, TOKYO), "Save and approve");
 
-    expect(await asked(section)).toHaveTextContent("“Going to Osaka”: what made you pick this one?");
+    expect(await asked(section)).toHaveTextContent("“Going to Osaka”. Want to add why?");
   });
 
   it("isn't asked after a No, or for a fact that is no choice", async () => {
@@ -257,7 +281,7 @@ describe("decisions on Memory", () => {
     const section = await openMemory();
 
     const decision = row(group(section, "Decisions"), HOSTING);
-    expect(decision).toHaveTextContent("Because One predictable bill when traffic jumps");
+    expect(decision).toHaveTextContent("Why: One predictable bill when traffic jumps");
     expect(decision).toHaveTextContent("Ruled out: Serverless hosting");
     expect(within(group(section, "Approved by you")).queryByText(HOSTING)).not.toBeInTheDocument();
     expect(group(section, "Decisions")).toHaveTextContent("A project's own decisions stay on its page in Projects.");
@@ -305,7 +329,7 @@ describe("decisions on Memory", () => {
     fill(row(section, HOSTING), { Why: " " });
     press(row(section, HOSTING), "Save");
     await waitFor(() => expect(act).toHaveBeenCalledWith("fact-hosting", "edit", HOSTING, { reason: "", ruledOut: "Serverless hosting" }));
-    await waitFor(() => expect(row(section, HOSTING)).not.toHaveTextContent("Because"));
+    await waitFor(() => expect(row(section, HOSTING)).not.toHaveTextContent("Why:"));
 
     press(row(section, GUITAR), "Yes");
     press(await within(section).findByRole("form", { name: "Why you chose this" }), "Skip");
