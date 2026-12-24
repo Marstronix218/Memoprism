@@ -181,6 +181,14 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let hub = hub();
+        let fact = "Learning marimba music";
+        crate::intelligence::personal_facts::insert_for_test(
+            &hub.db,
+            fact,
+            "skill",
+            "confirmed",
+            chrono::Utc::now().timestamp(),
+        );
         let path = start(directory.path(), hub.clone()).unwrap();
         let (client, token) = hub
             .create_client(
@@ -224,7 +232,10 @@ mod tests {
             tool: "get_profile".into(),
             arguments: serde_json::json!({}),
         };
-        assert!(matches!(send(&request).outcome, WireOutcome::Ok { .. }));
+        let WireOutcome::Ok { content, .. } = send(&request).outcome else {
+            panic!("approved call must succeed")
+        };
+        assert!(content.to_string().contains(fact));
         request.v = 999;
         assert!(matches!(
             send(&request).outcome,
@@ -264,7 +275,7 @@ mod tests {
         assert!(matches!(send(&request).outcome, WireOutcome::Denied { .. }));
         let audit = hub.db.mcp_audit(&AuditFilter::default()).unwrap();
         assert!(audit.len() >= 6);
-        assert!(!serde_json::to_string(&audit).unwrap().contains("interests"));
+        assert!(!serde_json::to_string(&audit).unwrap().contains(fact));
     }
     #[test]
     fn existing_regular_file_is_preserved() {
