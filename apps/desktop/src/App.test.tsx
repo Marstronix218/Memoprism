@@ -726,20 +726,20 @@ describe("settings privacy disclosures", () => {
     ).toBeInTheDocument();
   });
 
-  it("groups browser profiles by browser, collapses them and selects a whole browser", async () => {
+  it("groups browser profiles by browser, starts them expanded, collapses them and selects a whole browser", async () => {
     const save = vi.mocked(api.setBrowserProfiles);
     await renderRoute("#/settings");
 
     const chrome = await screen.findByRole("button", { name: /Google Chrome\s*2 of 2 selected/ });
     const brave = screen.getByRole("button", { name: /Brave Browser\s*0 of 1 selected/ });
-    // Browsers with a selection start open; the rest start collapsed.
+    // Every browser starts open, whether or not it has a selection.
     expect(chrome).toHaveAttribute("aria-expanded", "true");
-    expect(brave).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("checkbox", { name: /Personal/ })).not.toBeInTheDocument();
-
-    fireEvent.click(brave);
     expect(brave).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("checkbox", { name: /Personal/ })).not.toBeChecked();
+
+    fireEvent.click(brave);
+    expect(brave).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("checkbox", { name: /Personal/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all Brave Browser profiles" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(["chrome-default", "chrome-profile-1", "brave:Default"]));
@@ -754,8 +754,7 @@ describe("settings privacy disclosures", () => {
   it("explains why a browser profile cannot be imported yet", async () => {
     await renderRoute("#/settings");
 
-    const safari = await screen.findByRole("button", { name: /Safari\s*0 of 0 selected/ });
-    fireEvent.click(safari);
+    await screen.findByRole("button", { name: /Safari\s*0 of 0 selected/ });
     const profile = screen.getByRole("checkbox", { name: /^Safari/ });
     expect(profile).toBeDisabled();
     expect(screen.getByText(/Full Disk Access, then reopen Memoprism/)).toBeInTheDocument();
