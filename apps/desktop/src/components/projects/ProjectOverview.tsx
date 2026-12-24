@@ -48,7 +48,7 @@ function Claim({ item, onChanged, note }: { item: UnderstandingItem; onChanged: 
   return (
     <li className="overview-claim">
       <div>
-        <span title={item.reasoning ? `Because ${item.reasoning.replace(/^because\s+/i, "")}` : undefined}>{item.text}</span>
+        <span title={item.reasoning ? `Why: ${item.reasoning}` : undefined}>{item.text}</span>
         <small>{meta}</small>
       </div>
       <MemoryActions item={item} onChanged={onChanged} />

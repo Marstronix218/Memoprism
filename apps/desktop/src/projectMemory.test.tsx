@@ -31,7 +31,7 @@ describe("Memory: projects", () => {
     const decisions = within(memoprism).getByRole("heading", { name: "Decisions" }).parentElement!;
     expect(decisions).toHaveTextContent("Use Tauri capabilities instead of a custom permission bridge");
     expect(decisions).toHaveTextContent("Reported by Claude Code");
-    expect(decisions).toHaveTextContent("Because Capabilities are enforced by the runtime");
+    expect(decisions).toHaveTextContent("Why: Capabilities are enforced by the runtime");
     const open = within(memoprism).getByRole("heading", { name: "Open items" }).parentElement!;
     expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
     expect(open).toHaveTextContent("Inferred");

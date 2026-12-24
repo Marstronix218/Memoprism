@@ -8,6 +8,7 @@ import { errorMessage, ResourceState } from "../ui";
 import { relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
+import { requestSentence } from "../../pages/AgentsPage";
 import { useAppStatus } from "../../state/AppStatus";
 import type { AgentContextPreview, McpRequest, ProjectAgentAccess, ProjectRecord, ProjectWorkflow, Workflow } from "../../types";
 
@@ -40,13 +41,6 @@ const PREVIEW_REASONS: Record<string, string> = {
   projects_not_granted: "this agent has no access to projects",
   project_not_shared: "this project isn't shared with this agent",
 };
-
-function requestText(request: McpRequest): string {
-  if (request.kind === "connect") return "wants to connect";
-  if (request.scope === "project_updates") return "wants to report project updates";
-  const what = request.tool === "get_project_context" ? "project context" : (request.scope ?? "context").replace(/_/g, " ");
-  return `wants ${what}${request.range ? ` for the last ${request.range}` : ""}`;
-}
 
 /** Which connected agents can read this project and report on it. Rules stay on Agents; reading is the agent's project list. */
 export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
@@ -122,7 +116,7 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
                 <ul className="project-linked-list">
                   {agents.flatMap((agent) => agent.pendingRequests.map((request) => (
                     <li key={request.id} className="project-agents-request">
-                      <span><strong>{agent.label}</strong> {requestText(request)}</span>
+                      <span><strong>{agent.label}</strong> {requestSentence(request)}</span>
                       <span className="project-agents-actions">
                         <Button size="sm" variant="primary" disabled={busy !== undefined} onClick={() => void decide(request, true)}>Approve</Button>
                         <Button size="sm" variant="secondary" disabled={busy !== undefined} onClick={() => void decide(request, false)}>Deny</Button>

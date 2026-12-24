@@ -136,8 +136,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### First-run workflow
 
-1. **Understand the boundary:** lead with what Memoprism intentionally does not capture, then explain what it does capture and what can leave the Mac.
-2. **Choose sources:** approve apps/browser profiles and offer sensible default exclusions for password managers, financial, health, and private browsing contexts.
+1. **Say what it is for, then the boundary:** open with the facts Memoprism suggests and the user’s yes or no, then what it records, what it never records and what can leave the Mac. Name every exception (Screen context, the 90-day first read) where the promise is made.
+2. **Choose sources:** say what each permission adds to the profile, and that few facts come without window titles or browser history. Password manager apps start excluded on a new installation; banking, health and password sites are one press each. Existing users’ exclusions never change on their own.
 3. **Choose intelligence and capture:** offer a local model and optional agent connection. Review history import and ongoing capture separately before finishing setup.
 4. **Build first context:** show progressive status and useful raw facts while the first profile is generated instead of blocking on a blank setup screen.
 5. **First reveal:** present 3–5 detected work threads with evidence and ask the user to confirm, rename, merge, or discard them.
@@ -159,10 +159,11 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 4. No is durable: the same fact, or a reworded one, is not suggested again.
 5. A confirmed plan with no supporting activity for 30 days stops being shared and asks **Still true?**. Other confirmed facts stay until the user removes them.
 6. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
-7. After a Yes to a plan, preference or skill, one optional question asks what made the user pick it and what they ruled out. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
+7. After a Yes to a plan, preference or skill, one optional question asks “Want to add why?”, with a field for the reason and one for what they ruled out. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
 8. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same Memory section. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
 9. Personal decisions are about the user. Decisions about a project stay on that project’s page, and the Decisions note says so.
-10. Agents get what fits their question, not the whole list.
+10. Agents get what fits their question, not the whole list. Ask and Search in the app use the same approved facts and decisions.
+11. Before the first fact, Now says what will appear, when, and what it depends on.
 
 ### Weekly workflow
 
@@ -177,6 +178,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 2. Evidence shows source type, timestamp, and exact included metadata.
 3. The user can correct, exclude source, forget item, or lower its scope to one project.
 4. Corrections are visibly durable and never silently overwritten by regeneration.
+5. A one-press removal (revoke, remove, rotate, No, clear, delete, hide) happens at once and offers **Undo** for about ten seconds. Sharing stops immediately; Undo restores it.
+6. Closing the window keeps recording. The app says so the first time, with **Quit Memoprism** in the same dialog and always in the menu bar.
 
 ## Information architecture
 
@@ -248,6 +251,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - MemoryClaim with observed/inferred/user-authored states
   - Facts about you: the review card on Now (Yes, Edit, No, Why this?) the optional why question after a Yes, and the Memory section with suggested, confirmed and Still true? facts, decisions and earlier decisions
   - FirstRevealReview for confirm/rename/merge/discard
+  - Approval dialog: one sentence naming the app and what it wants, the facts it could read, one highlighted button (the narrowest answer)
+  - UndoBar: at the bottom of the window, up to three offers, held open while the pointer or focus is on it
   - PrivacyBoundary strip showing Local facts → Minimized digest → Approved agent
 - Variants and states:
   - Thread: active, cooling, stalled, completed, unknown

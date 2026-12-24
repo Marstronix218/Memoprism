@@ -1,4 +1,33 @@
-import type { TimeWindow } from "../types";
+import type { SettingsData, TimeWindow } from "../types";
+import presets from "./exclusionPresets.json";
+
+/**
+ * A group of apps and sites to exclude in one step. The app reads the same
+ * file for what a new installation starts with.
+ */
+export interface ExclusionPreset {
+  id: string;
+  label: string;
+  detail: string;
+  apps: string[];
+  sites: string[];
+}
+
+export const EXCLUSION_PRESETS: ExclusionPreset[] = presets;
+
+const lower = (value: string) => value.toLowerCase();
+
+/** Whether everything in the group is excluded. */
+export function presetIsOn(preset: ExclusionPreset, settings: Pick<SettingsData, "excludedApps" | "excludedDomains">): boolean {
+  const apps = new Set(settings.excludedApps.map(lower));
+  const sites = new Set(settings.excludedDomains.map(lower));
+  return preset.apps.every((app) => apps.has(lower(app))) && preset.sites.every((site) => sites.has(lower(site)));
+}
+
+/** Apps excluded by bundle id are shown by name. */
+export function appLabel(app: string): string {
+  return app === "com.apple.Passwords" ? "Passwords" : app;
+}
 
 /** Display order Monday first; values follow `Date.getDay()` (0 = Sunday). */
 export const WEEKDAYS: { value: number; short: string; long: string }[] = [

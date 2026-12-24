@@ -58,7 +58,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     )?;
     let resume = MenuItem::with_id(app, "resume", "Resume capture", false, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show Memoprism", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Memoprism", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -81,13 +81,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| {
             let request = match event.id.as_ref() {
-                "show" | "agent-requests" => {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                    return;
-                }
+                "show" | "agent-requests" => return show_window(app),
                 "quit" => return app.exit(0),
                 "pause-1h" => "1h",
                 "pause-tomorrow" => "tomorrow",
@@ -118,6 +112,41 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         refresh(&handle);
     });
     Ok(())
+}
+
+/// Brings the window back, from the menu bar or the Dock.
+pub fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// How long leaving full screen may take before the window hides anyway.
+const LEAVE_FULLSCREEN: Duration = Duration::from_secs(2);
+
+/// Closes the window without quitting: collection goes on and the menu bar
+/// icon stays. A full-screen window leaves full screen first, because hiding
+/// it there leaves an empty black space behind.
+pub fn hide_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_fullscreen().unwrap_or(false) {
+        let _ = window.hide();
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while started.elapsed() < LEAVE_FULLSCREEN && window.is_fullscreen().unwrap_or(false) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        // The animation ends a moment after the state changes.
+        thread::sleep(Duration::from_millis(500));
+        let _ = window.hide();
+    });
 }
 
 /// Applies "1h", "tomorrow", "indefinite" or "resume", then refreshes the

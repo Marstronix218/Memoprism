@@ -28,13 +28,18 @@ decides what gets built next.
 ## Set it up
 
 1. **Collection.** See what Memoprism records. Window titles and browser history
-   are optional. For window titles, turn on Memoprism under **Privacy & Security
+   are optional, but most facts about you come from them. For window titles, turn on Memoprism under **Privacy & Security
    → Accessibility**. Safari history also needs **Full Disk Access**.
-2. **Exclusions.** Add any apps, websites or hours that Memoprism must never
-   record. Do this before you continue: it applies from the first minute.
-3. **Local model.** The download is already running. You can carry on while it
+2. **Exclusions.** Password manager apps are already excluded. Exclude password
+   manager, banking or health websites with one press each, and add any other
+   apps, websites or hours that Memoprism must never record. Do this before you
+   continue: it applies from the first minute. If you set Memoprism up with an
+   earlier version, nothing is added for you, so look under **Settings →
+   Exclusions**.
+3. **First project.** Optional. Name what you're working on, or skip it.
+4. **Local model.** The download is already running. You can carry on while it
    finishes.
-4. **Connect agent.** Optional. You can connect Claude Desktop, Claude Code,
+5. **Connect agent.** Optional. You can connect Claude Desktop, Claude Code,
    Cursor or Codex now, or later from **Agents**.
 
 When macOS asks whether Memoprism may control **System Events**, click
@@ -44,8 +49,9 @@ macOS may ask the same about Chrome, Brave, Edge or Chromium. Click **Allow** so
 Memoprism can tell when a window is private and skip it. If you don't, it records
 time in that browser but no window titles.
 
-**Keep the window open.** Closing it quits Memoprism and stops recording. Hide
-it with ⌘H or minimize it instead. To pause, use the menu bar icon. To have it
+**You can close the window.** Memoprism keeps recording in the menu bar at the top
+of your screen, and tells you so the first time. Click its icon to pause, open the
+window again, or choose **Quit Memoprism** to stop it. ⌘Q quits it too. To have it
 start with your Mac, turn on **Settings → Launch at login**.
 
 ## What to try
@@ -58,7 +64,9 @@ start with your Mac, turn on **Settings → Launch at login**.
   Answers need the model to have finished downloading.
 - **If you connected an agent:** ask it about your current project without
   explaining the background, and note what you still had to explain.
-- **When it's wrong:** open **Memory** and correct it.
+- **When it's wrong:** open **Memory** and correct it. If you press something by
+  mistake, look for **Undo** at the bottom of the window: it stays for about ten
+  seconds.
 - **Facts about you:** after a few days, **Now** may suggest something like
   "Planning a trip to Tokyo". Answer **Yes**, **Edit** or **No**, and check **Why
   this?** if it surprises you. Tell us about suggestions that were wrong or felt
@@ -127,7 +135,7 @@ you to approve the app again, and to turn it off and on again under
 
 1. In **Settings**, turn off **Launch at login**, then click **Delete
    everything**.
-2. Choose **Quit** from the menu bar icon, then drag Memoprism from Applications
+2. Choose **Quit Memoprism** from the menu bar icon, then drag Memoprism from Applications
    to the Trash.
 3. In Finder, choose **Go → Go to Folder**, enter
    `~/Library/Application Support/`, and move the `com.memoprism.desktop` folder

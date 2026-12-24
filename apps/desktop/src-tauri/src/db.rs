@@ -1046,7 +1046,7 @@ impl Database {
 
     fn ensure_defaults(&self) -> AppResult<()> {
         if self.get_setting::<Settings>("settings")?.is_none() {
-            self.set_setting("settings", &Settings::default())?;
+            self.set_setting("settings", &Settings::for_new_installation())?;
         }
         Ok(())
     }
@@ -5069,7 +5069,7 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
         assert_eq!(settings.collection_off_since, None);
         let (settings, _, _dir) = open(None);
         assert_eq!(settings.collection_off_since, None);
-        assert!(Exclusions::from_settings(&settings).is_empty());
+        assert!(!Exclusions::from_settings(&settings).excludes_timestamp(since));
         // A span already recorded keeps its start.
         let (settings, _, _dir) = open(Some(
             r#"{"collectionEnabled":false,"collectionOffSince":1234}"#,

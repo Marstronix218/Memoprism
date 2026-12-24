@@ -31,6 +31,7 @@ mod redaction;
 mod screen_context;
 mod threading;
 mod tray;
+mod undo;
 mod view_cache;
 mod work_threads;
 
@@ -43,7 +44,7 @@ use model::{
     manifest::default_manifest,
 };
 use platform::RuntimeStatus;
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
 
@@ -97,6 +98,12 @@ pub fn run() {
                 .macos_launcher(MacosLauncher::LaunchAgent)
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                close_window(window.app_handle());
+            }
+        })
         .setup(|app| {
             // A debug-only data directory must not change this Mac's login
             // items or Keychain, which belong to the real installation.
@@ -155,6 +162,7 @@ pub fn run() {
                 prediction_lock: Arc::new(AtomicBool::new(false)),
                 mcp: mcp.clone(),
                 mcp_running,
+                undo: Default::default(),
             };
             platform::start_collector(db.clone(), runtime);
             platform::start_local_metadata_collectors(db.clone());
@@ -171,6 +179,7 @@ pub fn run() {
                 prediction_lock: state.prediction_lock.clone(),
                 mcp: state.mcp.clone(),
                 mcp_running: state.mcp_running,
+                undo: state.undo.clone(),
             }));
 
             app.manage(state);
@@ -252,6 +261,10 @@ pub fn run() {
             commands::rotate_mcp_client_token,
             commands::revoke_mcp_client,
             commands::remove_mcp_client,
+            commands::undo_change,
+            commands::preview_shared_profile,
+            commands::confirm_window_close,
+            commands::quit_app,
             commands::set_mcp_grant,
             commands::set_mcp_project_allowlist,
             commands::list_projects,
@@ -293,14 +306,42 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building tauri application");
-    app.run(|app, event| {
+    app.run(|app, event| match event {
         // The model server is a separate process; it must not outlive Memoprism.
-        if let RunEvent::Exit = event {
+        RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.local_model.shutdown();
             }
         }
+        // The Dock icon was clicked while the window is closed.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_window(app),
+        _ => {}
     });
+}
+
+/// Asks the interface to explain what closing the window does.
+const CLOSE_NOTICE_EVENT: &str = "close-notice";
+
+/// The red button and Command-W. Memoprism keeps recording in the menu bar, so
+/// the first time the interface says so before the window goes
+/// (`confirm_window_close`). A second press closes it in any case, so a page
+/// that does not answer can never keep the window open.
+fn close_window(app: &tauri::AppHandle) {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let seen = app
+        .try_state::<AppState>()
+        .and_then(|state| state.db.settings().ok())
+        .is_some_and(|settings| settings.close_notice_seen);
+    if seen
+        || ASKED.swap(true, std::sync::atomic::Ordering::AcqRel)
+        || app.emit(CLOSE_NOTICE_EVENT, ()).is_err()
+    {
+        tray::hide_window(app);
+    }
 }
 
 /// Native terminal/system shutdown signals follow the same exit path as Quit,

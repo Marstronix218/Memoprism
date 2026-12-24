@@ -316,7 +316,7 @@ function MemoryRow({ item, onChanged, historical = false }: { item: ProjectMemor
     <li className="project-memory-item">
       <div>
         <strong>{item.text}</strong>
-        {item.reasoning && <p>Because {item.reasoning.replace(/^because\s+/i, "")}</p>}
+        {item.reasoning && <p>Why: {item.reasoning}</p>}
         <small>{meta}</small>
       </div>
       <span className={`provenance ${badge}`}>

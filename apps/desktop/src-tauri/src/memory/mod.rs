@@ -55,6 +55,25 @@ pub fn local_profile_memories(
     values
 }
 
+/// A fact or decision the user approved, for the app's own chat.
+pub(crate) fn approved_fact(
+    fact: &crate::intelligence::personal_facts::SharedFact,
+) -> MemoryRecord {
+    MemoryRecord {
+        score: Some(1.0),
+        ..memory(
+            if fact.is_decision() {
+                "decision"
+            } else {
+                &fact.category
+            },
+            "approved_by_user",
+            &fact.line(),
+            fact.confirmed_at,
+        )
+    }
+}
+
 pub fn safe_local_search(
     profile: &ProfileDocument,
     corrections: &[UserCorrection],

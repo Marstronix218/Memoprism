@@ -33,7 +33,7 @@ async function agents() {
 }
 
 it("shows agent statuses and revokes with immediate row refresh", async () => {
-  const revoke = vi.spyOn(api, "revokeMcpClient").mockImplementation(async (id) => { overview.clients = overview.clients.map((row) => row.id === id ? { ...row, status: "revoked" } : row); });
+  const revoke = vi.spyOn(api, "revokeMcpClient").mockImplementation(async (id) => { overview.clients = overview.clients.map((row) => row.id === id ? { ...row, status: "revoked" } : row); return undefined; });
   await agents();
   const row = screen.getByRole("article", { name: "My editor" });
   expect(within(row).getByText("approved")).toBeInTheDocument();
@@ -48,9 +48,9 @@ it("shows raw approval with only the time-boxed allow choice and deny", async ()
   const decide = vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
   const done = vi.fn();
   render(<ApprovalModal request={{ ...request, kind: "raw", scope: "raw_activity", range: "1h" }} client={client} onDecided={done} />);
-  expect(screen.getByText("My editor (Cursor) wants raw activity, 1h.")).toBeInTheDocument();
+  expect(screen.getByText("My editor wants every page and window title from the last hour.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Allow" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Always allow" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Always deny" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Allow for 1 hour" }));
   await waitFor(() => expect(decide).toHaveBeenCalledWith("r1", "allow_hour"));
@@ -59,7 +59,7 @@ it("shows raw approval with only the time-boxed allow choice and deny", async ()
 
 it("names project context in its approval and says what recent activity covers", () => {
   render(<ApprovalModal request={{ ...request, scope: "recent_activity", tool: "get_project_context" }} client={client} onDecided={vi.fn()} />);
-  expect(screen.getByText("My editor (Cursor) wants project context, 7d.")).toBeInTheDocument();
+  expect(screen.getByText("My editor wants to read about your work on a project from the last 7 days.")).toBeInTheDocument();
   expect(screen.getByText("Recent activity covers activity summaries and project context. Project context also needs the Projects permission.")).toBeInTheDocument();
 });
 
@@ -69,7 +69,7 @@ it("surfaces new approval events throughout the app", async () => {
   await agents();
   overview.pending = [request];
   await act(async () => notify());
-  expect(await screen.findByRole("dialog", { name: "Agent approval" })).toHaveTextContent("My editor (Cursor) wants search, 7d.");
+  expect(await screen.findByRole("dialog", { name: "Share with My editor?" })).toHaveTextContent("My editor wants to search your activity from the last 7 days.");
 });
 
 it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])("connects %s and displays its exact returned snippet", async (kind) => {
@@ -113,7 +113,7 @@ it("keeps anonymous setup requests from blocking other approvals", async () => {
   overview.clients.unshift({ ...client, id: "anonymous", label: "Unconfigured", tokenHint: undefined });
   overview.pending = [{ ...request, id: "anon-request", clientId: "anonymous", kind: "connect" }, request];
   await agents();
-  expect(await screen.findByRole("dialog", { name: "Agent approval" })).toHaveTextContent("My editor (Cursor) wants search");
+  expect(await screen.findByRole("dialog", { name: "Share with My editor?" })).toHaveTextContent("My editor wants to search your activity");
 });
 
 it("retains workflow review and renaming while showing mined context", async () => {
@@ -139,7 +139,7 @@ it("retains workflow review and renaming while showing mined context", async () 
 it("approves a first connection before considering its requested raw scope", async () => {
   vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
   render(<ApprovalModal request={{ ...request, kind: "connect", scope: "raw_activity", range: "1h" }} client={client} onDecided={() => undefined} />);
-  expect(screen.getByText("My editor (Cursor) wants to connect.")).toBeInTheDocument();
+  expect(screen.getByText("My editor wants to connect to Memoprism.")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Allow connection" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Allow for 1 hour" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Allow connection" }));
@@ -189,7 +189,7 @@ it("renders wizard checkboxes as inline rows whose label toggles the box", async
 it("asks before an agent may report project progress, with agent-reported copy", async () => {
   const decide = vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
   render(<ApprovalModal request={{ ...request, scope: "project_updates", range: undefined }} client={client} onDecided={() => undefined} />);
-  expect(screen.getByText("My editor (Cursor) wants to report project progress.")).toBeInTheDocument();
+  expect(screen.getByText("My editor wants to report progress on your projects.")).toBeInTheDocument();
   expect(screen.getByText(/stored as agent-reported, reviewable, never treated as confirmed/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
   await waitFor(() => expect(decide).toHaveBeenCalledWith("r1", "allow_once"));
@@ -284,4 +284,54 @@ it("saves an empty selection as no projects", async () => {
   fireEvent.click(within(access).getByRole("checkbox", { name: "Memoprism" }));
   fireEvent.click(within(access).getByRole("button", { name: "Save project access" }));
   await waitFor(() => expect(set).toHaveBeenCalledWith("c1", []));
+});
+
+it("says exactly what an app could read before the user lets it read the profile", async () => {
+  vi.spyOn(api, "sharedProfile").mockResolvedValue({
+    facts: [{ text: "Building a coffee tracking app", category: "interest", reason: null, ruledOut: null }, { text: "Client sites run on one server", category: "decision", reason: "One bill", ruledOut: "Serverless" }],
+    notes: ["Prefers short answers"],
+  });
+  render(<ApprovalModal request={{ ...request, scope: "profile", range: undefined }} client={client} onDecided={vi.fn()} />);
+  const dialog = screen.getByRole("dialog", { name: "Share with My editor?" });
+  expect(dialog).toHaveTextContent("My editor wants to read the facts you approved.");
+  expect(dialog).toHaveTextContent("The app says it is Cursor.");
+  const list = await within(dialog).findByRole("list", { name: /What it could read now \(3\)/ });
+  expect(list).toHaveTextContent("Building a coffee tracking app");
+  expect(list).toHaveTextContent("Why: One bill · Ruled out: Serverless");
+  expect(list).toHaveTextContent("Prefers short answers Your note");
+  expect(api.sharedProfile).toHaveBeenCalledWith("c1");
+  // One suggested answer, the narrowest one.
+  const buttons = within(dialog).getAllByRole("button", { name: /allow|deny/i });
+  expect(buttons.map((button) => button.textContent)).toEqual(["Allow once", "Always allow", "Deny", "Always deny"]);
+  expect(buttons.filter((button) => button.getAttribute("data-variant") === "primary" || button.className.includes("primary"))).toEqual([buttons[0]]);
+});
+
+it("doesn't list the profile for a request that can't read it", () => {
+  const read = vi.spyOn(api, "sharedProfile");
+  render(<ApprovalModal request={request} client={client} onDecided={vi.fn()} />);
+  render(<ApprovalModal request={{ ...request, kind: "connect" }} client={client} onDecided={vi.fn()} />);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("offers Undo for a revoke, which takes effect at once", async () => {
+  vi.spyOn(api, "revokeMcpClient").mockImplementation(async () => { overview.clients[0].status = "revoked"; return { undoId: "u1" }; });
+  const undone = vi.spyOn(api, "undoChange").mockImplementation(async () => { overview.clients[0].status = "approved"; });
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
+  expect(await within(row).findByText("revoked")).toBeInTheDocument();
+  expect(undone).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "Undo: Revoked My editor. It can no longer read anything." }));
+  await waitFor(() => expect(undone).toHaveBeenCalledWith("u1"));
+  expect(await within(row).findByText("approved")).toBeInTheDocument();
+});
+
+it("lets a rotated token go back to the earlier one", async () => {
+  vi.spyOn(api, "rotateMcpClientToken").mockResolvedValue({ client, token: "shown-once", snippets, undoId: "t1" });
+  const undone = vi.spyOn(api, "undoChange").mockResolvedValue(undefined);
+  await agents();
+  fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: /Rotate token/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Undo and keep the earlier one" }));
+  await waitFor(() => expect(undone).toHaveBeenCalledWith("t1"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Undo and keep the earlier one" })).not.toBeInTheDocument());
 });

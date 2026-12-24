@@ -28,7 +28,7 @@ import {
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import "./pages/projects.css";
 import { Button } from "@/components/ui/button";
@@ -82,6 +82,9 @@ import { formatPredictionTime } from "./components/PredictionSection";
 import { PersonalFactsSection, usePersonalFacts } from "./components/PersonalFacts";
 import { ThreadRecapLine } from "./components/ProjectMemory";
 import { AlertDialog } from "@/components/ui/dialog";
+import { CloseNotice } from "./components/CloseNotice";
+import { UndoBar } from "./components/UndoBar";
+import { offerUndo } from "./lib/undo";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
 import { SidebarProjects } from "./components/projects/SidebarProjects";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -127,6 +130,13 @@ const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
 
 function visibleNavigation(labs: boolean) {
   return navigation.filter((item) => labs || !item.labs);
+}
+
+/** The window itself scrolls, so a new page or setup step would start where the last one was left. */
+function useScrollToTop(place: string | number) {
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = 0;
+  }, [place]);
 }
 
 const ACTIVITY_PAGE_SIZE = 100;
@@ -192,6 +202,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
   const projectRoute = parseProjectRoute(route);
   const searchRoute = parseSearchRoute(route);
   const path = searchRoute ? "/search" : route;
+  useScrollToTop(path);
   const page = projectRoute ? <ProjectWorkspace key={projectRoute.projectId} projectId={projectRoute.projectId} tab={projectRoute.tab} /> : {
     "/dashboard": <NowPage />,
     "/search": <SearchPage query={searchRoute?.query} projectId={searchRoute?.projectId} />,
@@ -213,6 +224,8 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
         {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
       </main>
       <McpApprovals />
+      <UndoBar />
+      <CloseNotice />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       {creatingProject && <CreateProjectDialog onClose={() => setCreatingProject(false)} />}
       <AlertDialog
@@ -366,6 +379,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [collectionEnabled, setCollectionEnabled] = useState(true);
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState("");
+  const [titlesGranted, setTitlesGranted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
@@ -378,6 +392,9 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [firstProject, setFirstProject] = useState<string>();
   const { settings, mcp, setCollectionEnabled: saveCollectionChoice } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
+  const titlesAllowed = titlesGranted || (settings.data?.collectionStatus.accessibilityGranted ?? false);
+
+  useScrollToTop(step);
 
   const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect agent"];
   const PROJECT_STEP = 2;
@@ -407,6 +424,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
     setPermissionMessage("");
     try {
       const granted = await api.requestAccessibility();
+      setTitlesGranted(granted);
       setPermissionMessage(granted
         ? "Window title access is enabled."
         : "Enable Memoprism in macOS System Settings to include window titles. You can also continue with app names only.");
@@ -450,15 +468,17 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         </div>
         {step === 0 && <div className="setup-content">
           <div className="setup-icon"><ShieldCheck size={30} /></div>
-          <h1>Your context, on your terms.</h1>
-          <p>Memoprism never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
+          <h1>Memoprism gets to know you. You decide what it shares.</h1>
+          <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile.</p>
+          <h2>What it records</h2>
+          <p>App names, times and durations, on this Mac. Never screenshots, audio, keystrokes or your clipboard. Never the contents of pages or documents either, unless you turn on Screen context in Settings.</p>
           <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Accessibility permission lets Memoprism read the title of the focused window. App tracking works without this permission.</p>
+          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Without it, Memoprism still records which apps you use.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
-          <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
+          <p>The pages you visited can bring your first facts sooner. Memoprism reads up to 90 days of history to build your first profile, then keeps only the last 30. You can leave these unselected.</p>
           <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-groups">
             <BrowserProfileGroups
               profiles={profiles}
@@ -498,6 +518,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <div className="setup-review">
             <h2>Ready to start</h2>
             <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
+            {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
             <Checkbox label="Start collecting app activity" description="Build context as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
             <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, Memoprism links it to your projects and suggests new ones." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
           </div>
@@ -520,6 +541,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
       {connect && <ConnectWizard onClose={() => setConnect(false)} onCreated={(value) => { setSetup(value); setConnect(false); void mcp.reload(); }} />}
       {setup && <SetupSnippet setup={setup} onClose={() => setSetup(undefined)} />}
       <McpApprovals />
+      <CloseNotice />
     </div>
   );
 }
@@ -1147,6 +1169,14 @@ function ProfilePage() {
     void work.then(resource.setData).catch((cause) => setError(errorMessage(cause)));
   };
 
+  /** A removal that can be taken back for a few seconds. */
+  const remove = (work: Promise<ProfileData>, message: string) => {
+    mutate(work.then((profile) => {
+      offerUndo(profile.undoId, message, resource.reload);
+      return profile;
+    }));
+  };
+
   // Confirming an inference moves it to Facts about you, the one place facts are approved.
   const confirm = (item: ProfileItem) => mutate(api.confirmProfileItem(item.id).then(async (profile) => { await facts.reload(); return profile; }));
 
@@ -1187,7 +1217,7 @@ function ProfilePage() {
         actions={(
           <div className="inline-actions">
             <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add correction</Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add a note about you</Button>
           </div>
         )}
       />
@@ -1208,7 +1238,7 @@ function ProfilePage() {
                   <h2 id="memory-about-title">About you</h2>
                   <div className="inline-actions">
                     <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={() => { setSummaryDraft(profile.summary); setFormError(""); setShowSummaryForm(true); }}>Edit summary</Button>
-                    {profile.summary && <Button variant="ghost" size="sm" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</Button>}
+                    {profile.summary && <Button variant="ghost" size="sm" onClick={() => remove(api.saveProfileSummary(""), "Cleared your summary.")}>Clear</Button>}
                   </div>
                 </div>
                 <p className={`memory-summary${profile.summary ? "" : " is-quiet"}`}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
@@ -1232,8 +1262,8 @@ function ProfilePage() {
                         </div>
                         <ProvenanceBadge item={item} />
                         <div className="row-actions">
-                          <IconButton variant="secondary" size="sm" label="Edit correction" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
-                          <IconButton variant="secondary" size="sm" label="Remove correction" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.id))} />
+                          <IconButton variant="secondary" size="sm" label={`Edit note: ${item.label}`} title="Edit" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
+                          <IconButton variant="secondary" size="sm" label={`Remove note: ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.id), `Removed “${item.label}”.`)} />
                         </div>
                       </article>
                     ))}
@@ -1245,12 +1275,12 @@ function ProfilePage() {
                         </div>
                         <ProvenanceBadge item={item} />
                         <div className="row-actions">
-                          <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.correctionId!))} />
+                          <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.correctionId!), `Removed “${item.label}”.`)} />
                         </div>
                       </article>
                     ))}
                   </div>
-                ) : <p className="field-hint">Nothing yet. Add a correction to tell Memoprism something it should always treat as true.</p>}
+                ) : <p className="field-hint">Nothing yet. Add a note to tell Memoprism something it should always treat as true.</p>}
               </section>
 
               <section className="memory-section" aria-labelledby="memory-learned-title">
@@ -1272,7 +1302,7 @@ function ProfilePage() {
                           {item.provenance === "inferred" ? (
                             <div className="row-actions">
                               {FACT_SECTIONS.has(section.id) && <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
-                              <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
+                              <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
                             </div>
                           ) : <span />}
                         </article>
@@ -1287,13 +1317,13 @@ function ProfilePage() {
       </ResourceState>
       <ProjectMemoryLinks />
       {showForm && (
-        <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
+        <Modal title={editingId ? "Edit your note" : "Add a note about you"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
             <TextField label="What should Memoprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
-            <TextArea label="Optional context" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
+            <TextArea label="More detail (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
             <p className="field-hint">Agents you allow to read your profile can read this.</p>
             {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save as truth</Button></div>
+            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save</Button></div>
           </form>
         </Modal>
       )}

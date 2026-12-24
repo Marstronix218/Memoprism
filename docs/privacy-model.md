@@ -95,6 +95,16 @@ retried, with no unfiltered temporary disk copy.
   its authenticated status channel. The extension combines its own excluded
   domains with the desktop rules and clears open/queued activity on pause.
 
+A new installation starts with password manager apps excluded (the list is in
+`apps/desktop/src/lib/exclusionPresets.json`). Password manager, banking and health
+sites are offered as one-press groups in setup and in Settings, never added
+without the press. Settings that already exist are not changed: someone who set
+Memoprism up earlier sees the same groups and chooses. A group is a list of
+well-known names, so it will not contain every bank or clinic.
+
+An excluded app or site is also kept out of what agents get, so a decision that
+names an excluded password manager is not shared with them. Memory still shows it.
+
 On adding an exclusion the app previews existing matched activity and derived
 workflow/prediction rows, and offers deletion. Otherwise old data remains
 locally available according to its retention window. MCP responses always apply
@@ -182,7 +192,13 @@ approve it.
   After you approve a plan, preference or skill, Memoprism asks once what made you
   pick it and what you ruled out. You can skip it. Those two fields hold only
   your words: the model never reads or writes them, and the database refuses them on a
-  suggestion. They are shared together with the fact they belong to.
+  suggestion. The one exception to "never reads" is a question you ask yourself:
+  Ask passes the matching decisions, with their reasons, to the on-device model to
+  answer you. They are shared together with the fact they belong to.
+- **Ask and Search know what you approved.** Both use approved facts, decisions with
+  their reasons and your notes, chosen by the same word matching as for agents.
+  This happens on your Mac and gives agents nothing more: suggestions stay out,
+  and a plan waiting for "Still true?" is not used as current.
 - **Decisions you enter** in Memory are facts in your own words, so the
   sensitive-topic filter does not apply to them. The on-device model is shown
   what you chose, so that it does not suggest it again, but never your reason or
@@ -367,6 +383,10 @@ control what agents receive. Raw access has explicit per-client expiry and a
 1-hour or 24-hour history range. Output is capped at 32 KiB for summary tools
 and 256 KiB for raw activity before framing.
 
+When an app asks for your profile, the approval window lists the facts, decisions
+and notes it could read at that moment, built by the code that would answer it.
+Showing the list sends nothing and writes no audit row.
+
 ## What agents can write
 
 Agents can write one thing: a progress report about one of your projects,
@@ -444,6 +464,16 @@ It also attempts to remove old provider credentials. The action does not clear
 Chrome extension storage or the model file. The model is part of the app and
 has no separate removal control; it lives in the `models/` folder of Memoprism's
 data directory, which uninstalling the app does not delete on its own.
+
+### Undo
+
+Revoking or removing an agent, replacing its token, saying No to a fact, clearing
+your summary, removing a note and hiding a learned item can be undone for a few
+seconds. The change itself is immediate: the agent stops reading and the text
+leaves the database when you press the button, not when the offer ends. What Undo
+needs is held only in Memoprism's memory, for at most 60 seconds, and never written
+to disk; quitting or `Delete everything` drops it. Undoing a revoke restores the
+same rules, never wider ones. Only the hash of an earlier token is held.
 
 Logical deletion does not promise forensic erasure. SQLite/WAL pages, APFS
 snapshots, backups, exported files, and agent-held copies may persist. Database

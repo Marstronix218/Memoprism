@@ -29,6 +29,7 @@ import {
 import { setConversation, useConversation, type Exchange } from "../lib/nowConversation";
 import { projectHref, searchHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
+import { clientDisplayLabel } from "./AgentsPage";
 import type {
   AgentProjectReport,
   BriefSectionId,
@@ -331,7 +332,7 @@ function TrustLine() {
   const now = useNow(60_000);
   const latest = Math.max(0, ...(projects.data ?? []).map((project) => project.lastActiveAt ?? 0));
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved");
-  const names = agents.map((client) => client.reportedName || client.label);
+  const names = agents.map(clientDisplayLabel);
 
   return (
     <div className="now-trust" aria-label="Memoprism status">
@@ -578,7 +579,7 @@ export function SearchHits({ result, title }: { result: WorkSearchResult; title?
   if (!result.hits.length) {
     return (
       <p className="now-muted">
-        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches and on-screen summaries; try other words.
+        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.
       </p>
     );
   }
@@ -592,14 +593,15 @@ export function SearchHits({ result, title }: { result: WorkSearchResult; title?
           const url = reopenableWebUrl(hit.url);
           // Attached resources come back as memory hits marked by their source.
           const attached = hit.kind === "memory" && hit.source === "resource";
+          const fact = hit.source === "fact" || hit.source === "decision";
           const where = [
-            attached ? "You attached this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Memoprism") : url ? domainFromUrl(url) : hit.appName,
+            attached ? "You attached this" : fact ? "You approved this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Memoprism") : url ? domainFromUrl(url) : hit.appName,
             hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
             hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
           ].filter(Boolean).join(" · ");
           return (
             <li key={`${hit.kind}-${hit.title}-${index}`} className={`now-hit ${hit.kind}`}>
-              <span className="now-hit-kind">{attached ? "Attached knowledge" : HIT_KIND[hit.kind]}</span>
+              <span className="now-hit-kind">{attached ? "Attached knowledge" : hit.source === "decision" ? "Your decision" : fact ? "About you" : HIT_KIND[hit.kind]}</span>
               <div>
                 <strong>{hit.title}</strong>
                 {hit.detail && <p>{hit.detail}</p>}
@@ -784,7 +786,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
     setEdited(undefined);
     setStatus("idle");
   };
-  const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map((client) => client.reportedName || client.label);
+  const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map(clientDisplayLabel);
 
   useEffect(() => {
     if (!autoFocus) return;

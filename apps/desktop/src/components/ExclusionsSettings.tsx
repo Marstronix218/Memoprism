@@ -8,12 +8,16 @@ import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import {
+  appLabel,
   describeWindow,
+  EXCLUSION_PRESETS,
   isOvernight,
   normalizeSiteInput,
+  presetIsOn,
   sameWindow,
   timeToMinutes,
   WEEKDAYS,
+  type ExclusionPreset,
 } from "../lib/exclusions";
 import type { ExclusionSpec, PurgeCounts, SettingsData, TimeWindow } from "../types";
 import { errorMessage, Modal } from "./ui";
@@ -60,6 +64,9 @@ export function ExclusionsSettings({
   const normalizedSite = siteInput.trim() ? normalizeSiteInput(siteInput) : undefined;
   const startMinute = timeToMinutes(start);
   const endMinute = timeToMinutes(end);
+  // A group that is on shows as one row, not as dozens of chips.
+  const grouped = EXCLUSION_PRESETS.filter((preset) => presetIsOn(preset, settings));
+  const inGroup = (kind: "apps" | "sites", value: string) => grouped.some((preset) => preset[kind].some((item) => item.toLowerCase() === value.toLowerCase()));
   const suggestions = (recentApps.data ?? [])
     .filter((name) => !apps.some((app) => app.toLowerCase() === name.toLowerCase()))
     .slice(0, 8);
@@ -77,7 +84,7 @@ export function ExclusionsSettings({
       if (counts.total > 0) {
         setPendingPurge({ ...added, counts });
       } else {
-        setStatus({ tone: "ok", text: `${added.description} is excluded. Nothing already stored matches it.` });
+        setStatus({ tone: "ok", text: `${added.description}: excluded. Nothing already stored matches.` });
       }
       return true;
     } catch (cause) {
@@ -119,6 +126,21 @@ export function ExclusionsSettings({
     )) {
       setSiteInput("");
     }
+  };
+
+  const addPreset = (preset: ExclusionPreset) => {
+    const missing = (have: string[], wanted: string[]) => wanted.filter((item) => !have.some((value) => value.toLowerCase() === item.toLowerCase()));
+    return save(
+      { excludedApps: [...apps, ...missing(apps, preset.apps)], excludedDomains: [...sites, ...missing(sites, preset.sites)] },
+      { spec: { ...(preset.apps.length ? { apps: preset.apps } : {}), ...(preset.sites.length ? { domains: preset.sites } : {}) }, description: preset.label },
+    );
+  };
+
+  const removePreset = (preset: ExclusionPreset) => {
+    const other = grouped.filter((entry) => entry.id !== preset.id);
+    const drop = (kind: "apps" | "sites") => (value: string) =>
+      !preset[kind].some((item) => item.toLowerCase() === value.toLowerCase()) || other.some((entry) => entry[kind].includes(value));
+    return save({ excludedApps: apps.filter(drop("apps")), excludedDomains: sites.filter(drop("sites")) });
   };
 
   const addWindow = async (event: FormEvent) => {
@@ -163,7 +185,7 @@ export function ExclusionsSettings({
 
   const keepStored = () => {
     if (pendingPurge) {
-      setStatus({ tone: "ok", text: `${pendingPurge.description} is excluded from now on. Stored items were kept.` });
+      setStatus({ tone: "ok", text: `${pendingPurge.description}: excluded from now on. Stored items were kept.` });
     }
     setPendingPurge(undefined);
   };
@@ -172,12 +194,44 @@ export function ExclusionsSettings({
     <div className="exclusions">
       <p className="exclusions-promise">Excluded apps, sites and times are never recorded.</p>
 
+      <section className="exclusion-group" aria-labelledby="excluded-groups-heading">
+        <h3 id="excluded-groups-heading">Suggested</h3>
+        <ul className="exclusion-presets">
+          {EXCLUSION_PRESETS.map((preset) => {
+            const on = grouped.includes(preset);
+            const items = [...preset.apps.map(appLabel), ...preset.sites];
+            return (
+              <li key={preset.id}>
+                <div>
+                  <strong>{preset.label}</strong>
+                  <p>{preset.detail}</p>
+                  <details className="fact-why">
+                    <summary aria-label={`What ${preset.label} covers`}>{items.length} {preset.sites.length ? "sites" : "apps"}</summary>
+                    <p>{items.join(", ")}</p>
+                  </details>
+                </div>
+                <Button
+                  size="sm"
+                  variant={on ? "ghost" : "secondary"}
+                  disabled={busy}
+                  icon={on ? <Check size={14} /> : <Plus size={14} />}
+                  aria-label={on ? `${preset.label} excluded. Press to record again` : `Exclude ${preset.label}`}
+                  onClick={() => void (on ? removePreset(preset) : addPreset(preset))}
+                >
+                  {on ? "Excluded" : "Exclude"}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
       <section className="exclusion-group" aria-labelledby="excluded-apps-heading">
         <h3 id="excluded-apps-heading">Apps</h3>
         <ExclusionChips
           label="Excluded apps"
-          items={apps}
-          empty="No apps excluded."
+          items={apps.filter((app) => !inGroup("apps", app))}
+          empty={apps.length ? "No other apps excluded." : "No apps excluded."}
           disabled={busy}
           onRemove={(app) => void save({ excludedApps: apps.filter((value) => value !== app) })}
         />
@@ -201,8 +255,8 @@ export function ExclusionsSettings({
         <h3 id="excluded-sites-heading">Sites</h3>
         <ExclusionChips
           label="Excluded sites"
-          items={sites}
-          empty="No sites excluded."
+          items={sites.filter((site) => !inGroup("sites", site))}
+          empty={sites.length ? "No other sites excluded." : "No sites excluded."}
           disabled={busy}
           onRemove={(site) => void save({ excludedDomains: sites.filter((value) => value !== site) })}
         />
@@ -266,7 +320,7 @@ export function ExclusionsSettings({
       {pendingPurge && (
         <Modal title="Delete matching stored data?" onClose={keepStored}>
           <p className="modal-copy">
-            {pendingPurge.description} is now excluded and will never be recorded. {itemCount(pendingPurge.counts.total)} that match it {pendingPurge.counts.total === 1 ? "is" : "are"} already stored on this Mac.
+            {pendingPurge.description}: now excluded and never recorded. {itemCount(pendingPurge.counts.total)} that match it {pendingPurge.counts.total === 1 ? "is" : "are"} already stored on this Mac.
           </p>
           <div className="modal-actions">
             <Button variant="secondary" disabled={purging} onClick={keepStored}>Keep stored items</Button>
@@ -298,8 +352,8 @@ function ExclusionChips({
     <ul className="exclusion-chips" aria-label={label}>
       {items.map((item) => (
         <li key={item}>
-          <span>{item}</span>
-          <button type="button" disabled={disabled} aria-label={`Remove ${item}`} onClick={() => onRemove(item)}>
+          <span>{appLabel(item)}</span>
+          <button type="button" disabled={disabled} aria-label={`Remove ${appLabel(item)}`} onClick={() => onRemove(item)}>
             <X size={12} />
           </button>
         </li>

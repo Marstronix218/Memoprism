@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Modal, PageHeader, ResourceState, Toggle, errorMessage } from "../components/ui";
 import { Select, type SelectOption } from "@/components/ui/select-clean";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,8 @@ import { TextField } from "@/components/ui/text-field";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { relativeTime } from "../lib/agentFormat";
+import { SharedProfileList } from "../components/SharedProfile";
+import { offerUndo, undo } from "../lib/undo";
 import { useAppStatus } from "../state/AppStatus";
 import type { McpAuditEntry, McpAuditFilter, McpClient, McpClientKind, McpClientSetup, McpDecision, McpGrantInput, McpProjectChoice, McpRange, McpRequest, McpScope } from "../types";
 
@@ -41,6 +43,22 @@ export function clientDisplayLabel(client: Pick<McpClient, "label" | "reportedNa
   return client.label;
 }
 export const SCOPE_NAMES: Record<McpScope, string> = { profile: "Profile", projects: "Projects", recent_activity: "Recent activity", search: "Search", raw_activity: "Raw activity", project_updates: "Project updates" };
+const RANGE_WORDS: Record<McpRange, string> = { "1h": "the last hour", "24h": "the last 24 hours", "7d": "the last 7 days", "30d": "the last 30 days" };
+/** What a waiting request asks for, to follow the app's name: "wants to …". */
+export function requestSentence(request: McpRequest): string {
+  if (request.kind === "connect") return "wants to connect to Memoprism";
+  const over = request.range ? ` from ${RANGE_WORDS[request.range]}` : "";
+  if (request.tool === "get_project_context") return `wants to read about your work on a project${over}`;
+  switch (request.scope) {
+    case "profile": return "wants to read the facts you approved";
+    case "projects": return "wants to see your list of projects";
+    case "recent_activity": return `wants a summary of your activity${over}`;
+    case "search": return `wants to search your activity${over}`;
+    case "raw_activity": return `wants every page and window title${over}`;
+    case "project_updates": return "wants to report progress on your projects";
+    default: return "wants access to your context";
+  }
+}
 const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, label]) => ({ value, label }));
 // Project updates are never part of setup: they are allowed per agent, later.
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
@@ -52,6 +70,8 @@ const RECENT_ACTIVITY_COPY = "Recent activity covers activity summaries and proj
 const coveredProjects = (allowlist: string[], projects: McpProjectChoice[]) => projects.filter((project) => project.keys.some((key) => allowlist.includes(key)));
 /** Allowlist keys no current project has: they grant nothing and are dropped on save. */
 const staleKeys = (allowlist: string[], projects: McpProjectChoice[]) => allowlist.filter((key) => !projects.some((project) => project.keys.includes(key)));
+/** Longer than other offers, because the new token is shown at the same time. */
+const KEEP_TOKEN_MS = 45_000;
 const SHARING_COPY = "What you share goes to this agent and leaves your Mac through it. Claude, Cursor and Codex send it to their cloud models under their own terms. Revoking stops future reads; it can't recall what was already sent.";
 
 export function AgentsPage() {
@@ -87,10 +107,10 @@ export function AgentsPage() {
         <div className="chip-row">{client.grants.filter((grant) => !grant.revokedAt).map((grant) => <span className="thread-chip" key={grant.id}>{SCOPE_NAMES[grant.scope]} · {grant.mode}{grant.maxRange ? ` · ${grant.maxRange}` : ""}{grant.expiresAt ? ` · until ${new Date(grant.expiresAt * 1000).toLocaleString()}` : ""}</span>)}{client.projectAllowlist && <span className="thread-chip">Projects · {coveredProjects(client.projectAllowlist, overview.projects ?? []).length} selected{staleKeys(client.projectAllowlist, overview.projects ?? []).length ? ` · ${staleKeys(client.projectAllowlist, overview.projects ?? []).length} no longer a project` : ""}</span>}</div>
         <div className="modal-actions">
           {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={() => setWizard({ client })}>Set up this agent</Button>}
-          {client.status !== "revoked" && <Button variant="destructive" size="sm" disabled={busy} onClick={() => void run(() => api.revokeMcpClient(client.id))}>Revoke</Button>}
+          {client.status !== "revoked" && <Button variant="destructive" size="sm" disabled={busy} onClick={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${clientDisplayLabel(client)}. It can no longer read anything.`, mcp.reload))}>Revoke</Button>}
           {client.tokenHint && client.status !== "revoked" && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}>Rotate token</Button>}
           {client.status !== "revoked" && <Button variant="secondary" size="sm" onClick={() => setGrantClient(client)}>Edit sharing</Button>}
-          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(() => api.removeMcpClient(client.id))}>Remove</Button>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${clientDisplayLabel(client)} and its rules.`, mcp.reload))}>Remove</Button>
         </div>
       </article>)}</div>
     </>}</ResourceState>
@@ -125,15 +145,22 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
   };
   const choices: [McpDecision, string][] = raw ? [["allow_hour", "Allow for 1 hour"], ["deny", "Deny"]]
     : request.kind === "connect" ? [["allow", "Allow connection"], ["deny", "Deny"]]
-    : [["allow_once", "Allow once"], ["allow", "Allow"], ["deny", "Deny"], ["always_deny", "Always deny"]];
-  return <Modal title="Agent approval" onClose={onClose}>
-    <p className="modal-copy">{clientDisplayLabel(client)} ({reportedClientName(client.reportedName) ?? "Unreported name"}) wants {request.kind === "connect" ? "to connect" : writes ? "to report project progress" : request.tool === "get_project_context" ? "project context" : request.scope ? SCOPE_NAMES[request.scope].toLowerCase() : "context access"}{request.kind !== "connect" && request.range ? `, ${request.range}` : ""}.</p>
-    <p>{writes ? PROJECT_UPDATES_COPY : SHARING_COPY}</p>
-    {raw && <p>Raw activity includes individual titles and URLs. Access expires after 1 hour.</p>}
-    {request.kind !== "connect" && request.scope === "profile" && <p>{PROFILE_COPY}</p>}
+    : [["allow_once", "Allow once"], ["allow", "Always allow"], ["deny", "Deny"], ["always_deny", "Always deny"]];
+  const name = clientDisplayLabel(client);
+  const reported = reportedClientName(client.reportedName);
+  const allowed = client.grants.filter((grant) => !grant.revokedAt && grant.mode === "allow");
+  // Before it connects, what the user chose for it in setup is what it gets.
+  const readsProfile = request.kind === "connect" ? allowed.some((grant) => grant.scope === "profile") : request.scope === "profile";
+  return <Modal title={request.kind === "connect" ? `Connect ${name}?` : writes ? `Let ${name} report to Memoprism?` : `Share with ${name}?`} onClose={onClose}>
+    <p className="modal-copy approval-ask">{name} {requestSentence(request)}.</p>
+    {reported !== name && <p className="status-detail">{reported ? `The app says it is ${reported}.` : "The app hasn't said what it is."}</p>}
+    {request.kind === "connect" && <p>{allowed.length ? `You chose to let it use: ${allowed.map((grant) => SCOPE_NAMES[grant.scope]).join(", ")}.` : "It can't read anything yet. It asks you first."}</p>}
+    {readsProfile && <SharedProfileList clientId={client.id} />}
+    {raw && <p>This includes individual titles and web addresses. Access ends after 1 hour.</p>}
     {request.kind !== "connect" && request.scope === "recent_activity" && <p>{RECENT_ACTIVITY_COPY}</p>}
+    <p className="field-hint">{writes ? PROJECT_UPDATES_COPY : SHARING_COPY}</p>
     {error && <p className="error-message" role="alert">{error}</p>}
-    <div className="modal-actions">{choices.map(([decision, label]) => <Button key={decision} variant={decision === "deny" ? "secondary" : "primary"} disabled={busy} onClick={() => void decide(decision)}>{label}</Button>)}</div>
+    <div className="modal-actions">{choices.map(([decision, label], index) => <Button key={decision} variant={index === 0 ? "primary" : "secondary"} disabled={busy} onClick={() => void decide(decision)}>{label}</Button>)}</div>
   </Modal>;
 }
 
@@ -192,6 +219,7 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
   };
   return <Modal title={`Connect ${clientDisplayLabel(setup.client)}`} onClose={onClose} wide>
     <p>{destination}</p>
+    {setup.undoId && <KeepOldToken undoId={setup.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
     <p>The token is shown here once. Keep it private.</p>
     <pre className="mcp-snippet">{snippet}</pre>
     <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy configuration"}</Button>
@@ -199,6 +227,21 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
     <p role="status" aria-label="Agent connection">{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
     <Button variant="primary" onClick={onClose}>Done</Button>
   </Modal>;
+}
+
+/** The earlier token stopped working when this one was made; for a short time it can come back. */
+function KeepOldToken({ undoId, onUndone }: { undoId: string; onUndone: () => void }) {
+  const [shown, setShown] = useState(true);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShown(false), KEEP_TOKEN_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!shown) return null;
+  return <div className="notice info undo-inline" role="status">
+    <span>{error || "The earlier token stopped working. Pressed this by mistake?"}</span>
+    {!error && <Button size="sm" variant="secondary" onClick={() => void undo({ undoId, onUndone }).catch((cause) => setError(errorMessage(cause)))}>Undo and keep the earlier one</Button>}
+  </div>;
 }
 
 function GrantEditor({ client, onClose, onSaved }: { client?: McpClient; onClose: () => void; onSaved: () => void }) {

@@ -10,6 +10,10 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
+Memoprism also gets to know you. It suggests short facts, such as "Planning a trip
+to Tokyo", and you answer yes or no. Only a yes, a decision you saved or a note
+you wrote is ever shared with an agent. Ask and Search on your Mac use them too.
+
 Work is organized around projects. Create a project (or accept one Memoprism
 suggests from your activity), write its description, objective and
 instructions, and attach notes, text files, folders or links. Each project
@@ -75,16 +79,24 @@ DMG for testers, optionally signed and notarized, see
 ## First-time setup
 
 1. **Collection.** Review the captured fields, optionally grant Accessibility
-   permission for window titles, and select any Chrome profiles to import.
-   App tracking works without Accessibility or Chrome history.
-2. **Exclusions.** Add apps, domains, and local-time weekday windows that
-   Memoprism must never record. You can also purge existing matching activity.
-3. **Local model.** Download the model to enable profiles and the local
+   permission for window titles, and select any browser profiles to import.
+   App tracking works without either, but most facts about you come from window
+   titles and browser history.
+2. **Exclusions.** Password manager apps start excluded. Exclude password
+   manager, banking or health sites with one press each, and add your own apps,
+   domains, and local-time weekday windows that Memoprism must never record. You
+   can also purge existing matching activity.
+3. **First project.** Optional. Name what you are working on, or skip it.
+4. **Local model.** Download the model to enable profiles and the local
    chat on the Now page. The app shows download progress and verifies
    the model file before loading it. You can continue setup during download.
-4. **Connect agent.** Connect an agent now or later from the Agents page.
+5. **Connect agent.** Connect an agent now or later from the Agents page.
    Review the scopes and approve its first connection in Memoprism. Finish setup
-   to start collection and import authorized Chrome history.
+   to start collection and import authorized browser history.
+
+Closing the window keeps Memoprism recording in the menu bar, and the app says so
+the first time. Choose **Quit Memoprism** from the menu bar icon, or press ⌘Q, to
+stop it.
 
 ### Local model
 
@@ -209,7 +221,10 @@ remote transports, tunnels and relays are deferred.
   Both the sidebar and menu bar reflect the state.
 - Exclude apps, domains plus subdomains, and recurring local-time windows.
   On adding a rule, choose whether to purge previous matches.
-- View history and make authoritative profile corrections. Detailed activity
+- Undo, for a few seconds, after revoking or removing an agent, rotating its
+  token, saying No to a fact, clearing your summary, removing a note or hiding
+  something Memoprism learned. The change takes effect at once either way.
+- View history and add notes about you that always win over a guess. Detailed activity
   is normally retained for 30 days. A first profile may temporarily use up to
   90 days of selected Chrome history.
 - Discovery and Predictions are available under **Settings → Labs**.

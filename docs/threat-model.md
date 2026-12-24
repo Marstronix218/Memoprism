@@ -54,7 +54,11 @@ history, or raw data. A pure consent decision function defaults to pending for
 unknown clients/scopes and wider ranges, denies revoked clients and explicit
 denials, prefers client-specific grants, and checks expiry. Raw activity is
 explicit and client-specific. Tokens and permission changes are checked again
-before sending a response, so revoke and pause controls stop future reads.
+before sending a response, so revoke and pause controls stop future reads. Undo
+does not weaken this: a revoke or a token change is committed when it is pressed,
+and undoing it restores the previous rules and token hash as they were. The
+material for that stays in the app's memory for at most 60 seconds, so other
+software able to read the process's memory could see it during that time.
 
 The user sees approval requests in Memoprism. The audit trail includes decisions,
 metadata and response sizes and counts, not response content. An agent that has
