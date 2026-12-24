@@ -9,7 +9,7 @@ const DAY = 86_400;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 function visit(eventId: number, daysAgo: number, title: string, site: string): PersonalFactEvidence {
-  return { eventId, at: nowSeconds() - daysAgo * DAY - eventId * 60, source: "chrome_history", app: "Google Chrome", title, site };
+  return { eventId, at: nowSeconds() - daysAgo * DAY - eventId * 60, source: "page", app: "Google Chrome", title, site };
 }
 
 function fact(id: string, text: string, category: PersonalFactCategory, overrides: Partial<PersonalFact> = {}): PersonalFact {
@@ -25,6 +25,8 @@ function fact(id: string, text: string, category: PersonalFactCategory, override
     userEdited: false,
     evidence,
     evidenceExpired: false,
+    evidenceHidden: false,
+    shared: overrides.status === "confirmed",
     ...overrides,
   };
 }
@@ -100,10 +102,10 @@ export function previewFactAction(id: string, action: PersonalFactAction, text?:
   const wording = text?.trim();
   const changed = Boolean(wording && wording !== current.text);
   if (action === "approve") {
-    rest.confirmed = [{ ...current, text: wording || current.text, status: "confirmed", confirmedAt: nowSeconds(), userEdited: changed }, ...rest.confirmed];
+    rest.confirmed = [{ ...current, text: wording || current.text, status: "confirmed", shared: true, confirmedAt: nowSeconds(), userEdited: changed }, ...rest.confirmed];
     rest.counts = { ...facts.counts, [changed ? "approvedEdited" : "approvedUnchanged"]: facts.counts[changed ? "approvedEdited" : "approvedUnchanged"] + 1 };
   } else if (action === "still_true") {
-    rest.confirmed = [{ ...current, status: "confirmed", confirmedAt: nowSeconds() }, ...rest.confirmed];
+    rest.confirmed = [{ ...current, status: "confirmed", shared: true, confirmedAt: nowSeconds() }, ...rest.confirmed];
   } else if (action === "edit") {
     rest.confirmed = facts.confirmed.map((item) => (item.id === id ? { ...item, text: wording || item.text, userEdited: item.userEdited || changed } : item));
   } else if (action === "reject") {

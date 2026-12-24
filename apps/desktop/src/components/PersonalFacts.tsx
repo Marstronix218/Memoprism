@@ -18,13 +18,7 @@ const CATEGORY_WORDS: Record<PersonalFactCategory, string> = {
   interest: "Interest", preference: "Preference", plan: "Plan", skill: "Skill", routine: "Routine",
 };
 
-const SOURCE_WORDS: Record<string, string> = {
-  app_focus: "app use",
-  chrome_history: "browser history",
-  chrome_extension: "browser tab",
-  editor_history: "file save",
-  git_commit: "commit",
-};
+const SOURCE_WORDS: Record<PersonalFactEvidence["source"], string> = { app: "app use", page: "page visit", search: "search" };
 
 const DROP_REASONS: [PersonalFactDropReason, string][] = [
   ["evidence", "Not seen on at least two different days"],
@@ -44,16 +38,35 @@ function supportedDays(fact: PersonalFact): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
-/** The facts, and one way to act on them that shows the backend's new list. */
+/**
+ * The facts, and one way to act on them that shows the backend's new list.
+ * `act` answers false when the fact was already gone and nothing changed.
+ */
 export function usePersonalFacts() {
   const resource = useResource(() => api.personalFacts(), [], "personal-facts");
-  const act = async (fact: PersonalFact, action: PersonalFactAction, text?: string) => {
-    resource.setData(await api.personalFactAction(fact.id, action, text));
+  // One answer at a time, so an older reply never replaces a newer list.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const act = (fact: PersonalFact, action: PersonalFactAction, text?: string) => {
+    const answer = queue.current.then(async () => {
+      try {
+        resource.setData(await api.personalFactAction(fact.id, action, text));
+        return true;
+      } catch (cause) {
+        // Expired, excluded or answered meanwhile: show what is there now.
+        const latest = await api.personalFacts().catch(() => null);
+        const present = !latest || [...latest.suggested, ...latest.needsReview, ...latest.confirmed].some((item) => item.id === fact.id);
+        if (latest) resource.setData(latest);
+        if (present) throw cause;
+        return false;
+      }
+    });
+    queue.current = answer.catch(() => undefined);
+    return answer;
   };
   return { ...resource, act };
 }
 
-type Act = (fact: PersonalFact, action: PersonalFactAction, text?: string) => Promise<void>;
+type Act = (fact: PersonalFact, action: PersonalFactAction, text?: string) => Promise<boolean>;
 
 function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
   return (
@@ -75,23 +88,25 @@ function WhyThis({ fact }: { fact: PersonalFact }) {
         <ul>{fact.evidence.map((item) => <EvidenceRow key={item.eventId} item={item} />)}</ul>
       )}
       {fact.evidenceExpired
-        ? <p>Based on activity from {supportedDays(fact)}. {fact.evidence.length ? "Some of that activity" : "That activity"} has been deleted, because Memoprism keeps detailed activity for 30 days.</p>
-        : fact.evidence.length === 0 && <p>You confirmed this yourself. No activity is linked to it.</p>}
+        ? <p>Based on activity from {supportedDays(fact)}. That activity has been deleted, because Memoprism keeps detailed activity for 30 days.</p>
+        : fact.evidenceHidden
+          ? <p>The activity behind this is hidden by your exclusions.</p>
+          : fact.evidence.length === 0 && <p>You confirmed this yourself. No activity is linked to it.</p>}
     </details>
   );
 }
 
 /** Runs one row's actions, keeping its busy and error state. */
-function useRowAction(fact: PersonalFact, act: Act, onDone?: (action: PersonalFactAction, fact: PersonalFact) => void) {
+function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const run = async (action: PersonalFactAction, text?: string): Promise<boolean> => {
     setBusy(true);
     setError("");
     try {
-      await act(fact, action, text);
-      onDone?.(action, fact);
-      return true;
+      const done = await act(fact, action, text);
+      onDone(done ? action : "gone", fact);
+      return done;
     } catch (cause) {
       setError(errorMessage(cause));
       return false;
@@ -132,7 +147,7 @@ function FactEditForm({ fact, submitLabel, busy, onSubmit, onCancel }: {
   );
 }
 
-type OnDone = (action: PersonalFactAction, fact: PersonalFact) => void;
+type OnDone = (outcome: PersonalFactAction | "gone", fact: PersonalFact) => void;
 
 /** A suggestion (Yes, Edit, No) or a plan gone quiet (Still true? Yes, No). */
 function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onDone: OnDone }) {
@@ -184,7 +199,7 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
       <div className="fact-body">
         <span className="fact-text">{fact.text}</span>
         <small>
-          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You approved it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined].filter(Boolean).join(" · ")}
+          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You approved it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined, fact.shared ? undefined : "not shared with agents: it names something you exclude"].filter(Boolean).join(" · ")}
         </small>
       </div>
       {!editing && (
@@ -217,8 +232,9 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
   );
 }
 
-function doneMessage(action: PersonalFactAction, fact: PersonalFact): string {
-  switch (action) {
+function doneMessage(outcome: PersonalFactAction | "gone", fact: PersonalFact): string {
+  switch (outcome) {
+    case "gone": return `“${fact.text}” is no longer available, so nothing was changed.`;
     case "approve": return "Added to Facts about you. Agents allowed to read your profile can now see it.";
     case "still_true": return `Kept “${fact.text}”. Agents allowed to read your profile can see it again.`;
     case "reject": return "Got it. Memoprism won't suggest that again.";

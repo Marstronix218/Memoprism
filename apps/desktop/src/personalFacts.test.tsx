@@ -104,6 +104,27 @@ describe("facts on Now", () => {
     expect(within(section).getByRole("status")).toBeEmptyDOMElement();
   });
 
+  it("says nothing changed when the suggestion is already gone", async () => {
+    const facts = clone(previewFacts());
+    const section = await openNow();
+    vi.spyOn(api, "personalFactAction").mockRejectedValue(new Error("That fact is no longer here."));
+    vi.spyOn(api, "personalFacts").mockResolvedValue({ ...facts, suggested: facts.suggested.filter((fact) => fact.id !== "fact-tokyo") });
+
+    press(row(section, TOKYO), "Yes");
+
+    await waitFor(() => expect(within(section).queryByText(TOKYO)).not.toBeInTheDocument());
+    expect(within(section).getByRole("status")).toHaveTextContent("is no longer available, so nothing was changed.");
+  });
+
+  it("marks an approved fact agents don't get", async () => {
+    const facts = clone(previewFacts());
+    vi.spyOn(api, "personalFacts").mockResolvedValue({ ...facts, confirmed: [{ ...facts.confirmed[0], shared: false, evidence: [], evidenceHidden: true }] });
+    const section = await openMemory();
+
+    expect(row(section, TYPOGRAPHY)).toHaveTextContent("not shared with agents: it names something you exclude");
+    expect(row(section, TYPOGRAPHY)).toHaveTextContent("hidden by your exclusions");
+  });
+
   it("shows the evidence with dates under Why this?", async () => {
     const section = await openNow();
     const tokyo = row(section, TOKYO);
@@ -112,7 +133,7 @@ describe("facts on Now", () => {
     expect(why).not.toHaveAttribute("open");
     expect(within(why).getByText("Tokyo hotels near Shinjuku")).toBeInTheDocument();
     expect(why.querySelectorAll("time")).toHaveLength(3);
-    expect(why).toHaveTextContent("Google Chrome · booking.example · browser history");
+    expect(why).toHaveTextContent("Google Chrome · booking.example · page visit");
   });
 
   it("shows three at most and links to the rest", async () => {

@@ -157,7 +157,7 @@ export type PersonalFactAction = "approve" | "edit" | "reject" | "delete" | "sti
 export interface PersonalFactEvidence {
   eventId: number;
   at: number;
-  source: string;
+  source: "app" | "page" | "search";
   app: string;
   title: string | null;
   site: string | null;
@@ -176,6 +176,10 @@ export interface PersonalFact {
   evidence: PersonalFactEvidence[];
   /** Cited activity passed its 30-day retention and was deleted. */
   evidenceExpired: boolean;
+  /** Cited activity is still stored, but current exclusions hide it. */
+  evidenceHidden: boolean;
+  /** Agents allowed to read the profile can see it (false when it names an excluded app). */
+  shared: boolean;
 }
 
 /** Why a model suggestion was dropped before the user saw it. */
