@@ -139,7 +139,7 @@ describe("facts on Memory", () => {
   it("lists plans to re-check, suggestions and approved facts", async () => {
     const section = await openMemory();
 
-    for (const [title, text] of [["Still true?", MARATHON], ["Waiting for your answer", TOKYO], ["Approved by you", TYPOGRAPHY]]) {
+    for (const [title, text] of [["Plans gone quiet", MARATHON], ["Waiting for your answer", TOKYO], ["Approved by you", TYPOGRAPHY]]) {
       const group = within(section).getByRole("heading", { level: 3, name: title }).parentElement!;
       expect(within(group).getByText(text)).toBeInTheDocument();
     }

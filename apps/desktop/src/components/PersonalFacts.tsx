@@ -314,7 +314,7 @@ export function PersonalFactsSection({ facts }: { facts: ReturnType<typeof usePe
       {data && (
         <>
           {data.needsReview.length > 0 && (
-            <FactGroup title="Still true?" note="These plans had no matching activity for 30 days. Agents don't see them until you say Yes.">
+            <FactGroup title="Plans gone quiet" note="These plans had no matching activity for 30 days. Agents don't see them until you say Yes.">
               {data.needsReview.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
             </FactGroup>
           )}
