@@ -148,6 +148,48 @@ export interface ProfileData {
   restoredProject?: string;
 }
 
+export type PersonalFactCategory = "interest" | "preference" | "plan" | "skill" | "routine";
+/** `expired` is a confirmed plan without recent activity: no longer shared until the user answers "Still true?". */
+export type PersonalFactStatus = "suggested" | "confirmed" | "expired";
+export type PersonalFactAction = "approve" | "edit" | "reject" | "delete" | "still_true" | "no_longer_true";
+
+/** One activity event a fact cites. Times are Unix seconds. */
+export interface PersonalFactEvidence {
+  eventId: number;
+  at: number;
+  source: string;
+  app: string;
+  title: string | null;
+  site: string | null;
+}
+
+export interface PersonalFact {
+  id: string;
+  text: string;
+  category: PersonalFactCategory;
+  status: PersonalFactStatus;
+  confidence: "low" | "medium" | "high";
+  firstSupportedAt: number;
+  lastSupportedAt: number;
+  confirmedAt: number | null;
+  userEdited: boolean;
+  evidence: PersonalFactEvidence[];
+  /** Cited activity passed its 30-day retention and was deleted. */
+  evidenceExpired: boolean;
+}
+
+/** Why a model suggestion was dropped before the user saw it. */
+export type PersonalFactDropReason = "evidence" | "relevance" | "sensitive" | "duplicate" | "limit" | "wording";
+
+export interface PersonalFacts {
+  suggested: PersonalFact[];
+  confirmed: PersonalFact[];
+  /** Confirmed plans waiting for "Still true?". */
+  needsReview: PersonalFact[];
+  counts: { approvedUnchanged: number; approvedEdited: number; rejected: number };
+  dropped: Record<PersonalFactDropReason, number>;
+}
+
 export interface BrowserProfile {
   id: string;
   /** chrome, brave, edge, arc, vivaldi, chromium, firefox or safari */
