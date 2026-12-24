@@ -14,6 +14,10 @@ pub enum AppError {
     Model(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    /// A save based on stale data (optimistic concurrency). The message
+    /// starts with `conflict:` so the app can tell it apart.
+    #[error("conflict: {0}")]
+    Conflict(String),
 }
 
 pub type AppResult<T> = Result<T, AppError>;

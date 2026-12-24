@@ -10,6 +10,15 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
+Work is organized around projects. Create a project (or accept one Memoprism
+suggests from your activity), write its description, objective and
+instructions, and attach notes, text files, folders or links. Each project
+page shows where you left off, decisions, open items and history, lets you
+search and ask within the project, and prepares an editable context brief you
+copy into a new AI session. Attached resources stay private unless you share
+them with agents, links are never fetched, and you choose per project which
+agents may read it.
+
 Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
 
 ## Memoprism screenshots

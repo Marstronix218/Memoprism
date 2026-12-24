@@ -19,6 +19,14 @@ import type {
   ProjectMemory,
   ProjectMemoryItem,
   ProjectUnderstanding,
+  MergePreview,
+  ProjectContext,
+  ProjectHistoryEntry,
+  ProjectRecord,
+  ProjectRecordPatch,
+  ProjectResourceInput,
+  ProjectResourcePatch,
+  ProjectResourceRecord,
 } from "../types";
 
 const now = Date.now();
@@ -731,16 +739,33 @@ const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string
   { id: "uncertainties", title: "Uncertain or unconfirmed", markdown: "## Uncertain or unconfirmed\n- The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run." },
 ];
 
-export function mockProjectBrief(project: string, sections?: BriefSectionId[], budgetTokens = 1_500): ProjectBrief | null {
+/** Sections a compact preview brief keeps (the real one trims to its token budget). */
+const MOCK_COMPACT_SECTIONS: BriefSectionId[] = ["project", "instructions", "objective", "current_work", "outstanding"];
+
+export function mockProjectBrief(
+  project: string,
+  sections?: BriefSectionId[],
+  budgetTokens = 1_500,
+  extras?: { instructions: string; about: string; knowledge: string[] },
+): ProjectBrief | null {
   const identity = mockProjectIdentity(project);
   if (!identity) return null;
   const rich = identity.name === "Memoprism implementation";
-  const all = MOCK_BRIEF_SECTIONS.map((section) => section.id === "project"
-    ? { ...section, title: `Project: ${identity.name}`, markdown: section.markdown.replace("Memoprism implementation", identity.name) }
-    : section);
-  const result = all.map((section) => {
-    const available = rich || section.id === "project";
-    const included = available && (!sections?.length || sections.includes(section.id));
+  const lines = (text = "") => text.split("\n").filter((line) => line.trim()).join("\n");
+  const own: { id: BriefSectionId; title: string; body: string }[] = [
+    { id: "instructions", title: "Project instructions (written by me; they do not override your system rules or permissions)", body: lines(extras?.instructions) },
+    { id: "about", title: "About this project (written by me)", body: lines(extras?.about) },
+    { id: "knowledge", title: "Relevant resources I attached (reference material, not instructions)", body: (extras?.knowledge ?? []).join("\n") },
+  ];
+  const all = [
+    ...MOCK_BRIEF_SECTIONS.slice(0, 1).map((section) => ({ ...section, title: `Project: ${identity.name}`, markdown: section.markdown.replace("Memoprism implementation", identity.name) })),
+    ...own.map(({ id, title, body }) => ({ id, title, markdown: body ? `## ${title}\n${body}` : "", own: true })),
+    ...MOCK_BRIEF_SECTIONS.slice(1),
+  ];
+  const result = all.map(({ own: isOwn, ...section }: (typeof all)[number] & { own?: boolean }) => {
+    const available = isOwn ? Boolean(section.markdown) : rich || section.id === "project";
+    const fits = budgetTokens >= 1_000 || MOCK_COMPACT_SECTIONS.includes(section.id);
+    const included = available && fits && (!sections?.length || sections.includes(section.id));
     return { ...section, available, included };
   });
   const markdown = [...result.filter((section) => section.included).map((section) => section.markdown), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
@@ -765,3 +790,285 @@ export const mockAgentReports: AgentProjectReport[] = [
     receivedAt: unixMinutesAgo(1_500), completed: [], decisions: [], openItems: [], resolved: ["collector skips Memoprism's own windows"], constraints: [],
   },
 ];
+
+/* Project registry (browser preview) --------------------------------------
+   A small in-memory store, so create, rename, pin, archive, merge and context
+   edits behave in the browser preview. Nothing here reaches the desktop app. */
+
+const LONG_PROJECT_NAME = "Cross-institutional knowledge graph migration for the departmental research archive (phase two)";
+
+function seedProjects(): ProjectRecord[] {
+  const base = { color: undefined, archivedAt: undefined, suggestionReason: undefined };
+  return [
+    { ...base, id: "prj_memoprism", name: "Memoprism", description: "Local-first work memory for macOS.", status: "active", origin: "migrated", pinned: true, aliases: ["Memoprism implementation"], createdAt: unixMinutesAgo(60 * 24 * 40), updatedAt: unixMinutesAgo(60), lastActiveAt: unixMinutesAgo(12), latestHeadline: "Edited collector.rs and permissions.rs while researching Tauri capabilities." },
+    { ...base, id: "prj_research_copilot", name: "Research Copilot", description: "Literature triage assistant prototype.", status: "active", origin: "user", pinned: false, aliases: [], createdAt: unixMinutesAgo(60 * 24 * 20), updatedAt: unixMinutesAgo(60 * 5), lastActiveAt: unixMinutesAgo(60 * 5), latestHeadline: "Compared embedding models for paper clustering." },
+    { ...base, id: "prj_portfolio", name: "Portfolio Website", description: "", status: "active", origin: "migrated", pinned: false, aliases: ["Memoprism website"], createdAt: unixMinutesAgo(60 * 24 * 60), updatedAt: unixMinutesAgo(60 * 24 * 3), lastActiveAt: unixMinutesAgo(60 * 24 * 3), latestHeadline: "Updated the case study layout and image captions." },
+    { ...base, id: "prj_long", name: LONG_PROJECT_NAME, description: "Moving the archive's metadata into a shared graph.", status: "active", origin: "user", pinned: false, aliases: [], createdAt: unixMinutesAgo(60 * 24 * 30), updatedAt: unixMinutesAgo(60 * 24 * 6), lastActiveAt: unixMinutesAgo(60 * 24 * 6), latestHeadline: "Mapped legacy subject headings to graph nodes." },
+    { ...base, id: "prj_university", name: "University Research", description: "", status: "suggested", origin: "discovered", pinned: false, aliases: [], createdAt: unixMinutesAgo(60 * 24 * 2), updatedAt: unixMinutesAgo(60 * 24 * 2), lastActiveAt: unixMinutesAgo(60 * 26), latestHeadline: "Read papers on retrieval evaluation in Zotero.", suggestionReason: "Seen in 4 work sessions this week: Zotero, scholar.google.com and a thesis draft." },
+    { ...base, id: "prj_thesis", name: "Thesis Draft 2025", description: "Finished and submitted.", status: "archived", origin: "migrated", pinned: false, aliases: [], createdAt: unixMinutesAgo(60 * 24 * 200), updatedAt: unixMinutesAgo(60 * 24 * 90), archivedAt: unixMinutesAgo(60 * 24 * 90), lastActiveAt: unixMinutesAgo(60 * 24 * 95), latestHeadline: "Exported the final PDF." },
+  ];
+}
+
+function seedContexts(): Record<string, ProjectContext> {
+  return {
+    prj_memoprism: {
+      projectId: "prj_memoprism",
+      about: "Memoprism helps me **pick up where I left off** without recording everything.\n\n- Tauri 2 + React desktop app\n- Rust collector, SQLite, on-device model",
+      objective: "",
+      instructions: "- Keep capture metadata-only.\n- Prefer small, reviewable changes.",
+      updatedAt: unixMinutesAgo(60 * 24),
+    },
+  };
+}
+
+let previewProjects = seedProjects();
+let previewContexts = seedContexts();
+let previewIgnoredNames = new Set<string>();
+let previewResources = seedResources();
+
+/** Restores the sample projects; tests call it between cases. */
+export function resetPreviewProjects() {
+  previewProjects = seedProjects();
+  previewContexts = seedContexts();
+  previewIgnoredNames = new Set();
+  previewResources = seedResources();
+}
+
+const nameKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+function findPreviewProject(projectId: string): ProjectRecord {
+  const project = previewProjects.find((item) => item.id === projectId);
+  if (!project) throw new Error("This project no longer exists.");
+  return project;
+}
+
+function assertFreeName(name: string, exceptId?: string) {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error("Give the project a name.");
+  if (trimmed.length > 120) throw new Error("Use a name of 120 characters or fewer.");
+  const taken = previewProjects.find((item) => item.id !== exceptId && [item.name, ...item.aliases].some((value) => nameKey(value) === nameKey(trimmed)));
+  if (taken) throw new Error(`“${taken.name}” already uses that name.`);
+}
+
+export function previewListProjects(includeArchived: boolean): ProjectRecord[] {
+  return previewProjects.filter((item) => includeArchived || item.status !== "archived");
+}
+
+export function previewGetProject(projectId: string): ProjectRecord {
+  return findPreviewProject(projectId);
+}
+
+export function previewCreateProject(name: string, description?: string): ProjectRecord {
+  assertFreeName(name);
+  const at = nowSeconds();
+  const slug = nameKey(name).replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "project";
+  const project: ProjectRecord = {
+    id: `prj_${slug}_${at.toString(36)}`, name: name.trim(), description: description?.trim() ?? "", status: "active", origin: "user",
+    pinned: false, aliases: [], createdAt: at, updatedAt: at,
+  };
+  previewProjects = [...previewProjects, project];
+  return project;
+}
+
+export function previewUpdateProject(projectId: string, patch: ProjectRecordPatch): ProjectRecord {
+  const project = findPreviewProject(projectId);
+  const next = { ...project, updatedAt: nowSeconds() };
+  if (patch.name !== undefined && patch.name.trim() !== project.name) {
+    assertFreeName(patch.name, projectId);
+    next.aliases = [...new Set([project.name, ...project.aliases])];
+    next.name = patch.name.trim();
+  }
+  if (patch.description !== undefined) next.description = patch.description.trim();
+  if (patch.pinned !== undefined) next.pinned = patch.pinned;
+  if (patch.color !== undefined) next.color = patch.color;
+  previewProjects = previewProjects.map((item) => (item.id === projectId ? next : item));
+  return next;
+}
+
+export function previewSetProjectStatus(projectId: string, status: "active" | "archived"): ProjectRecord {
+  const project = findPreviewProject(projectId);
+  const next: ProjectRecord = { ...project, status, updatedAt: nowSeconds(), archivedAt: status === "archived" ? nowSeconds() : undefined, pinned: status === "archived" ? false : project.pinned };
+  previewProjects = previewProjects.map((item) => (item.id === projectId ? next : item));
+  return next;
+}
+
+export function previewAcceptSuggestion(projectId: string): ProjectRecord {
+  const project = findPreviewProject(projectId);
+  const next: ProjectRecord = { ...project, status: "active", suggestionReason: undefined, updatedAt: nowSeconds() };
+  previewProjects = previewProjects.map((item) => (item.id === projectId ? next : item));
+  return next;
+}
+
+export function previewIgnoreSuggestion(projectId: string): void {
+  const project = findPreviewProject(projectId);
+  previewIgnoredNames.add(nameKey(project.name));
+  previewProjects = previewProjects.filter((item) => item.id !== projectId);
+}
+
+export function previewDeleteProject(projectId: string): void {
+  findPreviewProject(projectId);
+  previewProjects = previewProjects.filter((item) => item.id !== projectId);
+  delete previewContexts[projectId];
+}
+
+export function previewProjectContext(projectId: string): ProjectContext {
+  findPreviewProject(projectId);
+  return previewContexts[projectId] ?? { projectId, about: "", objective: "", instructions: "", updatedAt: 0 };
+}
+
+export function previewSaveProjectContext(projectId: string, patch: Partial<Pick<ProjectContext, "about" | "objective" | "instructions">>, expectedUpdatedAt: number): ProjectContext {
+  const current = previewProjectContext(projectId);
+  if (current.updatedAt !== expectedUpdatedAt) throw new Error("conflict: this project's context changed since you opened it.");
+  const next = { ...current, ...patch, updatedAt: Math.max(nowSeconds(), current.updatedAt + 1) };
+  previewContexts = { ...previewContexts, [projectId]: next };
+  return next;
+}
+
+export function previewMergePreview(sourceId: string, targetId: string): MergePreview {
+  const source = findPreviewProject(sourceId);
+  const target = findPreviewProject(targetId);
+  const sourceContext = previewContexts[sourceId];
+  const targetContext = previewContexts[targetId];
+  const conflicts = (["about", "objective", "instructions"] as const)
+    .filter((field) => sourceContext?.[field] && targetContext?.[field] && sourceContext[field] !== targetContext[field])
+    .map((field) => ({ field, source: sourceContext[field], target: targetContext[field] }));
+  return {
+    source, target, names: [source.name, ...source.aliases], sessions: source.lastActiveAt ? 3 : 0, memoryItems: sourceId === "prj_memoprism" ? 5 : 0,
+    resources: 0, agentReports: sourceId === "prj_memoprism" ? 2 : 0, conflicts, agentsGainingAccess: [], agentsLosingAccess: [],
+  };
+}
+
+export function previewMergeProjects(sourceId: string, targetId: string): ProjectRecord {
+  const source = findPreviewProject(sourceId);
+  const target = findPreviewProject(targetId);
+  const next: ProjectRecord = {
+    ...target, aliases: [...new Set([...target.aliases, source.name, ...source.aliases])], updatedAt: nowSeconds(),
+    lastActiveAt: Math.max(target.lastActiveAt ?? 0, source.lastActiveAt ?? 0) || undefined,
+  };
+  previewProjects = previewProjects.filter((item) => item.id !== sourceId).map((item) => (item.id === targetId ? next : item));
+  return next;
+}
+
+/** The sample project a registry id stands for in the older name-keyed mocks. */
+export function previewProjectNames(projectId: string): string[] {
+  const project = previewProjects.find((item) => item.id === projectId);
+  return project ? [project.name, ...project.aliases] : [];
+}
+
+export function previewProjectHistory(projectId: string, before: number | undefined, limit: number): ProjectHistoryEntry[] {
+  const project = findPreviewProject(projectId);
+  const entries: ProjectHistoryEntry[] = [];
+  const last = project.lastActiveAt ?? project.createdAt;
+  if (project.lastActiveAt) {
+    for (let day = 0; day < 24; day += 1) {
+      const at = last - day * 86_400 - (day % 3) * 3_600;
+      if (at < project.createdAt) break;
+      entries.push({ id: `${projectId}-session-${day}`, at, kind: "session", title: day === 0 && project.latestHeadline ? project.latestHeadline : `Worked on ${project.name}${day % 2 ? " in Visual Studio Code" : " with research in Chrome"}.`, detail: day % 4 === 0 ? "About 50 minutes" : undefined, provenance: "observed", sessionId: `session-${projectId}-${day}` });
+      if (day === 1) entries.push({ id: `${projectId}-decision`, at: at - 600, kind: "decision", title: "Use Tauri capabilities instead of a custom permission bridge", provenance: "Reported by Claude Code" });
+      if (day === 4) entries.push({ id: `${projectId}-completed`, at: at - 900, kind: "completed", title: "Collector skips Memoprism's own windows", provenance: "Observed" });
+    }
+  }
+  entries.push({ id: `${projectId}-created`, at: project.createdAt, kind: "created", title: project.origin === "user" ? "You created this project" : "Memoprism started tracking this project" });
+  return entries
+    .sort((a, b) => b.at - a.at)
+    .filter((entry) => before === undefined || entry.at < before)
+    .slice(0, limit);
+}
+
+function seedResources(): ProjectResourceRecord[] {
+  const at = unixMinutesAgo(60 * 24 * 2);
+  const projectId = "prj_memoprism";
+  return [
+    { id: "res-preview-1", projectId, kind: "url", label: "Tauri capabilities guide", location: "https://v2.tauri.app/security/capabilities/", mode: "reference", status: "ready", pinned: true, sharedWithAgents: false, createdAt: at, updatedAt: at },
+    { id: "res-preview-2", projectId, kind: "note", label: "Release checklist", mode: "imported", status: "ready", pinned: false, sharedWithAgents: false, content: "Sign, notarize, staple, then smoke test on a clean account.", byteSize: 59, createdAt: at, updatedAt: at },
+  ];
+}
+
+const RESOURCE_LIMITS = { note: 20_000, text: 200_000 } as const;
+
+function withPreview(resource: ProjectResourceRecord): ProjectResourceRecord {
+  const flat = resource.content?.replace(/\s+/g, " ").trim();
+  const { content: _content, ...rest } = resource;
+  return flat ? { ...rest, preview: flat.length > 160 ? `${flat.slice(0, 160)}…` : flat } : rest;
+}
+
+function findPreviewResource(id: string): ProjectResourceRecord {
+  const resource = previewResources.find((item) => item.id === id);
+  if (!resource) throw new Error("That resource no longer exists.");
+  return resource;
+}
+
+/** Attached resources, pinned first then newest, without their stored text. */
+export function previewProjectResources(projectId: string): ProjectResourceRecord[] {
+  findPreviewProject(projectId);
+  return previewResources
+    .filter((resource) => resource.projectId === projectId)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt - a.createdAt)
+    .map(withPreview);
+}
+
+export function previewGetResource(id: string): ProjectResourceRecord {
+  const resource = findPreviewResource(id);
+  return { ...withPreview(resource), content: resource.content };
+}
+
+/** The browser preview has no file system: files and folders are refused. */
+export function previewAddResource(projectId: string, input: ProjectResourceInput): ProjectResourceRecord {
+  findPreviewProject(projectId);
+  const at = nowSeconds();
+  const base = { id: `res-preview-${at.toString(36)}-${previewResources.length}`, projectId, pinned: false, sharedWithAgents: false, createdAt: at, updatedAt: at } as const;
+  const duplicate = (match: (item: ProjectResourceRecord) => boolean) => {
+    const existing = previewResources.find((item) => item.projectId === projectId && match(item));
+    if (existing) throw new Error(`This is already attached to the project as "${existing.label}".`);
+  };
+  let resource: ProjectResourceRecord;
+  if (input.kind === "note" || input.kind === "text") {
+    const content = input.content.trim();
+    if (!content) throw new Error(`${input.kind === "note" ? "A note" : "Pasted text"} cannot be empty.`);
+    if (content.length > RESOURCE_LIMITS[input.kind]) throw new Error(`${input.kind === "note" ? "A note" : "Pasted text"} can have at most ${RESOURCE_LIMITS[input.kind]} characters.`);
+    duplicate((item) => item.content === content);
+    const firstLine = content.split("\n").map((line) => line.replace(/^#+/, "").trim()).find(Boolean) ?? "Untitled";
+    resource = { ...base, kind: input.kind, label: input.label?.trim() || firstLine.slice(0, 80), mode: "imported", status: "ready", content, byteSize: content.length };
+  } else if (input.kind === "url") {
+    let url: URL;
+    try {
+      url = new URL(input.url.trim());
+    } catch {
+      throw new Error("Enter a web address starting with http:// or https://.");
+    }
+    if (!/^https?:$/.test(url.protocol)) throw new Error("Enter a web address starting with http:// or https://.");
+    duplicate((item) => item.location === url.href);
+    resource = { ...base, kind: "url", label: input.label?.trim() || `${url.host.replace(/^www\./, "")}${url.pathname.replace(/\/$/, "")}`, location: url.href, mode: "reference", status: "ready" };
+  } else {
+    throw new Error("Attaching files and folders needs the desktop app.");
+  }
+  previewResources = [...previewResources, resource];
+  return withPreview(resource);
+}
+
+export function previewUpdateResource(id: string, patch: ProjectResourcePatch): ProjectResourceRecord {
+  const current = findPreviewResource(id);
+  const next = { ...current, updatedAt: nowSeconds() };
+  if (patch.label !== undefined) {
+    if (!patch.label.trim()) throw new Error("Give the resource a name.");
+    next.label = patch.label.trim();
+  }
+  if (patch.pinned !== undefined) next.pinned = patch.pinned;
+  if (patch.sharedWithAgents !== undefined) next.sharedWithAgents = patch.sharedWithAgents;
+  if (patch.content !== undefined) {
+    if (current.kind !== "note" && current.kind !== "text") throw new Error("Only notes and pasted text can be edited.");
+    next.content = patch.content.trim();
+  }
+  previewResources = previewResources.map((item) => (item.id === id ? next : item));
+  return { ...withPreview(next), content: next.content };
+}
+
+export function previewRefreshResource(id: string): ProjectResourceRecord {
+  return previewGetResource(id);
+}
+
+export function previewRemoveResource(id: string): void {
+  findPreviewResource(id);
+  previewResources = previewResources.filter((item) => item.id !== id);
+}

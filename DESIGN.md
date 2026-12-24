@@ -3,11 +3,11 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-22
+- Last refreshed: 2026-12-23
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
 - Evidence reviewed: `README.md`, `memoprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/memoprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
-- Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and on-device chat, and presents continuity through Now, Threads, evidence rails, reopenable pages and files, and inspectable context briefs. Now also hosts ask/search over past work. Attention analytics remain available as secondary evidence.
-- Design inference: thread reconstruction currently derives from the dashboard's available activity/topic fields. Durable user-reviewed thread identities, merges, and corrections still require a native data model rather than frontend-only derivation.
+- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, continue working, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. Memory holds the personal profile and corrections. Attention analytics remain available as secondary evidence.
+- Design inference: project identity, merges and corrections now live in the native registry; topic threads remain dashboard-derived and appear only as Unassigned work.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
 
 ## Product thesis

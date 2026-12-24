@@ -2522,6 +2522,11 @@ mod tests {
             };
             db.commit_profile_refresh(&profile, &[], "2026-12-21", "manual", None)
                 .unwrap();
+            // On a fresh install the model's projects are suggestions; agents
+            // can report on a project only once the user accepts it.
+            let suggested = crate::project_registry::list_projects(&db, false).unwrap();
+            assert_eq!(suggested[0].status, "suggested");
+            crate::project_registry::accept_suggestion(&db, &suggested[0].id).unwrap();
         }
         let body = AgentReport {
             completed: vec!["Wrote the collector tests".into()],

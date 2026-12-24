@@ -147,6 +147,61 @@ and passes the current exclusions. Screen summaries are attached to a
 project's session only when one of its own events was in the same app at the
 time and no unrelated interruption in that app overlaps them.
 
+## Projects, your context and attached resources
+
+Projects you create, and suggested projects you accept, are stored locally in
+the project registry. Suggested projects (names the local model inferred) are
+used to group your sessions but are never shown to agents until you accept
+them.
+
+- **Your own context is a separate trust category.** The about text, objective
+  and project instructions you write are stored on the project, never sent to
+  the model, and never overwritten by inference. Agents that may read the
+  project receive them labelled as user-authored; instructions are delivered
+  as project guidance below the agent's own system rules and permissions.
+  Lines naming an excluded app or site are left out, and what agents receive
+  gets the same cleaning as other agent text (secrets, email addresses and
+  local paths are redacted); the app shows your text as written.
+- **Resources are private by default.** Notes, pasted text, imported text
+  files, folders and links are attached per project with "Shared with agents"
+  off. Private resources appear in your search and in briefs you prepare, but
+  never in agent context or chat answers; turning sharing on is per resource.
+  Shared excerpts are wrapped and labelled as user-provided documents, never
+  instructions.
+- **Links are never fetched.** A link is stored as an address; Memoprism does
+  not download or preview it.
+- **Files are copied only when you pick them.** Only text types up to 1 MB are
+  imported; others are kept as references. A secrets denylist refuses `.env`
+  files, SSH and other private keys, key stores, credential files (such as
+  `.npmrc`, `.netrc`, `.git-credentials`), password, token, cookie, wallet
+  and seed-phrase files (such as `passwords.txt`, `token.json`, `auth.json`,
+  `logins.json`, `api_key.txt`) and anything in hidden folders such as `.ssh`
+  or `.aws`, checked on the path and on its real target. A file is opened
+  without following links and only if it is a regular file, and its text is
+  scanned before import: one holding a private key, an issued token (GitHub,
+  Anthropic, OpenAI, Slack, AWS, Memoprism) or a password or token assigned
+  a literal value is refused. A note or pasted text holding one stays
+  private: it cannot be shared with agents. Folders are associations used
+  for attribution and are never scanned; a folder or repository matches
+  activity by its full path, by its name alone only when the activity shows
+  no path and no other known folder has that name. Domain associations on
+  public suffixes or broad shared hosts (such as `github.com`,
+  `docs.google.com`, `notion.so`) are refused; use a URL prefix with a path.
+- **Removing a resource** deletes Memoprism's stored copy and removes it from
+  search, briefs and agent context at once. The database runs with SQLite
+  `secure_delete` on, so freed pages are zeroed, and removing a resource or
+  deleting a project then checkpoints and truncates the write-ahead log (best
+  effort). The project history records only the kind ("Added a note",
+  "Removed a file"), never the label or text. The original file is never
+  touched. Pre-migration backups in the `backups` directory
+  ([data migrations](data-migrations.md)) are copies taken before an upgrade:
+  they still contain anything that existed then, including resources removed
+  later, until they are rotated out or you delete them.
+- **Context briefs and previews have no side effects.** A brief is prepared
+  locally and only reaches another tool if you copy it. The agent context
+  preview runs the same authorization code as a real request, but sends
+  nothing, writes no audit row and uses no one-time approval.
+
 ## Local processing and network paths
 
 | Activity | Data handling |
@@ -208,9 +263,20 @@ anything in the request:
 - `search_context` memories and `get_profile` entries come only from selected
   projects, and an entry naming a hidden project (as whole words) is left out.
 
-A selection follows a renamed project through its earlier names. A retired
-project matches nothing while retired. Saving the selection again keeps only
-current projects.
+A selection is stored as project ids, so it follows a renamed project.
+Changes to the project change agent access as follows:
+
+- **Archive**: the project is not served to any agent (read or report) until
+  you restore it; the selection keeps it, so restoring returns the same access.
+- **Merge**: no agent gains the target project. Agents that could read the
+  target but not the source are listed in the merge preview as gaining the
+  source's content, and you confirm before merging. The source is removed
+  from every selection.
+- **Delete**: the project is removed from every selection. A project created
+  later with the same name is new and is shared with no agent until you add it.
+- **Turning reading off** for an agent that sees all projects stores every
+  current project except this one, so the agent's access only narrows;
+  projects created later are not shared until you add them.
 
 The limit covers project-shaped data only. **Recent activity, search and raw
 activity are separate permissions and are not filtered by project**: their

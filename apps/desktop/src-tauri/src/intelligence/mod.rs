@@ -83,13 +83,7 @@ struct RefreshState {
 pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStats> {
     let settings = db.settings()?;
     let rules = Exclusions::from_settings(&settings);
-    let projects = crate::projects::effective_projects(
-        &db.profile()?.active_projects,
-        &db.corrections()?,
-        &settings.suppressed_profile_items,
-        &rules,
-    )
-    .active;
+    let projects = crate::projects::attribution_projects(db)?;
     let fingerprint = fingerprint(&rules, &projects);
     let previous = state(&db.conn(), SESSIONS_WATERMARK_KEY)?
         .and_then(|value| serde_json::from_str::<RefreshState>(&value).ok())

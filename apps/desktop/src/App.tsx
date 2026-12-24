@@ -1,19 +1,17 @@
 import {
   Activity,
-  Archive,
   ArrowUpRight,
   BarChart3,
   Brain,
   Check,
   ChevronRight,
-  CircleUserRound,
   Clock3,
   Command,
   Eye,
   FileCode2,
   FlaskConical,
+  FolderOpen,
   Inbox,
-  Layers3,
   LayoutDashboard,
   LockKeyhole,
   Pause,
@@ -30,8 +28,9 @@ import {
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import "./pages/projects.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -57,7 +56,7 @@ import {
   SettingsHeading,
   Toggle,
 } from "./components/ui";
-import { clearResourceCache, useResource } from "./hooks/useResource";
+import { useResource } from "./hooks/useResource";
 import { useAutoRefresh } from "./hooks/useAutoRefresh";
 import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { DayPicker } from "./components/DayPicker";
@@ -80,7 +79,14 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { NowPage, requestAskFocus } from "./pages/NowPage";
 import { ActivityLogo } from "./components/ActivityLogo";
 import { formatPredictionTime } from "./components/PredictionSection";
-import { ProjectMemorySection, ThreadRecapLine } from "./components/ProjectMemory";
+import { ThreadRecapLine } from "./components/ProjectMemory";
+import { AlertDialog } from "@/components/ui/dialog";
+import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
+import { SidebarProjects } from "./components/projects/SidebarProjects";
+import { ProjectsPage } from "./pages/ProjectsPage";
+import { ProjectWorkspace } from "./pages/ProjectWorkspace";
+import { SearchPage } from "./pages/SearchPage";
+import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
@@ -91,7 +97,6 @@ import type {
   McpClientSetup,
   ProfileData,
   ProfileItem,
-  ProfileSection,
   RangeKey,
   ActivityRange,
   ScreenSegment,
@@ -103,18 +108,20 @@ import type {
 } from "./types";
 
 // Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
-// point, to what Memoprism knows (most refined → raw), to tools, Labs and settings.
+// point, to the user's projects, to what Memoprism knows and shares, Labs and settings.
+// The Projects entry renders as the sidebar's project list; ⌘3 opens All projects.
 const navigation = [
   { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
-  { to: "/agents", label: "Agents", icon: Share2, group: "Home" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "What Memoprism knows" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Memoprism knows" },
-  { to: "/threads", label: "Threads", icon: Layers3, group: "What Memoprism knows" },
-  { to: "/activity", label: "Activity", icon: Activity, group: "What Memoprism knows" },
+  { to: "/search", label: "Search", icon: Search, group: "Home" },
+  { to: "/projects", label: "Projects", icon: FolderOpen, group: "Projects" },
+  { to: "/profile", label: "Memory", icon: Brain, group: "Context" },
+  { to: "/agents", label: "Agents", icon: Share2, group: "Context" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Context" },
+  { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
-const UNLABELED_GROUPS = new Set(["Home", "System"]);
+const UNLABELED_GROUPS = new Set(["Home", "Context", "System"]);
 const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
 
 function visibleNavigation(labs: boolean) {
@@ -148,8 +155,10 @@ function App() {
   );
 }
 
-function AppShell({ route }: { route: string }) {
+function AppShell({ route: hashRoute }: { route: HashRoute }) {
+  const { route, pending, leave, stay } = hashRoute;
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
   const commands = useCommands();
   const { settings } = useAppStatus();
   const labs = settings.data?.labsEnabled ?? false;
@@ -173,9 +182,19 @@ function AppShell({ route }: { route: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [labs]);
 
-  const page = {
+  useEffect(() => {
+    const open = () => setCreatingProject(true);
+    window.addEventListener(CREATE_PROJECT_EVENT, open);
+    return () => window.removeEventListener(CREATE_PROJECT_EVENT, open);
+  }, []);
+
+  const projectRoute = parseProjectRoute(route);
+  const searchRoute = parseSearchRoute(route);
+  const path = searchRoute ? "/search" : route;
+  const page = projectRoute ? <ProjectWorkspace key={projectRoute.projectId} projectId={projectRoute.projectId} tab={projectRoute.tab} /> : {
     "/dashboard": <NowPage />,
-    "/threads": <ThreadsPage />,
+    "/search": <SearchPage query={searchRoute?.query} projectId={searchRoute?.projectId} />,
+    "/projects": <ProjectsPage unassigned={<UnassignedWork />} />,
     "/workflows": <WorkflowsPage />,
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
     "/knowledge": <KnowledgePage />,
@@ -183,32 +202,60 @@ function AppShell({ route }: { route: string }) {
     "/activity": <ActivityPage />,
     "/profile": <ProfilePage />,
     "/settings": <SettingsPage />,
-  }[route];
+  }[path];
 
   return (
     <div className="app-shell">
-      <Sidebar route={route} onOpenPalette={() => setPaletteOpen(true)} />
+      <Sidebar route={path} onOpenPalette={() => setPaletteOpen(true)} />
       <main className="main-stage" id="main">
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
         {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
       </main>
       <McpApprovals />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
+      {creatingProject && <CreateProjectDialog onClose={() => setCreatingProject(false)} />}
+      <AlertDialog
+        open={pending !== undefined}
+        onOpenChange={(open) => { if (!open) stay(); }}
+        title="Discard unsaved changes?"
+        description="You have edits on this project that haven't been saved. Leaving now discards them."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        danger
+        onConfirm={leave}
+        onCancel={stay}
+      />
     </div>
   );
 }
 
 function useCommands(): PaletteCommand[] {
-  const { settings, setCollectionEnabled, setCapturePause, refreshContext } = useAppStatus();
+  const { settings, setCollectionEnabled, setCapturePause, refreshContext, projects } = useAppStatus();
   const collecting = settings.data?.collectionStatus.enabled ?? false;
   const captureMode = useCaptureSummary().mode;
+  const activeProjects = useMemo(() => (projects.data ?? []).filter((project) => project.status === "active"), [projects.data]);
   return useMemo(() => [
     ...navigation.filter((item) => item.to !== "/discovery" || settings.data?.labsEnabled).map((item, index) => ({
       id: `go-${item.label.toLowerCase()}`,
-      label: `Go to ${item.label}`,
+      label: item.to === "/projects" ? "All projects" : `Go to ${item.label}`,
       group: "Navigate",
-      hint: `⌘${index + 1}`,
+      hint: index < 9 ? `⌘${index + 1}` : undefined,
+      keywords: item.to === "/projects" ? "projects list archived suggested unassigned threads" : undefined,
       run: () => { window.location.hash = item.to; },
+    })),
+    {
+      id: "create-project",
+      label: "Create project",
+      group: "Projects",
+      keywords: "new add project",
+      run: () => requestCreateProject(),
+    },
+    ...activeProjects.map((project) => ({
+      id: `project-${project.id}`,
+      label: `Go to project: ${project.name}`,
+      group: "Projects",
+      keywords: project.aliases.join(" "),
+      run: () => { window.location.hash = projectHref(project.id); },
     })),
     {
       id: "ask",
@@ -251,31 +298,65 @@ function useCommands(): PaletteCommand[] {
         window.location.hash = "/workflows";
       },
     },
-  ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled]);
+  ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled, activeProjects]);
 }
 
 // Knowledge has no sidebar entry (it is a tab inside Workflow Discovery) but stays routable.
 const validRoutes = new Set([...navigation.map(({ to }) => to), ...LABS_ROUTES]);
+/** Old routes that now live elsewhere: Threads became All projects. */
+const REDIRECTS: Record<string, string> = { "/threads": "/projects" };
 
 function routeFromHash(): string {
   const candidate = window.location.hash.slice(1);
-  return validRoutes.has(candidate) ? candidate : "/dashboard";
+  if (REDIRECTS[candidate]) return REDIRECTS[candidate];
+  // Search keeps its query and project scope (#/search?q=…&project=…).
+  if (parseSearchRoute(candidate)) return candidate;
+  return validRoutes.has(candidate) || isProjectRoute(candidate) ? candidate : "/dashboard";
 }
 
-function useHashRoute(): string {
+interface HashRoute {
+  route: string;
+  /** A route the user tried to open while edits were unsaved. */
+  pending?: string;
+  leave: () => void;
+  stay: () => void;
+}
+
+function useHashRoute(): HashRoute {
   const [route, setRoute] = useState(routeFromHash);
+  const [pending, setPending] = useState<string>();
+  const current = useRef(route);
+  current.current = route;
 
   useEffect(() => {
-    const syncRoute = () => setRoute(routeFromHash());
+    const syncRoute = () => {
+      const next = routeFromHash();
+      if (next !== current.current && hasUnsavedChanges()) {
+        // Put the address back and ask first; replaceState fires no hashchange.
+        window.history.replaceState(null, "", `#${current.current}`);
+        setPending(next);
+        return;
+      }
+      if (window.location.hash.slice(1) !== next) window.history.replaceState(null, "", `#${next}`);
+      setRoute(next);
+    };
     window.addEventListener("hashchange", syncRoute);
-    // Ask now lives in Now; old #/ask and #/assistant links land there too.
-    if (!validRoutes.has(window.location.hash.slice(1))) {
-      window.history.replaceState(null, "", "#/dashboard");
+    // Ask now lives in Now; old #/ask and #/assistant links land there too, and #/threads opens All projects.
+    if (window.location.hash.slice(1) !== routeFromHash()) {
+      window.history.replaceState(null, "", `#${routeFromHash()}`);
     }
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
 
-  return route;
+  const leave = useCallback(() => {
+    if (pending === undefined) return;
+    discardUnsavedChanges();
+    setPending(undefined);
+    window.location.hash = pending;
+  }, [pending]);
+  const stay = useCallback(() => setPending(undefined), []);
+
+  return { route, pending, leave, stay };
 }
 
 function SetupWizard({ onComplete }: { onComplete: () => void }) {
@@ -289,10 +370,36 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [progress, setProgress] = useState("");
   const [connect, setConnect] = useState(false);
   const [setup, setSetup] = useState<McpClientSetup>();
+  const [projectName, setProjectName] = useState("");
+  const [projectDescription, setProjectDescription] = useState("");
+  const [projectError, setProjectError] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [firstProject, setFirstProject] = useState<string>();
   const { settings, mcp, setCollectionEnabled: saveCollectionChoice } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
 
-  const steps = ["Collection", "Exclusions", "Local model", "Connect agent"];
+  const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect agent"];
+  const PROJECT_STEP = 2;
+
+  // Optional: a project the user names now; Skip moves on without one.
+  const createFirstProject = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!projectName.trim()) {
+      setProjectError("Give the project a name, or skip this step.");
+      return;
+    }
+    setCreatingProject(true);
+    setProjectError("");
+    try {
+      const project = await api.createProject(projectName.trim(), projectDescription.trim() || undefined);
+      setFirstProject(project.name);
+      setStep(PROJECT_STEP + 1);
+    } catch (cause) {
+      setProjectError(errorMessage(cause));
+    } finally {
+      setCreatingProject(false);
+    }
+  };
 
   const requestPermission = async () => {
     setPermissionBusy(true);
@@ -365,18 +472,33 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <h1>Choose what stays out.</h1>
           <ResourceState {...settings}>{(value) => <ExclusionsSettings settings={value} onSaved={settings.setData} />}</ResourceState>
         </div>}
-        {step === 2 && <ModelSetupStep />}
-        {step === 3 && <div className="setup-content narrow">
+        {step === PROJECT_STEP && <div className="setup-content narrow">
+          <div className="setup-icon"><FolderOpen size={30} /></div>
+          <h1>Create your first project.</h1>
+          <p>A project keeps related work together, so you can pick it back up and give an AI the right context. Memoprism also suggests projects as it notices your work.</p>
+          {firstProject ? (
+            <p className="setup-permission-note" role="status"><Check size={14} aria-hidden="true" /> Created {firstProject}. You'll find it under Projects.</p>
+          ) : (
+            <form id="setup-project-form" className="stack-form" noValidate onSubmit={(event) => void createFirstProject(event)}>
+              <TextField label="Project name" maxLength={PROJECT_NAME_LIMIT} value={projectName} onChange={(event) => { setProjectName(event.target.value); setProjectError(""); }} placeholder="Thesis, Client portal, Home renovation…" />
+              <TextArea label="What are you working on?" optional maxLength={PROJECT_DESCRIPTION_LIMIT} minRows={2} value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} hint="A sentence or two. You can add more later." />
+              {projectError && <p className="error-message" role="alert">{projectError}</p>}
+            </form>
+          )}
+          <p className="setup-skip">Optional. You can create projects any time.</p>
+        </div>}
+        {step === 3 && <ModelSetupStep />}
+        {step === 4 && <div className="setup-content narrow">
           <div className="setup-icon"><Inbox size={30} /></div>
           <h1>Connect an AI agent.</h1>
           <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
           <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an agent</Button>
           <p className="setup-skip">Optional. You can connect one later from Agents.</p>
           <div className="setup-review">
-            <h2>Ready for your first thread</h2>
+            <h2>Ready to start</h2>
             <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
             <Checkbox label="Start collecting app activity" description="Build context as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
-            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, you’ll see related work grouped into threads." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
+            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, Memoprism links it to your projects and suggests new ones." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
           </div>
           {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
           {message && <p className="error-message" role="alert">{message}</p>}
@@ -384,7 +506,12 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         <footer className="setup-footer">
           <Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</Button>
           <span>{step + 1} of {steps.length}</span>
-          {step < steps.length - 1
+          {step === PROJECT_STEP && !firstProject
+            ? <div className="setup-footer-actions">
+                <Button variant="ghost" disabled={creatingProject} onClick={() => { setProjectError(""); setStep((value) => value + 1); }}>Skip</Button>
+                <Button type="submit" form="setup-project-form" variant="primary" disabled={creatingProject} loading={creatingProject}>Create project</Button>
+              </div>
+            : step < steps.length - 1
             ? <Button variant="primary" disabled={step === 1 && !settings.data} iconRight={<ChevronRight size={15} />} onClick={() => setStep((value) => value + 1)}>Continue</Button>
             : <Button variant="primary" disabled={busy} loading={busy} icon={<Check size={15} />} onClick={() => void finish()}>Finish setup</Button>}
         </footer>
@@ -414,7 +541,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary navigation">
-        {groups.map((group) => (
+        {groups.map((group) => group === "Projects" ? <SidebarProjects key={group} route={route} /> : (
           <div className="nav-group" key={group}>
             {!UNLABELED_GROUPS.has(group) && <span className="nav-group-label">{group}</span>}
             {items.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
@@ -580,136 +707,64 @@ function EvidenceRail({ events }: { events: ActivityEvent[] }) {
   );
 }
 
-function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
-  return (
-    <button className={`thread-card${selected ? " selected" : ""}`} aria-pressed={selected} onClick={onSelect}>
-      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"}</small></span>
-      <strong>{thread.title}</strong>
-      <p>{thread.summary}</p>
-      <span className="thread-meta"><span>{thread.signalCount} signal{thread.signalCount === 1 ? "" : "s"}</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
-    </button>
-  );
-}
-
-interface ThreadNotice { text: string; undoId?: string }
-
-/** What a thread marked "needs review" means, and the ways to settle it. */
-function ThreadReview({ thread, onChanged }: { thread: WorkThread; onChanged: (notice: ThreadNotice) => void }) {
-  const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(thread.title);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const run = async (work: () => Promise<ProfileData>, text: string, undoable: boolean) => {
-    setBusy(true);
-    setError("");
-    try {
-      const profile = await work();
-      clearResourceCache("save_project_correction");
-      setRenaming(false);
-      onChanged({ text, undoId: undoable ? profile.savedCorrectionId : undefined });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (thread.origin === "topic") {
-    return (
-      <div className="thread-review" aria-label="Why this needs review">
-        <strong>Why “needs review”?</strong>
-        <p>This topic only shows up in activity older than 7 days. Nothing needs fixing: if you return to it, it becomes active again; otherwise it drops off this list on its own.</p>
-      </div>
-    );
-  }
-
-  const seen = thread.lastActiveAt
-    ? `Memoprism last saw matching activity ${formatTime(thread.lastActiveAt)}, but not enough in the last 7 days to call it active.`
-    : "Memoprism found this project in your profile, but no activity matching its name.";
+/** What a topic marked "needs review" means; nothing needs fixing. */
+function ThreadReview() {
   return (
     <div className="thread-review" aria-label="Why this needs review">
       <strong>Why “needs review”?</strong>
-      <p>{seen} Pick whichever fits:</p>
-      <ul>
-        <li><b>Still working on it?</b> Nothing to do. It becomes active as soon as Memoprism sees matching work.</li>
-        <li><b>Your windows and files call it something else?</b> Rename it so Memoprism can match the activity.</li>
-        <li><b>Finished or not yours?</b> Retire it. You can restore it later in Memory.</li>
-      </ul>
-      {renaming ? (
-        <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void run(() => api.saveProjectCorrection("project_rename", name, thread.title), `Renamed ${thread.title} to ${name.trim()}.`, true); }}>
-          <TextField label="New project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
-          <div className="inline-actions">
-            <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" size="sm" disabled={busy}>Save name</Button>
-          </div>
-        </form>
-      ) : (
-        <div className="inline-actions">
-          <Button variant="secondary" size="sm" icon={<Pencil size={15} />} disabled={busy} onClick={() => { setName(thread.title); setRenaming(true); }}>Rename</Button>
-          <Button variant="secondary" size="sm" icon={<Archive size={15} />} disabled={busy} onClick={() => void run(() => api.saveProjectCorrection("project_retire", thread.title), `Retired ${thread.title}.`, true)}>Retire project</Button>
-        </div>
-      )}
-      {error && <p className="error-message" role="alert">{error}</p>}
+      <p>This topic only shows up in activity older than 7 days. Nothing needs fixing: if you return to it, it becomes active again; otherwise it drops off this list on its own.</p>
     </div>
   );
 }
 
-function ThreadsPage() {
+/**
+ * All projects' "Unassigned work": local topic threads that belong to no project,
+ * with their evidence. Topic threads carry no work-session id, so there is no
+ * "Assign to project" here until the backend exposes one.
+ */
+function UnassignedWork() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
-  const [notice, setNotice] = useState<ThreadNotice>();
-  const changed = (next: ThreadNotice) => {
-    setNotice(next);
-    void resource.reload();
-  };
-  const undo = async (id: string) => {
-    try {
-      await api.removeCorrection(id);
-      clearResourceCache("remove_profile_correction");
-      setNotice({ text: "Undone." });
-      void resource.reload();
-    } catch (cause) {
-      setNotice({ text: errorMessage(cause) });
-    }
-  };
+  const threads = (resource.data ? deriveThreads(resource.data) : []).filter((thread) => thread.origin === "topic");
   return (
-    <div className="page threads-page">
-      <PageHeader eyebrow="Reconstructed work" title="Your threads" description="Memoprism groups related activity into provisional work streams. Review the evidence before treating an inference as intent." actions={<RangePicker value={range} onChange={setRange} />} />
-      {notice && (
-        <p className="refresh-status" role="status">
-          {notice.text}
-          {notice.undoId && <> <Button variant="secondary" size="sm" onClick={() => void undo(notice.undoId!)}>Undo</Button></>}
-        </p>
-      )}
+    <section className="projects-section unassigned-work" aria-labelledby="unassigned-title">
+      <div className="projects-section-head">
+        <div>
+          <h2 id="unassigned-title">Unassigned work</h2>
+          <p>Activity Memoprism grouped by topic but couldn't place in a project. Review the evidence before treating it as intent.</p>
+        </div>
+        <RangePicker value={range} onChange={setRange} />
+      </div>
       <ResourceState {...resource}>
-        {(data) => {
-          const threads = deriveThreads(data);
-          const selected = threads.find((thread) => thread.id === selectedId);
-          return (
-            <div className="threads-layout">
-              <section className="threads-list" aria-label="Work threads">
-                {threads.map((thread) => <ThreadCard key={thread.id} thread={thread} selected={thread.id === selectedId} onSelect={() => setSelectedId(thread.id)} />)}
-              </section>
-              <aside className="thread-detail">
-                {selected ? (
-                  <>
-                    <div className="eyebrow">Thread evidence</div>
-                    <h2>{selected.title}</h2>
-                    <ThreadRecapLine thread={selected} />
-                    {selected.status === "discovered"
-                      ? <ThreadReview key={selected.id} thread={selected} onChanged={changed} />
-                      : <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>}
-                    <EvidenceRail events={selected.events} />
-                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("memoprism.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
-                  </>
-                ) : <EmptyState title="Choose a thread" detail="Select a thread to inspect the local evidence and suggested next move." />}
-              </aside>
-            </div>
-          );
-        }}
+        {() => threads.length ? (
+          <ul className="unassigned-list">
+            {threads.map((thread) => {
+              const open = thread.id === selectedId;
+              return (
+                <li key={thread.id} className={open ? "is-open" : undefined}>
+                  <button type="button" className="unassigned-row" aria-expanded={open} onClick={() => setSelectedId(open ? undefined : thread.id)}>
+                    <ChevronRight size={15} aria-hidden="true" className="unassigned-chevron" />
+                    <span className="unassigned-title">{thread.title}</span>
+                    <span className="unassigned-meta">
+                      {thread.status === "discovered" ? "needs review · " : ""}{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"} · {threadMeasure(thread)}
+                    </span>
+                  </button>
+                  {open && (
+                    <div className="unassigned-detail">
+                      <ThreadRecapLine thread={thread} />
+                      {thread.status === "discovered" && <ThreadReview />}
+                      <EvidenceRail events={thread.events} />
+                      {thread.status !== "discovered" && <a className="now-link" href="#/dashboard" onClick={() => localStorage.setItem("memoprism.selected-thread", thread.id)}>Continue in Now <ArrowUpRight size={14} aria-hidden="true" /></a>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="projects-empty">Everything Memoprism saw in this range belongs to a project.</p>}
       </ResourceState>
-    </div>
+    </section>
   );
 }
 
@@ -1033,6 +1088,25 @@ function threadMeasure(thread: WorkThread): string {
     : formatDuration(thread.totalSeconds);
 }
 
+/** Profile sections are personal; the projects section holds only older name-based project corrections. */
+const PROJECTS_SECTION = "projects";
+
+const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Inferred", observed: "Observed" };
+
+function ProvenanceBadge({ item }: { item: ProfileItem }) {
+  return (
+    <span className={`provenance ${item.provenance}`}>
+      {item.provenance === "user" ? <LockKeyhole size={13} /> : item.provenance === "observed" ? <Eye size={13} /> : <Sparkles size={13} />}
+      {PROVENANCE_WORDS[item.provenance]}
+    </span>
+  );
+}
+
+/**
+ * Memory: what Memoprism keeps about the person, not a project. About you,
+ * what you told it, what it inferred (confirm or hide), and links to each
+ * project's own memory, which lives on the project's Context tab.
+ */
 function ProfilePage() {
   const resource = useResource(() => api.profile(), [], "profile");
   const [showForm, setShowForm] = useState(false);
@@ -1047,7 +1121,7 @@ function ProfilePage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
 
-  // Re-derives projects and the summary with the on-device model; corrections stay authoritative.
+  // Re-derives the summary and inferences with the on-device model; corrections stay authoritative.
   const refresh = async () => {
     setRefreshing(true);
     setRefreshMessage("Updating what Memoprism understands…");
@@ -1065,6 +1139,17 @@ function ProfilePage() {
   const mutate = (work: Promise<ProfileData>) => {
     setError("");
     void work.then(resource.setData).catch((cause) => setError(errorMessage(cause)));
+  };
+
+  // Confirming an inference keeps it as the user's own statement, then hides the inferred copy.
+  const confirm = (item: ProfileItem) => mutate(api.saveCorrection(item.label, item.description).then(() => api.dismissInference(item.id)));
+
+  const openForm = (item?: ProfileItem) => {
+    setEditingId(item?.id);
+    setLabel(item?.label ?? "");
+    setDescription(item?.description ?? "");
+    setFormError("");
+    setShowForm(true);
   };
 
   const submit = async (event: FormEvent) => {
@@ -1088,67 +1173,110 @@ function ProfilePage() {
   };
 
   return (
-    <div className="page">
+    <div className="page memory-page">
       <PageHeader
-        eyebrow="Reviewable memory"
-        title="What Memoprism remembers"
-        description="Profile facts and authoritative corrections are stored and retrieved locally. Raw activity stays on this Mac."
+        eyebrow="Personal memory"
+        title="What Memoprism remembers about you"
+        description="Who you are and how you work, from what you told Memoprism and what it noticed. It stays on this Mac. Each project keeps its own memory."
         actions={(
           <div className="inline-actions">
             <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}>Add correction</Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add correction</Button>
           </div>
         )}
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
       <ResourceState {...resource}>
-        {(profile) => (
-          <div className="profile-layout">
-            <section className="profile-summary">
-              <div className="profile-avatar"><CircleUserRound size={34} /></div>
-              <div><span>Current understanding</span><p>{profile.summary || "No generated summary is currently saved."}</p></div>
-              <div className="inline-actions">
-                <Button variant="secondary" size="sm" onClick={() => { setSummaryDraft(profile.summary); setShowSummaryForm(true); }}>Edit summary</Button>
-                {profile.summary && <Button variant="secondary" size="sm" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</Button>}
-              </div>
-            </section>
-            <div className="profile-sections">
-              {profile.sections.map((section) => section.id === "projects" ? (
-                <ProjectSection key={section.id} section={section} onSaved={resource.setData} />
-              ) : (
-                <section className="panel profile-section" key={section.id}>
-                  <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
+        {(profile) => {
+          const personal = profile.sections.filter((section) => section.id !== PROJECTS_SECTION);
+          const told = personal.flatMap((section) => section.items.filter((item) => item.provenance === "user"));
+          const projectCorrections = profile.sections.find((section) => section.id === PROJECTS_SECTION)?.items.filter((item) => item.correctionId) ?? [];
+          const learned = personal
+            .map((section) => ({ ...section, items: section.items.filter((item) => item.provenance !== "user") }))
+            .filter((section) => section.items.length);
+          return (
+            <div className="memory-layout">
+              <section className="memory-section" aria-labelledby="memory-about-title">
+                <div className="memory-section-head">
+                  <h2 id="memory-about-title">About you</h2>
+                  <div className="inline-actions">
+                    <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={() => { setSummaryDraft(profile.summary); setFormError(""); setShowSummaryForm(true); }}>Edit summary</Button>
+                    {profile.summary && <Button variant="ghost" size="sm" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</Button>}
+                  </div>
+                </div>
+                <p className={`memory-summary${profile.summary ? "" : " is-quiet"}`}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
+              </section>
+
+              <section className="memory-section" aria-labelledby="memory-told-title">
+                <div className="memory-section-head">
+                  <h2 id="memory-told-title">Things you've told Memoprism</h2>
+                </div>
+                <p className="memory-section-note">Always treated as true, and never overwritten by inference.</p>
+                {told.length || projectCorrections.length ? (
                   <div className="profile-items">
-                    {section.items.map((item) => (
+                    {told.map((item) => (
                       <article key={item.id}>
                         <div>
                           <strong>{item.label}</strong>
                           {item.description && <p>{item.description}</p>}
                         </div>
-                        <span className={`provenance ${item.provenance}`}>
-                          {item.provenance === "user" ? <LockKeyhole size={13} /> : item.provenance === "observed" ? <Eye size={13} /> : <Sparkles size={13} />}
-                          {item.provenance}
-                        </span>
-                        {item.provenance === "user" && (
-                          <div className="row-actions">
-                            <IconButton variant="secondary" size="sm" label="Edit correction" icon={<Settings size={15} />} onClick={() => { setEditingId(item.id); setLabel(item.label); setDescription(item.description ?? ""); setShowForm(true); }} />
-                            <IconButton variant="secondary" size="sm" label="Remove correction" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.id))} />
-                          </div>
-                        )}
-                        {item.provenance === "inferred" && (
-                          <IconButton variant="secondary" size="sm" label="Hide inference" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
-                        )}
+                        <ProvenanceBadge item={item} />
+                        <div className="row-actions">
+                          <IconButton variant="secondary" size="sm" label="Edit correction" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
+                          <IconButton variant="secondary" size="sm" label="Remove correction" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.id))} />
+                        </div>
+                      </article>
+                    ))}
+                    {projectCorrections.map((item) => (
+                      <article key={item.id}>
+                        <div>
+                          <strong>{item.label}</strong>
+                          <p>{item.description ?? "Project you named"}. Rename, archive or merge it in <a className="now-link" href="#/projects">Projects</a>.</p>
+                        </div>
+                        <ProvenanceBadge item={item} />
+                        <div className="row-actions">
+                          <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.correctionId!))} />
+                        </div>
                       </article>
                     ))}
                   </div>
-                </section>
-              ))}
+                ) : <p className="field-hint">Nothing yet. Add a correction to tell Memoprism something it should always treat as true.</p>}
+              </section>
+
+              <section className="memory-section" aria-labelledby="memory-learned-title">
+                <div className="memory-section-head">
+                  <h2 id="memory-learned-title">What Memoprism has learned</h2>
+                </div>
+                <p className="memory-section-note">Noticed from your activity. Confirm what's right and hide what isn't.</p>
+                {learned.length ? learned.map((section) => (
+                  <div key={section.id} className="memory-group">
+                    <h3>{section.title}</h3>
+                    <div className="profile-items">
+                      {section.items.map((item) => (
+                        <article key={item.id}>
+                          <div>
+                            <strong>{item.label}</strong>
+                            {item.description && <p>{item.description}</p>}
+                          </div>
+                          <ProvenanceBadge item={item} />
+                          {item.provenance === "inferred" ? (
+                            <div className="row-actions">
+                              <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />
+                              <IconButton variant="secondary" size="sm" label="Hide inference" title="Hide" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
+                            </div>
+                          ) : <span />}
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                )) : <p className="field-hint">Nothing inferred yet. Refresh understanding once Memoprism has seen some of your work.</p>}
+              </section>
             </div>
-          </div>
-        )}
+          );
+        }}
       </ResourceState>
-      <ProjectMemorySection />
+      <ProjectMemoryLinks />
       {showForm && (
         <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
           <form className="stack-form" onSubmit={(event) => void submit(event)}>
@@ -1179,120 +1307,40 @@ function ProfilePage() {
   );
 }
 
-type ProjectForm =
-  | { mode: "add" }
-  | { mode: "rename"; target: string }
-  | { mode: "edit"; item: ProfileItem };
-
-/** Memory's "Active projects": add, rename, retire, and restore retired projects. */
-function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved: (profile: ProfileData) => void }) {
-  const [form, setForm] = useState<ProjectForm>();
-  const [name, setName] = useState("");
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ text: string; undoId?: string }>();
-  const retired = section.retired ?? [];
-
-  const run = async (work: Promise<ProfileData>, text?: string, undoable = false) => {
-    try {
-      const profile = await work;
-      onSaved(profile);
-      setMessage(text ? { text, undoId: undoable ? profile.savedCorrectionId : undefined } : undefined);
-      return true;
-    } catch (cause) {
-      setMessage({ text: errorMessage(cause) });
-      return false;
-    }
+/** Project memory lives in each project's Context tab; Memory links there and says where something needs review. */
+function ProjectMemoryLinks() {
+  const { projects } = useAppStatus();
+  const memory = useResource(() => api.projectMemory(), [], "project-memory");
+  const active = (projects.data ?? []).filter((project) => project.status === "active").sort((a, b) => a.name.localeCompare(b.name));
+  const conflicts = (project: { name: string; aliases: string[] }) => {
+    const names = new Set([project.name, ...project.aliases].map((name) => name.trim().toLowerCase()));
+    return (memory.data ?? [])
+      .filter((entry) => [entry.project.name, ...entry.project.aliases].some((name) => names.has(name.trim().toLowerCase())))
+      .flatMap((entry) => entry.items)
+      .filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
   };
-  const open = (next: ProjectForm, initial = "") => {
-    setForm(next);
-    setName(initial);
-    setFormError("");
-  };
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!form) return;
-    setSaving(true);
-    setFormError("");
-    try {
-      const profile = form.mode === "add"
-        ? await api.saveProjectCorrection("project_add", name)
-        : form.mode === "rename"
-          ? await api.saveProjectCorrection("project_rename", name, form.target)
-          : form.item.correctionKind === "project_rename"
-            ? await api.saveProjectCorrection("project_rename", name, form.item.renamedFrom, form.item.correctionId)
-            : await api.saveProjectCorrection("project_add", name, undefined, form.item.correctionId);
-      onSaved(profile);
-      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Memoprism restored it.` } : undefined);
-      setForm(undefined);
-    } catch (cause) {
-      setFormError(errorMessage(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
-    <section className="panel profile-section">
-      <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
-      <div className="profile-items">
-        {section.items.map((item) => (
-          <article key={item.id}>
-            <div>
-              <strong>{item.label}</strong>
-              {item.description && <p>{item.description}</p>}
-            </div>
-            <span className={`provenance ${item.provenance}`}>
-              {item.provenance === "user" ? <LockKeyhole size={13} /> : <Sparkles size={13} />}
-              {item.provenance}
-            </span>
-            <div className="row-actions">
-              <IconButton variant="secondary" size="sm" label={`Rename ${item.label}`} title="Rename" icon={<Pencil size={15} />} onClick={() => open({ mode: "rename", target: item.label }, item.label)} />
-              <IconButton variant="secondary" size="sm" label={`Retire ${item.label}`} title="Retire" icon={<Archive size={15} />} onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)} />
-              {item.correctionId ? (
-                <>
-                  <IconButton variant="secondary" size="sm" label={`Edit ${item.label}`} title="Edit" icon={<Settings size={15} />} onClick={() => open({ mode: "edit", item }, item.label)} />
-                  <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)} />
-                </>
-              ) : (
-                <IconButton variant="secondary" size="sm" label={`Hide ${item.label}`} title="Hide inference" icon={<X size={15} />} onClick={() => void run(api.dismissInference(item.id))} />
-              )}
-            </div>
-          </article>
-        ))}
+    <section className="memory-section project-memory-links" aria-labelledby="project-memory-links-title">
+      <div className="memory-section-head">
+        <h2 id="project-memory-links-title">Project memory</h2>
       </div>
-      {message && (
-        <p className="refresh-status" role="status">
-          {message.text}
-          {message.undoId && <> <Button variant="secondary" size="sm" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</Button></>}
-        </p>
-      )}
-      <div className="inline-actions">
-        <Button variant="secondary" icon={<Plus size={16} />} onClick={() => open({ mode: "add" })}>Add project</Button>
-      </div>
-      {retired.length > 0 && (
-        <details>
-          <summary>Retired ({retired.length})</summary>
-          <div className="profile-items">
-            {retired.map((item) => (
-              <article key={item.id}>
-                <div><strong>{item.label}</strong></div>
-                <span className="provenance user"><LockKeyhole size={13} />user</span>
-                <Button variant="secondary" size="sm" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</Button>
-              </article>
-            ))}
-          </div>
-        </details>
-      )}
-      {form && (
-        <Modal title={form.mode === "add" ? "Add project" : form.mode === "rename" ? `Rename ${form.target}` : `Edit ${form.item.label}`} onClose={() => setForm(undefined)}>
-          <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <TextField label="Project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setForm(undefined)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save project</Button></div>
-          </form>
-        </Modal>
-      )}
+      <p className="memory-section-note">Project memory now lives in each project. Open a project's Context tab to review and correct what Memoprism learned and what agents reported.</p>
+      {active.length ? (
+        <ul className="project-memory-link-list">
+          {active.map((project) => {
+            const review = conflicts(project);
+            return (
+              <li key={project.id}>
+                <a href={projectHref(project.id, "context")} title={project.name}>
+                  <span>{project.name}</span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </a>
+                {review > 0 && <small className="project-memory-review">{review} to review</small>}
+              </li>
+            );
+          })}
+        </ul>
+      ) : <p className="field-hint">No projects yet. <a className="now-link" href="#/projects">Open All projects</a></p>}
     </section>
   );
 }

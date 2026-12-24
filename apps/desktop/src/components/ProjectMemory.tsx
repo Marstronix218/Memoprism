@@ -210,13 +210,51 @@ function groupItems(items: ProjectMemoryItem[]): { groups: MemoryGroup[]; histor
   return { groups: groups.filter((group) => group.items.length), history: items.filter((item) => !shown.has(item.id)) };
 }
 
-/** Memory's "Projects": what Memoprism keeps about each project, with where every item came from. */
-export function ProjectMemorySection() {
-  const memory = useResource(() => api.projectMemory(), [], "project-memory");
+/** One registry project, for a section scoped to it: its id and every name its older records may use. */
+export interface ScopedProject {
+  id: string;
+  name: string;
+  /** Current name and aliases. */
+  names: string[];
+}
+
+/**
+ * What Memoprism keeps about each project, with where every item came from.
+ * With `project`, only that project's memory and agent reports (a project's Context tab).
+ */
+export function ProjectMemorySection({ project }: { project?: ScopedProject } = {}) {
+  const memory = useResource(() => api.projectMemory(project?.id), [project?.id], project ? `project-memory:${project.id}` : "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
   const refresh = async () => {
     await Promise.all([memory.reload(), reports.reload()]);
   };
+
+  if (project) {
+    const keys = new Set(project.names.map((name) => name.trim().toLowerCase()));
+    const scopedReports = {
+      ...reports,
+      data: reports.data?.filter((report) => keys.has(report.projectKey.trim().toLowerCase()) || (report.projectName !== undefined && keys.has(report.projectName.trim().toLowerCase()))),
+    };
+    const entries = memory.data ?? [];
+    return (
+      <div className="project-memory">
+        <section className="project-context-section" aria-labelledby="project-learned-title">
+          <div className="project-context-head">
+            <div>
+              <h2 id="project-learned-title">What Memoprism has learned</h2>
+              <p>Objectives, decisions and open items Memoprism keeps for this project. Each says where it came from; correct anything that's wrong.</p>
+            </div>
+          </div>
+          {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Retry</Button></p>}
+          {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
+          {memory.data && (entries.length
+            ? entries.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} bare />)
+            : <ProjectMemoryCard entry={{ project: { id: project.id, key: project.name.toLowerCase(), name: project.name, aliases: [] }, items: [] }} onChanged={refresh} bare />)}
+        </section>
+        <AgentReports resource={scopedReports} onChanged={refresh} title="Agent-reported updates" />
+      </div>
+    );
+  }
 
   return (
     <div className="project-memory">
@@ -238,14 +276,14 @@ export function ProjectMemorySection() {
   );
 }
 
-function ProjectMemoryCard({ entry, onChanged }: { entry: ProjectMemory; onChanged: () => Promise<void> }) {
+function ProjectMemoryCard({ entry, onChanged, bare = false }: { entry: ProjectMemory; onChanged: () => Promise<void>; bare?: boolean }) {
   const { groups, history } = groupItems(entry.items);
   const [adding, setAdding] = useState(false);
   const headingId = useId();
   return (
-    <article className="project-memory-card" aria-labelledby={headingId}>
+    <article className={`project-memory-card${bare ? " is-bare" : ""}`} aria-labelledby={bare ? undefined : headingId} aria-label={bare ? `${entry.project.name} memory` : undefined}>
       <header>
-        <h3 id={headingId}>{entry.project.name}</h3>
+        {bare ? <span /> : <h3 id={headingId}>{entry.project.name}</h3>}
         {!adding && <Button variant="secondary" size="sm" icon={<Plus size={15} />} aria-label={`Add to ${entry.project.name}`} onClick={() => setAdding(true)}>Add</Button>}
       </header>
       {adding && <AddMemoryForm project={entry.project.id} name={entry.project.name} onDone={async (added) => { setAdding(false); if (added) await onChanged(); }} />}
@@ -331,9 +369,10 @@ const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" 
   { key: "constraints", label: "Constraints" },
 ];
 
-function AgentReports({ resource, onChanged }: {
-  resource: ReturnType<typeof useResource<AgentProjectReport[]>>;
+function AgentReports({ resource, onChanged, title = "Agent reports" }: {
+  resource: Pick<ReturnType<typeof useResource<AgentProjectReport[]>>, "data" | "error">;
   onChanged: () => Promise<void>;
+  title?: string;
 }) {
   const [busyId, setBusyId] = useState<string>();
   const [error, setError] = useState("");
@@ -354,7 +393,7 @@ function AgentReports({ resource, onChanged }: {
     <section className="panel profile-section" aria-labelledby="agent-reports-title">
       <div className="panel-header">
         <div>
-          <h2 id="agent-reports-title">Agent reports</h2>
+          <h2 id="agent-reports-title">{title}</h2>
           <p>
             Unverified. Connected agents you allowed to post project updates sent these; Memoprism hasn't checked them against your activity,
             so what they say shows as “reported by” until you confirm it. Deleting a report also removes anything only it supported.

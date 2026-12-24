@@ -301,6 +301,26 @@ removed the two home-path offenders in `dev_bug_investigation`. Everything else 
 identical. The baseline therefore is "the pre-milestone code paths as they exist now",
 not a frozen copy.
 
+### Re-run with the project registry (2026-12-23)
+
+`eval_final_report` re-run on the project-first working tree, model unavailable,
+same scenarios and scoring (all 13 eval tests pass):
+
+| | Attribution | Session P | Session R | Session F1 | Fact recall | Open/resolved | Decisions | Retrieval P | Retrieval R | Temporal | Brief | Agent reports | Coverage | Prohibited / leaks / hygiene |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-22 final | 0.82 | 0.90 | 0.80 | 0.85 | 0.63 | 0.80 | 1.00 | 1.00 | 0.71 | 1.00 | 0.88 | 1.00 | 0.95 | 0 / 0 / 0 |
+| 2026-12-23 | 0.92 | 1.00 | 0.87 | 0.93 | 0.93 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.88 | 1.00 | 1.00 | 0 / 0 / 0 |
+
+No scenario scored lower on any metric. The baseline table is unchanged.
+
+Registry and fixtures: the harness opens an in-memory database, which does not
+run the registry's first sync at open. That sync runs when the fixture commits
+the scenario's profile or `project_add` corrections, so it carries those names
+over as `active` projects: the upgrade path, equivalent to a user who already
+sees and confirmed them. No scenario depends on fresh-install suggestions, so the
+fixture needs no accept step; the suggested → accepted path is covered by
+`project_registry` unit tests. No assertion was changed.
+
 ### Evaluation changes
 
 None. No scenario, label, expectation or metric was changed. Two scenario/metric issues

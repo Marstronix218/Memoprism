@@ -1,0 +1,423 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { api } from "./lib/api";
+import { parseProjectRoute, projectHref } from "./lib/routes";
+import type { ProjectRecord } from "./types";
+
+const DAY = 86_400;
+const now = () => Math.floor(Date.now() / 1000);
+
+function project(id: string, name: string, overrides: Partial<ProjectRecord> = {}): ProjectRecord {
+  return {
+    id, name, description: "", status: "active", origin: "user", pinned: false, aliases: [],
+    createdAt: now() - 30 * DAY, updatedAt: now() - DAY, ...overrides,
+  };
+}
+
+async function renderRoute(hash: string) {
+  window.location.hash = hash;
+  render(<App />);
+  await screen.findByText("Memoprism");
+}
+
+function sidebarProjectNames() {
+  const list = screen.getByRole("list", { name: "Projects" });
+  return within(list).getAllByRole("link").map((link) => link.getAttribute("title"));
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
+  vi.spyOn(api, "projectBrief").mockResolvedValue(null);
+});
+
+describe("project routes", () => {
+  it("parses a project's overview and its nested sections", () => {
+    expect(parseProjectRoute("/projects/prj_a")).toEqual({ projectId: "prj_a", tab: "overview" });
+    expect(parseProjectRoute("/projects/prj_a/context")).toEqual({ projectId: "prj_a", tab: "context" });
+    expect(parseProjectRoute("/projects/prj_a/history")).toEqual({ projectId: "prj_a", tab: "history" });
+    expect(parseProjectRoute("/projects/prj_a/unknown")).toBeUndefined();
+    expect(parseProjectRoute("/projects")).toBeUndefined();
+    expect(projectHref("prj a/b", "agents")).toBe("#/projects/prj%20a%2Fb/agents");
+    expect(parseProjectRoute(projectHref("prj a/b", "agents").slice(1))).toEqual({ projectId: "prj a/b", tab: "agents" });
+  });
+
+  it("redirects #/threads to All projects", async () => {
+    await renderRoute("#/threads");
+    expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/projects");
+  });
+
+  it("opens a project's nested section from its route and keeps unknown routes on Now", async () => {
+    await renderRoute("#/projects/prj_memoprism/history");
+    expect(await screen.findByRole("heading", { level: 1, name: "Memoprism" })).toBeInTheDocument();
+    const tabs = screen.getByRole("navigation", { name: "Project sections" });
+    expect(within(tabs).getByRole("link", { name: "History" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByText(/Memoprism started tracking this project/)).toBeInTheDocument();
+
+    window.location.hash = "#/projects/prj_memoprism/nope";
+    expect(await screen.findByRole("heading", { level: 1, name: "Now" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/dashboard");
+  });
+
+  it("keeps a section's state when switching tabs and back", async () => {
+    await renderRoute("#/projects/prj_memoprism/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit project instructions" }));
+    window.location.hash = "#/projects/prj_memoprism";
+    expect(await screen.findByRole("region", { name: "Overview" })).toBeVisible();
+    window.location.hash = "#/projects/prj_memoprism/context";
+    await waitFor(() => expect(screen.getByRole("region", { name: "Context" })).toBeVisible());
+    expect(within(screen.getByRole("region", { name: "Context" })).getByRole("textbox", { name: "Project instructions" })).toBeInTheDocument();
+  });
+
+  it("shows a calm message for a project that no longer exists", async () => {
+    await renderRoute("#/projects/prj_gone");
+    expect(await screen.findByText("This project isn't here")).toBeInTheDocument();
+  });
+});
+
+describe("sidebar projects", () => {
+  it("lists pinned projects first, then the most recently active, capped, with full names as tooltips", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([
+      project("p1", "Oldest", { lastActiveAt: now() - 9 * DAY }),
+      project("p2", "Newest", { lastActiveAt: now() - 60 }),
+      project("p3", "Pinned but quiet", { pinned: true, lastActiveAt: now() - 20 * DAY }),
+      project("p4", "Second", { lastActiveAt: now() - DAY }),
+      project("p5", "Third", { lastActiveAt: now() - 2 * DAY }),
+      project("p6", "Fourth", { lastActiveAt: now() - 3 * DAY }),
+      project("p7", "A very long project name that should be truncated in the sidebar but readable on hover", { lastActiveAt: now() - 4 * DAY }),
+      project("p8", "Suggested", { status: "suggested", lastActiveAt: now() }),
+      project("p9", "Archived", { status: "archived", lastActiveAt: now() }),
+    ]);
+    await renderRoute("#/dashboard");
+
+    await waitFor(() => expect(sidebarProjectNames()).toEqual([
+      "Pinned but quiet", "Newest", "Second", "Third", "Fourth",
+      "A very long project name that should be truncated in the sidebar but readable on hover",
+    ]));
+    expect(screen.getByRole("link", { name: "View all projects" })).toHaveAttribute("href", "#/projects");
+  });
+
+  it("marks the open project and keeps it visible even when older than the newest few", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([
+      ...["A", "B", "C", "D", "E", "F"].map((name, index) => project(`p${name}`, name, { lastActiveAt: now() - index * 60 })),
+      project("pOld", "Old one", { lastActiveAt: now() - 40 * DAY }),
+    ]);
+    await renderRoute("#/projects/pOld");
+
+    await waitFor(() => expect(sidebarProjectNames()).toContain("Old one"));
+    expect(sidebarProjectNames()).toHaveLength(6);
+    expect(screen.getByRole("link", { name: "Old one" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("moves between projects with the arrow keys and remembers a collapsed group", async () => {
+    await renderRoute("#/dashboard");
+    const list = await screen.findByRole("list", { name: "Projects" });
+    const links = await within(list).findAllByRole("link");
+    links[0].focus();
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(links[1]);
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(links[links.length - 1]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    expect(screen.queryByRole("list", { name: "Projects" })).not.toBeInTheDocument();
+    expect(localStorage.getItem("memoprism.sidebar-projects-collapsed")).toBe("true");
+  });
+});
+
+describe("create project", () => {
+  it("requires a name, then creates the project and opens its Overview", async () => {
+    const create = vi.spyOn(api, "createProject");
+    await renderRoute("#/dashboard");
+
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /Project name/ })).toHaveFocus());
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
+    expect(await within(dialog).findByText("Give the project a name.")).toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
+
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Project name/ }), { target: { value: "Garden Planner" } });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /What are you working on/ }), { target: { value: "Planting calendar" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
+
+    await waitFor(() => expect(create).toHaveBeenCalledWith("Garden Planner", "Planting calendar"));
+    expect(await screen.findByRole("heading", { level: 1, name: "Garden Planner" })).toBeInTheDocument();
+    expect(window.location.hash).toMatch(/^#\/projects\/prj_garden_planner/);
+    await waitFor(() => expect(sidebarProjectNames()).toContain("Garden Planner"));
+  });
+
+  it("shows a backend error inline and keeps the dialog open", async () => {
+    await renderRoute("#/dashboard");
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Project name/ }), { target: { value: "research copilot" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("already uses that name");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("is offered in the command menu with each active project", async () => {
+    await renderRoute("#/dashboard");
+    await within(screen.getByRole("navigation", { name: "Primary navigation" })).findByRole("link", { name: "Research Copilot" });
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await screen.findByRole("dialog", { name: "Command menu" });
+    expect(within(palette).getByText("Create project")).toBeInTheDocument();
+    expect(within(palette).getByText("Go to project: Research Copilot")).toBeInTheDocument();
+    expect(within(palette).getByText("All projects")).toBeInTheDocument();
+    expect(within(palette).queryByText("Go to project: University Research")).not.toBeInTheDocument();
+    expect(within(palette).queryByText("Go to project: Thesis Draft 2025")).not.toBeInTheDocument();
+  });
+});
+
+describe("All projects", () => {
+  it("groups pinned, active and suggested projects, and folds archived ones", async () => {
+    await renderRoute("#/projects");
+
+    const pinned = (await screen.findByRole("heading", { name: "Pinned" })).closest("section")!;
+    expect(within(pinned).getByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism");
+    const active = screen.getByRole("heading", { name: "Active" }).closest("section")!;
+    expect(within(active).getByRole("link", { name: "Research Copilot" })).toBeInTheDocument();
+    expect(within(active).getByText("Compared embedding models for paper clustering.")).toBeInTheDocument();
+    const suggested = screen.getByRole("heading", { name: "Suggested" }).closest("section")!;
+    expect(within(suggested).getByText(/Seen in 4 work sessions this week/)).toBeInTheDocument();
+
+    expect(screen.queryByText("Thesis Draft 2025")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
+    expect(screen.getByText("Thesis Draft 2025")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Unassigned work" })).toBeInTheDocument();
+  });
+
+  it("adds a suggested project", async () => {
+    const accept = vi.spyOn(api, "acceptProjectSuggestion");
+    await renderRoute("#/projects");
+    const suggested = (await screen.findByRole("heading", { name: "Suggested" })).closest("section")!;
+    fireEvent.click(within(suggested).getByRole("button", { name: "Add project" }));
+
+    await waitFor(() => expect(accept).toHaveBeenCalledWith("prj_university"));
+    const active = screen.getByRole("heading", { name: "Active" }).closest("section")!;
+    expect(await within(active).findByRole("link", { name: "University Research" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Suggested" })).not.toBeInTheDocument();
+  });
+
+  it("ignores a suggested project", async () => {
+    const ignore = vi.spyOn(api, "ignoreProjectSuggestion");
+    await renderRoute("#/projects");
+    const suggested = (await screen.findByRole("heading", { name: "Suggested" })).closest("section")!;
+    fireEvent.click(within(suggested).getByRole("button", { name: "Ignore" }));
+
+    await waitFor(() => expect(ignore).toHaveBeenCalledWith("prj_university"));
+    expect(await screen.findByText(/won't suggest it again/)).toBeInTheDocument();
+    expect(screen.queryByText("University Research")).not.toBeInTheDocument();
+  });
+
+  it("filters projects by search text", async () => {
+    await renderRoute("#/projects");
+    await screen.findByRole("heading", { name: "Pinned" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Find a project" }), { target: { value: "portfolio" } });
+    const main = screen.getByRole("main");
+    expect(within(main).getByRole("link", { name: "Portfolio Website" })).toBeInTheDocument();
+    expect(within(main).queryByRole("link", { name: "Research Copilot" })).not.toBeInTheDocument();
+  });
+});
+
+describe("project workspace", () => {
+  it("renames a project inline and pins it", async () => {
+    const update = vi.spyOn(api, "updateProject");
+    await renderRoute("#/projects/prj_research_copilot");
+    fireEvent.click(await screen.findByRole("button", { name: /Research Copilot/ }));
+    const input = screen.getByRole("textbox", { name: "Project name" });
+    fireEvent.change(input, { target: { value: "Research Assistant" } });
+    fireEvent.submit(input.closest("form")!);
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith("prj_research_copilot", { name: "Research Assistant" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Research Assistant" })).toBeInTheDocument();
+    expect(screen.getByText("Also called Research Copilot")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin project" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith("prj_research_copilot", { pinned: true }));
+    expect(await screen.findByRole("button", { name: "Unpin project" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("deletes only after the name is typed, explaining what is kept", async () => {
+    const remove = vi.spyOn(api, "deleteProject");
+    await renderRoute("#/projects/prj_portfolio");
+    fireEvent.click(await screen.findByRole("button", { name: "More project actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/your raw activity/)).toBeInTheDocument();
+    const confirm = within(dialog).getByRole("button", { name: "Delete project" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "Portfolio Website" } });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("prj_portfolio", false));
+    await waitFor(() => expect(window.location.hash).toBe("#/projects"));
+  });
+
+  it("archives from the menu and restores from the banner", async () => {
+    await renderRoute("#/projects/prj_research_copilot");
+    fireEvent.click(await screen.findByRole("button", { name: "More project actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    expect(await screen.findByText("Archived project")).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("note")).getByRole("button", { name: "Restore" }));
+    expect(await screen.findByText(/Restored Research Copilot/)).toBeInTheDocument();
+  });
+});
+
+describe("project context editor", () => {
+  function section(name: string) {
+    return screen.getByRole("heading", { level: 2, name }).closest("section")!;
+  }
+
+  it("saves an edit and shows Saved", async () => {
+    const save = vi.spyOn(api, "saveProjectUserContext");
+    await renderRoute("#/projects/prj_research_copilot/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit about this project" }));
+    fireEvent.change(within(section("About this project")).getByRole("textbox"), { target: { value: "Triage **papers** faster." } });
+    fireEvent.click(within(section("About this project")).getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith("prj_research_copilot", { about: "Triage **papers** faster." }, 0));
+    expect(await within(section("About this project")).findByText("Saved")).toBeInTheDocument();
+    expect(within(section("About this project")).getByText("papers").tagName).toBe("STRONG");
+  });
+
+  it("cancels an edit without saving", async () => {
+    const save = vi.spyOn(api, "saveProjectUserContext");
+    await renderRoute("#/projects/prj_memoprism/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit project instructions" }));
+    fireEvent.change(within(section("Project instructions")).getByRole("textbox"), { target: { value: "Changed" } });
+    fireEvent.click(within(section("Project instructions")).getByRole("button", { name: "Cancel" }));
+
+    expect(within(section("Project instructions")).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(section("Project instructions")).getByText("Keep capture metadata-only.")).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("asks before leaving with unsaved changes, and stays on Keep editing", async () => {
+    await renderRoute("#/projects/prj_memoprism/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit about this project" }));
+    fireEvent.change(within(section("About this project")).getByRole("textbox"), { target: { value: "Draft" } });
+
+    window.location.hash = "#/projects/prj_memoprism/history";
+    const confirm = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" }).catch(() => screen.findByRole("dialog", { name: "Discard unsaved changes?" }));
+    expect(window.location.hash).toBe("#/projects/prj_memoprism/context");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Keep editing" }));
+    expect(within(section("About this project")).getByRole("textbox")).toHaveValue("Draft");
+
+    window.location.hash = "#/activity";
+    const again = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" }).catch(() => screen.findByRole("dialog", { name: "Discard unsaved changes?" }));
+    fireEvent.click(within(again).getByRole("button", { name: "Discard changes" }));
+    expect(await screen.findByRole("heading", { name: "Your local timeline" })).toBeInTheDocument();
+  });
+
+  it("settles a conflict by keeping the user's text", async () => {
+    const save = vi.spyOn(api, "saveProjectUserContext");
+    await renderRoute("#/projects/prj_memoprism/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit about this project" }));
+    // Someone else saves first.
+    const stored = await api.projectUserContext("prj_memoprism");
+    await api.saveProjectUserContext("prj_memoprism", { about: "Their text" }, stored.updatedAt);
+    save.mockClear();
+
+    fireEvent.change(within(section("About this project")).getByRole("textbox"), { target: { value: "My text" } });
+    fireEvent.click(within(section("About this project")).getByRole("button", { name: "Save" }));
+    expect(await within(section("About this project")).findByText(/changed somewhere else/)).toBeInTheDocument();
+
+    fireEvent.click(within(section("About this project")).getByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(within(section("About this project")).getByText("My text")).toBeInTheDocument());
+    expect(save).toHaveBeenCalledTimes(2);
+    expect((await api.projectUserContext("prj_memoprism")).about).toBe("My text");
+  });
+
+  it("settles a conflict by reloading the latest text", async () => {
+    await renderRoute("#/projects/prj_memoprism/context");
+    fireEvent.click(await screen.findByRole("button", { name: "Edit about this project" }));
+    const stored = await api.projectUserContext("prj_memoprism");
+    await api.saveProjectUserContext("prj_memoprism", { about: "Their text" }, stored.updatedAt);
+
+    fireEvent.change(within(section("About this project")).getByRole("textbox"), { target: { value: "My text" } });
+    fireEvent.click(within(section("About this project")).getByRole("button", { name: "Save" }));
+    fireEvent.click(await within(section("About this project")).findByRole("button", { name: "Reload latest" }));
+    expect(await within(section("About this project")).findByText("Their text")).toBeInTheDocument();
+  });
+
+  it("treats only errors starting with conflict: as conflicts", async () => {
+    const { isConflictError } = await import("./lib/api");
+    expect(isConflictError(new Error("conflict: stale"))).toBe(true);
+    expect(isConflictError("conflict: stale")).toBe(true);
+    expect(isConflictError(new Error("Disk full"))).toBe(false);
+  });
+});
+
+describe("project ask", () => {
+  it("starts fresh in another project and drops an answer meant for the previous one", async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof api.chat>>) => void;
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
+    vi.spyOn(api, "chat").mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderRoute("#/projects/prj_memoprism");
+    const input = await screen.findByRole("textbox", { name: "Ask about Memoprism" });
+    fireEvent.change(input, { target: { value: "What did I decide?" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByText("What did I decide?", { selector: ".project-ask-question" })).toBeInTheDocument();
+    expect(vi.mocked(api.chat).mock.calls[0][3]).toBe("prj_memoprism");
+
+    window.location.hash = "#/projects/prj_research_copilot";
+    expect(await screen.findByRole("textbox", { name: "Ask about Research Copilot" })).toHaveValue("");
+    await act(async () => {
+      resolve({ message: { id: "late", role: "assistant", content: "Memoprism-only answer.", createdAt: new Date().toISOString() }, retrievedMemories: [] });
+    });
+
+    expect(screen.queryByText("What did I decide?", { selector: ".project-ask-question" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Memoprism-only answer.")).not.toBeInTheDocument();
+  });
+});
+
+describe("AI context brief", () => {
+  const briefText = () => (screen.getByRole("textbox", { name: "Context brief" }) as HTMLTextAreaElement).value;
+
+  it("prepares an editable brief with section, length and resource choices, and says nothing was sent", async () => {
+    vi.mocked(api.projectBrief).mockRestore();
+    const brief = vi.spyOn(api, "projectBrief");
+    await renderRoute("#/projects/prj_memoprism");
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare AI context" }));
+    await screen.findByRole("textbox", { name: "Context brief" });
+    await waitFor(() => expect(briefText()).toContain("Keep capture metadata-only."));
+    // Pinned resources are listed by default.
+    expect(briefText()).toContain("Tauri capabilities guide");
+    expect(briefText()).not.toContain("Release checklist");
+    expect(screen.getByText(/Prepared locally\. Nothing has been sent anywhere\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See what an agent can access" })).toHaveAttribute("href", "#/projects/prj_memoprism/agents");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Project instructions" }));
+    await waitFor(() => expect(briefText()).not.toContain("Keep capture metadata-only."));
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Release checklist" }));
+    await waitFor(() => expect(briefText()).toContain("Release checklist"));
+    expect(brief).toHaveBeenLastCalledWith("prj_memoprism", expect.not.arrayContaining(["instructions"]), 3000, ["res-preview-1", "res-preview-2"]);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Compact" }));
+    await waitFor(() => expect(brief).toHaveBeenLastCalledWith("prj_memoprism", expect.any(Array), 600, ["res-preview-1", "res-preview-2"]));
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Context brief" }), { target: { value: "Only this" } });
+    expect(briefText()).toBe("Only this");
+  });
+});
+
+describe("project workflows", () => {
+  it("lists workflows seen in the project first, then the others, without reviewing any", async () => {
+    const review = vi.spyOn(api, "reviewWorkflow");
+    await renderRoute("#/projects/prj_memoprism/workflows");
+    const seen = (await screen.findByRole("heading", { name: "Seen in this project" })).closest("section")!;
+    expect(await within(seen).findByText("Fix and test desktop issues")).toBeInTheDocument();
+    expect(within(seen).queryByText("Research loop · Tauri security")).not.toBeInTheDocument();
+    const other = screen.getByRole("heading", { name: "Other workflows" }).closest("section")!;
+    expect(await within(other).findByText("Research loop · Tauri security")).toBeInTheDocument();
+    expect(within(other).queryByText("Fix and test desktop issues")).not.toBeInTheDocument();
+    expect(review).not.toHaveBeenCalled();
+  });
+});

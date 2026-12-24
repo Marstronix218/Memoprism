@@ -106,11 +106,23 @@ describe("Memory: projects", () => {
     expect(api.projectMemory).toHaveBeenCalledTimes(2);
   });
 
-  it("appears on the Memory page", async () => {
+  it("moves from the Memory page into each project's Context tab", async () => {
     window.location.hash = "#/profile";
     render(<App />);
 
-    expect(await screen.findByRole("heading", { level: 2, name: "Projects" })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { level: 2, name: "Agent reports" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Project memory" })).toBeInTheDocument();
+    expect(screen.getByText(/Project memory now lives in each project/)).toBeInTheDocument();
+    const links = screen.getByRole("heading", { level: 2, name: "Project memory" }).closest("section")!;
+    expect(await within(links).findByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
+    expect(screen.queryByRole("heading", { level: 2, name: "Agent reports" })).not.toBeInTheDocument();
+  });
+
+  it("shows one project's memory and agent reports when scoped to it", async () => {
+    render(<ProjectMemorySection project={{ id: "prj_memoprism", name: "Memoprism", names: ["Memoprism", "Memoprism implementation"] }} />);
+
+    expect(await screen.findByRole("heading", { level: 2, name: "What Memoprism has learned" })).toBeInTheDocument();
+    expect(api.projectMemory).toHaveBeenCalledWith("prj_memoprism");
+    const reports = screen.getByRole("heading", { level: 2, name: "Agent-reported updates" }).closest("section")!;
+    expect(await within(reports).findByText("Moved permission checks to Tauri capabilities.")).toBeInTheDocument();
   });
 });

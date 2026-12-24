@@ -19,8 +19,13 @@ mod memory;
 pub mod model;
 mod models;
 mod platform;
-mod private_browsing;
 mod prediction;
+mod private_browsing;
+mod project_agents;
+mod project_registry;
+mod project_resources;
+#[cfg(test)]
+mod project_scenarios;
 mod projects;
 mod redaction;
 mod screen_context;
@@ -245,6 +250,33 @@ pub fn run() {
             commands::remove_mcp_client,
             commands::set_mcp_grant,
             commands::set_mcp_project_allowlist,
+            commands::list_projects,
+            commands::get_project,
+            commands::create_project,
+            commands::update_project,
+            commands::set_project_status,
+            commands::accept_project_suggestion,
+            commands::ignore_project_suggestion,
+            commands::delete_project,
+            commands::get_project_user_context,
+            commands::save_project_user_context,
+            commands::list_project_associations,
+            commands::add_project_association,
+            commands::remove_project_association,
+            commands::preview_project_merge,
+            commands::merge_projects,
+            commands::reassign_work_session,
+            commands::get_project_history,
+            commands::list_project_workflows,
+            commands::get_project_agent_access,
+            commands::set_project_agent_read,
+            commands::preview_agent_project_context,
+            commands::list_project_resources,
+            commands::get_project_resource,
+            commands::add_project_resource,
+            commands::update_project_resource,
+            commands::refresh_project_resource,
+            commands::remove_project_resource,
             commands::revoke_mcp_grant,
             commands::decide_mcp_request,
             commands::get_mcp_audit,

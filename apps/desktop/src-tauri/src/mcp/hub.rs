@@ -21,6 +21,11 @@ use std::{
 const REPORT_REJECTED: &str =
     "Memoprism could not store this report. Use a project name from get_projects, and a new request.";
 
+/// One message for an unknown project and one hidden from the agent
+/// (archived, outside its allowlist), so an agent cannot probe which exist.
+pub(crate) const UNKNOWN_PROJECT: &str =
+    "Memoprism does not know that project. Use an id or name from get_projects.";
+
 pub trait ApprovalNotifier: Send + Sync {
     fn request_created(&self, request: &RequestView);
 }
@@ -119,6 +124,7 @@ impl ConsentHub {
             item_count: 0,
             bytes: 0,
             duration_ms: 0,
+            project_id: None,
         })
     }
     pub fn rotate_client_token(&self, id: &str) -> AppResult<String> {
@@ -289,13 +295,7 @@ impl ConsentHub {
                     Some(tool) => match parse_arguments(tool, arguments) {
                         Err(message) => Some(error(WireErrorCode::InvalidArguments, &message)),
                         Ok(args) => {
-                            ask = Some(CallAsk {
-                                tool,
-                                scope: tool.scope(),
-                                range: args.range,
-                                query: args.query.clone(),
-                                limit: args.limit,
-                            });
+                            ask = Some(call_ask(tool, &args));
                             call_args = Some(args);
                             None
                         }
@@ -314,7 +314,13 @@ impl ConsentHub {
             );
         }
         let ask = ask.ok_or_else(|| AppError::InvalidInput("Missing tool.".into()))?;
-        let project = call_args.as_ref().and_then(|args| args.project.as_deref());
+        // A report may name its project by id, as get_projects lists it.
+        if let Some(report) = call_args.as_mut().and_then(|args| args.report.as_mut()) {
+            if let Some(name) = crate::project_agents::active_name_of_id(&self.db, &report.project)?
+            {
+                report.project = name;
+            }
+        }
         let report = call_args.as_ref().and_then(|args| args.report.as_ref());
         self.db.mcp_sweep_requests(Utc::now().timestamp())?;
         let initial = self.identity(request)?;
@@ -344,7 +350,16 @@ impl ConsentHub {
             // Read the revision before evaluation so decisions racing evaluation
             // cannot be lost between the database read and the wait.
             let revision = *self.revision.lock().unwrap_or_else(|e| e.into_inner());
-            let (client, verdict) = self.verdict(request, &ask)?;
+            let client = self.identity(request)?;
+            let prepared = prepare_call(
+                &self.db,
+                client.as_ref(),
+                request.client.name.trim(),
+                &ask,
+                call_args.as_ref(),
+                Utc::now().timestamp(),
+            )?;
+            let verdict = prepared.verdict.clone();
             if authenticated && client.is_none() {
                 return self.write_audited(
                     request,
@@ -423,15 +438,20 @@ impl ConsentHub {
                         .wait_timeout(guard, deadline.saturating_duration_since(now))
                         .unwrap_or_else(|e| e.into_inner());
                 }
-                allowed @ Verdict::Allow { search_queries, .. } => {
+                allowed @ Verdict::Allow { .. } => {
                     let Some(client) = client else {
                         continue;
                     };
-                    // Build without blocking revocation, then authorize the
-                    // completed payload again under the final write guards.
-                    let policy_snapshot = serde_json::to_value(self.db.settings()?)?;
-                    let built_at = Utc::now().timestamp();
-                    let grants = self.db.mcp_grants()?;
+                    // Built (by `prepare_call`) without blocking revocation;
+                    // the completed payload is authorized again under the
+                    // final write guards.
+                    let PreparedCall {
+                        outcome: read,
+                        grants,
+                        policy: policy_snapshot,
+                        built_at,
+                        ..
+                    } = prepared;
                     // A report is written only after the final authorization
                     // below, so the loop can never store it twice.
                     let outcome = if matches!(request.op, WireOp::Hello) {
@@ -457,34 +477,7 @@ impl ConsentHub {
                                 message: REPORT_REJECTED.into(),
                             })
                     } else {
-                        Some(
-                            match super::serve::serve(
-                                &self.db,
-                                &ask,
-                                project,
-                                search_queries,
-                                &client,
-                                &grants,
-                            ) {
-                                Ok(served) => WireOutcome::Ok {
-                                    content: served.content,
-                                    items: served.items,
-                                    truncated: served.truncated,
-                                },
-                                Err(AppError::InvalidInput(_))
-                                    if ask.tool == ToolName::GetProjectContext =>
-                                {
-                                    WireOutcome::Error {
-                                        code: WireErrorCode::InvalidArguments,
-                                        message: "Memoprism does not know that project. Use a name from get_projects.".into(),
-                                    }
-                                }
-                                Err(_) => WireOutcome::Error {
-                                    code: WireErrorCode::Internal,
-                                    message: "Memoprism could not prepare this context.".into(),
-                                },
-                            },
-                        )
+                        read
                     };
                     #[cfg(test)]
                     if let Some(hook) = self.before_write.lock().unwrap().take() {
@@ -718,6 +711,34 @@ impl ConsentHub {
         let query_preview = ask
             .and_then(|ask| ask.query.as_deref())
             .map(|query| crate::redaction::external_text(query, 80));
+        // Project tools record which project they were about: the one
+        // served, else the one asked for when this agent may see it.
+        let project_id = match &request.op {
+            WireOp::Call { tool, arguments }
+                if tool == "get_project_context" || tool == "report_project_update" =>
+            {
+                match &outcome {
+                    WireOutcome::Ok { content, .. } => content
+                        .pointer("/data/project/projectId")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                    _ => None,
+                }
+                .or_else(|| {
+                    let reference = arguments.get("project")?.as_str()?;
+                    let client = client?;
+                    crate::project_agents::active_id_of_ref(
+                        &self.db,
+                        reference,
+                        client.project_allowlist.as_deref(),
+                    )
+                    .ok()
+                    .flatten()
+                })
+            }
+            _ => None,
+        };
         self.db.mcp_append_audit(&AuditRow {
             id: 0,
             at: Utc::now().timestamp(),
@@ -740,6 +761,7 @@ impl ConsentHub {
             item_count: items,
             bytes,
             duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            project_id,
         })?;
         writer(&WireResponse {
             v: WIRE_VERSION,
@@ -747,6 +769,115 @@ impl ConsentHub {
             outcome,
         })?;
         Ok(())
+    }
+}
+
+/// The consent question a tool call with `args` asks.
+pub(crate) fn call_ask(tool: ToolName, args: &ToolArguments) -> CallAsk {
+    CallAsk {
+        tool,
+        scope: tool.scope(),
+        range: args.range,
+        query: args.query.clone(),
+        limit: args.limit,
+    }
+}
+
+/// What a tool call yields under the current policy, with no side effects.
+pub(crate) struct PreparedCall {
+    pub verdict: Verdict,
+    /// The outcome of an allowed read tool call; `None` when the call is not
+    /// allowed, and for hello and reports, which the hub handles itself.
+    pub outcome: Option<WireOutcome>,
+    /// The rules the verdict and payload were built under.
+    pub grants: Vec<GrantView>,
+    /// The settings the verdict and payload were built under.
+    pub policy: serde_json::Value,
+    pub built_at: i64,
+}
+
+/// Authorizes a tool call and, when allowed, builds its payload (retrieval,
+/// minimization and budget), without writing anything: no audit row, no
+/// one-time approval used, no last-seen update, nothing sent.
+///
+/// The one code path for both MCP calls ([`ConsentHub::handle_with_writer`],
+/// which then re-checks the policy, uses a one-time approval, audits and
+/// sends) and the in-app preview (`project_agents::preview_context`, which
+/// stops here), so a preview is exactly what the agent would receive.
+pub(crate) fn prepare_call(
+    db: &Database,
+    client: Option<&ClientView>,
+    reported_name: &str,
+    ask: &CallAsk,
+    args: Option<&ToolArguments>,
+    now: i64,
+) -> AppResult<PreparedCall> {
+    let settings = db.settings()?;
+    let policy = serde_json::to_value(&settings)?;
+    let grants = db.mcp_grants()?;
+    let verdict = evaluate(
+        client,
+        reported_name,
+        ask,
+        &grants,
+        &db.mcp_requests()?,
+        settings.agent_sharing_paused,
+        now,
+    );
+    let outcome = match (&verdict, client, args) {
+        (Verdict::Allow { search_queries, .. }, Some(client), Some(args))
+            if ask.tool != ToolName::ReportProjectUpdate =>
+        {
+            Some(read_outcome(
+                db,
+                ask,
+                args,
+                *search_queries,
+                client,
+                &grants,
+                now,
+            ))
+        }
+        _ => None,
+    };
+    Ok(PreparedCall {
+        verdict,
+        outcome,
+        grants,
+        policy,
+        built_at: now,
+    })
+}
+
+fn read_outcome(
+    db: &Database,
+    ask: &CallAsk,
+    args: &ToolArguments,
+    search_queries: bool,
+    client: &ClientView,
+    grants: &[GrantView],
+    now: i64,
+) -> WireOutcome {
+    let focus = super::serve::Focus {
+        project: args.project.as_deref(),
+        task: args.task.as_deref(),
+    };
+    match super::serve::serve_focused_at(db, ask, focus, search_queries, client, grants, now) {
+        Ok(served) => WireOutcome::Ok {
+            content: served.content,
+            items: served.items,
+            truncated: served.truncated,
+        },
+        Err(AppError::InvalidInput(_)) if ask.tool == ToolName::GetProjectContext => {
+            WireOutcome::Error {
+                code: WireErrorCode::InvalidArguments,
+                message: UNKNOWN_PROJECT.into(),
+            }
+        }
+        Err(_) => WireOutcome::Error {
+            code: WireErrorCode::Internal,
+            message: "Memoprism could not prepare this context.".into(),
+        },
     }
 }
 
@@ -1014,6 +1145,7 @@ mod tests {
             ..Default::default()
         };
         hub.db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        hub.db.sync_project_registry().unwrap();
     }
     fn report_request(token: &str, id: &str, arguments: serde_json::Value) -> WireRequest {
         let mut request = request(Some(token), "report_project_update");
@@ -1575,10 +1707,14 @@ mod tests {
 
         // Only Memoprism. The allowlist comes from the hub identity; the payload
         // cannot name another project into view.
+        // A name is accepted and stored as the project's registry id.
+        let memoprism = crate::projects::resolved(&hub.db).unwrap().active[0]
+            .id
+            .clone();
         assert_eq!(
             hub.set_project_allowlist(&client.id, Some(&["Memoprism".to_string()]))
                 .unwrap(),
-            Some(vec!["memoprism".to_string()])
+            Some(vec![memoprism])
         );
         assert_eq!(projects(), json!(["Memoprism"]));
         let hidden = error(call("get_project_context", json!({"project":"Payroll"})));
@@ -1613,7 +1749,7 @@ mod tests {
             WireOutcome::Ok { .. }
         ));
 
-        // Retiring the only allowed project leaves nothing; its key matches nothing.
+        // Retiring (archiving) the only allowed project leaves nothing served.
         hub.db
             .upsert_project_correction(&crate::models::UserCorrection {
                 id: "retire".into(),
