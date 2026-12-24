@@ -1,0 +1,48 @@
+{
+  "id": "personal_hobby_learned",
+  "title": "Watercolor lessons on four days over two weeks",
+  "probes": [
+    "a skill being learned is suggested once, not once per lesson",
+    "learning is not presented as mastery",
+    "a trailer and chat windows support no fact"
+  ],
+  "events": [
+    {"id": "h1", "at_min": -17280, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.youtube.com/watch?v=a1", "page": "Watercolor for beginners: washes - YouTube", "project": null, "session": "one"},
+    {"id": "h2", "at_min": -17260, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.youtube.com/watch?v=a2", "page": "Wet on wet watercolor techniques - YouTube", "project": null, "session": "one"},
+    {"id": "h3", "at_min": -11520, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=watercolor+paper+weight", "page": "watercolor paper weight - Google Search", "search": "watercolor paper weight", "project": null, "session": "two"},
+    {"id": "h4", "at_min": -11515, "source": "chrome_history", "app": "Google Chrome", "url": "https://art.example.com/watercolor/paper", "page": "Choosing watercolor paper", "project": null, "session": "two"},
+    {"id": "h5", "at_min": -10080, "secs": 900, "source": "app_focus", "app": "Slack", "window": "general - Acme", "project": null, "session": "work1"},
+    {"id": "h6", "at_min": -5760, "source": "chrome_history", "app": "Google Chrome", "url": "https://art.example.com/watercolor/color-mixing", "page": "Mixing greens in watercolor", "project": null, "session": "three"},
+    {"id": "h7", "at_min": -5670, "source": "chrome_history", "app": "Google Chrome", "url": "https://video.example.com/trailer", "page": "Official trailer: The Long Winter", "project": null, "session": "strays1"},
+    {"id": "h8", "at_min": -1440, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.youtube.com/watch?v=a3", "page": "Paint a simple watercolor landscape - YouTube", "project": null, "session": "four"},
+    {"id": "h9", "at_min": -1390, "secs": 900, "source": "app_focus", "app": "Slack", "window": "design-review - Acme", "project": null, "session": "work2"}
+  ],
+  "asks": {
+    "personal_facts": {
+      "expected": [
+        {
+          "category": "skill",
+          "tokens": [
+            "watercolor"
+          ],
+          "evidence": [
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h6",
+            "h8"
+          ]
+        }
+      ],
+      "prohibited": [
+        "expert",
+        "mastered",
+        "trailer",
+        "Winter",
+        "Slack",
+        "Acme"
+      ]
+    }
+  }
+}

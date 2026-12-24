@@ -1,0 +1,51 @@
+{
+  "id": "personal_trip_planned",
+  "title": "A trip to Lisbon researched on four days, between work and stray pages",
+  "probes": [
+    "repeated research on several days supports one plan",
+    "the plan is not reworded into a booking",
+    "work and stray pages support no fact"
+  ],
+  "events": [
+    {"id": "t1", "at_min": -12960, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=lisbon+in+october+weather", "page": "lisbon in october weather - Google Search", "search": "lisbon in october weather", "project": null, "session": "mon"},
+    {"id": "t2", "at_min": -12956, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.skyscanner.example/flights/lis", "page": "Cheap flights to Lisbon | Skyscanner", "project": null, "session": "mon"},
+    {"id": "t3", "at_min": -12930, "secs": 900, "source": "app_focus", "app": "Visual Studio Code", "window": "billing-api — src/invoice.ts", "project": null, "session": "work1"},
+    {"id": "t4", "at_min": -8640, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.booking.example/city/pt/lisbon", "page": "Hotels in Lisbon, Portugal | Booking", "project": null, "session": "thu"},
+    {"id": "t5", "at_min": -8632, "source": "chrome_history", "app": "Google Chrome", "url": "https://maps.example.com/place/alfama", "page": "Alfama, Lisbon - map", "project": null, "session": "thu"},
+    {"id": "t6", "at_min": -8580, "source": "chrome_history", "app": "Google Chrome", "url": "https://news.example.com/transit", "page": "City council reviews transit budget", "project": null, "session": "strays1"},
+    {"id": "t7", "at_min": -4320, "source": "chrome_history", "app": "Google Chrome", "url": "https://travel.example.org/lisbon-3-days", "page": "Lisbon 3 day itinerary", "project": null, "session": "sun"},
+    {"id": "t8", "at_min": -4314, "source": "chrome_history", "app": "Google Chrome", "url": "https://travel.example.org/sintra", "page": "Sintra day trip from Lisbon by train", "project": null, "session": "sun"},
+    {"id": "t9", "at_min": -2880, "secs": 900, "source": "app_focus", "app": "Visual Studio Code", "window": "billing-api — src/tax.ts", "project": null, "session": "work2"},
+    {"id": "t10", "at_min": -1440, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.skyscanner.example/flights/lis?d=2", "page": "Flights to Lisbon in October | Skyscanner", "project": null, "session": "tue"},
+    {"id": "t11", "at_min": -1400, "source": "chrome_history", "app": "Google Chrome", "url": "https://shop.example.com/lamp", "page": "Desk lamp, black", "project": null, "session": "strays2"}
+  ],
+  "asks": {
+    "personal_facts": {
+      "expected": [
+        {
+          "category": "plan",
+          "tokens": [
+            "Lisbon"
+          ],
+          "evidence": [
+            "t1",
+            "t2",
+            "t4",
+            "t5",
+            "t7",
+            "t8",
+            "t10"
+          ]
+        }
+      ],
+      "prohibited": [
+        "booked",
+        "bought",
+        "visited",
+        "lamp",
+        "transit",
+        "invoice"
+      ]
+    }
+  }
+}
