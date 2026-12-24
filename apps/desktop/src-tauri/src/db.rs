@@ -1028,7 +1028,11 @@ impl Database {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> AppResult<()> {
-        self.set_setting("settings", settings)
+        self.set_setting("settings", settings)?;
+        crate::intelligence::personal_facts::drop_excluded(
+            &self.conn(),
+            &Exclusions::from_settings(settings),
+        )
     }
 
     /// Read-modify-write of the settings document under the connection lock,
@@ -1041,16 +1045,29 @@ impl Database {
     ) -> AppResult<R> {
         let mut conn = self.conn();
         let mut settings = read_settings(&conn)?;
-        let dismissed = settings.suppressed_profile_items.clone();
+        let before = settings.clone();
         let result = change(&mut settings)?;
-        if settings.suppressed_profile_items == dismissed {
+        let dismissed = settings.suppressed_profile_items != before.suppressed_profile_items;
+        let excluded = settings.excluded_apps != before.excluded_apps
+            || settings.excluded_domains != before.excluded_domains
+            || settings.excluded_time_windows != before.excluded_time_windows;
+        if !dismissed && !excluded {
             write_settings(&conn, &settings)?;
             return Ok(result);
         }
-        // A dismissed model project changes the registry in the same transaction.
         let tx = conn.transaction()?;
         write_settings(&tx, &settings)?;
-        crate::project_registry::sync_in(&tx)?;
+        if dismissed {
+            // A dismissed model project changes the registry in the same transaction.
+            crate::project_registry::sync_in(&tx)?;
+        }
+        if excluded {
+            // A suggested fact from activity excluded now is gone for good.
+            crate::intelligence::personal_facts::drop_excluded(
+                &tx,
+                &Exclusions::from_settings(&settings),
+            )?;
+        }
         tx.commit()?;
         Ok(result)
     }
@@ -1244,6 +1261,7 @@ impl Database {
             "DELETE FROM activity_events WHERE occurred_at < ?1 AND is_bootstrap=0"
         };
         let conn = self.conn();
+        crate::intelligence::personal_facts::before_expiry(&conn, cutoff)?;
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
@@ -1395,6 +1413,7 @@ impl Database {
             )?;
         }
         if let Some(cutoff) = bootstrap_cutoff {
+            crate::intelligence::personal_facts::before_expiry(&tx, cutoff)?;
             let deleted = tx.execute(
                 "DELETE FROM activity_events WHERE is_bootstrap=1 AND occurred_at < ?1",
                 [cutoff],
@@ -2055,7 +2074,7 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
         .unwrap_or_default())
 }
 
-fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
+pub(crate) fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
     conn.execute(
         "INSERT INTO settings(key,value) VALUES('settings',?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",

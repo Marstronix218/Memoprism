@@ -1242,6 +1242,46 @@ pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppR
 }
 
 #[tauri::command]
+pub async fn get_personal_facts(
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    let db = state.db.clone();
+    blocking(move || crate::intelligence::personal_facts::view(&db, unix_now())).await
+}
+
+/// The user's answer to one fact (`approve`, `edit`, `reject`, `delete`,
+/// `still_true`, `no_longer_true`). Under the policy lock, so an agent's
+/// read never races a removal.
+#[tauri::command]
+pub async fn personal_fact_action(
+    id: String,
+    action: String,
+    text: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    use crate::intelligence::personal_facts;
+    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    blocking(move || {
+        let now = unix_now();
+        mcp.with_policy_write(|| personal_facts::act(&db, &id, &action, text.as_deref(), now))?;
+        personal_facts::view(&db, now)
+    })
+    .await
+}
+
+/// Confirms an inferred interest, skill or pattern as a fact about the user.
+#[tauri::command]
+pub async fn confirm_profile_item(id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    use crate::intelligence::personal_facts;
+    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    blocking(move || {
+        mcp.with_policy_write(|| personal_facts::confirm_profile_item(&db, &id, unix_now()))?;
+        profile_to_ui(&db)
+    })
+    .await
+}
+
+#[tauri::command]
 pub fn save_profile_summary(summary: String, state: State<'_, AppState>) -> AppResult<Value> {
     if summary.chars().count() > 600 {
         return Err(AppError::InvalidInput(
@@ -2900,6 +2940,12 @@ pub fn start_scheduler(state: Arc<AppState>) {
             crate::intelligence::SESSION_SUMMARIES_PER_TICK,
         ) {
             eprintln!("work session summarizing did not complete: {error}");
+        }
+        // Facts about the user: newer support and quiet plans, model-free.
+        if let Err(error) =
+            crate::intelligence::personal_facts::upkeep(&state.db, Utc::now().timestamp())
+        {
+            eprintln!("personal fact upkeep did not complete: {error}");
         }
         if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
             eprintln!("workflow mining tick did not complete: {error}");

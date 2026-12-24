@@ -347,7 +347,7 @@ pub(crate) fn dedupe_key(text: &str) -> String {
     key_tokens(text).join(" ")
 }
 
-fn jaccard(left: &[String], right: &[String]) -> f64 {
+pub(super) fn jaccard(left: &[String], right: &[String]) -> f64 {
     let left = left.iter().collect::<HashSet<_>>();
     let right = right.iter().collect::<HashSet<_>>();
     let union = left.union(&right).count();
@@ -441,7 +441,7 @@ fn items_of_kind(
 }
 
 /// The local secret tombstone words are hashed with, created on first use.
-fn tombstone_secret(conn: &Connection) -> AppResult<String> {
+pub(super) fn tombstone_secret(conn: &Connection) -> AppResult<String> {
     let read = |conn: &Connection| -> AppResult<Option<String>> {
         Ok(conn
             .query_row(
@@ -464,7 +464,7 @@ fn tombstone_secret(conn: &Connection) -> AppResult<String> {
 
 /// Keyed hashes of `tokens`, sorted: a tombstone keeps no forgotten words,
 /// yet the same words (and fuzzy overlaps of them) still match.
-fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
+pub(super) fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
     let mut hashed = tokens
         .iter()
         .map(|token| {
@@ -1692,7 +1692,7 @@ pub(crate) fn delete_agent_report(db: &Database, id: &str) -> AppResult<bool> {
 
 // ------------------------------------------------------------- user actions
 
-fn user_text(text: &str, rules: &Exclusions) -> AppResult<String> {
+pub(super) fn user_text(text: &str, rules: &Exclusions) -> AppResult<String> {
     if text.trim().chars().count() > USER_ITEM_MAX_CHARS {
         return Err(AppError::InvalidInput(format!(
             "Keep it under {USER_ITEM_MAX_CHARS} characters."

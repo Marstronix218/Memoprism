@@ -1217,7 +1217,7 @@ fn cited<'a>(ids: &[String], lines: &'a [EvidenceLine]) -> Option<Vec<&'a Eviden
 /// work ("actively", "spent significant time", "the developer"). Memoprism never
 /// scores productivity or characterizes the user, so model text using them is
 /// dropped rather than rewritten.
-const PERSON_JUDGMENT_PHRASES: &[&str] = &[
+pub(super) const PERSON_JUDGMENT_PHRASES: &[&str] = &[
     "actively",
     "significant time",
     "considerable time",
@@ -1244,7 +1244,7 @@ fn checked_text(value: &str, max_chars: usize, rules: &Exclusions) -> Option<Str
 /// Sentences in `text`. A `.`, `!` or `?` ends a sentence only when followed
 /// by whitespace or the end, so file names (`package.json`), versions
 /// (`v2.1`) and hosts (`docs.rs`) do not count as breaks.
-fn sentence_count(text: &str) -> usize {
+pub(super) fn sentence_count(text: &str) -> usize {
     let chars = text.chars().collect::<Vec<_>>();
     let mut count = 0;
     let mut has_content = false;
@@ -1262,7 +1262,7 @@ fn sentence_count(text: &str) -> usize {
     count + usize::from(has_content)
 }
 
-fn looks_like_instruction(text: &str) -> bool {
+pub(super) fn looks_like_instruction(text: &str) -> bool {
     let lower = text.to_lowercase();
     INSTRUCTION_PHRASES
         .iter()
@@ -1542,7 +1542,7 @@ pub(crate) fn has_failure_marker(text: &str) -> bool {
 }
 
 /// A light English stem so "tests", "tested" and "testing" compare equal.
-fn stem(word: &str) -> String {
+pub(super) fn stem(word: &str) -> String {
     if !word.is_ascii() || word.len() <= 4 {
         return word.to_string();
     }
