@@ -38,7 +38,7 @@ function BrowserLogo({ appName }: { appName: string }) {
 }
 
 /**
- * One collapsible section per browser, all expanded when first shown. Each profile is its own checkbox, and
+ * One collapsible section per browser, all collapsed when first shown. Each profile is its own checkbox, and
  * the section's "All" checkbox selects or clears every profile of that browser.
  * `onChange` gets the whole next selection, with the changed profiles named.
  */
@@ -58,8 +58,8 @@ export function BrowserProfileGroups({
   renderDescription?: (profile: BrowserProfile) => ReactNode;
 }) {
   const groups = groupProfilesByBrowser(profiles);
-  // Every browser starts expanded, each time the list is shown.
-  const [open, setOpen] = useState<Set<string>>(() => new Set(groups.map((group) => group.browser)));
+  // Every browser starts collapsed, each time the list is shown.
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
   const baseId = useId();
 
   const toggleOpen = (browser: string) => setOpen((current) => {
