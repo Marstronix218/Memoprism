@@ -45,7 +45,8 @@ const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, l
 // Project updates are never part of setup: they are allowed per agent, later.
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
 const PROJECT_UPDATES_COPY = "Let this agent report project progress — stored as agent-reported, reviewable, never treated as confirmed.";
-const PROJECT_ACCESS_COPY = "Applies to everything this agent reads: project lists, project context and reports, and recent, search and raw activity, which include only activity Memoprism attributed to the selected projects (never unassigned activity). Anything that names another project is left out, and the profile summary is not shared.";
+const PROJECT_ACCESS_COPY = "Applies to everything this agent reads: project lists, project context and reports, and recent, search and raw activity, which include only activity Memoprism attributed to the selected projects (never unassigned activity). Anything that names another project is left out, including facts about you and your notes.";
+const PROFILE_COPY = "Profile covers the facts about you that you approved and the notes you wrote in Memory. What Memoprism only guessed is never included.";
 const RECENT_ACTIVITY_COPY = "Recent activity covers activity summaries and project context. Project context also needs the Projects permission.";
 /** Current projects an allowlist covers, by current or earlier name. */
 const coveredProjects = (allowlist: string[], projects: McpProjectChoice[]) => projects.filter((project) => project.keys.some((key) => allowlist.includes(key)));
@@ -129,6 +130,7 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
     <p className="modal-copy">{clientDisplayLabel(client)} ({reportedClientName(client.reportedName) ?? "Unreported name"}) wants {request.kind === "connect" ? "to connect" : writes ? "to report project progress" : request.tool === "get_project_context" ? "project context" : request.scope ? SCOPE_NAMES[request.scope].toLowerCase() : "context access"}{request.kind !== "connect" && request.range ? `, ${request.range}` : ""}.</p>
     <p>{writes ? PROJECT_UPDATES_COPY : SHARING_COPY}</p>
     {raw && <p>Raw activity includes individual titles and URLs. Access expires after 1 hour.</p>}
+    {request.kind !== "connect" && request.scope === "profile" && <p>{PROFILE_COPY}</p>}
     {request.kind !== "connect" && request.scope === "recent_activity" && <p>{RECENT_ACTIVITY_COPY}</p>}
     {error && <p className="error-message" role="alert">{error}</p>}
     <div className="modal-actions">{choices.map(([decision, label]) => <Button key={decision} variant={decision === "deny" ? "secondary" : "primary"} disabled={busy} onClick={() => void decide(decision)}>{label}</Button>)}</div>
@@ -161,6 +163,7 @@ export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClie
     </div> : <form className="stack-form" onSubmit={(event) => void create(event)}>
       <TextField label="Agent label" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />
       <fieldset className="check-group"><legend>Share context</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
+      <p>{PROFILE_COPY}</p>
       <Select label="Maximum time range" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />
       <Checkbox label="Include search queries" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />
       <p>{SHARING_COPY}</p>
