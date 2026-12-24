@@ -140,30 +140,31 @@ describe("Search", () => {
   });
 });
 
-describe("Memory", () => {
+describe("About you", () => {
   beforeEach(() => {
     vi.spyOn(api, "profile").mockResolvedValue(clone(mockProfile));
   });
 
   function memorySection(name: string) {
-    return screen.getByRole("heading", { level: 2, name }).closest("section") as HTMLElement;
+    return screen.getByRole("region", { name });
   }
 
   it("is about the person: about you, what you told it, what it learned, and links to each project's memory", async () => {
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
     await screen.findByText(mockProfile.summary);
 
-    expect(memorySection("About you")).toHaveTextContent(mockProfile.summary);
-    const told = memorySection("Things you've told Memoprism");
+    expect(memorySection("Only on this Mac")).toHaveTextContent(mockProfile.summary);
+    const told = memorySection("Shared with your AI apps");
     expect(within(told).getByText("Memoprism is local-first")).toBeInTheDocument();
-    expect(within(told).getByRole("button", { name: "Remove correction for Beta launch" })).toBeInTheDocument();
-    expect(within(told).getAllByText(/Rename, archive or merge it in/)).toHaveLength(2);
-    const learned = memorySection("What Memoprism has learned");
-    expect(within(learned).getByRole("heading", { level: 3, name: "Skills and tools" })).toBeInTheDocument();
+    const links = screen.getByText("Memory in your projects").closest("details")!;
+    // Project names the user set belong with the projects, not the profile.
+    expect(within(links).getByRole("button", { name: "Remove correction for Beta launch", hidden: true })).toBeInTheDocument();
+    expect(within(links).getAllByText(/Rename, archive or merge it in/)).toHaveLength(2);
+    const learned = memorySection("Only on this Mac");
+    expect(within(learned).getByRole("heading", { level: 4, name: "Skills and tools" })).toBeInTheDocument();
     expect(within(learned).getByText("TypeScript & React")).toBeInTheDocument();
     expect(within(learned).queryByText("Memoprism is local-first")).not.toBeInTheDocument();
-    const links = memorySection("Project memory");
-    expect(await within(links).findByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
+    expect(await within(links).findByRole("link", { name: "Memoprism", hidden: true })).toHaveAttribute("href", "#/projects/prj_memoprism/context");
     // Projects are managed in Projects now.
     expect(screen.queryByRole("heading", { name: "Active projects" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Add project/ })).not.toBeInTheDocument();
@@ -174,9 +175,9 @@ describe("Memory", () => {
     const save = vi.spyOn(api, "saveCorrection");
     const confirm = vi.spyOn(api, "confirmProfileItem");
     const dismiss = vi.spyOn(api, "dismissInference").mockResolvedValue(clone(mockProfile));
-    await renderAt("#/profile", "What Memoprism remembers about you");
-    const facts = memorySection("Facts about you");
-    const learned = memorySection.bind(null, "What Memoprism has learned");
+    await renderAt("#/profile", "About you");
+    const facts = memorySection("Shared with your AI apps");
+    const learned = memorySection.bind(null, "Only on this Mac");
 
     fireEvent.click(await screen.findByRole("button", { name: "Confirm TypeScript & React" }));
 
@@ -185,7 +186,7 @@ describe("Memory", () => {
     expect(save).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
     await waitFor(() => expect(within(learned()).queryByText("TypeScript & React")).not.toBeInTheDocument());
-    expect(learned()).toHaveTextContent("Not shared with agents.");
+    expect(learned()).toHaveTextContent("AI apps never get these.");
 
     fireEvent.click(within(learned()).getAllByRole("button", { name: "Hide inference" })[0]);
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
@@ -193,12 +194,12 @@ describe("Memory", () => {
 
   it("shows an error when an inference cannot be confirmed", async () => {
     vi.spyOn(api, "confirmProfileItem").mockRejectedValue(new Error("Could not confirm this."));
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
 
     fireEvent.click(await screen.findByRole("button", { name: "Confirm TypeScript & React" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm this.");
-    expect(within(memorySection("What Memoprism has learned")).getByText("TypeScript & React")).toBeInTheDocument();
+    expect(within(memorySection("Only on this Mac")).getByText("TypeScript & React")).toBeInTheDocument();
   });
 
   it("offers Confirm only for interests, skills and patterns", async () => {
@@ -208,7 +209,7 @@ describe("Memory", () => {
         { id: "other", title: "Other", items: [{ id: "o1", label: "Something else", provenance: "inferred" }] },
       ],
     });
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
 
     expect(await screen.findByRole("button", { name: "Confirm Writes in the morning" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm Something else" })).not.toBeInTheDocument();
@@ -217,7 +218,7 @@ describe("Memory", () => {
   it("keeps refresh, add, edit and remove for corrections, and the summary editor", async () => {
     const refresh = vi.spyOn(api, "refreshProfile").mockResolvedValue(clone(mockProfile));
     const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
     await screen.findByText(mockProfile.summary);
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh understanding" }));
@@ -241,7 +242,7 @@ describe("Memory", () => {
     vi.spyOn(api, "removeCorrection").mockResolvedValue({ ...clone(mockProfile), undoId: "note" });
     vi.spyOn(api, "saveProfileSummary").mockResolvedValue({ ...clone(mockProfile), summary: "", undoId: "summary" });
     vi.spyOn(api, "dismissInference").mockResolvedValue({ ...clone(mockProfile), undoId: "guess" });
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
     await screen.findByText(mockProfile.summary);
     const bar = screen.getByRole("status", { name: "Undo" });
 
@@ -270,9 +271,9 @@ describe("Memory", () => {
         createdAt: 1, lastSupportedAt: 1, updatedAt: 1, userEdited: false, evidence: [],
       }],
     }]);
-    await renderAt("#/profile", "What Memoprism remembers about you");
+    await renderAt("#/profile", "About you");
 
-    const links = memorySection("Project memory");
+    const links = (await screen.findByText("Memory in your projects")).closest("details")!;
     const row = (await within(links).findByRole("link", { name: "Memoprism" })).closest("li")!;
     expect(await within(row).findByText("1 to review")).toBeInTheDocument();
   });

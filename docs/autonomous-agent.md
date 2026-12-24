@@ -183,6 +183,7 @@ revocation. The app shows pending requests in its own approval modal, menu bar,
 and macOS notifications. Capture pause only affects new capture; the separate
 **Pause all agents** control stops sharing.
 
-Client configurations contain a readable token. Copy the snippet only to the
+Client configurations contain a readable token. **Add to Claude Desktop** writes it
+to Claude Desktop's settings on the user's press; elsewhere, copy the snippet only to the
 intended client and keep the token private. Refer to the [threat model](threat-model.md)
 for same-account and downstream-retention risks.

@@ -479,6 +479,17 @@ ALTER TABLE personal_fact_evidence_next RENAME TO personal_fact_evidence;
 CREATE INDEX IF NOT EXISTS personal_facts_status_idx ON personal_facts(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS personal_fact_evidence_event_idx ON personal_fact_evidence(event_id);
 "#;
+/// v24: what only the user can say about a project decision: why, what they
+/// ruled out, and when they changed their mind about it. A table of its own,
+/// so no existing row is rewritten, and an item's row goes when the item does.
+const MIGRATION_PROJECT_DECISION_DETAILS: &str = r#"
+CREATE TABLE IF NOT EXISTS project_decision_details (
+  item_id TEXT PRIMARY KEY REFERENCES project_memory_items(id) ON DELETE CASCADE,
+  reason TEXT,
+  ruled_out TEXT,
+  changed_at INTEGER
+);
+"#;
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -768,6 +779,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_PROJECT_RESOURCES_ASSOCIATION,
     MIGRATION_PERSONAL_FACTS,
     MIGRATION_PERSONAL_DECISIONS,
+    MIGRATION_PROJECT_DECISION_DETAILS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -991,6 +1003,7 @@ impl Database {
         if !decisions {
             conn.execute_batch(MIGRATION_PERSONAL_DECISIONS)?;
         }
+        conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -1939,6 +1952,7 @@ impl Database {
             "work_session_events",
             "work_sessions",
             "project_memory_evidence",
+            "project_decision_details",
             "project_memory_items",
             "project_memory_tombstones",
             "agent_project_reports",
@@ -3388,6 +3402,39 @@ mod tests {
             .is_err());
         db.delete_all_local_data().unwrap();
         assert!(db.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn project_decision_details_migration_changes_no_existing_item() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        let dump = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            conn.prepare("SELECT * FROM project_memory_items ORDER BY id")
+                .unwrap()
+                .query_map([], |row| (0..18).map(|i| row.get(i)).collect())
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..23]).unwrap();
+            let conn = db.conn();
+            conn.execute_batch(
+                "DROP TABLE project_decision_details;
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,reasoning,superseded_by,created_at,last_supported_at,updated_at)
+                 VALUES('a','ledger','decision','Use SQLite','sqlite','user_confirmed','superseded','high',NULL,'b',1,2,3),
+                       ('b','ledger','decision','Use Postgres','postgres','inferred','current','low','Seen',NULL,1,2,3);",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(one("SELECT COUNT(*) FROM project_decision_details"), 0);
     }
 
     #[test]

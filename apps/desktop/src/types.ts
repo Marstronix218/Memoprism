@@ -798,6 +798,9 @@ export interface UnderstandingItem {
   status: string;
   certainty: MemoryCertainty;
   reasoning?: string;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string;
+  ruledOut?: string;
   sourceAgentName?: string;
   conflictsWith?: string;
   createdAt: number;
@@ -924,6 +927,11 @@ export interface ProjectMemoryItem {
   lastSupportedAt: number;
   updatedAt: number;
   userEdited: boolean;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string | null;
+  ruledOut?: string | null;
+  /** When the user changed their mind about it; kept in the app, never sent to an AI app. */
+  changedAt?: number | null;
   evidence: MemoryEvidenceRef[];
 }
 
@@ -933,7 +941,7 @@ export interface ProjectMemory {
   items: ProjectMemoryItem[];
 }
 
-export type ProjectMemoryAction = "confirm" | "edit" | "dispute" | "forget" | "resolve" | "reopen";
+export type ProjectMemoryAction = "confirm" | "edit" | "dispute" | "forget" | "resolve" | "reopen" | "change" | "explain";
 
 /** A report a connected agent sent about a project. */
 export interface AgentProjectReport {

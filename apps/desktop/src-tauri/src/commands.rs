@@ -1776,6 +1776,29 @@ pub fn rotate_mcp_client_token(client_id: String, state: State<'_, AppState>) ->
         undo,
     )
 }
+/// Adds this connection to Claude Desktop's own settings, on the user's press.
+/// `token` is the one just shown to them; only the app that owns it is set up.
+#[tauri::command]
+pub async fn connect_claude_desktop(
+    client_id: String,
+    token: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking(move || {
+        let client = db.mcp_client(&client_id)?;
+        if !client.is_some_and(|client| client.kind == "claude_desktop")
+            || !db.mcp_token_matches(&client_id, &token)?
+        {
+            return Err(AppError::InvalidInput(
+                "This connection has changed since. Make a new one and try again.".into(),
+            ));
+        }
+        let binary = crate::mcp::config::mcp_binary_path()?;
+        crate::mcp::claude_desktop::connect(&binary, &token)
+    })
+    .await
+}
 #[tauri::command]
 pub fn revoke_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
     let revoked = state.mcp.revoke_client(&client_id)?;
@@ -2542,9 +2565,28 @@ pub async fn project_memory_action(
     item_id: String,
     action: String,
     text: Option<String>,
+    reason: Option<String>,
+    ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<crate::intelligence::memory_store::MemoryItem>> {
-    use crate::intelligence::memory_store::{apply_user_action, UserAction};
+    use crate::intelligence::memory_store::{
+        apply_user_action, change_decision, explain_decision, DecisionWords, UserAction,
+    };
+    let words = DecisionWords { reason, ruled_out };
+    if matches!(action.as_str(), "change" | "explain") {
+        let (db, mcp) = (state.db.clone(), state.mcp.clone());
+        return blocking(move || {
+            let now = Utc::now().timestamp();
+            mcp.with_policy_write(|| match action.as_str() {
+                "change" => {
+                    change_decision(&db, &item_id, text.as_deref().unwrap_or(""), &words, now)
+                        .map(Some)
+                }
+                _ => explain_decision(&db, &item_id, &words, now),
+            })
+        })
+        .await;
+    }
     let action = match action.as_str() {
         "confirm" => UserAction::Confirm,
         "edit" => UserAction::Edit(
@@ -2567,6 +2609,8 @@ pub async fn add_project_memory(
     project: String,
     kind: String,
     text: String,
+    reason: Option<String>,
+    ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::memory_store::MemoryItem> {
     use crate::intelligence::{memory_store, understanding};
@@ -2580,7 +2624,14 @@ pub async fn add_project_memory(
                 "Memoprism does not know a project named \"{project}\"."
             ))
         })?;
-        memory_store::add_user_item(&db, &resolved.name, kind, &text, Utc::now().timestamp())
+        memory_store::add_user_item_with(
+            &db,
+            &resolved.name,
+            kind,
+            &text,
+            &memory_store::DecisionWords { reason, ruled_out },
+            Utc::now().timestamp(),
+        )
     })
     .await
 }

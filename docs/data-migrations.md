@@ -153,5 +153,10 @@ Restoring loses any data recorded after the backup was taken.
   or the decision category on a suggestion. Tombstones and counters are not
   touched. The usual pre-migration backup is taken, and schema repair re-applies
   the change when the columns are missing.
+- **v24** (`MIGRATION_PROJECT_DECISION_DETAILS`) adds `project_decision_details`:
+  the user's reason for a project decision, what they ruled out, and when they
+  changed their mind about it. It only creates a table, so existing decisions are
+  untouched. A row is deleted with its decision, and schema repair re-creates the
+  table when it is missing.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

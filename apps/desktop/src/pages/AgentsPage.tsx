@@ -7,6 +7,7 @@ import { TextField } from "@/components/ui/text-field";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { relativeTime } from "../lib/agentFormat";
+import { CopyProfile } from "../components/CopyProfile";
 import { SharedProfileList } from "../components/SharedProfile";
 import { offerUndo, undo } from "../lib/undo";
 import { useAppStatus } from "../state/AppStatus";
@@ -91,6 +92,7 @@ export function AgentsPage() {
   return <div className="page">
     <PageHeader eyebrow="Context sharing" title="Agents" description="Choose what each connected agent may read." />
     <p className="sharing-copy">{SHARING_COPY}</p>
+    <div className="copy-profile-row"><p>Using ChatGPT or another app that can't connect? Copy what you approved and paste it into your chat.</p><CopyProfile /></div>
     {error && <p className="error-message" role="alert">{error}</p>}
     <div className="agents-toolbar">
       <Button variant="primary" onClick={() => setWizard({})}>Connect an agent</Button>
@@ -217,16 +219,41 @@ export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClos
     try { await navigator.clipboard.writeText(snippet); setCopied(true); }
     catch (cause) { setError(errorMessage(cause)); }
   };
-  return <Modal title={`Connect ${clientDisplayLabel(setup.client)}`} onClose={onClose} wide>
+  const desktop = setup.client.kind === "claude_desktop";
+  const byHand = <>
     <p>{destination}</p>
-    {setup.undoId && <KeepOldToken undoId={setup.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
     <p>The token is shown here once. Keep it private.</p>
     <pre className="mcp-snippet">{snippet}</pre>
     <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy configuration"}</Button>
     {error && <p role="alert">{error}</p>}
+  </>;
+  return <Modal title={`Connect ${clientDisplayLabel(setup.client)}`} onClose={onClose} wide>
+    {setup.undoId && <KeepOldToken undoId={setup.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
+    {desktop && <AddToClaudeDesktop setup={setup} />}
+    {desktop ? <details className="fact-why"><summary>Set it up by hand instead</summary>{byHand}</details> : byHand}
     <p role="status" aria-label="Agent connection">{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
-    <Button variant="primary" onClick={onClose}>Done</Button>
+    <Button variant={desktop ? "secondary" : "primary"} onClick={onClose}>Done</Button>
   </Modal>;
+}
+
+/** Puts the connection into Claude Desktop's settings on one press, so nobody edits a hidden file. */
+function AddToClaudeDesktop({ setup }: { setup: McpClientSetup }) {
+  const [state, setState] = useState<"idle" | "busy" | "added">("idle");
+  const [error, setError] = useState("");
+  const add = async () => {
+    setState("busy"); setError("");
+    try { await api.connectClaudeDesktop(setup.client.id, setup.token); setState("added"); }
+    catch (cause) { setError(errorMessage(cause)); setState("idle"); }
+  };
+  return <div className="connect-now">
+    {state === "added"
+      ? <p role="status">Added. Quit Claude Desktop and open it again. When it first connects, Memoprism asks you before it can read anything.</p>
+      : <>
+        <p>Memoprism adds itself to Claude Desktop's settings. Your other connections stay as they are, and a copy of the old settings is kept.</p>
+        <Button variant="primary" disabled={state === "busy"} onClick={() => void add()}>Add to Claude Desktop</Button>
+      </>}
+    {error && <p className="error-message" role="alert">{error}</p>}
+  </div>;
 }
 
 /** The earlier token stopped working when this one was made; for a short time it can come back. */

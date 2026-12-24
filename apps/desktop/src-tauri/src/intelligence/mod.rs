@@ -349,7 +349,10 @@ pub(crate) fn purge_derived(
     if !exclusions.is_empty() {
         let named = {
             let mut statement = conn.prepare(
-                "SELECT id,text || ' ' || COALESCE(reasoning,''),provenance='user_confirmed'
+                "SELECT id,text || ' ' || COALESCE(reasoning,'') || ' ' || COALESCE((
+                   SELECT COALESCE(d.reason,'') || ' ' || COALESCE(d.ruled_out,'')
+                   FROM project_decision_details d WHERE d.item_id=project_memory_items.id),''),
+                   provenance='user_confirmed'
                  FROM project_memory_items",
             )?;
             let rows = statement.query_map([], |row| {

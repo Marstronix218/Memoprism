@@ -259,6 +259,7 @@ pub fn run() {
             commands::get_mcp_overview,
             commands::create_mcp_client,
             commands::rotate_mcp_client_token,
+            commands::connect_claude_desktop,
             commands::revoke_mcp_client,
             commands::remove_mcp_client,
             commands::undo_change,

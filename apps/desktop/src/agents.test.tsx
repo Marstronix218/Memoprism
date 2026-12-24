@@ -335,3 +335,19 @@ it("lets a rotated token go back to the earlier one", async () => {
   await waitFor(() => expect(undone).toHaveBeenCalledWith("t1"));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Undo and keep the earlier one" })).not.toBeInTheDocument());
 });
+
+it("adds itself to Claude Desktop on one press, with the hand-made way folded", async () => {
+  vi.spyOn(api, "rotateMcpClientToken").mockResolvedValue({ client: { ...client, kind: "claude_desktop", label: "Claude Desktop", status: "pending" }, token: "shown-once", snippets });
+  const connect = vi.spyOn(api, "connectClaudeDesktop").mockRejectedValueOnce(new Error("Claude Desktop's settings file isn't in the form Memoprism expects, so nothing was changed.")).mockResolvedValue(undefined);
+  await agents();
+  fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: /Rotate token/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Connect Claude Desktop" });
+  expect(within(dialog).getByText("Set it up by hand instead").closest("details")).not.toHaveAttribute("open");
+  expect(connect).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude Desktop" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("nothing was changed");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude Desktop" }));
+  expect(await within(dialog).findByText(/Quit Claude Desktop and open it again/)).toHaveTextContent("Memoprism asks you before it can read anything");
+  expect(connect).toHaveBeenCalledWith("c1", "shown-once");
+  expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+});

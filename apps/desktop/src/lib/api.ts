@@ -282,15 +282,18 @@ export const api = {
    */
   projectBrief: (project: string, sections?: BriefSectionId[], budgetTokens?: number, resourceIds?: string[]) =>
     callPreview<ProjectBrief | null>("get_project_brief", { project, sections, budgetTokens, resourceIds }, () => previewBrief(project, sections, budgetTokens, resourceIds)),
-  /** Confirm, edit (with text), dispute, forget, resolve or reopen a memory item; null once forgotten. */
-  projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string) => {
-    const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text }, previewMemoryAction(itemId, action, text));
+  /**
+   * Confirm, edit (with text), dispute, forget, resolve or reopen a memory item; null once forgotten.
+   * A decision also takes `explain` (why, and what was ruled out) and `change` (the new decision, which it returns).
+   */
+  projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
+    const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details));
     // Answers already shown may cite what was just forgotten or disputed.
     if (action === "forget" || action === "dispute") clearResourceCache(FORGET_MEMORY_EVENT);
     return item;
   },
-  addProjectMemory: (project: string, kind: MemoryKind, text: string) =>
-    call<ProjectMemoryItem>("add_project_memory", { project, kind, text }, previewAddedMemory(project, kind, text)),
+  addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: DecisionDetails) =>
+    call<ProjectMemoryItem>("add_project_memory", { project, kind, text, ...details }, previewAddedMemory(project, kind, text, details)),
   /** Project memory including history, for one project or all. */
   projectMemory: (project?: string) =>
     callPreview<ProjectMemory[]>("list_project_memory", { project }, () => {
@@ -492,6 +495,8 @@ export const api = {
     if (!isTauri()) throw new Error("Connect agents in the Memoprism desktop app.");
     return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
   },
+  /** Adds the connection to Claude Desktop's settings file, on the user's press; the rest of the file stays. */
+  connectClaudeDesktop: (clientId: string, token: string) => call<void>("connect_claude_desktop", { clientId, token }),
   rotateMcpClientToken: async (clientId: string) => {
     if (!isTauri()) throw new Error("Rotate agent tokens in the Memoprism desktop app.");
     return invoke<McpClientSetup>("rotate_mcp_client_token", { clientId });
@@ -533,24 +538,28 @@ function previewWorkflowReview(workflowId: string, status: Workflow["status"], t
   return { ...workflow, status, title: title?.trim() || workflow.title };
 }
 
-function previewMemoryAction(itemId: string, action: ProjectMemoryAction, text?: string): ProjectMemoryItem | null {
+function previewMemoryAction(itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails): ProjectMemoryItem | null {
   const found = mockProjectMemory.flatMap((entry) => entry.items).find((item) => item.id === itemId);
   if (!found || action === "forget") return null;
   const item = structuredClone(found);
   if (action === "dispute") return { ...item, status: "disputed" };
   const confirmed = { ...item, provenance: "user_confirmed" as const, certainty: "high" as const, sourceAgent: null, sourceAgentName: null };
   if (action === "edit") return { ...confirmed, text: text?.trim() || item.text, userEdited: true };
+  const why = { reason: details?.reason || null, ruledOut: details?.ruledOut || null };
+  if (action === "explain") return { ...confirmed, ...why };
+  if (action === "change") return { ...confirmed, ...why, id: `${item.id}-new`, text: text?.trim() || item.text, reasoning: null };
   if (action === "resolve") return { ...confirmed, status: "resolved", resolvedBy: null };
   if (action === "reopen") return { ...confirmed, status: item.kind === "blocker" || item.kind === "open_question" ? "open" : "current" };
   return confirmed;
 }
 
-function previewAddedMemory(project: string, kind: MemoryKind, text: string): ProjectMemoryItem {
+function previewAddedMemory(project: string, kind: MemoryKind, text: string, details?: DecisionDetails): ProjectMemoryItem {
   const at = Math.floor(Date.now() / 1000);
   const status = kind === "blocker" || kind === "open_question" ? "open" : ["completed", "finding", "fact"].includes(kind) ? "recorded" : "current";
   return {
     id: `preview-${at}`, projectKey: project.trim().toLowerCase(), kind, text: text.trim(), provenance: "user_confirmed", status, certainty: "high",
     reasoning: null, sourceAgent: null, sourceAgentName: null, supersededBy: null, resolvedBy: null, conflictsWith: null,
+    reason: details?.reason || null, ruledOut: details?.ruledOut || null, changedAt: null,
     createdAt: at, lastSupportedAt: at, updatedAt: at, userEdited: false, evidence: [],
   };
 }
