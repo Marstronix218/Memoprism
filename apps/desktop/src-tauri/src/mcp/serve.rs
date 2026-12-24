@@ -5,12 +5,12 @@ use super::{
 };
 use crate::{
     agent, capture,
-    commands::stable_profile_id,
     db::{map_activity, Database},
     error::AppResult,
     exclusions::Exclusions,
-    memory::safe_local_search,
-    models::{ActivityEvent, ActivitySource, ProfileDocument, Settings},
+    intelligence::personal_facts::{self, SharedFact},
+    memory::matching_entries,
+    models::{ActivityEvent, ActivitySource, Settings},
     redaction::external_text,
 };
 #[cfg(test)]
@@ -102,40 +102,49 @@ fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
     let safe = external_text(value, limit);
     (!safe.is_empty()).then_some(safe)
 }
-/// The profile as shared with this client: its projects are the ones the
-/// client may see, and an entry naming a project hidden from it is left out.
-/// An agent with a project selection gets no summary: it is one free-text
-/// paragraph about all of the user's work, which can describe another
-/// project without naming it.
-fn profile(
+/// Most facts, and most notes, one response carries.
+const PROFILE_MAX_FACTS: usize = 60;
+const PROFILE_MAX_NOTES: usize = 20;
+
+/// What this client may know about the user as a person: facts the user
+/// confirmed, and the user's own notes. Never the inferred profile or a
+/// suggestion. An entry naming an excluded app or site, or a project hidden
+/// from this client, is left out.
+struct Personal {
+    facts: Vec<SharedFact>,
+    notes: Vec<String>,
+}
+
+fn personal(
     db: &Database,
-    settings: &Settings,
     rules: &Exclusions,
     view: &ProjectView,
-) -> AppResult<ProfileDocument> {
-    let mut profile = db.profile()?;
-    let section = |name: &str, values: Vec<String>| {
-        values
-            .into_iter()
-            .filter(|value| {
-                !settings
-                    .suppressed_profile_items
-                    .contains(&stable_profile_id(name, value))
-                    && !view.names_hidden(value)
-            })
-            .filter_map(|value| text(rules, &value, 300))
-            .take(20)
-            .collect::<Vec<_>>()
-    };
-    profile.summary = Some(&profile.summary)
-        .filter(|summary| view.allowed.is_none() && !view.names_hidden(summary))
-        .and_then(|summary| text(rules, summary, 300))
-        .unwrap_or_default();
-    profile.interests = section("interests", profile.interests);
-    profile.skills = section("skills", profile.skills);
-    profile.patterns = section("patterns", profile.patterns);
-    profile.active_projects = view.shared.iter().map(|(name, ..)| name.clone()).collect();
-    Ok(profile)
+    now: i64,
+) -> AppResult<Personal> {
+    let facts = personal_facts::shared(db, rules, now)?
+        .into_iter()
+        .filter(|fact| !view.names_hidden(&fact.text))
+        .filter_map(|fact| {
+            let text = text(rules, &fact.text, 300)?;
+            Some(SharedFact { text, ..fact })
+        })
+        .take(PROFILE_MAX_FACTS)
+        .collect();
+    // Project corrections reach agents through get_projects.
+    let notes = crate::projects::notes(db.corrections()?)
+        .into_iter()
+        .map(|note| {
+            if note.value.trim().is_empty() {
+                note.subject
+            } else {
+                format!("{} — {}", note.subject, note.value)
+            }
+        })
+        .filter(|note| !view.names_hidden(note))
+        .filter_map(|note| text(rules, &note, 300))
+        .take(PROFILE_MAX_NOTES)
+        .collect();
+    Ok(Personal { facts, notes })
 }
 
 /// The user's projects as one client may see them.
@@ -742,17 +751,17 @@ pub fn serve_focused_at(
         }
         ToolName::GetProfile => {
             let view = projects(db, &rules, client)?;
-            let profile = profile(db, &settings, &rules, &view)?;
-            // Project corrections reach agents through get_projects.
-            let preferences = db
-                .corrections()?
+            let personal = personal(db, &rules, &view, now)?;
+            let facts = personal
+                .facts
                 .iter()
-                .filter(|c| c.kind == crate::models::CorrectionKind::Note)
-                .filter(|c| !view.names_hidden(&format!("{} {}", c.subject, c.value)))
-                .filter_map(|c| text(&rules, &format!("{} — {}", c.subject, c.value), 300))
-                .take(20)
+                .map(|fact| {
+                    let day = chrono::DateTime::from_timestamp(fact.confirmed_at, 0)
+                        .map(|at| at.format("%Y-%m-%d").to_string());
+                    json!({"text":fact.text,"category":fact.category,"confirmedOn":day})
+                })
                 .collect::<Vec<_>>();
-            json!({"summary":profile.summary,"interests":profile.interests,"skills":profile.skills,"patterns":profile.patterns,"preferences":preferences})
+            json!({"facts":facts,"notes":personal.notes})
         }
         ToolName::GetProjects => {
             let view = projects(db, &rules, client)?;
@@ -943,23 +952,14 @@ pub fn serve_focused_at(
                         ),
                         Verdict::Allow { once: None, .. }
                     ) {
-                        // Only projects this client may see, and no entry
-                        // naming one hidden from it.
                         let view = projects(db, &rules, client)?;
-                        let profile = profile(db, &settings, &rules, &view)?;
-                        // Notes only; projects come from the resolver via `profile`.
-                        let corrections = crate::projects::notes(db.corrections()?)
+                        let personal = personal(db, &rules, &view, now)?;
+                        let entries = personal
+                            .facts
                             .into_iter()
-                            .filter(|c| {
-                                let note = format!("{} {}", c.subject, c.value);
-                                !rules.mentions_excluded(&note) && !view.names_hidden(&note)
-                            })
-                            .collect::<Vec<_>>();
-                        let memories = safe_local_search(&profile, &corrections, query, 5)
-                            .iter()
-                            .filter(|m| !view.names_hidden(&m.text))
-                            .filter_map(|m| text(&rules, &m.text, 300))
-                            .collect::<Vec<_>>();
+                            .map(|fact| fact.text)
+                            .chain(personal.notes);
+                        let memories = matching_entries(entries, query, 5);
                         data["memories"] = json!(memories);
                     } else {
                         data["omitted"] = json!(["profile"]);
@@ -1005,6 +1005,7 @@ pub fn serve_focused_at(
 mod tests {
     use super::*;
     use crate::mcp::catalog::Range;
+    use crate::{commands::stable_profile_id, models::ProfileDocument};
     fn client() -> ClientView {
         ClientView {
             id: "c".into(),
@@ -1260,23 +1261,44 @@ mod tests {
         assert!(result.items < 200);
         assert!(serde_json::to_vec(&result.content).unwrap().len() <= 256 * 1024);
     }
-    #[test]
-    fn profile_suppression_and_search_scope_are_respected() {
-        let db = Database::in_memory().unwrap();
-        let profile = ProfileDocument {
-            summary: "Builder".into(),
-            interests: vec!["Rust".into(), "Slack".into(), "Suppressed".into()],
+    fn confirmed(db: &Database, text: &str, category: &str) {
+        personal_facts::insert_for_test(db, text, category, "confirmed", Utc::now().timestamp());
+    }
+    fn note(db: &Database, id: &str, subject: &str, value: &str) {
+        db.upsert_correction(&crate::models::UserCorrection {
+            id: id.into(),
+            subject: subject.into(),
+            value: value.into(),
             ..Default::default()
-        };
-        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
-        db.sync_project_registry().unwrap();
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn get_profile_returns_confirmed_facts_and_notes_only() {
+        let db = Database::in_memory().unwrap();
+        insert_profile(
+            &db,
+            1,
+            &ProfileDocument {
+                summary: "Builder".into(),
+                interests: vec!["Rust".into()],
+                skills: vec!["Welding".into()],
+                patterns: vec!["Night owl".into()],
+                active_projects: vec!["Atlas".into()],
+                ..Default::default()
+            },
+        );
+        confirmed(&db, "Learning watercolor painting", "skill");
+        confirmed(&db, "Prefers Slack for chat", "preference");
+        note(&db, "n1", "Answer in metric units", "");
+        note(&db, "n2", "Timezone", "Lives in UTC+9");
         db.update_settings(|s| {
             s.excluded_apps = vec!["Slack".into()];
-            s.suppressed_profile_items = vec![stable_profile_id("interests", "Suppressed")];
             Ok(())
         })
         .unwrap();
-        let profile = serve(
+        let served = serve(
             &db,
             &ask(ToolName::GetProfile, None),
             None,
@@ -1285,63 +1307,150 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(profile.content["data"]["interests"], json!(["Rust"]));
+        let data = &served.content["data"];
+        assert_eq!(
+            data.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["facts", "notes"]
+        );
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        assert_eq!(
+            data["facts"],
+            json!([{"text":"Learning watercolor painting","category":"skill","confirmedOn":today}])
+        );
+        let notes = data["notes"].as_array().unwrap();
+        assert!(notes.contains(&json!("Answer in metric units")));
+        assert!(notes.contains(&json!("Timezone — Lives in UTC+9")));
+        assert_eq!(served.items, 3);
+        for inferred in ["Builder", "Rust", "Welding", "Night owl", "Atlas"] {
+            assert!(!data.to_string().contains(inferred), "{inferred}");
+        }
+        // Without the profile scope, search says so and carries no memories.
         let mut query = ask(ToolName::SearchContext, Some(Range::D7));
-        query.query = Some("Rust".into());
+        query.query = Some("watercolor".into());
         let result = serve(&db, &query, None, false, &client(), &[]).unwrap();
         assert_eq!(result.content["data"]["omitted"], json!(["profile"]));
         assert!(result.content["data"].get("memories").is_none());
     }
+
     #[test]
-    fn search_memories_use_effective_projects_not_typed_corrections() {
-        use crate::models::CorrectionKind::*;
+    fn search_memories_are_matching_confirmed_facts_and_notes_never_inferences() {
         let db = Database::in_memory().unwrap();
-        let profile = ProfileDocument {
-            summary: "Builder".into(),
-            active_projects: vec!["Atlas".into(), "Payroll".into()],
-            ..Default::default()
-        };
-        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
-        db.sync_project_registry().unwrap();
-        let typed =
-            |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
-                id: id.into(),
-                kind,
-                subject: subject.into(),
-                target: target.map(Into::into),
+        insert_profile(
+            &db,
+            1,
+            &ProfileDocument {
+                summary: "Paints with watercolor".into(),
+                interests: vec!["watercolor paper".into()],
+                patterns: vec!["watercolor at night".into()],
+                active_projects: vec!["Watercolor Shop".into()],
                 ..Default::default()
-            };
-        db.upsert_project_correction(&typed("n", ProjectRename, "Orion", Some("Atlas")))
-            .unwrap();
-        db.upsert_project_correction(&typed("r", ProjectRetire, "Payroll", None))
-            .unwrap();
-        let mut query = ask(ToolName::SearchContext, Some(Range::D7));
-        query.query = Some("Orion Payroll Atlas".into());
-        let grants = [GrantView {
-            id: "g".into(),
-            client_id: None,
-            scope: Scope::Profile,
-            mode: "allow".into(),
-            max_range: None,
-            include_search_queries: false,
-            source: "user".into(),
-            created_at: 1,
-            expires_at: None,
-            revoked_at: None,
-        }];
-        let result = serve(&db, &query, None, false, &client(), &grants).unwrap();
-        let memories = result.content["data"]["memories"].as_array().unwrap();
-        let texts = memories
-            .iter()
-            .map(|memory| memory.as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert!(texts.contains(&"Orion"), "{texts:?}");
-        assert!(
-            texts
-                .iter()
-                .all(|text| !text.contains("Payroll") && !text.contains("Atlas")),
-            "{texts:?}"
+            },
         );
+        confirmed(&db, "Learning watercolor painting", "skill");
+        confirmed(&db, "Exploring sourdough baking", "interest");
+        note(&db, "n", "Watercolor brand", "Prefers small pans");
+        let mut query = ask(ToolName::SearchContext, Some(Range::D7));
+        query.query = Some("watercolor painting".into());
+        let grants = [grant(Scope::Profile, None)];
+        let result = serve(&db, &query, None, false, &client(), &grants).unwrap();
+        assert_eq!(
+            result.content["data"]["memories"],
+            json!([
+                "Learning watercolor painting",
+                "Watercolor brand — Prefers small pans"
+            ])
+        );
+    }
+
+    /// The rule the whole feature rests on, over every tool with every scope.
+    #[test]
+    fn no_tool_ever_returns_a_fact_the_user_has_not_confirmed() {
+        let now = Utc::now().timestamp();
+        let db = seeded_projects(now);
+        let old = now - 31 * 86_400;
+        let suggested = "Planning a zanzibar trip";
+        personal_facts::insert_for_test(&db, suggested, "plan", "suggested", now);
+        let rejected = personal_facts::insert_for_test(
+            &db,
+            "Learning theremin music",
+            "skill",
+            "suggested",
+            now,
+        );
+        personal_facts::act(&db, &rejected, "reject", None, now).unwrap();
+        personal_facts::insert_for_test(&db, "Planning a patagonia trek", "plan", "expired", old);
+        // Quiet for 30 days, and upkeep has not run yet.
+        personal_facts::insert_for_test(
+            &db,
+            "Planning a svalbard cruise",
+            "plan",
+            "confirmed",
+            old,
+        );
+        // Named after an excluded site since it was confirmed.
+        confirmed(&db, "Browses quillhaven daily", "routine");
+        confirmed(&db, "Learning marimba music", "skill");
+        db.update_settings(|s| {
+            s.excluded_domains = vec!["quillhaven.com".into()];
+            Ok(())
+        })
+        .unwrap();
+        let mut grants = Scope::ALL
+            .into_iter()
+            .filter(|scope| *scope != Scope::RawActivity)
+            .map(|scope| {
+                let ranged = !matches!(
+                    scope,
+                    Scope::Profile | Scope::Projects | Scope::ProjectUpdates
+                );
+                grant(scope, ranged.then_some(Range::D30))
+            })
+            .collect::<Vec<_>>();
+        grants.push(grant(Scope::RawActivity, Some(Range::H24)));
+        let words = "zanzibar theremin patagonia svalbard quillhaven marimba music trip";
+        let mut seen = 0;
+        for tool in ToolName::ALL {
+            if tool == ToolName::ReportProjectUpdate {
+                continue; // Stores a report; its answer is counts only.
+            }
+            let range = match tool {
+                ToolName::GetRawActivity => Some(Range::H24),
+                ToolName::GetRecentActivity
+                | ToolName::SearchContext
+                | ToolName::GetProjectContext => Some(Range::D30),
+                _ => None,
+            };
+            for query in [None, Some(words)] {
+                if (tool == ToolName::SearchContext) != query.is_some()
+                    && tool != ToolName::GetProjectContext
+                {
+                    continue;
+                }
+                let mut call = ask(tool, range);
+                call.query = query.map(Into::into);
+                let body = serve(&db, &call, None, true, &client(), &grants)
+                    .unwrap()
+                    .content["data"]
+                    .to_string()
+                    .to_lowercase();
+                for hidden in [
+                    "zanzibar",
+                    "theremin",
+                    "patagonia",
+                    "svalbard",
+                    "quillhaven",
+                ] {
+                    assert!(
+                        !body.contains(hidden),
+                        "{} returned {hidden}",
+                        tool.as_str()
+                    );
+                }
+                seen += usize::from(body.contains("marimba"));
+            }
+        }
+        // The confirmed fact is served by get_profile and search_context.
+        assert_eq!(seen, 2);
     }
 
     #[test]
@@ -1349,12 +1458,14 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let profile = ProfileDocument {
             summary: "Builds Payroll tooling".into(),
-            interests: vec!["Payroll automation".into(), "Rust tooling".into()],
             active_projects: vec!["Atlas".into(), "Payroll".into()],
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
         db.sync_project_registry().unwrap();
+        for fact in ["Payroll automation", "Atlas release", "Rust tooling"] {
+            confirmed(&db, fact, "interest");
+        }
         let grants = [grant(Scope::Profile, None)];
         let mut query = ask(ToolName::SearchContext, Some(Range::D7));
         query.query = Some("Payroll Atlas Rust tooling".into());
@@ -1468,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_restricted_profile_hides_every_known_project_name_and_the_summary() {
+    fn a_restricted_profile_hides_every_known_project_name() {
         use crate::models::CorrectionKind::*;
         let db = Database::in_memory().unwrap();
         // Payroll and Ledger were projects once; the model dropped them.
@@ -1485,16 +1596,6 @@ mod tests {
             2,
             &ProfileDocument {
                 summary: "Builds Payroll tooling and ships Atlas".into(),
-                interests: vec![
-                    "PayrollExport scripts".into(),
-                    "Ledgers cleanup".into(),
-                    "Orion launch".into(),
-                    "Mercury notes".into(),
-                    "Cafe opening hours".into(),
-                    "Beacon v1 design".into(),
-                    "Atlas release".into(),
-                    "Rust tooling".into(),
-                ],
                 active_projects: vec!["Atlas".into(), "Orion".into(), "Mercury".into()],
                 ..Default::default()
             },
@@ -1518,12 +1619,19 @@ mod tests {
         ] {
             db.upsert_project_correction(&correction).unwrap();
         }
-        db.upsert_correction(&crate::models::UserCorrection {
-            id: "note".into(),
-            subject: "Wants Ledger numbers weekly".into(),
-            ..Default::default()
-        })
-        .unwrap();
+        note(&db, "note", "Wants Ledger numbers weekly", "");
+        for fact in [
+            "PayrollExport scripts",
+            "Ledgers cleanup",
+            "Orion launch",
+            "Mercury notes",
+            "Cafe opening hours",
+            "Beacon v1 design",
+            "Atlas release",
+            "Rust tooling",
+        ] {
+            confirmed(&db, fact, "interest");
+        }
         db.update_settings(|s| {
             // Mercury is hidden by the user.
             s.suppressed_profile_items = vec![stable_profile_id("projects", "Mercury")];
@@ -1543,22 +1651,24 @@ mod tests {
             .content["data"]
                 .clone()
         };
-        // Without an allowlist nothing changes.
+        // Without an allowlist every confirmed fact and note is served.
         let open = get(&client());
-        assert_eq!(open["summary"], "Builds Payroll tooling and ships Atlas");
-        assert_eq!(open["interests"].as_array().unwrap().len(), 8);
-        assert_eq!(open["preferences"].as_array().unwrap().len(), 1);
+        assert!(open.get("summary").is_none());
+        assert_eq!(open["facts"].as_array().unwrap().len(), 8);
+        assert_eq!(open["notes"].as_array().unwrap().len(), 1);
 
         let mut limited = client();
         limited.project_allowlist = Some(vec![id_of(&db, "Atlas")]);
         let data = get(&limited);
-        assert_eq!(data["summary"], "");
-        assert_eq!(
-            data["interests"],
-            json!(["Atlas release", "Rust tooling"]),
-            "{data}"
-        );
-        assert_eq!(data["preferences"], json!([]));
+        let mut facts = data["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|fact| fact["text"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        facts.sort_unstable();
+        assert_eq!(facts, ["Atlas release", "Rust tooling"], "{data}");
+        assert_eq!(data["notes"], json!([]));
     }
 
     #[test]
