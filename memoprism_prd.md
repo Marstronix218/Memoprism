@@ -424,6 +424,7 @@ The user is told that approved context goes to the connected agent and may leave
 
 | Risk | Impact | Mitigation |
 |---|---|---|
+| Screenpipe already covers desktop recall and agent handoffs. | High — users may have little reason to switch. | Run the [proposed handoff comparison](docs/screenpipe-comparison.md) to test whether editable project memory reduces repeated explanation across agents. |
 | Cold start: profile too thin in the first days to feel valuable. | High — early churn | Generate a useful profile from minimal data; set expectations during onboarding; show value quickly from browser history, which is rich immediately. |
 | Incorrect or creepy inference erodes trust. | High | Express uncertainty; hold back on sensitive topics; make correction and deletion trivial. |
 | Privacy perception: product reads as surveillance. | High — non-adoption | Local-first architecture, transparent onboarding, visible control, honest framing. |
