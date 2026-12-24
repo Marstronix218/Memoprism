@@ -23,6 +23,7 @@ import type {
   ExclusionSpec,
   ModelInfo,
   ModelStatus,
+  DecisionDetails,
   PersonalFactAction,
   PersonalFacts,
   ProfileData,
@@ -96,7 +97,7 @@ import {
   previewSetProjectStatus,
   previewUpdateProject,
 } from "./mockData";
-import { previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile } from "./factsPreview";
+import { previewAddDecision, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile } from "./factsPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -124,7 +125,7 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|personal_fact_action$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
 export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction)$/;
@@ -385,13 +386,19 @@ export const api = {
     call<ProfileData>("dismiss_profile_inference", { id }, previewProfile()),
   /** Facts about you: suggestions, approved facts, plans to re-check, and local counts. */
   personalFacts: () => callPreview<PersonalFacts>("get_personal_facts", undefined, previewFacts),
-  /** Approve (with `text`: approve that wording), edit, reject or delete a fact, or answer "Still true?". */
-  personalFactAction: async (id: string, action: PersonalFactAction, text?: string) => {
-    const facts = await callPreview<PersonalFacts>("personal_fact_action", { id, action, text }, () => previewFactAction(id, action, text));
+  /**
+   * Approve (with `text`: approve that wording), edit, reject or delete a fact, or answer "Still true?".
+   * `change` replaces a decision with `text`. `details` are the user's reason and what they ruled out.
+   */
+  personalFactAction: async (id: string, action: PersonalFactAction, text?: string, details?: DecisionDetails) => {
+    const facts = await callPreview<PersonalFacts>("personal_fact_action", { id, action, text, ...details }, () => previewFactAction(id, action, text, details));
     // Answers already shown may rest on what was just removed.
-    if (action === "reject" || action === "delete" || action === "no_longer_true") clearResourceCache(FORGET_FACT_EVENT);
+    if (action === "reject" || action === "delete" || action === "no_longer_true" || action === "change") clearResourceCache(FORGET_FACT_EVENT);
     return facts;
   },
+  /** Stores a decision the user entered themselves. */
+  addPersonalDecision: (choice: string, details: DecisionDetails) =>
+    callPreview<PersonalFacts>("add_personal_decision", { choice, ...details }, () => previewAddDecision(choice, details)),
   /** Turns something Memoprism inferred (an interest, skill or pattern) into an approved fact. */
   confirmProfileItem: (id: string) =>
     callPreview<ProfileData>("confirm_profile_item", { id }, () => previewConfirmProfileItem(id)),

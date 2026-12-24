@@ -65,6 +65,11 @@ start with your Mac, turn on **Settings → Launch at login**.
   too personal. **Memory** also counts what you approved and rejected, and the
   suggestions Memoprism dropped before you saw them. Those numbers stay on your
   Mac, so include them in your feedback if you're happy to.
+- **Decisions:** after some Yes answers, Memoprism asks what made you pick it and
+  what you ruled out. Skip it whenever you like. In **Memory** you can also add a
+  decision yourself, or say **Changed my mind**. If an agent you connected
+  suggests something you ruled out, or brings up a fact that has nothing to do
+  with your question, tell us what you had asked.
 
 A line or two a day about those moments is the most useful feedback you can give.
 
@@ -94,9 +99,10 @@ anything sensitive. If this is a work Mac, check that your employer allows it.
 
 - Your activity and the AI model stay on your Mac. Detailed activity is normally
   deleted after 30 days.
-- An agent never sees a suggested fact about you. It gets only the ones you said
-  **Yes** to, and notes you wrote, if you let it read your profile. It can still
-  see activity or projects if you allowed those.
+- An agent never sees a suggested fact about you. If you let it read your
+  profile, it gets only the ones you said **Yes** to, your decisions and notes you
+  wrote, and only those that fit what it asks about. It can still see activity or
+  projects if you allowed those.
 - An agent sees only what you approve, but it may send that to its own cloud
   service. You can revoke access in **Agents**. That stops new reads and can't
   recall what the agent already has.

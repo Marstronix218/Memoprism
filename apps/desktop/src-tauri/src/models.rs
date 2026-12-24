@@ -41,9 +41,9 @@ impl ActivitySource {
     }
 }
 
-impl TryFrom<&str> for ActivitySource {
-    type Error = String;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl std::str::FromStr for ActivitySource {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "app_focus" => Ok(Self::AppFocus),
             "chrome_history" => Ok(Self::ChromeHistory),

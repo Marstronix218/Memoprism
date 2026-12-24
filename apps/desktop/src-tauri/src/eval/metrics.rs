@@ -156,7 +156,7 @@ impl Counts {
             privacy_leaks: self.leaks + self.agent_leaks,
             hygiene_violations: self.hygiene_violations,
             brief_score: (self.brief_total > 0)
-                .then(|| self.brief_points / self.brief_total as f64),
+                .then_some(self.brief_points / self.brief_total as f64),
             agent_report_correctness: ratio(self.reports_correct, self.reports_total),
             context_coverage: ratio(self.context_nonempty, self.context_total),
         }
@@ -185,7 +185,7 @@ pub(crate) struct Summary {
 }
 
 pub(crate) fn ratio(part: u64, total: u64) -> Option<f64> {
-    (total > 0).then(|| part as f64 / total as f64)
+    (total > 0).then_some(part as f64 / total as f64)
 }
 
 fn lower(value: &str) -> String {

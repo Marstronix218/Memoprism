@@ -8,8 +8,10 @@ use crate::{
     db::{map_activity, Database},
     error::AppResult,
     exclusions::Exclusions,
-    intelligence::personal_facts::{self, SharedFact},
-    memory::matching_entries,
+    intelligence::{
+        personal_facts::{self, SharedFact},
+        relevance::{Entry, Topic},
+    },
     models::{ActivityEvent, ActivitySource, Settings},
     redaction::external_text,
 };
@@ -102,14 +104,18 @@ fn text(rules: &Exclusions, value: &str, limit: usize) -> Option<String> {
     let safe = external_text(value, limit);
     (!safe.is_empty()).then_some(safe)
 }
-/// Most facts, and most notes, one response carries.
-const PROFILE_MAX_FACTS: usize = 200;
-const PROFILE_MAX_NOTES: usize = 20;
+/// Most facts, decisions and notes a `get_profile` answer to a query carries.
+const PROFILE_MAX_MATCHES: usize = 10;
+/// Most preferences, and most notes, `get_profile` returns without a query.
+const PROFILE_MAX_GENERAL: usize = 10;
+/// Most `memories` in a `search_context` answer.
+const SEARCH_MAX_MEMORIES: usize = 5;
 
-/// What this client may know about the user as a person: facts the user
-/// confirmed, and the user's own notes. Never the inferred profile or a
-/// suggestion. An entry naming an excluded app or site, or a project hidden
-/// from this client, is left out.
+/// What this client may know about the user as a person: facts and decisions
+/// the user confirmed, and the user's own notes, most recent first. Never the
+/// inferred profile, a suggestion or a decision the user has changed. An
+/// entry naming an excluded app or site, or a project hidden from this client,
+/// is left out whole, also when only its reason names one.
 struct Personal {
     facts: Vec<SharedFact>,
     notes: Vec<String>,
@@ -121,14 +127,22 @@ fn personal(
     view: &ProjectView,
     now: i64,
 ) -> AppResult<Personal> {
+    // `None` drops the whole entry; `Some(None)` is a field left empty.
+    let clean = |value: Option<String>| match value {
+        None => Some(None),
+        Some(value) if view.names_hidden(&value) => None,
+        Some(value) => text(rules, &value, 300).map(Some),
+    };
     let facts = personal_facts::shared(db, rules, now)?
         .into_iter()
-        .filter(|fact| !view.names_hidden(&fact.text))
         .filter_map(|fact| {
-            let text = text(rules, &fact.text, 300)?;
-            Some(SharedFact { text, ..fact })
+            Some(SharedFact {
+                text: clean(Some(fact.text))??,
+                reason: clean(fact.reason)?,
+                ruled_out: clean(fact.ruled_out)?,
+                ..fact
+            })
         })
-        .take(PROFILE_MAX_FACTS)
         .collect();
     // Project corrections reach agents through get_projects.
     let notes = crate::projects::notes(db.corrections()?)
@@ -142,9 +156,155 @@ fn personal(
         })
         .filter(|note| !view.names_hidden(note))
         .filter_map(|note| text(rules, &note, 300))
-        .take(PROFILE_MAX_NOTES)
         .collect();
     Ok(Personal { facts, notes })
+}
+
+impl Personal {
+    fn len(&self) -> usize {
+        self.facts.len() + self.notes.len()
+    }
+
+    /// Only what fits `topic`, best first.
+    fn about(self, topic: &Topic, limit: usize) -> Vec<Item> {
+        let mut items = self
+            .facts
+            .into_iter()
+            .map(Item::Fact)
+            .chain(self.notes.into_iter().map(Item::Note))
+            .map(Some)
+            .collect::<Vec<_>>();
+        let entries = items
+            .iter()
+            .flatten()
+            .map(|item| match item {
+                Item::Note(note) => Entry {
+                    subject: note.clone(),
+                    ..Default::default()
+                },
+                Item::Fact(fact) => Entry {
+                    subject: format!("{}\n{}", fact.text, fact.ruled_out.as_deref().unwrap_or("")),
+                    detail: fact.reason.as_deref().unwrap_or(""),
+                    kinds: std::iter::once(fact.category.as_str())
+                        .chain(fact.is_decision().then_some(personal_facts::DECISION))
+                        .collect(),
+                },
+            })
+            .collect::<Vec<_>>();
+        let chosen = topic.matching(&entries, limit);
+        chosen
+            .into_iter()
+            .filter_map(|index| items[index].take())
+            .collect()
+    }
+
+    /// What can apply to any answer: preferences the user confirmed and the
+    /// notes they wrote.
+    fn general(self) -> Vec<Item> {
+        let preferences = self
+            .facts
+            .into_iter()
+            .filter(|fact| fact.category == "preference")
+            .take(PROFILE_MAX_GENERAL)
+            .map(Item::Fact);
+        let notes = self
+            .notes
+            .into_iter()
+            .take(PROFILE_MAX_GENERAL)
+            .map(Item::Note);
+        preferences.chain(notes).collect()
+    }
+}
+
+/// One entry an agent gets.
+enum Item {
+    Fact(SharedFact),
+    Note(String),
+}
+
+impl Item {
+    /// As one line, for `search_context`.
+    fn line(self) -> String {
+        match self {
+            Self::Note(note) => note,
+            Self::Fact(fact) => {
+                let details = [
+                    fact.reason.map(|reason| format!("reason: {reason}")),
+                    fact.ruled_out.map(|other| format!("ruled out: {other}")),
+                ];
+                let details = details.into_iter().flatten().collect::<Vec<_>>();
+                if details.is_empty() {
+                    fact.text
+                } else {
+                    format!("{} ({})", fact.text, details.join("; "))
+                }
+            }
+        }
+    }
+}
+
+/// The `get_profile` payload. With a query it holds only what matches. Without
+/// one, or with one that names no subject, it holds what can apply to any
+/// answer and says how much more there is, by kind and never by content.
+fn profile_payload(personal: Personal, query: Option<&str>) -> Value {
+    let total = personal.len();
+    let topic = query.and_then(Topic::of);
+    let mut kinds = BTreeMap::<String, usize>::new();
+    for fact in &personal.facts {
+        let kind = if fact.is_decision() {
+            personal_facts::DECISION
+        } else {
+            &fact.category
+        };
+        *kinds.entry(kind.to_string()).or_default() += 1;
+    }
+    let items = match &topic {
+        Some(topic) => personal.about(topic, PROFILE_MAX_MATCHES),
+        None => personal.general(),
+    };
+    let not_shown = total - items.len();
+    let (mut facts, mut decisions, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    for item in items {
+        let fact = match item {
+            Item::Note(note) => {
+                notes.push(note);
+                continue;
+            }
+            Item::Fact(fact) => fact,
+        };
+        let day = chrono::DateTime::from_timestamp(fact.confirmed_at, 0).map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        });
+        if !fact.is_decision() {
+            facts.push(json!({"text":fact.text,"category":fact.category,"confirmedOn":day}));
+            continue;
+        }
+        let mut decision = json!({"choice":fact.text,"confirmedOn":day});
+        for (key, value) in [("reason", fact.reason), ("ruledOut", fact.ruled_out)] {
+            if let Some(value) = value {
+                decision[key] = json!(value);
+            }
+        }
+        decisions.push(decision);
+    }
+    let nothing = facts.is_empty() && decisions.is_empty() && notes.is_empty();
+    let selection = match topic {
+        Some(_) if nothing => json!({
+            "basis":"query","notShown":not_shown,
+            "note":"Nothing the user confirmed matches this query. Try related words, or ask the user; do not guess."
+        }),
+        Some(_) => json!({
+            "basis":"query","notShown":not_shown,
+            "note":"Only what matches the query."
+        }),
+        None => json!({
+            "basis":"general","notShown":not_shown,"confirmedByKind":kinds,
+            "note":"No topic was given, so this holds only preferences and notes that can apply to any answer. Call again with a query naming the topic for related plans, interests, skills, routines and decisions."
+        }),
+    };
+    json!({"facts":facts,"decisions":decisions,"notes":notes,"selection":selection})
 }
 
 /// The user's projects as one client may see them.
@@ -752,19 +912,7 @@ pub fn serve_focused_at(
         ToolName::GetProfile => {
             let view = projects(db, &rules, client)?;
             let personal = personal(db, &rules, &view, now)?;
-            let facts = personal
-                .facts
-                .iter()
-                .map(|fact| {
-                    let day = chrono::DateTime::from_timestamp(fact.confirmed_at, 0).map(|at| {
-                        at.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d")
-                            .to_string()
-                    });
-                    json!({"text":fact.text,"category":fact.category,"confirmedOn":day})
-                })
-                .collect::<Vec<_>>();
-            json!({"facts":facts,"notes":personal.notes})
+            profile_payload(personal, ask.query.as_deref())
         }
         ToolName::GetProjects => {
             let view = projects(db, &rules, client)?;
@@ -957,12 +1105,13 @@ pub fn serve_focused_at(
                     ) {
                         let view = projects(db, &rules, client)?;
                         let personal = personal(db, &rules, &view, now)?;
-                        let entries = personal
-                            .facts
+                        let memories = Topic::of(query)
+                            .map_or(Vec::new(), |topic| {
+                                personal.about(&topic, SEARCH_MAX_MEMORIES)
+                            })
                             .into_iter()
-                            .map(|fact| fact.text)
-                            .chain(personal.notes);
-                        let memories = matching_entries(entries, query, 5);
+                            .map(Item::line)
+                            .collect::<Vec<_>>();
                         data["memories"] = json!(memories);
                     } else {
                         data["omitted"] = json!(["profile"]);
@@ -1277,6 +1426,127 @@ mod tests {
         .unwrap();
     }
 
+    /// The data an agent without limits gets from `get_profile`.
+    fn profile(db: &Database, query: Option<&str>) -> Value {
+        let mut call = ask(ToolName::GetProfile, None);
+        call.query = query.map(Into::into);
+        serve(db, &call, None, false, &client(), &[])
+            .unwrap()
+            .content["data"]
+            .clone()
+    }
+    fn words<'a>(text: &'a str, reason: &'a str, ruled_out: &'a str) -> personal_facts::Words<'a> {
+        personal_facts::Words {
+            text: Some(text),
+            reason: Some(reason),
+            ruled_out: Some(ruled_out),
+        }
+    }
+    fn decide(db: &Database, text: &str, reason: &str, ruled_out: &str) {
+        let now = Utc::now().timestamp();
+        personal_facts::add_decision(db, words(text, reason, ruled_out), now).unwrap();
+    }
+    fn change(db: &Database, from: &str, text: &str, reason: &str, ruled_out: &str) {
+        let now = Utc::now().timestamp();
+        let view = personal_facts::view(db, now).unwrap();
+        let old = view.confirmed.iter().find(|fact| fact.text == from);
+        let id = &old.unwrap().id;
+        personal_facts::act(db, id, "change", words(text, reason, ruled_out), now).unwrap();
+    }
+
+    #[test]
+    fn get_profile_returns_only_what_fits_the_query() {
+        let db = Database::in_memory().unwrap();
+        confirmed(&db, "Planning a trip to Tokyo", "plan");
+        confirmed(&db, "Learning watercolor painting", "skill");
+        confirmed(&db, "Prefers window seats", "preference");
+        note(&db, "n1", "Tokyo", "Already seen Shibuya");
+        note(&db, "n2", "Answer in metric units", "");
+        decide(&db, "Host on Hetzner", "Cheaper for small apps", "Vercel");
+
+        let tokyo = profile(&db, Some("Tokyo Japan hotels"));
+        assert_eq!(tokyo["facts"].as_array().unwrap().len(), 1);
+        assert_eq!(tokyo["facts"][0]["text"], "Planning a trip to Tokyo");
+        assert_eq!(tokyo["notes"], json!(["Tokyo — Already seen Shibuya"]));
+        assert_eq!(tokyo["decisions"], json!([]));
+        assert_eq!(tokyo["selection"]["basis"], "query");
+        assert_eq!(tokyo["selection"]["notShown"], 4);
+
+        // What was ruled out counts, so it is not proposed again.
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let hosting = profile(&db, Some("deploy the site to vercel"));
+        assert_eq!(
+            hosting["decisions"],
+            json!([{"choice":"Host on Hetzner","reason":"Cheaper for small apps",
+                "ruledOut":"Vercel","confirmedOn":today}])
+        );
+        assert_eq!(hosting["facts"], json!([]));
+
+        let none = profile(&db, Some("fix a printer driver"));
+        for list in ["facts", "decisions", "notes"] {
+            assert_eq!(none[list], json!([]), "{list}");
+        }
+        assert_eq!(none["selection"]["notShown"], 6);
+        assert!(none["selection"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("do not guess"));
+    }
+
+    #[test]
+    fn get_profile_without_a_topic_is_general_and_says_what_it_left_out() {
+        let db = Database::in_memory().unwrap();
+        confirmed(&db, "Planning a trip to Tokyo", "plan");
+        confirmed(&db, "Prefers window seats", "preference");
+        note(&db, "n", "Answer in metric units", "");
+        decide(&db, "Host on Hetzner", "", "Vercel");
+        for query in [None, Some("what do you know about me?")] {
+            let data = profile(&db, query);
+            assert_eq!(data["facts"][0]["text"], "Prefers window seats");
+            assert_eq!(data["notes"], json!(["Answer in metric units"]));
+            assert_eq!(data["selection"]["basis"], "general");
+            assert_eq!(
+                data["selection"]["confirmedByKind"],
+                json!({"decision":1,"plan":1,"preference":1})
+            );
+            for left_out in ["Tokyo", "Hetzner", "Vercel"] {
+                assert!(!data.to_string().contains(left_out), "{left_out}");
+            }
+        }
+        // Many of them never arrive at once.
+        for index in 0..30 {
+            confirmed(&db, &format!("Prefers tea number{index}"), "preference");
+            confirmed(&db, &format!("Learning tea ceremony{index}"), "skill");
+        }
+        assert_eq!(profile(&db, None)["facts"].as_array().unwrap().len(), 10);
+        let tea = profile(&db, Some("tea"));
+        assert_eq!(tea["facts"].as_array().unwrap().len(), 10);
+        assert_eq!(tea["selection"]["notShown"], 54);
+    }
+
+    #[test]
+    fn a_changed_decision_is_replaced_for_agents_at_once() {
+        let db = Database::in_memory().unwrap();
+        decide(&db, "Host on Hetzner", "Cheaper", "Vercel");
+        change(&db, "Host on Hetzner", "Host on Fly", "Fewer servers", "");
+        let data = profile(&db, Some("Hetzner Fly Vercel host"));
+        assert_eq!(data["decisions"].as_array().unwrap().len(), 1);
+        assert_eq!(data["decisions"][0]["choice"], "Host on Fly");
+        assert_eq!(data["decisions"][0]["reason"], "Fewer servers");
+        // Nothing of the old decision is carried over.
+        for old in ["Hetzner", "Vercel", "Cheaper"] {
+            assert!(!data.to_string().contains(old), "{old}");
+        }
+        let mut search = ask(ToolName::SearchContext, Some(Range::D7));
+        search.query = Some("where to host".into());
+        let grants = [grant(Scope::Profile, None)];
+        let result = serve(&db, &search, None, false, &client(), &grants).unwrap();
+        assert_eq!(
+            result.content["data"]["memories"],
+            json!(["Host on Fly (reason: Fewer servers)"])
+        );
+    }
+
     #[test]
     fn get_profile_returns_confirmed_facts_and_notes_only() {
         let db = Database::in_memory().unwrap();
@@ -1293,6 +1563,7 @@ mod tests {
             },
         );
         confirmed(&db, "Learning watercolor painting", "skill");
+        confirmed(&db, "Prefers window seats", "preference");
         confirmed(&db, "Prefers Slack for chat", "preference");
         note(&db, "n1", "Answer in metric units", "");
         note(&db, "n2", "Timezone", "Lives in UTC+9");
@@ -1313,11 +1584,22 @@ mod tests {
         let data = &served.content["data"];
         assert_eq!(
             data.as_object().unwrap().keys().collect::<Vec<_>>(),
-            ["facts", "notes"]
+            ["decisions", "facts", "notes", "selection"]
         );
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         assert_eq!(
             data["facts"],
+            json!([{"text":"Prefers window seats","category":"preference","confirmedOn":today}])
+        );
+        // The skill is counted, not named, until a query is about it.
+        assert_eq!(
+            data["selection"]["confirmedByKind"],
+            json!({"preference":1,"skill":1})
+        );
+        assert_eq!(data["selection"]["notShown"], 1);
+        assert!(!data.to_string().contains("watercolor"));
+        assert_eq!(
+            profile(&db, Some("watercolor paper"))["facts"],
             json!([{"text":"Learning watercolor painting","category":"skill","confirmedOn":today}])
         );
         let notes = data["notes"].as_array().unwrap();
@@ -1380,8 +1662,13 @@ mod tests {
             "suggested",
             now,
         );
-        personal_facts::act(&db, &rejected, "reject", None, now).unwrap();
+        personal_facts::act(&db, &rejected, "reject", Default::default(), now).unwrap();
         personal_facts::insert_for_test(&db, "Planning a patagonia trek", "plan", "expired", old);
+        // A decision the user has changed since.
+        decide(&db, "Host on krakatoa cloud", "Cheapest krakatoa plan", "");
+        change(&db, "Host on krakatoa cloud", "Host at home", "", "");
+        // The reason alone names an excluded site.
+        decide(&db, "Learning the oboe", "Lessons on quillhaven", "");
         // Quiet for 30 days, and upkeep has not run yet.
         personal_facts::insert_for_test(
             &db,
@@ -1410,7 +1697,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         grants.push(grant(Scope::RawActivity, Some(Range::H24)));
-        let words = "zanzibar theremin patagonia svalbard quillhaven marimba music trip";
+        let words = "zanzibar theremin patagonia svalbard quillhaven krakatoa oboe marimba trip";
         let mut seen = 0;
         for tool in ToolName::ALL {
             if tool == ToolName::ReportProjectUpdate {
@@ -1424,9 +1711,8 @@ mod tests {
                 _ => None,
             };
             for query in [None, Some(words)] {
-                if (tool == ToolName::SearchContext) != query.is_some()
-                    && tool != ToolName::GetProjectContext
-                {
+                let optional = matches!(tool, ToolName::GetProjectContext | ToolName::GetProfile);
+                if (tool == ToolName::SearchContext) != query.is_some() && !optional {
                     continue;
                 }
                 let mut call = ask(tool, range);
@@ -1442,6 +1728,8 @@ mod tests {
                     "patagonia",
                     "svalbard",
                     "quillhaven",
+                    "krakatoa",
+                    "oboe",
                 ] {
                     assert!(
                         !body.contains(hidden),
@@ -1485,8 +1773,20 @@ mod tests {
         let memories = body(&limited, &query);
         assert!(!memories.contains("Payroll"), "{memories}");
         assert!(memories.contains("Atlas"), "{memories}");
-        let profile = body(&limited, &ask(ToolName::GetProfile, None));
-        assert!(!profile.contains("Payroll"), "{profile}");
+        // A decision is hidden when only its reason or what was ruled out
+        // names the hidden project.
+        decide(&db, "Learning Rust macros", "For the Payroll export", "");
+        decide(&db, "Learning Rust async", "", "Payroll scripts");
+        let mut about = ask(ToolName::GetProfile, None);
+        about.query = query.query.clone();
+        assert!(body(&client(), &about).contains("Rust macros"));
+        for call in [&ask(ToolName::GetProfile, None), &about] {
+            let profile = body(&limited, call);
+            for hidden in ["Payroll", "macros", "async"] {
+                assert!(!profile.contains(hidden), "{profile}");
+            }
+        }
+        let profile = body(&limited, &about);
         assert!(profile.contains("Rust tooling"), "{profile}");
         let projects = serve(
             &db,
@@ -1633,7 +1933,8 @@ mod tests {
             "Atlas release",
             "Rust tooling",
         ] {
-            confirmed(&db, fact, "interest");
+            // Preferences, so that no query is needed to be offered them all.
+            confirmed(&db, fact, "preference");
         }
         db.update_settings(|s| {
             // Mercury is hidden by the user.
@@ -1654,7 +1955,7 @@ mod tests {
             .content["data"]
                 .clone()
         };
-        // Without an allowlist every confirmed fact and note is served.
+        // Without an allowlist every one of them is served.
         let open = get(&client());
         assert!(open.get("summary").is_none());
         assert_eq!(open["facts"].as_array().unwrap().len(), 8);

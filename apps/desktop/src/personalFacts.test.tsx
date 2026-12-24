@@ -9,7 +9,10 @@ const TOKYO = "Planning a trip to Tokyo";
 const GUITAR = "Learning to play fingerstyle guitar";
 const MARATHON = "Planning to run a half marathon in the spring";
 const TYPOGRAPHY = "Interested in editorial typography";
-const SHARED = "Added to Facts about you. Agents allowed to read your profile can now see it.";
+const SHARED = "Added to Facts about you. Agents allowed to read your profile can now see it when it fits what they ask.";
+
+const HOSTING = "Host client sites on one small server";
+const EARLIER = "Host client sites on shared hosting";
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -160,6 +163,172 @@ describe("facts on Now", () => {
     await screen.findByRole("heading", { level: 2, name: "Recently remembered" });
 
     expect(screen.queryByRole("region", { name: "Is this right about you?" })).not.toBeInTheDocument();
+  });
+});
+
+describe("why you chose it", () => {
+  const field = (scope: HTMLElement, name: string) => within(scope).getByRole("textbox", { name: new RegExp(name) });
+  const type = (scope: HTMLElement, name: string, value: string) => fireEvent.change(field(scope, name), { target: { value } });
+  const asked = (section: HTMLElement) => within(section).findByRole("form", { name: "Why you chose this" });
+
+  it("asks once after a Yes, starts empty and saves only what the user typed", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const section = await openNow();
+    expect(within(section).queryByRole("form")).not.toBeInTheDocument();
+
+    press(row(section, TOKYO), "Yes");
+
+    const question = await asked(section);
+    expect(question).toHaveTextContent(`“${TOKYO}”: what made you pick this one?`);
+    expect(field(question, "Why")).toHaveValue("");
+    expect(field(question, "Ruled out")).toHaveValue("");
+    expect(within(question).getByRole("button", { name: "Save" })).toBeDisabled();
+    type(question, "Why", " Cherry blossoms ");
+    press(question, "Save");
+
+    await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "Cherry blossoms", ruledOut: "" }));
+    await waitFor(() => expect(within(section).queryByRole("form")).not.toBeInTheDocument());
+    expect(within(section).getByRole("status")).toHaveTextContent("Saved with why you chose it.");
+    expect(previewFacts().confirmed[0]).toMatchObject({ id: "fact-tokyo", reason: "Cherry blossoms", ruledOut: null, userEdited: false });
+  });
+
+  it("can be skipped, and the fact stays approved without a reason", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const section = await openNow();
+
+    press(row(section, TOKYO), "Yes");
+    press(await asked(section), "Skip");
+
+    expect(within(section).queryByRole("form")).not.toBeInTheDocument();
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(previewFacts().confirmed[0]).toMatchObject({ id: "fact-tokyo", reason: null, ruledOut: null });
+  });
+
+  it("asks about the edited wording", async () => {
+    const section = await openNow();
+
+    press(row(section, TOKYO), "Edit");
+    fireEvent.change(within(section).getByRole("textbox", { name: /Edit the wording/ }), { target: { value: "Going to Osaka" } });
+    press(row(section, TOKYO), "Save and approve");
+
+    expect(await asked(section)).toHaveTextContent("“Going to Osaka”: what made you pick this one?");
+  });
+
+  it("isn't asked after a No, or for a fact that is no choice", async () => {
+    const facts = clone(previewFacts());
+    const interest: PersonalFact = { ...clone(facts.suggested[0]), id: "fact-maps", text: "Interested in old maps", category: "interest" };
+    vi.spyOn(api, "personalFacts").mockResolvedValue({ ...facts, suggested: [facts.suggested[1], interest] });
+    const answered = vi.spyOn(api, "personalFactAction").mockImplementation(async (id) => {
+      const all = [...facts.suggested, ...facts.needsReview, interest];
+      const chosen = all.find((fact) => fact.id === id)!;
+      return { ...facts, suggested: [facts.suggested[1], interest].filter((fact) => fact.id !== id), confirmed: [{ ...chosen, status: "confirmed" }] };
+    });
+    const section = await openNow();
+    for (const [text, name] of [["Interested in old maps", "Yes"], [GUITAR, "No"]]) {
+      press(row(section, text), name);
+      await waitFor(() => expect(within(section).getByRole("status")).not.toBeEmptyDOMElement());
+      await waitFor(() => expect(within(section).queryByText(text)).not.toBeInTheDocument());
+      expect(within(section).queryByRole("form")).not.toBeInTheDocument();
+    }
+    expect(answered).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps what was typed when saving fails", async () => {
+    const section = await openNow();
+    press(row(section, TOKYO), "Yes");
+    const question = await asked(section);
+    vi.spyOn(api, "personalFactAction").mockRejectedValue(new Error("That text is empty or names an excluded site."));
+
+    type(question, "Ruled out", "Seoul");
+    press(question, "Save");
+
+    expect(await within(question).findByRole("alert")).toHaveTextContent("names an excluded site");
+    expect(field(question, "Ruled out")).toHaveValue("Seoul");
+  });
+});
+
+describe("decisions on Memory", () => {
+  const group = (section: HTMLElement, name: string) => within(section).getByRole("heading", { level: 3, name }).closest(".memory-group") as HTMLElement;
+  const fill = (scope: HTMLElement, values: Record<string, string>) => {
+    for (const [name, value] of Object.entries(values)) fireEvent.change(within(scope).getByRole("textbox", { name: new RegExp(name) }), { target: { value } });
+  };
+
+  it("lists decisions with why and what was ruled out, apart from plain facts", async () => {
+    const section = await openMemory();
+
+    const decision = row(group(section, "Decisions"), HOSTING);
+    expect(decision).toHaveTextContent("Because One predictable bill when traffic jumps");
+    expect(decision).toHaveTextContent("Ruled out: Serverless hosting");
+    expect(within(group(section, "Approved by you")).queryByText(HOSTING)).not.toBeInTheDocument();
+    expect(group(section, "Decisions")).toHaveTextContent("A project's own decisions stay on its page in Projects.");
+  });
+
+  it("adds a decision in the user's words", async () => {
+    const add = vi.spyOn(api, "addPersonalDecision");
+    const section = await openMemory();
+
+    press(section, "Add decision");
+    fill(section, { "What did you decide": "Bill by the project", Why: "Clients like a fixed price", "Ruled out": "Hourly billing" });
+    press(section, "Save decision");
+
+    await waitFor(() => expect(row(group(section, "Decisions"), "Bill by the project")).toHaveTextContent("Ruled out: Hourly billing"));
+    expect(add).toHaveBeenCalledWith("Bill by the project", { reason: "Clients like a fixed price", ruledOut: "Hourly billing" });
+    expect(within(section).getByRole("status")).toHaveTextContent("Decision saved.");
+    expect(within(section).queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("replaces a changed decision and keeps the old one under Earlier decisions", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const section = await openMemory();
+
+    press(section, `Changed my mind: ${HOSTING}`);
+    const form = row(section, HOSTING);
+    // The old reason is not carried over to the new choice.
+    for (const box of within(form).getAllByRole("textbox")) expect(box).toHaveValue("");
+    fill(form, { "What did you decide instead": "Host client sites with a managed service", Why: "No server upkeep" });
+    press(form, "Save new decision");
+
+    await waitFor(() => expect(within(group(section, "Decisions")).getByText("Host client sites with a managed service")).toBeInTheDocument());
+    expect(act).toHaveBeenCalledWith("fact-hosting", "change", "Host client sites with a managed service", { reason: "No server upkeep", ruledOut: "" });
+    expect(within(group(section, "Decisions")).queryByText(HOSTING)).not.toBeInTheDocument();
+    const earlier = within(section).getByText("Earlier decisions (2)").closest("details")!;
+    expect(earlier).toHaveTextContent("Agents don't get them.");
+    expect(within(earlier).getByText(HOSTING)).toBeInTheDocument();
+    expect(within(section).getByRole("status")).toHaveTextContent(`Agents no longer get “${HOSTING}”`);
+  });
+
+  it("edits or clears the reason, and adds one to a fact approved without it", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const section = await openMemory();
+
+    press(section, `Edit decision: ${HOSTING}`);
+    fill(row(section, HOSTING), { Why: " " });
+    press(row(section, HOSTING), "Save");
+    await waitFor(() => expect(act).toHaveBeenCalledWith("fact-hosting", "edit", HOSTING, { reason: "", ruledOut: "Serverless hosting" }));
+    await waitFor(() => expect(row(section, HOSTING)).not.toHaveTextContent("Because"));
+
+    press(row(section, GUITAR), "Yes");
+    press(await within(section).findByRole("form", { name: "Why you chose this" }), "Skip");
+    press(section, `Edit fact: ${GUITAR}`);
+    fill(row(section, GUITAR), { "Ruled out": "Piano" });
+    press(row(section, GUITAR), "Save");
+    await waitFor(() => expect(row(group(section, "Decisions"), GUITAR)).toHaveTextContent("Ruled out: Piano"));
+  });
+
+  it("deletes a current and an earlier decision only after confirming", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const section = await openMemory();
+
+    for (const [button, text, id] of [[`Delete earlier decision: ${EARLIER}`, EARLIER, "fact-shared-hosting"], [`Delete decision: ${HOSTING}`, HOSTING, "fact-hosting"]]) {
+      act.mockClear();
+      fireEvent.click(within(section).getByRole("button", { name: button, hidden: true }));
+      expect(act).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole("button", { name: "Delete decision" }));
+      await waitFor(() => expect(act).toHaveBeenCalledWith(id, "delete", undefined));
+      await waitFor(() => expect(within(section).queryByText(text)).not.toBeInTheDocument());
+    }
+    expect(within(section).getByText(/^No decisions yet\./)).toBeInTheDocument();
+    expect(within(section).queryByText(/Earlier decisions/)).not.toBeInTheDocument();
   });
 });
 

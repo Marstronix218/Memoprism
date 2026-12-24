@@ -6,6 +6,12 @@
 //! on two different days, relevance of that evidence, sensitive subjects,
 //! duplicates and limits. Rejected and removed facts leave tombstones (keyed
 //! hashes of their words) so they are not suggested again.
+//!
+//! A decision is a fact the user explained: what they chose, with why and
+//! what they ruled out. Activity cannot show why, so those two fields only
+//! ever hold the user's words; the table refuses them on a suggestion. When
+//! the user changes a decision the old one becomes `replaced`, kept as their
+//! history and never shared.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -58,7 +64,10 @@ const MAX_TOPICS: usize = 30;
 const ROWS_PER_TOPIC: usize = 6;
 const TITLE_MAX_CHARS: usize = 120;
 
+/// What the model may suggest. [`DECISION`] is not among them.
 const CATEGORIES: &[&str] = &["interest", "preference", "plan", "skill", "routine"];
+/// The category of a decision the user entered without a fact behind it.
+pub(crate) const DECISION: &str = "decision";
 
 /// Words that say how or that something is done, not what it is about, and
 /// words any page title may carry: two pages sharing one of these have no
@@ -102,7 +111,7 @@ const GENERIC_WORDS: &str = "\
 
 /// Words folded into one, so a reworded fact is recognized. The fold itself
 /// is not distinctive: a Paris trip is not about the same thing as a Tokyo one.
-const FOLDS: &[(&str, &str)] = &[
+pub(super) const FOLDS: &[(&str, &str)] = &[
     (
         "travel",
         "trip trips travel travels traveling travelling traveler flight flights fly flying hotel \
@@ -182,11 +191,30 @@ pub(crate) struct Fact {
     /// Agents allowed to read the profile can see it. An approved fact that
     /// names an excluded app is listed here but withheld from them.
     pub shared: bool,
+    /// Why the user chose this, in their words. Never inferred.
+    pub reason: Option<String>,
+    /// What the user decided against, in their words. Never inferred.
+    pub ruled_out: Option<String>,
+    /// When the user replaced this decision with another one.
+    pub replaced_at: Option<i64>,
     #[serde(skip)]
-    from_profile: bool,
+    from_user: bool,
 }
 
 impl Fact {
+    /// Everything it says, for the checks that look for excluded names.
+    fn all_text(&self) -> String {
+        [
+            Some(self.text.as_str()),
+            self.reason.as_deref(),
+            self.ruled_out.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
     /// A confirmed plan nothing has supported or renewed for 30 days.
     fn stale(&self, now: i64) -> bool {
         self.category == "plan"
@@ -220,6 +248,8 @@ pub(crate) struct FactsView {
     pub confirmed: Vec<Fact>,
     /// Confirmed plans that went quiet: not shared until the user answers.
     pub needs_review: Vec<Fact>,
+    /// Decisions the user has since changed. Never shared.
+    pub earlier: Vec<Fact>,
     pub counts: ReviewCounts,
     pub dropped: DroppedCounts,
 }
@@ -229,7 +259,17 @@ pub(crate) struct FactsView {
 pub(crate) struct SharedFact {
     pub text: String,
     pub category: String,
+    pub reason: Option<String>,
+    pub ruled_out: Option<String>,
     pub confirmed_at: i64,
+}
+
+impl SharedFact {
+    /// The user said why they chose this or what they ruled out, or entered
+    /// it as a decision.
+    pub(crate) fn is_decision(&self) -> bool {
+        self.category == DECISION || self.reason.is_some() || self.ruled_out.is_some()
+    }
 }
 
 // ------------------------------------------------------------------- words
@@ -265,6 +305,21 @@ fn subject_words(text: &str) -> BTreeSet<String> {
 /// Short names ("AI", "Go", "C++") count too: a rejected "Learning Go" must
 /// be recognized in "Exploring Go".
 fn fact_words(text: &str) -> Vec<String> {
+    let words = named_words(text);
+    if !words.is_empty() {
+        return words.into_iter().collect();
+    }
+    let all = normalized_words(text)
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>();
+    all.into_iter().collect()
+}
+
+/// [`subject_words`] and the short names in `text`; empty when it names
+/// nothing in particular.
+pub(super) fn named_words(text: &str) -> BTreeSet<String> {
     let spelled = text
         .to_lowercase()
         .replace("c++", "cplusplus")
@@ -283,15 +338,7 @@ fn fact_words(text: &str) -> Vec<String> {
         words.extend(named.map(str::to_string));
         before = word;
     }
-    if !words.is_empty() {
-        return words.into_iter().collect();
-    }
-    let all = normalized_words(text)
-        .split(' ')
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>();
-    all.into_iter().collect()
+    words
 }
 
 /// "go" after one of these is the verb.
@@ -983,9 +1030,10 @@ fn room(conn: &Connection, now: i64) -> AppResult<bool> {
 // ----------------------------------------------------------------- storage
 
 const FACT_COLUMNS: &str = "id,text,category,status,confidence,first_supported_at,
-    last_supported_at,confirmed_at,user_edited,origin";
+    last_supported_at,confirmed_at,user_edited,origin,reason,ruled_out,updated_at";
 
 fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
+    let replaced = row.get::<_, String>(3)? == "replaced";
     Ok(Fact {
         id: row.get(0)?,
         text: row.get(1)?,
@@ -1000,7 +1048,10 @@ fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
         evidence_expired: false,
         evidence_hidden: false,
         shared: false,
-        from_profile: row.get::<_, String>(9)? == "profile",
+        reason: row.get(10)?,
+        ruled_out: row.get(11)?,
+        replaced_at: replaced.then(|| row.get(12)).transpose()?,
+        from_user: row.get::<_, String>(9)? != "suggestion",
     })
 }
 
@@ -1090,7 +1141,7 @@ fn hidden(conn: &Connection, fact: &Fact, rules: &Exclusions) -> AppResult<bool>
         return Ok(false);
     }
     if fact.status != "suggested" {
-        return Ok(rules.mentions_excluded_site(&fact.text));
+        return Ok(rules.mentions_excluded_site(&fact.all_text()));
     }
     Ok(rules.mentions_excluded(&fact.text)
         || events_by_id(conn, &cited_ids(conn, &fact.id)?)?
@@ -1446,7 +1497,7 @@ fn check<'a>(
         .find(|fact| same_fact(&fact_words(&fact.text), &words));
     if let Some(known) = known {
         // The same thing seen again: newer support for what is stored.
-        if known.status != "expired" {
+        if !matches!(known.status.as_str(), "expired" | "replaced") {
             add_evidence(conn, &known.id, &rows)?;
         }
         return Ok(Err(Dropped::Duplicate));
@@ -1532,15 +1583,18 @@ pub(crate) fn view(db: &Database, now: i64) -> AppResult<FactsView> {
         match fact.status.as_str() {
             "suggested" => view.suggested.push(fact),
             "confirmed" if !fact.stale(now) => {
-                fact.shared = !rules.mentions_excluded(&fact.text);
+                fact.shared = !rules.mentions_excluded(&fact.all_text());
                 view.confirmed.push(fact);
             }
+            "replaced" => view.earlier.push(fact),
             _ => {
                 fact.status = "expired".into();
                 view.needs_review.push(fact);
             }
         }
     }
+    view.earlier
+        .sort_by_key(|fact| std::cmp::Reverse(fact.replaced_at));
     view.counts = ReviewCounts {
         approved_unchanged: counter(&conn, "approved_unchanged")?,
         approved_edited: counter(&conn, "approved_edited")?,
@@ -1560,7 +1614,7 @@ pub(crate) fn view(db: &Database, now: i64) -> AppResult<FactsView> {
 
 fn attach_evidence(conn: &Connection, fact: &mut Fact, rules: &Exclusions) -> AppResult<()> {
     let ids = cited_ids(conn, &fact.id)?;
-    fact.evidence_expired = ids.is_empty() && !fact.from_profile;
+    fact.evidence_expired = ids.is_empty() && !fact.from_user;
     let mut items = EvidenceSet::from_parts(events_by_id(conn, &ids)?, Vec::new(), rules).items;
     fact.evidence_hidden = !ids.is_empty() && items.is_empty();
     items.reverse();
@@ -1588,8 +1642,9 @@ fn attach_evidence(conn: &Connection, fact: &mut Fact, rules: &Exclusions) -> Ap
 }
 
 /// The only read agents get: confirmed facts, without plans that went quiet
-/// (checked here too, so it never depends on [`upkeep`] having run) and
-/// without ones naming an excluded site. Most recently confirmed first.
+/// (checked here too, so it never depends on [`upkeep`] having run), without
+/// decisions the user has changed and without ones naming an excluded site.
+/// Most recently confirmed first.
 pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<Vec<SharedFact>> {
     let conn = db.conn();
     let mut shared = Vec::new();
@@ -1601,6 +1656,8 @@ pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<V
             shared.push(SharedFact {
                 text: fact.text,
                 category: fact.category,
+                reason: fact.reason,
+                ruled_out: fact.ruled_out,
                 confirmed_at,
             });
         }
@@ -1615,14 +1672,45 @@ fn gone() -> AppError {
     AppError::InvalidInput("That fact is no longer here. Refresh and try again.".into())
 }
 
-/// Applies the user's answer to one fact.
+/// What the user typed for a fact or decision. `None` leaves a field as it
+/// is; an empty reason or ruled-out text clears it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Words<'a> {
+    pub text: Option<&'a str>,
+    pub reason: Option<&'a str>,
+    pub ruled_out: Option<&'a str>,
+}
+
+/// A reason or ruled-out text as stored; blank is none.
+fn detail(value: Option<&str>, rules: &Exclusions) -> AppResult<Option<String>> {
+    value
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| user_text(value, rules))
+        .transpose()
+}
+
+/// Stores the reason and ruled-out text the user gave, field by field.
+fn explain(conn: &Connection, id: &str, words: &Words<'_>, rules: &Exclusions) -> AppResult<()> {
+    for (column, value) in [("reason", words.reason), ("ruled_out", words.ruled_out)] {
+        if value.is_some() {
+            conn.execute(
+                &format!("UPDATE personal_facts SET {column}=?2 WHERE id=?1"),
+                params![id, detail(value, rules)?],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies the user's answer to one fact or decision.
 pub(crate) fn act(
     db: &Database,
     id: &str,
     action: &str,
-    text: Option<&str>,
+    words: Words<'_>,
     now: i64,
 ) -> AppResult<()> {
+    let text = words.text;
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     let rules = rules_in(&tx)?;
@@ -1656,6 +1744,23 @@ pub(crate) fn act(
             if text != fact.text {
                 confirm(&tx, &fact, Some(&text), now)?;
             }
+            explain(&tx, id, &words, &rules)?;
+        }
+        // The user decided differently: the old decision leaves what agents
+        // see in the same step that the new one enters it.
+        "change" if fact.status == "confirmed" && !expired => {
+            let text = user_text(text.unwrap_or_default(), &rules)?;
+            if normalized_words(&text) == normalized_words(&fact.text) {
+                return Err(AppError::InvalidInput(
+                    "That is the decision you already have. Edit it to change the details.".into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE personal_facts SET status='replaced',updated_at=?2 WHERE id=?1",
+                params![id, now],
+            )?;
+            let new = state(&tx, &text, &fact.category, "user", now)?;
+            explain(&tx, &new, &words, &rules)?;
         }
         "reject" if suggested => {
             tombstone(&tx, &fact.text, &fact.category, now)?;
@@ -1681,7 +1786,9 @@ pub(crate) fn act(
             tombstone(&tx, &fact.text, &fact.category, now)?;
             delete_fact(&tx, id)?;
         }
-        "approve" | "edit" | "reject" | "still_true" | "no_longer_true" => return Err(gone()),
+        "approve" | "edit" | "change" | "reject" | "still_true" | "no_longer_true" => {
+            return Err(gone())
+        }
         _ => return Err(AppError::InvalidInput("Unknown action.".into())),
     }
     tx.commit()?;
@@ -1705,6 +1812,56 @@ fn confirm(conn: &Connection, fact: &Fact, edited: Option<&str>, now: i64) -> Ap
     Ok(())
 }
 
+/// Stores `text` as confirmed because the user said exactly that, and returns
+/// its id. The user approves these words and no others: a similar suggestion
+/// that was waiting is answered by it and leaves, unshared.
+fn state(
+    conn: &Connection,
+    text: &str,
+    category: &str,
+    origin: &str,
+    now: i64,
+) -> AppResult<String> {
+    let words = fact_words(text);
+    let mut already = None;
+    for fact in facts(conn)? {
+        if fact.status == "suggested" && same_fact(&fact_words(&fact.text), &words) {
+            delete_fact(conn, &fact.id)?;
+        }
+        if fact.status == "confirmed"
+            && !fact.stale(now)
+            && normalized_words(&fact.text) == normalized_words(text)
+        {
+            already = Some(fact.id);
+        }
+    }
+    untombstone(conn, text)?;
+    if let Some(id) = already {
+        return Ok(id);
+    }
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO personal_facts(id,text,category,status,confidence,origin,
+           first_supported_at,last_supported_at,created_at,confirmed_at,updated_at)
+         VALUES(?1,?2,?3,'confirmed','medium',?4,?5,?5,?5,?5,?5)",
+        params![id, text, category, origin, now],
+    )?;
+    Ok(id)
+}
+
+/// Stores a decision the user entered themselves. Said again word for word,
+/// it updates the one that is there.
+pub(crate) fn add_decision(db: &Database, words: Words<'_>, now: i64) -> AppResult<()> {
+    let mut conn = db.conn();
+    let tx = conn.transaction()?;
+    let rules = rules_in(&tx)?;
+    let text = user_text(words.text.unwrap_or_default(), &rules)?;
+    let id = state(&tx, &text, DECISION, "user", now)?;
+    explain(&tx, &id, &words, &rules)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Confirms an item of the inferred profile (the Memory page's list) as a
 /// fact. The click is the approval, so no evidence is required; the item
 /// leaves the inferred list, and no note is made.
@@ -1725,27 +1882,7 @@ pub(crate) fn confirm_profile_item(db: &Database, item: &str, now: i64) -> AppRe
     let mut conn = db.conn();
     let tx = conn.transaction()?;
     let text = user_text(&text, &rules_in(&tx)?)?;
-    let words = fact_words(&text);
-    // The click approves these words and no others. A similar suggestion that
-    // was waiting is answered by it and leaves, unshared.
-    let mut already = false;
-    for fact in facts(&tx)? {
-        if fact.status == "suggested" && same_fact(&fact_words(&fact.text), &words) {
-            delete_fact(&tx, &fact.id)?;
-        }
-        already |= fact.status == "confirmed"
-            && !fact.stale(now)
-            && normalized_words(&fact.text) == normalized_words(&text);
-    }
-    untombstone(&tx, &text)?;
-    if !already {
-        tx.execute(
-            "INSERT INTO personal_facts(id,text,category,status,confidence,origin,
-               first_supported_at,last_supported_at,created_at,confirmed_at,updated_at)
-             VALUES(?1,?2,?3,'confirmed','medium','profile',?4,?4,?4,?4,?4)",
-            params![Uuid::new_v4().to_string(), text, category, now],
-        )?;
-    }
+    state(&tx, &text, category, "profile", now)?;
     let mut settings = crate::db::read_settings(&tx)?;
     if !settings
         .suppressed_profile_items
@@ -1844,6 +1981,15 @@ mod tests {
                 model: "scripted".into(),
             })
         }
+    }
+
+    /// [`super::act`] with only a text.
+    fn act(db: &Database, id: &str, action: &str, text: Option<&str>, now: i64) -> AppResult<()> {
+        let words = Words {
+            text,
+            ..Default::default()
+        };
+        super::act(db, id, action, words, now)
     }
 
     /// Numbers of the prompt rows containing `needle`.
@@ -2648,6 +2794,239 @@ mod tests {
         let state = view(&db, later).unwrap();
         assert!(state.confirmed[0].evidence_expired);
         assert_eq!(state.confirmed[0].last_supported_at, later - 5 * DAY);
+    }
+
+    // ------------------------------------------------------------- decisions
+
+    fn say<'a>(text: &'a str, reason: &'a str, ruled_out: &'a str) -> Words<'a> {
+        Words {
+            text: Some(text),
+            reason: Some(reason),
+            ruled_out: Some(ruled_out),
+        }
+    }
+
+    fn details(fact: &Fact) -> (&str, Option<&str>, Option<&str>) {
+        (
+            &fact.text,
+            fact.reason.as_deref(),
+            fact.ruled_out.as_deref(),
+        )
+    }
+
+    #[test]
+    fn an_approved_fact_has_no_reason_until_the_user_gives_one() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        // A suggestion takes no reason, through the actions or the table.
+        assert!(super::act(&db, &id, "edit", say(TRIP, "Cheap", ""), NOW).is_err());
+        assert!(db
+            .conn()
+            .execute("UPDATE personal_facts SET reason='Cheap'", [])
+            .is_err());
+        assert!(db
+            .conn()
+            .execute("UPDATE personal_facts SET category='decision'", [])
+            .is_err());
+        act(&db, &id, "approve", None, NOW).unwrap();
+        assert_eq!(
+            details(&view(&db, NOW).unwrap().confirmed[0]),
+            (TRIP, None, None)
+        );
+        let first = shared(&db, &Exclusions::default(), NOW).unwrap();
+        assert!(!first[0].is_decision());
+
+        super::act(
+            &db,
+            &id,
+            "edit",
+            say(TRIP, "  A friend's\n wedding ", "Seoul"),
+            NOW + 60,
+        )
+        .unwrap();
+        let state = view(&db, NOW + 60).unwrap();
+        assert_eq!(
+            details(&state.confirmed[0]),
+            (TRIP, Some("A friend's wedding"), Some("Seoul"))
+        );
+        // Explaining a fact is not rewording it.
+        assert!(!state.confirmed[0].user_edited);
+        assert!(shared(&db, &Exclusions::default(), NOW).unwrap()[0].is_decision());
+
+        // A field left out stays; an empty one is cleared.
+        act(&db, &id, "edit", Some("Going to Tokyo"), NOW + 120).unwrap();
+        let only_reason = Words {
+            text: Some("Going to Tokyo"),
+            reason: Some(" "),
+            ruled_out: None,
+        };
+        super::act(&db, &id, "edit", only_reason, NOW + 120).unwrap();
+        assert_eq!(
+            details(&view(&db, NOW).unwrap().confirmed[0]),
+            ("Going to Tokyo", None, Some("Seoul"))
+        );
+        let long = "x".repeat(301);
+        assert!(super::act(&db, &id, "edit", say(TRIP, &long, ""), NOW).is_err());
+        assert_eq!(view(&db, NOW).unwrap().confirmed[0].text, "Going to Tokyo");
+    }
+
+    #[test]
+    fn a_plan_with_a_reason_still_goes_quiet() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        act(&db, &id, "approve", None, NOW).unwrap();
+        super::act(&db, &id, "edit", say(TRIP, "Cherry blossoms", ""), NOW).unwrap();
+        add_decision(&db, say("Host on Hetzner", "", "Vercel"), NOW).unwrap();
+        let later = NOW + 31 * DAY;
+        let left = shared(&db, &Exclusions::default(), later).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].text, "Host on Hetzner");
+        // Answering brings the reason back with it.
+        act(&db, &id, "still_true", None, later).unwrap();
+        let back = shared(&db, &Exclusions::default(), later).unwrap();
+        assert_eq!(back[0].reason.as_deref(), Some("Cherry blossoms"));
+    }
+
+    #[test]
+    fn changing_a_decision_keeps_the_old_one_as_history_only() {
+        let db = Database::in_memory().unwrap();
+        add_decision(&db, say("Host on Hetzner", "Cheaper", "Vercel"), NOW).unwrap();
+        let old = view(&db, NOW).unwrap().confirmed[0].id.clone();
+        assert!(super::act(&db, &old, "change", say("host on Hetzner.", "", ""), NOW).is_err());
+        assert!(super::act(&db, &old, "change", say(" ", "", ""), NOW).is_err());
+        super::act(
+            &db,
+            &old,
+            "change",
+            say("Host on Fly", "Fewer servers", ""),
+            NOW + 5,
+        )
+        .unwrap();
+        let state = view(&db, NOW + 5).unwrap();
+        assert_eq!(state.confirmed.len(), 1);
+        assert_eq!(
+            details(&state.confirmed[0]),
+            ("Host on Fly", Some("Fewer servers"), None)
+        );
+        assert_eq!(state.earlier.len(), 1);
+        assert_eq!(
+            details(&state.earlier[0]),
+            ("Host on Hetzner", Some("Cheaper"), Some("Vercel"))
+        );
+        assert_eq!(state.earlier[0].replaced_at, Some(NOW + 5));
+        assert!(!state.earlier[0].shared && state.needs_review.is_empty());
+        let current = shared(&db, &Exclusions::default(), NOW + 5).unwrap();
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].text, "Host on Fly");
+        // History takes no answer but a deletion.
+        for action in ["approve", "edit", "change", "reject", "still_true"] {
+            assert!(super::act(&db, &old, action, say("Host here", "", ""), NOW).is_err());
+        }
+        act(&db, &old, "delete", None, NOW).unwrap();
+        let state = view(&db, NOW + 5).unwrap();
+        assert!(state.earlier.is_empty());
+        assert_eq!(state.confirmed.len(), 1);
+
+        // Changing back works, and deleting the current one shares nothing.
+        let id = state.confirmed[0].id.clone();
+        super::act(&db, &id, "change", say("Host on Hetzner", "", ""), NOW + 9).unwrap();
+        let id = view(&db, NOW + 9).unwrap().confirmed[0].id.clone();
+        act(&db, &id, "delete", None, NOW + 9).unwrap();
+        assert!(shared(&db, &Exclusions::default(), NOW + 9)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn activity_never_revives_or_explains_a_changed_plan() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        act(&db, &id, "approve", None, NOW).unwrap();
+        super::act(
+            &db,
+            &id,
+            "change",
+            say("Going to Seoul instead", "", ""),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(propose(&db, TRIP, "plan", "Tokyo", NOW), 0);
+        upkeep(&db, NOW).unwrap();
+        let state = view(&db, NOW).unwrap();
+        assert_eq!(texts(&state.confirmed), ["Going to Seoul instead"]);
+        assert_eq!(state.confirmed[0].category, "plan");
+        assert_eq!(texts(&state.earlier), [TRIP]);
+        // The model cannot propose a decision.
+        assert_eq!(propose(&db, "Exploring ramen", "decision", "Tokyo", NOW), 0);
+        assert_eq!(view(&db, NOW).unwrap().dropped.wording, 1);
+    }
+
+    #[test]
+    fn a_decision_the_user_enters_answers_a_waiting_suggestion() {
+        let (db, _) = suggested_trip(&[1, 3]);
+        add_decision(&db, say("Trip to Tokyo", "Cherry blossoms", ""), NOW).unwrap();
+        // Said again: the same decision, updated.
+        add_decision(&db, say("trip to Tokyo", "", "Seoul"), NOW).unwrap();
+        let state = view(&db, NOW).unwrap();
+        assert!(state.suggested.is_empty());
+        assert_eq!(state.confirmed.len(), 1);
+        assert_eq!(
+            details(&state.confirmed[0]),
+            ("Trip to Tokyo", None, Some("Seoul"))
+        );
+        assert_eq!(state.confirmed[0].category, DECISION);
+        assert!(!state.confirmed[0].evidence_expired);
+        assert!(add_decision(&db, say("  ", "Because", ""), NOW).is_err());
+        assert!(add_decision(&db, Words::default(), NOW).is_err());
+    }
+
+    #[test]
+    fn exclusions_and_deletion_cover_every_field_and_the_history() {
+        for (reason, ruled_out) in [("Read it on quillhaven", ""), ("", "Quillhaven plans")] {
+            let db = Database::in_memory().unwrap();
+            add_decision(&db, say("Host on Hetzner", reason, ruled_out), NOW).unwrap();
+            add_decision(&db, say("Learn the oboe", reason, ruled_out), NOW).unwrap();
+            let state = view(&db, NOW).unwrap();
+            let oboe = state.confirmed.iter().find(|f| f.text == "Learn the oboe");
+            super::act(
+                &db,
+                &oboe.unwrap().id,
+                "change",
+                say("Learn the harp", "", ""),
+                NOW,
+            )
+            .unwrap();
+            let rules = Exclusions::new(&[], &["quillhaven.com".into()], &[]);
+            let names = |rules: &Exclusions| {
+                let facts = shared(&db, rules, NOW).unwrap();
+                facts.into_iter().map(|fact| fact.text).collect::<Vec<_>>()
+            };
+            assert_eq!(names(&Exclusions::default()).len(), 2);
+            assert_eq!(names(&rules), ["Learn the harp"]);
+            db.purge_excluded_data(&rules).unwrap();
+            let state = view(&db, NOW).unwrap();
+            assert_eq!(texts(&state.confirmed), ["Learn the harp"]);
+            assert!(state.earlier.is_empty());
+            // New text naming the site is refused.
+            db.update_settings(|settings| {
+                settings.excluded_domains = vec!["quillhaven.com".into()];
+                Ok(())
+            })
+            .unwrap();
+            assert!(add_decision(&db, say("Host there", reason, ruled_out), NOW).is_err());
+            assert_eq!(count(&db, "SELECT COUNT(*) FROM personal_facts"), 1);
+            db.delete_all_local_data().unwrap();
+            assert_eq!(count(&db, "SELECT COUNT(*) FROM personal_facts"), 0);
+        }
+    }
+
+    #[test]
+    fn a_decision_naming_an_excluded_app_is_marked_as_not_shared() {
+        let db = Database::in_memory().unwrap();
+        add_decision(&db, say("Write in Notes", "", "Obsidian"), NOW).unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Obsidian".into()];
+            Ok(())
+        })
+        .unwrap();
+        assert!(!view(&db, NOW).unwrap().confirmed[0].shared);
     }
 
     // ------------------------------------------------- the inferred profile

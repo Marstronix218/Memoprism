@@ -433,6 +433,52 @@ CREATE TABLE IF NOT EXISTS personal_fact_counters (
   value INTEGER NOT NULL
 );
 "#;
+/// v23: decisions. Rebuilds `personal_facts` so a confirmed fact can also hold
+/// why the user chose it (`reason`) and what they decided against
+/// (`ruled_out`), admits decisions the user enters themselves, and keeps a
+/// changed decision as `replaced`. The checks refuse a reason on a suggestion.
+/// Every fact and evidence link is copied unchanged. Evidence is rebuilt and
+/// dropped first because dropping the facts would cascade into it. Schema
+/// repair re-applies it when the columns are missing.
+const MIGRATION_PERSONAL_DECISIONS: &str = r#"
+CREATE TABLE personal_facts_next (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  category TEXT NOT NULL CHECK(category IN ('interest','preference','plan','skill','routine','decision')),
+  status TEXT NOT NULL CHECK(status IN ('suggested','confirmed','rejected','expired','replaced')),
+  confidence TEXT NOT NULL CHECK(confidence IN ('low','medium','high')),
+  origin TEXT NOT NULL CHECK(origin IN ('suggestion','profile','user')),
+  first_supported_at INTEGER NOT NULL,
+  last_supported_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  confirmed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  user_edited INTEGER NOT NULL DEFAULT 0 CHECK(user_edited IN (0,1)),
+  reason TEXT,
+  ruled_out TEXT,
+  CHECK(status<>'rejected' OR text=''),
+  CHECK(status NOT IN ('suggested','rejected')
+        OR (category<>'decision' AND reason IS NULL AND ruled_out IS NULL))
+);
+INSERT INTO personal_facts_next(id,text,category,status,confidence,origin,first_supported_at,
+    last_supported_at,created_at,confirmed_at,updated_at,user_edited)
+  SELECT id,text,category,status,confidence,origin,first_supported_at,
+    last_supported_at,created_at,confirmed_at,updated_at,user_edited FROM personal_facts;
+CREATE TABLE personal_fact_evidence_next (
+  fact_id TEXT NOT NULL REFERENCES personal_facts_next(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL,
+  PRIMARY KEY(fact_id, event_id)
+);
+INSERT INTO personal_fact_evidence_next(fact_id,event_id)
+  SELECT fact_id,event_id FROM personal_fact_evidence
+  WHERE fact_id IN (SELECT id FROM personal_facts_next);
+DROP TABLE personal_fact_evidence;
+DROP TABLE personal_facts;
+ALTER TABLE personal_facts_next RENAME TO personal_facts;
+ALTER TABLE personal_fact_evidence_next RENAME TO personal_fact_evidence;
+CREATE INDEX IF NOT EXISTS personal_facts_status_idx ON personal_facts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS personal_fact_evidence_event_idx ON personal_fact_evidence(event_id);
+"#;
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -721,6 +767,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_PROJECT_RESOURCES_EVENTS,
     MIGRATION_PROJECT_RESOURCES_ASSOCIATION,
     MIGRATION_PERSONAL_FACTS,
+    MIGRATION_PERSONAL_DECISIONS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -938,6 +985,12 @@ impl Database {
             conn.execute_batch(MIGRATION_PROJECT_RESOURCES_ASSOCIATION)?;
         }
         conn.execute_batch(MIGRATION_PERSONAL_FACTS)?;
+        let decisions = conn
+            .prepare("SELECT 1 FROM pragma_table_info('personal_facts') WHERE name='reason'")?
+            .exists([])?;
+        if !decisions {
+            conn.execute_batch(MIGRATION_PERSONAL_DECISIONS)?;
+        }
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -2222,7 +2275,7 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
         page_title: row.get(7)?,
         search_query: row.get(8)?,
         browser_profile_id: row.get(9)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         is_bootstrap: row.get(11)?,
     })
 }
@@ -2275,7 +2328,7 @@ fn map_fact_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactEvent> {
         occurred_at: row.get(0)?,
         ended_at: row.get(1)?,
         duration_seconds: row.get(2)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         searchable_text: row.get(4)?,
         app_name: row.get(5)?,
         window_title: row.get(6)?,
@@ -3335,6 +3388,91 @@ mod tests {
             .is_err());
         db.delete_all_local_data().unwrap();
         assert!(db.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn decisions_migration_keeps_every_fact_and_its_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        build_v9_fixture(&path);
+        drop(Database::open_with_migrations(&path, &MIGRATIONS[..22]).unwrap());
+        for file in backup_files(directory.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        let dump = |conn: &Connection| {
+            let read = |sql: &str, columns: usize| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| {
+                        (0..columns)
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            (
+                read(
+                    "SELECT id,text,category,status,confidence,origin,first_supported_at,
+                       last_supported_at,created_at,confirmed_at,updated_at,user_edited
+                     FROM personal_facts ORDER BY id",
+                    12,
+                ),
+                read(
+                    "SELECT fact_id,event_id FROM personal_fact_evidence ORDER BY 1,2",
+                    2,
+                ),
+                read("SELECT * FROM personal_fact_tombstones", 3),
+                read("SELECT * FROM personal_fact_counters", 2),
+            )
+        };
+        let before = {
+            // Exactly v22: schema repair already made the new columns.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE personal_fact_evidence; DROP TABLE personal_facts;")
+                .unwrap();
+            conn.execute_batch(MIGRATION_PERSONAL_FACTS).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO personal_facts VALUES
+                   ('a','Planning a trip','plan','confirmed','high','suggestion',1,2,3,4,5,1),
+                   ('b','Learning Rust','skill','suggested','low','suggestion',1,2,3,NULL,5,0),
+                   ('c','','interest','rejected','low','suggestion',1,2,3,NULL,5,0),
+                   ('d','Often codes','routine','confirmed','medium','profile',1,2,3,4,5,0),
+                   ('e','Planning a move','plan','expired','low','suggestion',1,2,3,4,5,0);
+                 INSERT INTO personal_fact_evidence VALUES('a',7),('a',8),('b',9),('gone',9);
+                 INSERT INTO personal_fact_tombstones VALUES('h1 h2','plan',1);
+                 INSERT INTO personal_fact_counters VALUES('rejected',3);",
+            )
+            .unwrap();
+            let mut before = dump(&conn);
+            // A link to no fact is the one row not worth keeping.
+            before.1.pop();
+            before
+        };
+        assert_eq!(before.1.len(), 3);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(
+            one("SELECT COUNT(*) FROM personal_facts WHERE reason IS NOT NULL OR ruled_out IS NOT NULL"),
+            0
+        );
+        // Deleting a fact still takes its evidence with it.
+        db.conn()
+            .execute("DELETE FROM personal_facts WHERE id='a'", [])
+            .unwrap();
+        assert_eq!(one("SELECT COUNT(*) FROM personal_fact_evidence"), 1);
+        assert_eq!(one("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+        // Opening it again changes nothing and needs no backup.
+        let after = dump(&db.conn());
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), after);
+        assert_eq!(backup_files(directory.path()).len(), 1);
     }
 
     #[test]

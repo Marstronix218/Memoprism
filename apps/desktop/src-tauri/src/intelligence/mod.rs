@@ -9,6 +9,7 @@
 pub(crate) mod evidence;
 pub(crate) mod memory_store;
 pub(crate) mod personal_facts;
+pub(crate) mod relevance;
 pub(crate) mod sessions;
 pub(crate) mod summary;
 pub(crate) mod understanding;

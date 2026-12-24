@@ -2,7 +2,7 @@
  * Sample "Facts about you" for the browser preview and tests. Stateful, so
  * Yes, Edit, No and delete behave as they do in the app. All made up.
  */
-import type { PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData } from "../types";
+import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData } from "../types";
 import { mockProfile } from "./mockData";
 
 const DAY = 86_400;
@@ -27,6 +27,9 @@ function fact(id: string, text: string, category: PersonalFactCategory, override
     evidenceExpired: false,
     evidenceHidden: false,
     shared: overrides.status === "confirmed",
+    reason: null,
+    ruledOut: null,
+    replacedAt: null,
     ...overrides,
   };
 }
@@ -67,6 +70,20 @@ function seedFacts(): PersonalFacts {
           visit(7, 9, "Editorial typography examples", "design.example"),
         ],
       }),
+      fact("fact-hosting", "Host client sites on one small server", "decision", {
+        status: "confirmed",
+        confirmedAt: nowSeconds() - 6 * DAY,
+        reason: "One predictable bill when traffic jumps",
+        ruledOut: "Serverless hosting",
+      }),
+    ],
+    earlier: [
+      fact("fact-shared-hosting", "Host client sites on shared hosting", "decision", {
+        status: "replaced",
+        confirmedAt: nowSeconds() - 90 * DAY,
+        replacedAt: nowSeconds() - 6 * DAY,
+        reason: "Cheapest to start with",
+      }),
     ],
     counts: { approvedUnchanged: 1, approvedEdited: 1, rejected: 2 },
     dropped: { evidence: 6, relevance: 3, sensitive: 1, duplicate: 4, limit: 0, wording: 2 },
@@ -94,11 +111,21 @@ export function previewProfile(): ProfileData {
   };
 }
 
-export function previewFactAction(id: string, action: PersonalFactAction, text?: string): PersonalFacts {
-  const current = [...facts.suggested, ...facts.needsReview, ...facts.confirmed].find((item) => item.id === id);
+/** The details as stored: blank is none. */
+const stored = (details?: DecisionDetails) =>
+  details ? { reason: details.reason.trim() || null, ruledOut: details.ruledOut.trim() || null } : {};
+
+export function previewAddDecision(choice: string, details: DecisionDetails): PersonalFacts {
+  const added = fact(`decision-${facts.confirmed.length + facts.earlier.length}`, choice.trim(), "decision", { status: "confirmed", confirmedAt: nowSeconds(), ...stored(details) });
+  facts = { ...facts, confirmed: [added, ...facts.confirmed] };
+  return facts;
+}
+
+export function previewFactAction(id: string, action: PersonalFactAction, text?: string, details?: DecisionDetails): PersonalFacts {
+  const current = [...facts.suggested, ...facts.needsReview, ...facts.confirmed, ...facts.earlier].find((item) => item.id === id);
   if (!current) throw new Error("This fact no longer exists.");
   const without = (list: PersonalFact[]) => list.filter((item) => item.id !== id);
-  const rest: PersonalFacts = { ...facts, suggested: without(facts.suggested), needsReview: without(facts.needsReview), confirmed: without(facts.confirmed) };
+  const rest: PersonalFacts = { ...facts, suggested: without(facts.suggested), needsReview: without(facts.needsReview), confirmed: without(facts.confirmed), earlier: without(facts.earlier) };
   const wording = text?.trim();
   const changed = Boolean(wording && wording !== current.text);
   if (action === "approve") {
@@ -107,7 +134,10 @@ export function previewFactAction(id: string, action: PersonalFactAction, text?:
   } else if (action === "still_true") {
     rest.confirmed = [{ ...current, status: "confirmed", shared: true, confirmedAt: nowSeconds() }, ...rest.confirmed];
   } else if (action === "edit") {
-    rest.confirmed = facts.confirmed.map((item) => (item.id === id ? { ...item, text: wording || item.text, userEdited: item.userEdited || changed } : item));
+    rest.confirmed = facts.confirmed.map((item) => (item.id === id ? { ...item, text: wording || item.text, userEdited: item.userEdited || changed, ...stored(details) } : item));
+  } else if (action === "change") {
+    rest.earlier = [{ ...current, status: "replaced", shared: false, replacedAt: nowSeconds() }, ...rest.earlier];
+    rest.confirmed = [fact(`${id}-next`, wording ?? "", current.category, { status: "confirmed", confirmedAt: nowSeconds(), ...stored(details) }), ...rest.confirmed];
   } else if (action === "reject") {
     rest.counts = { ...facts.counts, rejected: facts.counts.rejected + 1 };
   }

@@ -33,9 +33,9 @@ pub enum PauseDuration {
     UntilResumed,
 }
 
-impl TryFrom<&str> for PauseDuration {
-    type Error = String;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl std::str::FromStr for PauseDuration {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "1h" => Ok(Self::OneHour),
             "tomorrow" => Ok(Self::UntilTomorrow),

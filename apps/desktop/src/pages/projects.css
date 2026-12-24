@@ -273,6 +273,13 @@
 .fact-actions { display: flex; align-items: center; gap: var(--space-1); }
 .fact-edit { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .fact-edit > :first-child { flex: 1 1 260px; }
+.fact-edit.has-details { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; max-width: 520px; }
+.fact-form-actions { display: flex; gap: var(--space-2); }
+.fact-details { display: grid; gap: 2px; margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.fact-ask { margin-top: var(--space-3); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.fact-ask > .fact-text { margin: 0 0 var(--space-2); }
+.fact-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-4); }
+.memory-group .fact-group-head h3 { margin: 0; }
 .fact-row > .now-error, .fact-why { grid-column: 1 / -1; margin: 0; }
 .fact-why { color: var(--text-2); font-size: var(--text-sm); }
 .fact-why summary { width: fit-content; color: var(--text-3); cursor: pointer; }

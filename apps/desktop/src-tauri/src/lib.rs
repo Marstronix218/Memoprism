@@ -208,6 +208,7 @@ pub fn run() {
             commands::get_profile,
             commands::get_personal_facts,
             commands::personal_fact_action,
+            commands::add_personal_decision,
             commands::confirm_profile_item,
             commands::get_settings,
             commands::get_browser_profiles,

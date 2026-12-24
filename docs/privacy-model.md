@@ -178,6 +178,26 @@ approve it.
 - **Rewording is matched by words, not meaning.** Memoprism recognizes a rejected
   fact by its distinctive words, so the same idea in entirely different words
   can still be suggested.
+- **Only you say why.** Activity can show what you compared, never why you chose.
+  After you approve a plan, preference or skill, Memoprism asks once what made you
+  pick it and what you ruled out. You can skip it. Those two fields hold only
+  your words: the model never reads or writes them, and the database refuses them on a
+  suggestion. They are shared together with the fact they belong to.
+- **Decisions you enter** in Memory are facts in your own words, so the
+  sensitive-topic filter does not apply to them. The on-device model is shown
+  what you chose, so that it does not suggest it again, but never your reason or
+  what you ruled out.
+- **A changed decision stops being shared at once.** **Changed my mind** stores the
+  new decision and moves the old one, with its reason, to **Earlier decisions** on
+  your Mac. Agents never get it, not even as history. An agent that read it
+  before may keep a copy.
+- **Agents get what fits, not everything.** With a topic, an agent gets at most 10
+  approved facts, decisions and notes that match it. Without one it gets at most
+  10 preferences and 10 notes, which can apply to any answer, and how many facts
+  of each kind there are, without their text. Matching compares words on your
+  Mac, without the model, so it can miss a fact that is worded differently or
+  include one that shares a word. It limits what is off topic; it is not a
+  permission. An agent with the profile scope can ask about any topic.
 - **Confirming an inferred item** in Memory turns exactly that text into a
   confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
   not apply.
@@ -188,8 +208,9 @@ approve it.
   every suggestion citing that activity. When activity reaches its 30-day limit,
   a suggestion stays only while its remaining evidence covers two different
   days. A confirmed fact is your own statement: it stays when its evidence is
-  gone, unless its text names an excluded site. `Delete everything` clears all
-  facts, hashes and counts.
+  gone, unless it names an excluded site, in its text, its reason or what was
+  ruled out. The same holds for decisions, earlier ones included. `Delete
+  everything` clears all facts, decisions, hashes and counts.
 - **Local counts.** Memory shows how many suggestions you approved unchanged,
   approved after editing or rejected, and how many were dropped before you saw
   them and why. These are numbers only, with no fact text, and are never sent.
@@ -276,7 +297,7 @@ scope details.
 
 | Scope | Typical returned content |
 | --- | --- |
-| profile | Facts about you that you approved, and notes you wrote; never suggestions or the inferred profile |
+| profile | Facts and decisions you approved and notes you wrote, only those that fit the topic asked about; never suggestions, changed decisions or the inferred profile |
 | projects | Active projects (only those the agent may see, below), workflow titles and step summaries, goals |
 | recent_activity | Counts and durations by app and domain, editor counts |
 | search | Query-matched aggregates, plus approved facts and your notes only when profile is allowed |
@@ -307,8 +328,9 @@ anything in the request:
   from selected projects only.
 - `report_project_update` to a hidden project is refused with the same error
   as an unknown project, before any one-time approval is used.
-- `get_profile` and `search_context` leave out an approved fact or note naming a
-  hidden project (as whole words). A fact that describes a hidden project
+- `get_profile` and `search_context` leave out an approved fact, decision or note
+  naming a hidden project (as whole words), also when only a decision's reason or
+  what was ruled out names it. A fact that describes a hidden project
   without naming it is still shared.
 
 A selection is stored as project ids, so it follows a renamed project.

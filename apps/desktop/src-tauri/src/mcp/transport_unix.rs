@@ -181,11 +181,11 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let hub = hub();
-        let fact = "Learning marimba music";
+        let fact = "Prefers marimba music";
         crate::intelligence::personal_facts::insert_for_test(
             &hub.db,
             fact,
-            "skill",
+            "preference",
             "confirmed",
             chrono::Utc::now().timestamp(),
         );

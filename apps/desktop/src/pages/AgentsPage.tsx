@@ -46,7 +46,7 @@ const SCOPE_OPTIONS: SelectOption[] = Object.entries(SCOPE_NAMES).map(([value, l
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
 const PROJECT_UPDATES_COPY = "Let this agent report project progress — stored as agent-reported, reviewable, never treated as confirmed.";
 const PROJECT_ACCESS_COPY = "Applies to everything this agent reads: project lists, project context and reports, and recent, search and raw activity, which include only activity Memoprism attributed to the selected projects (never unassigned activity). Anything that names another project is left out, including facts about you and your notes.";
-const PROFILE_COPY = "Profile covers the facts about you that you approved and the notes you wrote in Memory. What Memoprism only guessed is never included.";
+const PROFILE_COPY = "Profile covers the facts and decisions you approved and the notes you wrote in Memory. The agent gets what fits its question, not everything at once. What Memoprism only guessed is never included.";
 const RECENT_ACTIVITY_COPY = "Recent activity covers activity summaries and project context. Project context also needs the Projects permission.";
 /** Current projects an allowlist covers, by current or earlier name. */
 const coveredProjects = (allowlist: string[], projects: McpProjectChoice[]) => projects.filter((project) => project.keys.some((key) => allowlist.includes(key)));

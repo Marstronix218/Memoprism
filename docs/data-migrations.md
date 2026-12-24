@@ -145,5 +145,13 @@ Restoring loses any data recorded after the backup was taken.
   `personal_fact_counters` for Facts about you. It only creates tables, and
   existing rows, including notes and the inferred profile, are untouched.
   Schema repair re-creates the tables when they are missing.
+- **v23** (`MIGRATION_PERSONAL_DECISIONS`) rebuilds `personal_facts` and
+  `personal_fact_evidence` to add `reason` and `ruled_out` and to admit the
+  category `decision`, the origin `user` and the status `replaced`. Every fact
+  is copied unchanged, with both new columns empty, and so is every evidence
+  link that names an existing fact. A check refuses a reason, a ruled-out text
+  or the decision category on a suggestion. Tombstones and counters are not
+  touched. The usual pre-migration backup is taken, and schema repair re-applies
+  the change when the columns are missing.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

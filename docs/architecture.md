@@ -166,10 +166,27 @@ the profile refresh.
 activity_events → digest by topic and day → local model proposals
   → checks in Rust: wording, evidence on 2+ days, relevance, sensitive topics,
                     duplicates and rejected facts, limits (drops are counted)
-  → suggested ── user: Yes / Edit ──► confirmed ──► get_profile, search_context
+  → suggested ── user: Yes / Edit ──► confirmed ──► relevance ──► get_profile, search_context
               └─ user: No ──► rejected (text erased, hashed tombstone)
 confirmed plan, 30 days without support → "Still true?" (not shared)
+confirmed + reason / ruled out (user only) = decision
+decision ── user: Changed my mind ──► replaced (history, not shared) + new decision
 ```
+
+A decision is a confirmed fact with the user's `reason` or `ruled_out`, or one
+the user entered (`category` `decision`), in the same table. So approval,
+exclusions, purges, plans going quiet, deletion and the sharing rule need no
+second implementation. Project decisions stay in project memory: they are
+observed, inferred or reported by agents, belong to one project, and reach
+agents only through `get_project_context`. A personal decision is never copied
+into a project or the other way round.
+
+`intelligence/relevance.rs` picks what fits a topic by shared words, without the
+model: the same question gives the same answer, and it works before the model
+is downloaded. A shared name outranks a related everyday word ("hotel" and
+"trip"), which counts only when no name matches. A kind ("what are my plans")
+counts only when no subject is named. Agents are told to send related words, and
+an empty answer says that nothing matched.
 
 The sharing rule is applied where the MCP payload is built, including the
 30-day check for plans, so it does not depend on scheduled upkeep. In-app chat
@@ -189,7 +206,7 @@ work while the model is absent. The child process exits on app shutdown.
 
 SQLite holds raw event metadata, work sessions, the project registry
 (projects, names, associations, resources, events, session overrides),
-project memory (items, evidence links, tombstones), personal facts (same three parts, plus counts), agent project reports, retained profiles and corrections, workflows
+project memory (items, evidence links, tombstones), personal facts and decisions (same three parts, plus counts), agent project reports, retained profiles and corrections, workflows
 and goal reviews, prediction/Discovery state, configuration, agent client
 hashes/grants/requests/audit and optional local usage events. App-data schema
 changes have a protected consistent backup before migration or repair.

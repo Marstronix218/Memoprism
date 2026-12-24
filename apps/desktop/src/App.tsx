@@ -1183,7 +1183,7 @@ function ProfilePage() {
       <PageHeader
         eyebrow="Personal memory"
         title="What Memoprism remembers about you"
-        description="Who you are and how you work, from what you told Memoprism and what it noticed. Agents you allow see only the facts you approve and the notes you wrote. Each project keeps its own memory."
+        description="Who you are and how you work, from what you told Memoprism and what it noticed. Agents you allow see only the facts and decisions you approve and the notes you wrote. Each project keeps its own memory."
         actions={(
           <div className="inline-actions">
             <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>

@@ -131,6 +131,21 @@ describe("browser preview API", () => {
     stop();
   });
 
+  it("clears cached answers when a decision is added or changed", async () => {
+    const reasons: (string | undefined)[] = [];
+    const stop = onResourceCacheClear((command) => reasons.push(command));
+    const added = await api.addPersonalDecision("Bill by the project", { reason: " ", ruledOut: "Hourly billing" });
+    expect(added.confirmed[0]).toMatchObject({ text: "Bill by the project", category: "decision", reason: null, ruledOut: "Hourly billing" });
+    expect(reasons).toContain("add_personal_decision");
+    expect(reasons).not.toContain("forget_personal_fact");
+    const changed = await api.personalFactAction(added.confirmed[0].id, "change", "Bill by the week", { reason: "", ruledOut: "" });
+    expect(changed.confirmed[0]).toMatchObject({ text: "Bill by the week", ruledOut: null, shared: true });
+    expect(changed.earlier[0]).toMatchObject({ text: "Bill by the project", status: "replaced", shared: false });
+    // An answer already shown may rest on the old decision.
+    expect(reasons).toContain("forget_personal_fact");
+    stop();
+  });
+
   it("moves a confirmed inference out of the preview profile and into facts", async () => {
     const profile = await api.confirmProfileItem("skill-ts");
     expect(profile.sections.flatMap((section) => section.items).some((item) => item.id === "skill-ts")).toBe(false);
