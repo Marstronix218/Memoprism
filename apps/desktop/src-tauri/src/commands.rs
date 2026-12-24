@@ -180,7 +180,6 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         .collect::<Vec<_>>();
     let threads = dashboard_threads(
         db,
-        &settings,
         &rules,
         end_at,
         &thread_history,
@@ -305,7 +304,6 @@ pub(crate) fn paged_history(
 /// 7-day lookback; a wider range only adds older evidence for review.
 pub(crate) fn dashboard_threads(
     db: &Database,
-    settings: &Settings,
     rules: &Exclusions,
     end_at: i64,
     history: &[crate::models::ActivityEvent],
@@ -316,13 +314,7 @@ pub(crate) fn dashboard_threads(
     let semantic_topic =
         |event: &crate::models::ActivityEvent| event.id.and_then(|id| semantic.get(&id));
     let topics = thread_event_topics(history, &semantic, rules);
-    let projects = crate::projects::effective_projects(
-        &db.profile()?.active_projects,
-        &db.corrections()?,
-        &settings.suppressed_profile_items,
-        rules,
-    )
-    .active;
+    let projects = crate::projects::resolved(db)?.active;
     let continuity = recommendations
         .iter()
         .filter(|item| item.kind == "continuity")
@@ -1178,6 +1170,11 @@ fn save_project_correction_in(
                 "{name} is retired — restore it first."
             )));
         }
+        crate::models::CorrectionKind::ProjectRename => {
+            if let Some(from) = target.as_deref() {
+                crate::project_registry::check_rename_correction(db, from, &name)?;
+            }
+        }
         // Adding a retired project restores it; it is added only if restoring
         // alone does not bring it back.
         crate::models::CorrectionKind::ProjectAdd if !retirements.is_empty() => {
@@ -1237,8 +1234,9 @@ pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppR
             }
             Ok(())
         })?;
-        // A dismissed project leaves the agents' allowlists.
-        state.db.mcp_prune_project_allowlists().map(|_| ())
+        // A dismissed suggestion is ignored and a dismissed project
+        // archived; the registry prunes agents' allowlists.
+        state.db.sync_project_registry()
     })?;
     profile_to_ui(&state.db)
 }
@@ -1614,8 +1612,9 @@ fn mcp_overview(state: &AppState) -> AppResult<Value> {
                 && grant.expires_at.is_none_or(|at| at > now)
         })
         .collect::<Vec<_>>();
-    // Current projects for the per-agent project control. `key` is what an
-    // allowlist stores; `keys` adds earlier names, which keep access after a rename.
+    // Current projects for the per-agent project control. `id` is what an
+    // allowlist stores (it survives renames); `key`/`keys` are kept for
+    // older views.
     let projects = crate::projects::resolved(&state.db)?
         .active
         .iter()
@@ -1625,7 +1624,7 @@ fn mcp_overview(state: &AppState) -> AppResult<Value> {
                 .map(|name| crate::projects::project_key(name))
                 .filter(|key| !key.is_empty())
                 .collect::<Vec<_>>();
-            json!({"name":project.name,"key":crate::projects::project_key(&project.name),"keys":keys})
+            json!({"id":project.id,"name":project.name,"key":crate::projects::project_key(&project.name),"keys":keys})
         })
         .collect::<Vec<_>>();
     Ok(
@@ -1681,7 +1680,8 @@ pub fn set_mcp_grant(
     mcp_overview(&state)
 }
 /// Limits which projects an agent may see: `null` = every project, `[]` =
-/// none, otherwise keys (or names) of current projects.
+/// none, otherwise registry ids (or, for compatibility, names) of active or
+/// archived projects. Stored as ids.
 #[tauri::command]
 pub fn set_mcp_project_allowlist(
     client_id: String,
@@ -2168,6 +2168,9 @@ pub(crate) fn search_work_project(
         .map(|hit| {
             let (kind, source) = match hit.kind {
                 "memory" => ("memory", "memory"),
+                // Attached resources are the user's own material: shown
+                // with Memory, marked by their source.
+                "resource" => ("memory", "resource"),
                 "screen" => ("screen", "screen"),
                 "session" => ("activity", "session"),
                 _ => ("activity", "project"),
@@ -2258,6 +2261,22 @@ pub(crate) fn search_work_local(
     if !states_time {
         let memories = safe_local_search(&profile, &corrections, query, 8);
         hits.extend(memory_hits(&memories, &terms, &exclusions));
+        // Resources attached to projects (undated, like Memory).
+        hits.extend(
+            crate::intelligence::understanding::search_resources(db, &exclusions, query)?
+                .into_iter()
+                .map(|hit| WorkSearchHit {
+                    kind: "memory",
+                    title: hit.title,
+                    detail: hit.detail,
+                    url: hit.url,
+                    app_name: None,
+                    source: Some("resource".into()),
+                    last_seen_at: Some(timestamp(hit.at)),
+                    occurrences: None,
+                    user_confirmed: Some(true),
+                }),
+        );
     }
 
     Ok(WorkSearchResult {
@@ -2307,10 +2326,11 @@ pub async fn get_project_brief(
     project: String,
     sections: Option<Vec<String>>,
     budget_tokens: Option<usize>,
+    resource_ids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<crate::intelligence::understanding::ProjectBrief>> {
     use crate::intelligence::understanding::{
-        project_understanding, render_brief, Purpose, BRIEF_SECTION_IDS,
+        project_understanding, render_brief, selected_knowledge, Purpose, BRIEF_SECTION_IDS,
     };
     if let Some(unknown) = sections
         .iter()
@@ -2327,14 +2347,26 @@ pub async fn get_project_brief(
     let db = state.db.clone();
     blocking(move || {
         let rules = Exclusions::from_settings(&db.settings()?);
-        Ok(project_understanding(
+        let Some(mut understanding) = project_understanding(
             &db,
             &rules,
             &project,
             Utc::now().timestamp(),
             Purpose::Brief,
         )?
-        .map(|understanding| render_brief(&understanding, sections.as_deref(), budget)))
+        else {
+            return Ok(None);
+        };
+        // The resources the user picked replace the pinned ones.
+        if let Some(ids) = &resource_ids {
+            understanding.knowledge =
+                selected_knowledge(&db, &rules, &understanding.project.project_id, ids)?;
+        }
+        Ok(Some(render_brief(
+            &understanding,
+            sections.as_deref(),
+            budget,
+        )))
     })
     .await
 }
@@ -2958,12 +2990,7 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             .collect::<Vec<_>>()
     };
     let corrections = db.corrections()?;
-    let resolved = crate::projects::effective_projects(
-        &profile.active_projects,
-        &corrections,
-        suppressed,
-        &Exclusions::from_settings(&settings),
-    );
+    let resolved = crate::projects::resolved(db)?;
     let projects = resolved
         .active
         .iter()
@@ -2982,6 +3009,7 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             });
             json!({
                 "id":id,
+                "projectId":project.id,
                 "label":project.name,
                 "description":project.renamed.as_ref().map(|(_, from)| format!("Renamed from {from}")),
                 "confidence":correction_id.is_none().then_some(0.7),
@@ -3479,9 +3507,7 @@ fn chat_fact_scope(
     let project = crate::projects::Project {
         name: identity.name.clone(),
         aliases: identity.aliases.clone(),
-        added_by: None,
-        renamed: None,
-        model_name: None,
+        ..Default::default()
     };
     let attributed = crate::work_threads::attribute_events(
         &evidence.events,
@@ -3619,6 +3645,349 @@ fn format_duration(seconds: i64) -> String {
     } else {
         format!("{} minutes", (seconds / 60).max(1))
     }
+}
+
+// ------------------------------------------------------------ project registry
+
+/// Runs a registry change under the MCP policy lock (agents see projects),
+/// off the main thread, and notifies connected agents afterwards.
+async fn project_write<T: Send + 'static>(
+    state: &State<'_, AppState>,
+    work: impl FnOnce(&Database) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let db = state.db.clone();
+    let hub = state.mcp.clone();
+    blocking(move || hub.with_policy_write(|| work(&db))).await
+}
+
+/// Active and suggested projects, and archived ones when asked.
+#[tauri::command]
+pub async fn list_projects(
+    include_archived: Option<bool>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectRecord>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::list_projects(&db, include_archived.unwrap_or(false)))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_project(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::get_project(&db, &project_id)).await
+}
+
+#[tauri::command]
+pub async fn create_project(
+    name: String,
+    description: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::create_project(db, &name, description.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_project(
+    project_id: String,
+    patch: crate::project_registry::ProjectPatch,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::update_project(db, &project_id, &patch)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_project_status(
+    project_id: String,
+    status: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::set_project_status(db, &project_id, &status)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn accept_project_suggestion(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::accept_suggestion(db, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ignore_project_suggestion(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::ignore_suggestion(db, &project_id)
+    })
+    .await
+}
+
+/// Deletes a project; see [`crate::project_registry::delete_project`] for
+/// what `forget_learned` removes. Raw activity is never deleted.
+#[tauri::command]
+pub async fn delete_project(
+    project_id: String,
+    forget_learned: bool,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::delete_project(db, &project_id, forget_learned)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_project_user_context(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectContext> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::get_user_context(&db, &project_id)).await
+}
+
+/// Saves about / objective / instructions. A stale `expected_updated_at`
+/// fails with an error whose message starts with `conflict:`.
+#[tauri::command]
+pub async fn save_project_user_context(
+    project_id: String,
+    patch: crate::project_registry::ContextPatch,
+    expected_updated_at: i64,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectContext> {
+    project_write(&state, move |db| {
+        crate::project_registry::save_user_context(db, &project_id, &patch, expected_updated_at)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_project_associations(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectAssociation>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::list_associations(&db, &project_id)).await
+}
+
+#[tauri::command]
+pub async fn add_project_association(
+    project_id: String,
+    kind: String,
+    value: String,
+    mode: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectAssociation> {
+    project_write(&state, move |db| {
+        crate::project_registry::add_association(
+            db,
+            &project_id,
+            &kind,
+            &value,
+            mode.as_deref().unwrap_or("include"),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_project_association(
+    project_id: String,
+    association_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::remove_association(db, &project_id, &association_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_project_merge(
+    source_id: String,
+    target_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::MergePreview> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::preview_merge(&db, &source_id, &target_id)).await
+}
+
+#[tauri::command]
+pub async fn merge_projects(
+    source_id: String,
+    target_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::merge_projects(db, &source_id, &target_id)
+    })
+    .await
+}
+
+/// Moves a work session to an active project, or to none (`projectId: null`).
+#[tauri::command]
+pub async fn reassign_work_session(
+    session_id: String,
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::reassign_work_session(db, &session_id, project_id.as_deref())
+    })
+    .await
+}
+
+/// The project's history, newest first, before `before` (all when absent).
+#[tauri::command]
+pub async fn get_project_history(
+    project_id: String,
+    before: Option<i64>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectHistoryEntry>> {
+    let db = state.db.clone();
+    blocking(move || {
+        crate::project_registry::project_history(&db, &project_id, before, limit.unwrap_or(50))
+    })
+    .await
+}
+
+/// The workflows seen during the project's work sessions (read only).
+#[tauri::command]
+pub async fn list_project_workflows(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectWorkflow>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::project_workflows(&db, &project_id)).await
+}
+
+/// Every connected agent and what it may do with the project.
+#[tauri::command]
+pub async fn get_project_agent_access(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_agents::ProjectAgentAccess>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_agents::agent_access(&db, &project_id)).await
+}
+
+/// Lets one agent read the project or not, through its allowlist.
+#[tauri::command]
+pub async fn set_project_agent_read(
+    project_id: String,
+    client_id: String,
+    allowed: bool,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::ProjectAgentAccess> {
+    project_write(&state, move |db| {
+        crate::project_agents::set_agent_read(db, &project_id, &client_id, allowed)
+    })
+    .await
+}
+
+/// What the agent would receive from `get_project_context`; nothing is sent.
+#[tauri::command]
+pub async fn preview_agent_project_context(
+    project_id: String,
+    client_id: String,
+    task: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::AgentContextPreview> {
+    let db = state.db.clone();
+    blocking(move || {
+        crate::project_agents::preview_context(&db, &project_id, &client_id, task.as_deref())
+    })
+    .await
+}
+
+/// The project's attached resources, without their stored text.
+#[tauri::command]
+pub async fn list_project_resources(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_resources::ProjectResource>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_resources::list_resources(&db, &project_id)).await
+}
+
+/// One resource with its stored text.
+#[tauri::command]
+pub async fn get_project_resource(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    let db = state.db.clone();
+    blocking(move || crate::project_resources::get_resource(&db, &id)).await
+}
+
+/// Attaches a note, pasted text, file (imported as text), folder or link.
+#[tauri::command]
+pub async fn add_project_resource(
+    project_id: String,
+    input: crate::project_resources::ResourceInput,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    // Read the file first; the policy lock is held only for the write.
+    let db = state.db.clone();
+    let prepared =
+        blocking(move || crate::project_resources::prepare_resource(&db, &project_id, input))
+            .await?;
+    project_write(&state, move |db| {
+        crate::project_resources::insert_prepared(db, prepared)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_project_resource(
+    id: String,
+    patch: crate::project_resources::ResourcePatch,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    project_write(&state, move |db| {
+        crate::project_resources::update_resource(db, &id, &patch)
+    })
+    .await
+}
+
+/// Re-imports a file (or checks a folder still exists).
+#[tauri::command]
+pub async fn refresh_project_resource(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    // Read the file first; the policy lock is held only for the write.
+    let db = state.db.clone();
+    let prepared = blocking(move || crate::project_resources::prepare_refresh(&db, &id)).await?;
+    project_write(&state, move |db| {
+        crate::project_resources::apply_refresh(db, prepared)
+    })
+    .await
+}
+
+/// Deletes Memoprism's stored copy; never the original file.
+#[tauri::command]
+pub async fn remove_project_resource(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_resources::remove_resource(db, &id)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -4365,7 +4734,18 @@ mod tests {
             save_project_correction_in(&db, kind, name, target, None).unwrap()
         };
         saved("project_rename", "Memoprism", Some("Memoprism alpha"));
-        saved("project_rename", "Memoprism", Some("Memoprism site"));
+        // Renaming onto another project's name used to merge them without a
+        // preview; it is refused now, pointing at Merge.
+        let refused = save_project_correction_in(
+            &db,
+            "project_rename",
+            "Memoprism",
+            Some("Memoprism site"),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("Merge"), "{refused}");
         saved("project_add", "Orion", None);
         let retired = saved("project_retire", "Payroll", None);
         let retire_id = retired["savedCorrectionId"].as_str().unwrap().to_string();
@@ -4376,16 +4756,13 @@ mod tests {
             .iter()
             .map(|item| item["label"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["Memoprism", "Orion"]);
+        assert_eq!(labels, ["Memoprism", "Memoprism site", "Orion"]);
         assert_eq!(items[0]["provenance"], "user");
         assert_eq!(items[0]["correctionKind"], "project_rename");
         assert_eq!(items[0]["renamedFrom"], "Memoprism alpha");
         assert_eq!(items[0]["description"], "Renamed from Memoprism alpha");
-        assert_eq!(
-            items[0]["aliases"],
-            json!(["Memoprism alpha", "Memoprism site"])
-        );
-        assert_eq!(items[1]["correctionKind"], "project_add");
+        assert_eq!(items[0]["aliases"], json!(["Memoprism alpha"]));
+        assert_eq!(items[2]["correctionKind"], "project_add");
         assert_eq!(section["retired"][0]["label"], "Payroll");
         assert_eq!(section["retired"][0]["correctionId"], retire_id.as_str());
         // Typed corrections live in the project section, notes in their own.
@@ -4399,7 +4776,11 @@ mod tests {
         let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
         assert_eq!(
             threads,
-            owned(&[("orion", "active", 1), ("memoprism", "active", 2)])
+            owned(&[
+                ("orion", "active", 1),
+                ("memoprism", "active", 2),
+                ("memoprism-site", "discovered", 0)
+            ])
         );
 
         // Removing the retirement restores the project.

@@ -7,11 +7,14 @@ hosted backend.
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| React/Vite | `apps/desktop/src` | Setup, Now (ask/search, where you left off, context brief), Agents, Memory, read-only workflows, Threads, Activity, Settings |
+| React/Vite | `apps/desktop/src` | Setup, Now (cross-project ask, continue working, attention), Search, Projects (overview, context, resources, history, agents, workflows), Memory, Agents, read-only Workflows, Activity, Settings |
 | Rust/Tauri | `apps/desktop/src-tauri/src` | Native IPC, collection, scheduling and application lifecycle |
 | `db.rs`, `exclusions.rs`, `capture.rs` | Rust core | SQLite, backups, shared exclusion and pause rules, preview and purge |
 | `model/` | Rust core | Pinned model manifest, resumable download, verified model, local inference tasks, llama-server supervision |
 | `agent/` | Rust core | Semantic normalization, workflow mining and goal inference |
+| `project_registry.rs`, `projects.rs` | Rust core | Project registry (stable `prj_…` ids, names and aliases, status, user-authored context, associations, merge, history, project-linked workflows); the one project list every reader uses |
+| `project_resources.rs` | Rust core | Notes, pasted text, imported text files, folder and link references attached to a project; limits, secrets denylist, refresh and removal |
+| `project_agents.rs` | Rust core | Per-project agent access (read and report), allowlist edits, and the side-effect-free preview of what an agent would receive |
 | `intelligence/` | Rust core | Evidence loading, work sessions, validated session summaries, project memory lifecycle, project understanding, scoped search, briefs and agent context |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
 | `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
@@ -46,6 +49,47 @@ image can be read into memory. WAL changes participate in backfill detection. Ed
 paths and timestamps. Current exclusions and pause spans apply to every
 collector and the SQLite activity write path.
 
+## Projects
+
+The registry is the single project list. Every project has a stable id
+(`prj_…`); `project_names` maps each name key (current name, aliases, model
+names) to one id, so tables keyed by `project_key` resolve through it.
+Model-inferred names become `suggested` projects (used for session
+attribution, never shown to agents) until the user accepts them; user-created
+projects are `active` at once; archived projects keep their data but are not
+served to agents. Merge and delete rewrite names, memory, sessions, resources
+and allowlists in one transaction.
+
+```text
+user (create, rename, context, resources, associations)   model names
+        │                                                       │
+        └───────────── project_registry ◄── sync_in ────────────┘
+                            │ ids + name keys
+   work_sessions / memory / reports / resources (by project_key or id)
+                            │
+            intelligence::understanding (one canonical view)
+       ┌────────────┬───────────────┬────────────────┬─────────────┐
+   Overview     brief (local,    search_work     chat(project)   MCP get_project_context
+   (UI)         copy only)       (project or all) (Agent purpose) (allowlist + grants)
+```
+
+- **User-authored context** (`about`, `objective`, `instructions`) lives on the
+  project row, never passes through the model, and is never overwritten by
+  inference. A user objective replaces the inferred one as current.
+- **Resources** are private by default. Search and the user's brief read them;
+  agents and chat read only those marked shared with agents. Links are stored,
+  never fetched; folders are associations, never scanned.
+- **Agent access** is an allowlist of project ids per agent plus the existing
+  consent grants. `preview_agent_project_context` calls the same
+  `mcp::hub::prepare_call` as a real request and writes nothing.
+- **Briefs** (`get_project_brief`) render the canonical understanding with the
+  sections, length and resources the user picks. They are only copied to the
+  clipboard by the user; nothing is sent, and they are separate from what an
+  agent is authorized to read.
+- **Workflows** stay global. `list_project_workflows` links a workflow to a
+  project when at least two, and at least half, of its recorded occurrences
+  overlap that project's work sessions. It is read only.
+
 ## Context intelligence
 
 `intelligence/` is the single owner of project understanding. React, chat,
@@ -75,7 +119,7 @@ activity_events + screen_segments
                           open/resolved/stale, recorded, disputed)
   → understanding         ProjectUnderstanding, project-scoped search,
                           brief rendering, agent_context
-  → Now / Memory / Threads | get_project_brief | chat(project) | MCP get_project_context
+  → Projects / Now / Search | get_project_brief | chat(project) | MCP get_project_context
 ```
 
 Refresh cost (release, `cargo test --release refresh_benchmark -- --ignored --nocapture`, 14 days, 4 projects + browsing): ≈10.5k events → active tick 2.5 ms, idle tick 0.3 ms, first full refresh 0.19 s; ≈20k → 4.8 ms / 0.6 ms / 0.39 s; ≈20k with the open session spanning the whole day → 20 ms (rebuild covers that day).
@@ -123,8 +167,9 @@ work while the model is absent. The child process exits on app shutdown.
 
 ## Storage and migration
 
-SQLite holds raw event metadata, work sessions, project memory (items,
-evidence links, tombstones), agent project reports, retained profiles and corrections, workflows
+SQLite holds raw event metadata, work sessions, the project registry
+(projects, names, associations, resources, events, session overrides),
+project memory (items, evidence links, tombstones), agent project reports, retained profiles and corrections, workflows
 and goal reviews, prediction/Discovery state, configuration, agent client
 hashes/grants/requests/audit and optional local usage events. App-data schema
 changes have a protected consistent backup before migration or repair.

@@ -868,7 +868,16 @@ pub(crate) fn store(
         delete_session(conn, id)?;
         counts.deleted += 1;
     }
+    // The user's manual reassignments win over attribution.
+    let overrides = crate::project_registry::session_overrides_in(conn)?;
     for session in sessions {
+        let reassigned = overrides.get(&session.id).map(|project| {
+            let mut session = session.clone();
+            session.project_key = project.as_ref().map(|(key, _)| key.clone());
+            session.project_name = project.as_ref().map(|(_, name)| name.clone());
+            session
+        });
+        let session = reassigned.as_ref().unwrap_or(session);
         match write_session(conn, session, now)? {
             Written::Inserted => counts.inserted += 1,
             Written::Updated => counts.updated += 1,
@@ -1066,9 +1075,7 @@ pub(crate) fn repair_after_deletion(
         let project = project_name.map(|name| Project {
             name,
             aliases: Vec::new(),
-            added_by: None,
-            renamed: None,
-            model_name: None,
+            ..Default::default()
         });
         let repaired = session(
             &evidence,
@@ -1407,9 +1414,7 @@ mod tests {
             .map(|name| Project {
                 name: name.to_string(),
                 aliases: Vec::new(),
-                added_by: None,
-                renamed: None,
-                model_name: None,
+                ..Default::default()
             })
             .collect()
     }
@@ -1647,9 +1652,7 @@ mod tests {
         let renamed = vec![Project {
             name: "Memoprism Desktop".into(),
             aliases: vec!["Memoprism".into()],
-            added_by: None,
-            renamed: None,
-            model_name: None,
+            ..Default::default()
         }];
         let evidence = EvidenceSet::from_parts(events(), Vec::new(), &Exclusions::default());
         let renamed = reconstruct(&evidence, &renamed, T + 86_400);
@@ -1680,9 +1683,7 @@ mod tests {
         let projects = vec![Project {
             name: "Memoprism Desktop".into(),
             aliases: vec!["Memoprism".into()],
-            added_by: None,
-            renamed: None,
-            model_name: None,
+            ..Default::default()
         }];
         let renamed = reconstruct(&evidence, &projects, T + 86_400);
         let counts = store(&conn, &renamed, 0, T + MIN).unwrap();

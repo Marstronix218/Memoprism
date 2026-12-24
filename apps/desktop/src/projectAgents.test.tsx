@@ -1,0 +1,94 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { api } from "./lib/api";
+import { previewProjectAgentAccess, resetPreviewAgentAccess } from "./lib/agentAccessPreview";
+
+async function renderAgentsTab(projectId = "prj_memoprism") {
+  window.location.hash = `#/projects/${projectId}/agents`;
+  render(<App />);
+  return screen.findByRole("table");
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
+  vi.spyOn(api, "projectBrief").mockResolvedValue(null);
+});
+
+describe("project agents tab", () => {
+  it("lists each agent's read, report and last request from get_project_agent_access", async () => {
+    const access = vi.spyOn(api, "projectAgentAccess");
+    const table = await renderAgentsTab();
+    expect(access).toHaveBeenCalledWith("prj_memoprism");
+    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Agent", "Read context", "Report updates", "Last requested"]);
+    const claude = within(table).getByRole("row", { name: /Claude Code/ });
+    expect(within(claude).getByRole("switch", { name: "Let Claude Code read this project" })).toBeChecked();
+    expect(within(claude).getByRole("link", { name: "Set up in Agents" })).toHaveAttribute("href", "#/agents");
+    const cursor = within(table).getByRole("row", { name: /Cursor/ });
+    expect(within(cursor).getByRole("link", { name: "Needs permission in Agents" })).toHaveAttribute("href", "#/agents");
+    expect(within(cursor).getByText("Never")).toBeInTheDocument();
+  });
+
+  it("turns reading off through the agent's project list, narrowing an all-projects agent", async () => {
+    const setRead = vi.spyOn(api, "setProjectAgentRead");
+    const table = await renderAgentsTab();
+    expect(screen.getByText(/limits it to your other current projects/)).toBeInTheDocument();
+    const toggle = within(table).getByRole("switch", { name: "Let Claude Code read this project" });
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(setRead).toHaveBeenCalledWith("prj_memoprism", "preview-claude-code", false));
+    await waitFor(() => expect(within(screen.getByRole("table")).getByRole("switch", { name: "Let Claude Code read this project" })).not.toBeChecked());
+    // Other current projects stay readable; nothing widened.
+    const other = previewProjectAgentAccess("prj_portfolio").find((row) => row.clientId === "preview-claude-code");
+    expect(other).toMatchObject({ allowlist: "listed", canRead: true });
+  });
+
+  it("approves a pending request with the existing decision command", async () => {
+    const decide = vi.spyOn(api, "decideMcpRequest");
+    await renderAgentsTab();
+    const requests = screen.getByRole("region", { name: "Waiting for your approval" });
+    expect(within(requests).getByText(/wants projects/)).toBeInTheDocument();
+    fireEvent.click(within(requests).getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => expect(decide).toHaveBeenCalledWith("preview-request-1", "allow"));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Waiting for your approval" })).not.toBeInTheDocument());
+    const cursor = within(screen.getByRole("table")).getByRole("row", { name: /Cursor/ });
+    expect(within(cursor).queryByText("Needs permission in Agents")).not.toBeInTheDocument();
+  });
+
+  it("previews the exact shared context and says nothing was sent", async () => {
+    const preview = vi.spyOn(api, "previewAgentProjectContext");
+    await renderAgentsTab();
+    const panel = screen.getByRole("region", { name: "Preview shared context" });
+    fireEvent.change(within(panel).getByRole("textbox", { name: /Task/ }), { target: { value: "Fix the collector" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Preview" }));
+
+    await waitFor(() => expect(preview).toHaveBeenCalledWith("prj_memoprism", "preview-claude-code", "Fix the collector"));
+    expect(await within(panel).findByText("Nothing was sent. This uses the same rules as a real request.")).toBeInTheDocument();
+    expect(within(panel).getByText(/Range: last 7d · Budget: about 8,192 tokens/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Your project instructions/)).toBeInTheDocument();
+    expect(within(panel).getByText("Resources and notes you have not shared")).toBeInTheDocument();
+    const text = within(panel).getByLabelText("Exact text the agent would receive");
+    expect(text.tagName).toBe("PRE");
+    expect(text.textContent).toContain("\"name\": \"Memoprism\"");
+  });
+
+  it("explains a preview the agent would not receive", async () => {
+    resetPreviewAgentAccess([{ clientId: "preview-cursor", label: "Cursor", kind: "cursor", status: "approved", reads: false, reports: false, allowlist: null, lastRequested: {}, pending: [] }]);
+    await renderAgentsTab();
+    const panel = screen.getByRole("region", { name: "Preview shared context" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Preview" }));
+    expect(await within(panel).findByText("Cursor would receive nothing: this agent has no access to projects.")).toBeInTheDocument();
+    expect(within(panel).getByText("Nothing was sent. This uses the same rules as a real request.")).toBeInTheDocument();
+    expect(within(panel).queryByLabelText("Exact text the agent would receive")).not.toBeInTheDocument();
+  });
+
+  it("shows one quiet line and a connect link when no agents are connected", async () => {
+    resetPreviewAgentAccess([]);
+    window.location.hash = "#/projects/prj_memoprism/agents";
+    render(<App />);
+    expect(await screen.findByText(/No agents are connected/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Connect an agent" })).toHaveAttribute("href", "#/agents");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});

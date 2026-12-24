@@ -389,6 +389,14 @@ export interface WorkflowStats {
 
 export type WorkflowStatus = "discovered" | "confirmed" | "dismissed";
 
+/** A workflow linked to a project: most of its recorded occurrences happened in the project's work sessions. */
+export interface ProjectWorkflow extends Workflow {
+  /** Recorded occurrences that overlap one of the project's sessions. */
+  projectOccurrences: number;
+  /** Occurrences recorded for the workflow (its evidence). */
+  recordedOccurrences: number;
+}
+
 export interface Workflow {
   id: string;
   /** The user's title, else the local model's, else the rule-based one. */
@@ -792,7 +800,7 @@ export interface ProjectUnderstanding {
 }
 
 export type BriefSectionId =
-  | "project" | "objective" | "current_work" | "recent_progress"
+  | "project" | "instructions" | "about" | "knowledge" | "objective" | "current_work" | "recent_progress"
   | "decisions" | "outstanding" | "resources" | "uncertainties";
 
 export interface BriefSection {
@@ -864,4 +872,167 @@ export interface AgentProjectReport {
   openItems: string[];
   resolved: string[];
   constraints: string[];
+}
+
+/* Project registry (Rust `project_registry`) -------------------------------- */
+/* Shared contract: docs/project-workspaces-progress.md. Timestamps are Unix seconds. */
+
+export type ProjectStatus = "active" | "archived" | "suggested";
+
+export interface ProjectRecord {
+  /** Stable id (`prj_…`); survives renames. */
+  id: string;
+  name: string;
+  description: string;
+  color?: string;
+  status: ProjectStatus;
+  origin: "user" | "discovered" | "migrated";
+  pinned: boolean;
+  aliases: string[];
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+  /** From work sessions. */
+  lastActiveAt?: number;
+  /** Most recent meaningful session headline. */
+  latestHeadline?: string;
+  /** Only for suggested projects. */
+  suggestionReason?: string;
+}
+
+/** What the user wrote about a project; never passes through the model. */
+export interface ProjectContext {
+  projectId: string;
+  /** Long-form Markdown. */
+  about: string;
+  objective: string;
+  /** Markdown, delivered to agents as user-authored project instructions. */
+  instructions: string;
+  /** Optimistic concurrency token for `save_project_user_context`. */
+  updatedAt: number;
+}
+
+export type ProjectContextField = "about" | "objective" | "instructions";
+
+export interface ProjectRecordPatch {
+  name?: string;
+  description?: string;
+  color?: string;
+  pinned?: boolean;
+}
+
+export type ResourceKind = "note" | "text" | "file" | "folder" | "url";
+
+/**
+ * A resource the user attached to a project (contract name `ProjectResource`;
+ * renamed here because `ProjectResource` is the understanding's observed resource).
+ */
+export interface ProjectResourceRecord {
+  id: string;
+  projectId: string;
+  kind: ResourceKind;
+  label: string;
+  /** Path or URL (never for note/text). */
+  location?: string;
+  /** imported = text copy stored locally. */
+  mode: "reference" | "imported";
+  status: "ready" | "missing" | "unsupported" | "tooLarge" | "error";
+  error?: string;
+  pinned: boolean;
+  sharedWithAgents: boolean;
+  byteSize?: number;
+  preview?: string;
+  /** Only from get. */
+  content?: string;
+  createdAt: number;
+  updatedAt: number;
+  refreshedAt?: number;
+}
+
+/** What `add_project_resource` takes: typed text, or a path or URL to attach. */
+export type ProjectResourceInput =
+  | { kind: "note" | "text"; label?: string; content: string }
+  | { kind: "file" | "folder"; path: string; label?: string }
+  | { kind: "url"; url: string; label?: string };
+
+export interface ProjectResourcePatch {
+  label?: string;
+  pinned?: boolean;
+  sharedWithAgents?: boolean;
+  /** Notes and pasted text only. */
+  content?: string;
+}
+
+export type AssociationKind = "folder" | "repository" | "domain" | "urlPrefix";
+
+export interface ProjectAssociation {
+  id: string;
+  projectId: string;
+  kind: AssociationKind;
+  value: string;
+  mode: "include" | "exclude";
+  createdAt: number;
+}
+
+export interface MergePreview {
+  source: ProjectRecord;
+  target: ProjectRecord;
+  names: string[];
+  sessions: number;
+  memoryItems: number;
+  resources: number;
+  agentReports: number;
+  conflicts: { field: "objective" | "instructions" | "about"; source: string; target: string }[];
+  agentsGainingAccess: { clientId: string; label: string }[];
+  agentsLosingAccess: { clientId: string; label: string }[];
+}
+
+export type ProjectHistoryKind =
+  | "session" | "decision" | "completed" | "objective" | "blocker" | "resolved"
+  | "agentReport" | "resource" | "created" | "renamed" | "archived" | "restored"
+  | "merged" | "contextEdited";
+
+export interface ProjectHistoryEntry {
+  id: string;
+  at: number;
+  kind: ProjectHistoryKind;
+  title: string;
+  detail?: string;
+  provenance?: string;
+  sessionId?: string;
+  itemId?: string;
+}
+
+export interface ProjectAgentAccess {
+  clientId: string;
+  label: string;
+  kind: string;
+  status: "pending" | "approved" | "revoked";
+  /** approved + `projects` grant + allowlist covers project. */
+  canRead: boolean;
+  /** canRead + active `project_updates` grant. */
+  canReport: boolean;
+  allowlist: "all" | "listed" | "notListed";
+  /** Last `get_project_context` or `report_project_update` call about this project. */
+  lastRequestedAt?: number;
+  /** Why the agent can't read; `needsPermission` = a rule is missing (managed on Agents). */
+  readBlockedBy?: "notApproved" | "sharingPaused" | "archived" | "notActive" | "notListed" | "needsPermission";
+  /** Why the agent can't report while it can read: no `project_updates` rule. */
+  reportBlockedBy?: "needsPermission";
+  /** Widest range the agent may read without asking. */
+  maxRange?: McpRange;
+  /** This agent's approval requests waiting for you. */
+  pendingRequests: McpRequest[];
+}
+
+export interface AgentContextPreview {
+  clientId: string;
+  projectId: string;
+  allowed: boolean;
+  reason?: string;
+  range: string;
+  budgetTokens: number;
+  text: string;
+  included: string[];
+  excluded: string[];
 }

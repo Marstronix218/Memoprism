@@ -3,6 +3,8 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearResourceCache } from "../hooks/useResource";
 import { resetNowConversation } from "../lib/nowConversation";
+import { resetPreviewProjects } from "../lib/mockData";
+import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
 
 // jsdom has no layout; the Select scrolls its active option into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -42,6 +44,8 @@ afterEach(() => {
   cleanup();
   clearResourceCache();
   resetNowConversation();
+  resetPreviewProjects();
+  resetPreviewAgentAccess();
   localStorage.clear();
   window.location.hash = "";
   delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

@@ -66,34 +66,6 @@ async function renderRoute(hash: string) {
   await screen.findByText("Memoprism");
 }
 
-function dashboardWithPreviewEvents(events: ActivityEvent[]) {
-  vi.mocked(api.dashboard).mockResolvedValue({
-    ...clone(mockDashboard),
-    activeTopics: [{ name: "Classical music", count: events.length }],
-    recentActivity: events,
-    threads: [mockThread("Classical music", events)],
-    recommendations: [],
-  });
-}
-
-function previewEvent(
-  id: string,
-  startedAt: string,
-  url?: string,
-  pageTitle = "Classical music",
-): ActivityEvent {
-  return {
-    id,
-    appName: url ? "Google Chrome" : "Music",
-    pageTitle,
-    url,
-    startedAt,
-    durationSeconds: 300,
-    topic: "Classical music",
-    source: url ? "history" : "collector",
-  };
-}
-
 function editorActivity(): ActivityEvent[] {
   return [
     { id: "editor-1", appName: "Visual Studio Code", pageTitle: "src/App.tsx", windowTitle: "Memoprism — src/App.tsx", startedAt: "2026-08-07T18:00:00.000Z", durationSeconds: 0, topic: "Software development", source: "editor" },
@@ -112,20 +84,24 @@ describe("application navigation", () => {
     expect(window.location.hash).toBe("#/dashboard");
   });
 
-  it("orders the sidebar from Now to what Memoprism knows, and keeps Knowledge and Ask out of it", async () => {
+  it("orders the sidebar from Now and Search, through projects, to what Memoprism knows, and keeps Threads, Knowledge and Ask out of it", async () => {
     await renderRoute("#/dashboard");
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    const labels = within(nav).getAllByRole("link").map((link) => link.textContent);
-    expect(labels).toEqual(["Now", "Agents", "Memory", "Workflows", "Threads", "Activity", "Settings"]);
+    const labels = within(nav).getAllByRole("link").filter((link) => !link.closest(".sidebar-projects")).map((link) => link.textContent);
+    expect(labels).toEqual(["Now", "Search", "Memory", "Agents", "Workflows", "Activity", "Settings"]);
   });
 
   it("maps ⌘ number shortcuts to the on-screen order", async () => {
     await renderRoute("#/dashboard");
 
     fireEvent.keyDown(window, { key: "2", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/search"));
+    fireEvent.keyDown(window, { key: "3", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/projects"));
+    fireEvent.keyDown(window, { key: "5", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/agents"));
-    fireEvent.keyDown(window, { key: "7", metaKey: true });
+    fireEvent.keyDown(window, { key: "8", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/settings"));
   });
 
@@ -144,14 +120,15 @@ describe("application navigation", () => {
     expect(await screen.findByRole("heading", { name: "Your local timeline" })).toBeInTheDocument();
   });
 
-  it("navigates to reconstructed work threads", async () => {
-    await renderRoute("#/dashboard");
+  it("sends old Threads links to All projects, where unassigned topic work keeps its evidence", async () => {
+    await renderRoute("#/threads");
 
-    fireEvent.click(screen.getByRole("link", { name: "Threads" }));
-
-    expect(await screen.findByRole("heading", { name: "Your threads" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Memoprism implementation/ }));
-    expect(screen.getByText("Thread evidence")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#/projects");
+    fireEvent.click(await screen.findByRole("button", { name: /Product planning/ }));
+    expect(screen.getByText("Why this thread?")).toBeInTheDocument();
+    // Topic threads have no work-session id, so there is nothing to assign yet.
+    expect(screen.queryByRole("button", { name: /Assign to project/ })).not.toBeInTheDocument();
   });
 });
 
@@ -170,6 +147,8 @@ describe("onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByRole("heading", { name: "Create your first project." })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(screen.getByRole("heading", { name: "Connect an AI agent." })).toBeInTheDocument();
@@ -185,24 +164,13 @@ describe("onboarding", () => {
 describe("dashboard", () => {
   beforeEach(stubApi);
 
-  it("leads with the most recent thread and when it was last active", async () => {
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" })).toBeInTheDocument();
-    expect(screen.getByText(/Last active 12 minutes ago/)).toBeInTheDocument();
-    expect(screen.getByText(/You saved/)).toHaveTextContent("You saved App.tsx and visited Tauri 2 — Security Capabilities.");
-    expect(screen.getByText("Where you left off")).toBeInTheDocument();
-    expect(screen.queryByText(/observed today/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Resume thread/ })).not.toBeInTheDocument();
-  });
-
   it("copies only the reviewed text and preserves edits after a clipboard failure", async () => {
     const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
     const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
       await renderRoute("#/dashboard");
-      fireEvent.click(await screen.findByRole("button", { name: "Review and copy brief" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Prepare AI context for Memoprism" }));
       const field = await screen.findByRole("textbox", { name: "Context brief" });
       expect(writeText).not.toHaveBeenCalled();
       fireEvent.change(field, { target: { value: "Share this only" } });
@@ -218,203 +186,23 @@ describe("dashboard", () => {
     }
   });
 
-  it("opens a page from the thread recap through the desktop API", async () => {
-    await renderRoute("#/dashboard");
-
-    fireEvent.click(await screen.findByRole("button", { name: "Open Tauri 2 — Security Capabilities in your browser" }));
-
-    await waitFor(() => expect(api.openResource).toHaveBeenCalledWith("https://v2.tauri.app/security/capabilities/"));
-    expect(api.openApplication).not.toHaveBeenCalled();
-  });
-
-  it("reports when a recap page cannot be opened", async () => {
-    vi.mocked(api.openResource).mockRejectedValueOnce(new Error("open failed"));
-    await renderRoute("#/dashboard");
-
-    const open = await screen.findByRole("button", { name: "Open Tauri 2 — Security Capabilities in your browser" });
-    fireEvent.click(open);
-
-    await waitFor(() => expect(open).toHaveTextContent("Couldn't open"));
-    expect(open).toHaveAttribute("title", "Couldn't open this link");
-  });
-
-  it("does not offer to open a non-web URL in the browser", async () => {
-    dashboardWithPreviewEvents([{
-      id: "local-file",
-      appName: "Visual Studio Code",
-      pageTitle: "src/App.tsx",
-      url: "file:///Users/nori/Desktop/Memoprism/apps/desktop/src/App.tsx",
-      startedAt: "2026-08-07T18:00:00.000Z",
-      durationSeconds: 300,
-      topic: "Classical music",
-      source: "collector",
-    }]);
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Classical music" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /in your browser/ })).not.toBeInTheDocument();
-    expect(api.openResource).not.toHaveBeenCalled();
-  });
-
-  it("says Memoprism has only seen apps when a thread has no files, pages or searches, and the brief still works", async () => {
-    const noTarget = {
-      ...previewEvent("no-target", "2026-08-07T18:00:00.000Z", undefined),
-      appName: "Memoprism",
-    };
-    vi.mocked(api.dashboard).mockResolvedValue({
-      ...clone(mockDashboard),
-      activeTopics: [{ name: "Classical music", count: 1 }],
-      recentActivity: [noTarget],
-      threads: [mockThread("Classical music", [noTarget])],
-      recommendations: [],
-    });
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByText(/Memoprism has only seen which apps you used/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Review and copy brief" }));
-    const brief = await screen.findByRole("textbox", { name: "Context brief" });
-    expect((brief as HTMLTextAreaElement).value).toContain("Memoprism has little detailed activity for this project yet");
-    expect(api.openResource).not.toHaveBeenCalled();
-  });
-
-  it("lists recent threads to switch to at the top, and links to all threads", async () => {
-    await renderRoute("#/dashboard");
-
-    const switcher = await screen.findByRole("navigation", { name: "Recent work" });
-    expect(within(switcher).getByRole("button", { name: "Memoprism implementation" })).toHaveAttribute("aria-current", "true");
-    expect(within(switcher).getByRole("button", { name: "Product planning" })).toBeInTheDocument();
-    expect(within(switcher).getByRole("button", { name: "Desktop development" })).toBeInTheDocument();
-    expect(within(switcher).getByRole("link", { name: /All threads/ })).toHaveAttribute("href", "#/threads");
-    expect(screen.getByText("What this is based on")).toBeInTheDocument();
-  });
-
-  it("keeps projects without recent evidence off Now and marks them for review on Threads", async () => {
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" })).toBeInTheDocument();
-    expect(screen.queryByText("Memoprism website")).not.toBeInTheDocument();
-    expect(screen.queryByText("needs review")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("link", { name: "Threads" }));
-    fireEvent.click(await screen.findByRole("button", { name: /Memoprism website/ }));
-    expect(screen.getByText("needs review")).toBeInTheDocument();
-    expect(screen.getByText("Why “needs review”?")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retire project" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /Continue in Now/ })).not.toBeInTheDocument();
-  });
-
-
-  it("retires a project that needs review from the thread, with undo", async () => {
-    const retire = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), savedCorrectionId: "retire-1" });
-    const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
-    await renderRoute("#/threads");
-
-    fireEvent.click(await screen.findByRole("button", { name: /Memoprism website/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Retire project" }));
-
-    expect(retire).toHaveBeenCalledWith("project_retire", "Memoprism website");
-    expect(await screen.findByText("Retired Memoprism website.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-1"));
-  });
-
-  it("renames a project that needs review so its activity can match", async () => {
-    const rename = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), savedCorrectionId: "rename-1" });
-    await renderRoute("#/threads");
-
-    fireEvent.click(await screen.findByRole("button", { name: /Memoprism website/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
-    fireEvent.change(screen.getByLabelText(/New project name/), { target: { value: "memoprism-site" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save name" }));
-
-    await waitFor(() => expect(rename).toHaveBeenCalledWith("project_rename", "memoprism-site", "Memoprism website"));
-    expect(await screen.findByText("Renamed Memoprism website to memoprism-site.")).toBeInTheDocument();
-  });
-
-  it("keeps the last-active time current while the page stays open", async () => {
+  it("keeps each project's last-active time current while the page stays open", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await renderRoute("#/dashboard");
-      expect(await screen.findByText(/Last active 12 minutes ago/)).toBeInTheDocument();
+      const continuing = (await screen.findByRole("heading", { level: 2, name: "Continue working" })).closest("section")!;
+      expect(await within(continuing).findByText("12 minutes ago")).toBeInTheDocument();
 
       act(() => {
         vi.setSystemTime(Date.now() + 60 * 60_000);
         vi.advanceTimersByTime(60_000);
       });
 
-      expect(screen.getByText(/Last active 1 hour ago/)).toBeInTheDocument();
+      expect(within(continuing).getByText("1 hour ago")).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
   });
-
-  it("offers a way to start capture on an empty dashboard without enabling it automatically", async () => {
-    vi.mocked(api.settings).mockResolvedValue({
-      ...clone(mockSettings), collectionStatus: { ...mockSettings.collectionStatus, enabled: false },
-    });
-    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [] });
-    await renderRoute("#/dashboard");
-    expect(await screen.findByRole("heading", { level: 2, name: "Nothing to pick up yet" })).toBeInTheDocument();
-    const start = await screen.findByRole("button", { name: "Turn capture on" });
-    expect(api.setCollectionEnabled).not.toHaveBeenCalled();
-    fireEvent.click(start);
-    expect(api.setCollectionEnabled).toHaveBeenCalledWith(true);
-    expect(await screen.findByRole("link", { name: "See what's been recorded" })).toBeInTheDocument();
-  });
-
-  it("omits the last-active line when there are no threads", async () => {
-    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [] });
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Nothing to pick up yet" })).toBeInTheDocument();
-    expect(screen.queryByText(/Last active/)).not.toBeInTheDocument();
-  });
-
-
-  it("restores a stored thread selection that still exists", async () => {
-    localStorage.setItem("memoprism.selected-thread", "product-planning");
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Product planning" })).toBeInTheDocument();
-    expect(localStorage.getItem("memoprism.selected-thread")).toBe("product-planning");
-  });
-
-  it("falls back to the first thread and clears a stale stored selection", async () => {
-    localStorage.setItem("memoprism.selected-thread", "finder");
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" })).toBeInTheDocument();
-    await waitFor(() => expect(localStorage.getItem("memoprism.selected-thread")).toBeNull());
-  });
-
-  it("shows cross-app Snowflake activity as one subject thread", async () => {
-    const startedAt = new Date().toISOString();
-    const snowflakeActivity: ActivityEvent[] = [
-      { id: "snow-1", appName: "Google Chrome", pageTitle: "Snowflake tutorial — YouTube", url: "https://youtube.com/watch?v=snow", startedAt, durationSeconds: 600, topic: "Snowflake", source: "history" },
-      { id: "snow-2", appName: "Google Chrome", pageTitle: "snowflake architecture — Google Search", searchQuery: "snowflake architecture", url: "https://google.com/search?q=snowflake", startedAt, durationSeconds: 0, topic: "Snowflake", source: "history" },
-      { id: "snow-3", appName: "Google Chrome", pageTitle: "Snowsight", url: "https://app.snowflake.com/example", startedAt, durationSeconds: 300, topic: "Snowflake", source: "chrome" },
-      { id: "snow-4", appName: "Preview", pageTitle: "Snowflake migration notes.pdf", startedAt, durationSeconds: 180, topic: "Snowflake", source: "collector" },
-      { id: "snow-5", appName: "Cursor", pageTitle: "src/snowflake_client.rs", startedAt, durationSeconds: 0, topic: "Snowflake", source: "editor" },
-    ];
-    vi.mocked(api.dashboard).mockResolvedValue({
-      ...clone(mockDashboard),
-      activeTopics: [{ name: "Snowflake", count: 5 }],
-      recentActivity: snowflakeActivity,
-      threads: [mockThread("Snowflake", snowflakeActivity)],
-      recommendations: [],
-    });
-
-    await renderRoute("#/dashboard");
-
-    expect(await screen.findByRole("heading", { level: 2, name: "Snowflake" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("What this is based on"));
-    expect(screen.getByText(/in Google Chrome, Preview and 1 more/)).toBeInTheDocument();
-    expect(screen.getByText("snowflake_client.rs")).toBeInTheDocument();
-    expect(screen.getByText("“snowflake architecture”")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Video research/ })).not.toBeInTheDocument();
-  });
-
 
   it("formats foreground application percentages to one decimal place", async () => {
     vi.mocked(api.dashboard).mockResolvedValue({
@@ -481,15 +269,6 @@ describe("dashboard", () => {
     expect(document.querySelector(".activity-row .app-token")?.textContent).toMatch(/[A-Z]/);
   });
 
-  it("keeps Now fixed to today without a range picker", async () => {
-    await renderRoute("#/dashboard");
-
-    await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" });
-    expect(api.dashboard).toHaveBeenCalledWith("today");
-    expect(screen.queryByRole("radio", { name: "7 days" })).not.toBeInTheDocument();
-  });
-
-
   it("keeps the range picker on Attention only and requests a new summary when it changes", async () => {
     const dashboardSpy = vi.mocked(api.dashboard);
     await renderRoute("#/activity");
@@ -514,7 +293,7 @@ describe("dashboard", () => {
 
     expect(await screen.findByRole("button", { name: "Next day" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
-    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${yesterday}`, ""));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${yesterday}`));
     expect(screen.getByRole("button", { name: /Choose a date/ })).not.toHaveTextContent("Today");
 
     fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
@@ -522,23 +301,15 @@ describe("dashboard", () => {
     const cellName = twoDaysAgo.toLocaleDateString(undefined, { dateStyle: "full" });
     if (!within(calendar).queryByRole("gridcell", { name: cellName })) fireEvent.click(within(calendar).getByRole("button", { name: "Previous month" }));
     fireEvent.click(within(calendar).getByRole("gridcell", { name: cellName }));
-    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${key(twoDaysAgo)}`, ""));
+    await waitFor(() => expect(activitySpy).toHaveBeenCalledWith(`day:${key(twoDaysAgo)}`));
     expect(screen.queryByRole("dialog", { name: "Choose a date" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Choose a date/ }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Choose a date" })).getByRole("button", { name: "Today" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled());
-    expect(activitySpy).toHaveBeenLastCalledWith("today", "");
+    expect(activitySpy).toHaveBeenLastCalledWith("today");
   });
 
-  it("shows saved files in the thread recap with where they live", async () => {
-    await renderRoute("#/dashboard");
-
-    const file = await screen.findByText("App.tsx", { selector: "code" });
-    expect(file).toHaveAttribute("title", "apps/desktop/src/App.tsx");
-    expect(file.parentElement).toHaveTextContent("apps/desktop/src");
-    expect(file.parentElement).toHaveTextContent(/saved 28 minutes ago/);
-  });
 });
 
 describe("suggestions in Activity", () => {
@@ -573,7 +344,7 @@ describe("suggestions in Activity", () => {
 
   it("keeps suggestions off Now", async () => {
     await renderRoute("#/dashboard");
-    await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" });
+    await screen.findByRole("heading", { level: 2, name: "Continue working" });
 
     expect(screen.queryByRole("region", { name: "Suggestions" })).not.toBeInTheDocument();
     expect(screen.queryByText("A short reset may help")).not.toBeInTheDocument();
@@ -649,7 +420,7 @@ describe("prediction experiment", () => {
     });
 
     await renderRoute("#/dashboard");
-    await screen.findByRole("heading", { level: 2, name: "Memoprism implementation" });
+    await screen.findByRole("heading", { level: 2, name: "Continue working" });
 
     await waitFor(() => expect(screen.queryByRole("region", { name: "Likely next" })).not.toBeInTheDocument());
     expect(screen.queryByText("Continue validating the Memoprism permission bridge")).not.toBeInTheDocument();
@@ -678,7 +449,7 @@ describe("prediction experiment", () => {
     await renderRoute("#/dashboard");
 
     expect(await screen.findByText("Checking for a likely next step…")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Memoprism implementation" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Continue working" })).toBeInTheDocument();
   });
 
   it("shows a non-blocking error state", async () => {
@@ -687,7 +458,7 @@ describe("prediction experiment", () => {
     await renderRoute("#/dashboard");
 
     expect(await screen.findByText(/Likely next is unavailable/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Memoprism implementation" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Continue working" })).toBeInTheDocument();
   });
 
   it("shows the default-off disabled state in Settings", async () => {
@@ -701,6 +472,33 @@ describe("prediction experiment", () => {
 
 describe("editor file changes", () => {
   beforeEach(stubApi);
+
+  it("keeps the timeline filter on screen only, so clearing it after a day change restores every row", async () => {
+    const event = (id: string, windowTitle: string): ActivityEvent => ({
+      id,
+      appName: "Terminal",
+      windowTitle,
+      startedAt: new Date(1_700_000_000_000).toISOString(),
+      durationSeconds: 5,
+      source: "collector",
+    });
+    const activitySpy = vi.mocked(api.activity);
+    // Like the backend, narrow the result when a query is sent.
+    const all = [event("a", "Alpha build"), event("b", "Beta deploy")];
+    activitySpy.mockImplementation(async (_range, query = "") => all.filter((item) => item.windowTitle?.toLowerCase().includes(query.toLowerCase())));
+    await renderRoute("#/activity");
+    expect(await screen.findByText("Alpha build")).toBeInTheDocument();
+
+    const filter = screen.getByRole("textbox", { name: "Filter activity" });
+    fireEvent.change(filter, { target: { value: "alpha" } });
+    expect(screen.queryByText("Beta deploy")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(activitySpy).toHaveBeenLastCalledWith(expect.stringMatching(/^day:/)));
+
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(await screen.findByText("Beta deploy")).toBeInTheDocument();
+    expect(screen.getByText("Alpha build")).toBeInTheDocument();
+  });
 
   it("renders a large timeline incrementally without discarding stored events", async () => {
     const events = Array.from({ length: 150 }, (_, index): ActivityEvent => ({
@@ -812,106 +610,6 @@ describe("editor file changes", () => {
   });
 });
 
-describe("memory projects", () => {
-  beforeEach(stubApi);
-
-  function projectsSection() {
-    return screen.getByRole("heading", { name: "Active projects" }).closest("section")!;
-  }
-
-  it("shows renamed and user-added projects as the user's", async () => {
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    const section = projectsSection();
-    expect(within(section).getByText("Renamed from Chrome companion")).toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Edit Native capture" })).toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Remove correction for Beta launch" })).toBeInTheDocument();
-    expect(within(section).getByRole("button", { name: "Hide Memoprism" })).toBeInTheDocument();
-    expect(within(section).queryByRole("button", { name: "Edit Memoprism" })).not.toBeInTheDocument();
-  });
-
-  it("adds a project", async () => {
-    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue(clone(mockProfile));
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: /Add project/ }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Orion" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_add", "Orion"));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  });
-
-  it("says when adding a retired project restored it", async () => {
-    vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...clone(mockProfile), restoredProject: "Payroll export" });
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: /Add project/ }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Payroll export" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-
-    expect(await within(projectsSection()).findByText("Payroll export was retired, so Memoprism restored it.")).toBeInTheDocument();
-  });
-
-  it("renames a project and edits an existing rename", async () => {
-    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue(clone(mockProfile));
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Memoprism" }));
-    const input = screen.getByRole("textbox", { name: "Project name" });
-    expect(input).toHaveValue("Memoprism");
-    fireEvent.change(input, { target: { value: "Memoprism core" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Memoprism core", "Memoprism"));
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Edit Native capture" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Capture" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_rename", "Capture", "Chrome companion", "rename-capture"));
-  });
-
-  it("shows a rename error without closing the form", async () => {
-    vi.spyOn(api, "saveProjectCorrection").mockRejectedValue(new Error("Choose a different name to rename the project."));
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Rename Memoprism" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
-
-    expect(await screen.findByRole("alert")).toHaveTextContent("Choose a different name");
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
-  });
-
-  it("retires a project with undo, and restores retired projects", async () => {
-    const retired = clone(mockProfile);
-    const projects = retired.sections.find((section) => section.id === "projects")!;
-    projects.items = projects.items.filter((item) => item.label !== "Memoprism");
-    projects.retired = [...(projects.retired ?? []), { id: "retire-memoprism", label: "Memoprism", provenance: "user", correctionId: "retire-memoprism", correctionKind: "project_retire" }];
-    const save = vi.spyOn(api, "saveProjectCorrection").mockResolvedValue({ ...retired, savedCorrectionId: "retire-memoprism" });
-    const remove = vi.spyOn(api, "removeCorrection").mockResolvedValue(clone(mockProfile));
-    await renderRoute("#/profile");
-    await screen.findByRole("heading", { name: "Active projects" });
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Retire Memoprism" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith("project_retire", "Memoprism"));
-    expect(await within(projectsSection()).findByText("Retired Memoprism.")).toBeInTheDocument();
-    expect(within(projectsSection()).getByText("Retired (2)")).toBeInTheDocument();
-
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-memoprism"));
-    expect(await within(projectsSection()).findByText("Restored.")).toBeInTheDocument();
-    expect(within(projectsSection()).getByText("Retired (1)")).toBeInTheDocument();
-
-    fireEvent.click(within(projectsSection()).getByText("Retired (1)"));
-    fireEvent.click(within(projectsSection()).getByRole("button", { name: "Restore Payroll export" }));
-    await waitFor(() => expect(remove).toHaveBeenCalledWith("retire-payroll"));
-  });
-});
-
 describe("profile corrections", () => {
   beforeEach(stubApi);
 
@@ -954,8 +652,9 @@ describe("profile corrections", () => {
         "Do not infer that it is active.",
       ),
     );
-    expect(await screen.findByText("Project Atlas is complete")).toBeInTheDocument();
-    expect(screen.getAllByText("user").length).toBeGreaterThan(0);
+    const told = screen.getByRole("heading", { level: 2, name: "Things you've told Memoprism" }).closest("section")!;
+    expect(await within(told).findByText("Project Atlas is complete")).toBeInTheDocument();
+    expect(within(told).getAllByText("Added by you").length).toBeGreaterThan(0);
   });
 
   it("removes a correction by its stable identifier", async () => {
@@ -1027,14 +726,14 @@ describe("settings privacy disclosures", () => {
     ).toBeInTheDocument();
   });
 
-  it("groups browser profiles by browser, collapses them and selects a whole browser", async () => {
+  it("groups browser profiles by browser, starts them collapsed, expands them and selects a whole browser", async () => {
     const save = vi.mocked(api.setBrowserProfiles);
     await renderRoute("#/settings");
 
     const chrome = await screen.findByRole("button", { name: /Google Chrome\s*2 of 2 selected/ });
     const brave = screen.getByRole("button", { name: /Brave Browser\s*0 of 1 selected/ });
-    // Browsers with a selection start open; the rest start collapsed.
-    expect(chrome).toHaveAttribute("aria-expanded", "true");
+    // Every browser starts collapsed, even one with a selection.
+    expect(chrome).toHaveAttribute("aria-expanded", "false");
     expect(brave).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("checkbox", { name: /Personal/ })).not.toBeInTheDocument();
 
@@ -1047,7 +746,7 @@ describe("settings privacy disclosures", () => {
     expect(await screen.findByText(/Added 1 Brave Browser profile\./)).toBeInTheDocument();
 
     fireEvent.click(chrome);
-    expect(chrome).toHaveAttribute("aria-expanded", "false");
+    expect(chrome).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all Google Chrome profiles" }));
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(["brave:Default"]));
   });
@@ -1055,8 +754,7 @@ describe("settings privacy disclosures", () => {
   it("explains why a browser profile cannot be imported yet", async () => {
     await renderRoute("#/settings");
 
-    const safari = await screen.findByRole("button", { name: /Safari\s*0 of 0 selected/ });
-    fireEvent.click(safari);
+    fireEvent.click(await screen.findByRole("button", { name: /Safari\s*0 of 0 selected/ }));
     const profile = screen.getByRole("checkbox", { name: /^Safari/ });
     expect(profile).toBeDisabled();
     expect(screen.getByText(/Full Disk Access, then reopen Memoprism/)).toBeInTheDocument();
@@ -1122,56 +820,6 @@ describe("asking from Now", () => {
     expect(screen.queryByRole("button", { name: "Full Context" })).not.toBeInTheDocument();
     expect(await screen.findByText("Baseline answer.")).toBeInTheDocument();
     expect(screen.queryByText("Compare context payloads")).not.toBeInTheDocument();
-  });
-
-  it("reports the oldest thread evidence even when the event list is capped", async () => {
-    const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun({
-      id: "oldest-response",
-      role: "assistant",
-      content: "Used the full range.",
-      createdAt: "2026-07-27T17:05:00.000Z",
-    }));
-    const dashboard = clone(mockDashboard);
-    dashboard.threads[0] = { ...dashboard.threads[0], firstActiveAt: "2026-07-20T09:00:00.000Z" };
-    vi.mocked(api.dashboard).mockResolvedValue(dashboard);
-    await renderRoute("#/dashboard");
-
-    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Memoprism implementation" }));
-    await ask("Since when?");
-
-    await waitFor(() => expect(chat).toHaveBeenCalledOnce());
-    expect(chat.mock.calls[0][2]?.observedFrom).toBe("2026-07-20T09:00:00.000Z");
-  });
-
-  it("passes the selected thread as inspectable local candidate evidence", async () => {
-    const response: ChatMessage = {
-      id: "context-response",
-      role: "assistant",
-      content: "I used the selected thread.",
-      createdAt: "2026-07-27T17:05:00.000Z",
-    };
-    const chat = vi.spyOn(api, "chat").mockResolvedValue(chatRun(response));
-    await renderRoute("#/dashboard");
-
-    fireEvent.click(within(await screen.findByRole("group", { name: "Answer context" })).getByRole("button", { name: "Memoprism implementation" }));
-    await ask("What next?");
-
-    await waitFor(() => expect(chat).toHaveBeenCalledOnce());
-    const sentMessages = chat.mock.calls[0][0];
-    expect(sentMessages[sentMessages.length - 1]?.content).toBe("What next?");
-    expect(chat.mock.calls[0][2]).toMatchObject({
-      version: 1,
-      subject: "Memoprism implementation",
-      signalCount: expect.any(Number),
-      modifiedFiles: ["apps/desktop/src/App.tsx"],
-    });
-    expect(chat.mock.calls[0][2]?.events[0]).toMatchObject({
-      appName: expect.any(String),
-      source: expect.any(String),
-    });
-    expect(chat.mock.calls[0][2]?.events.some((event) => event.title === "Tauri 2 — Security Capabilities")).toBe(true);
-    expect(chat.mock.calls[0][2]?.events.some((event) => event.resource === "v2.tauri.app/security/capabilities/")).toBe(true);
-    expect(chat.mock.calls[0][2]?.events.every((event) => !event.resource?.includes("?"))).toBe(true);
   });
 
   it("sends a message when Enter is pressed", async () => {

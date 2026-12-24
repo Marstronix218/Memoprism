@@ -159,6 +159,7 @@ describe("model onboarding step", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     fireEvent.click(screen.getByRole("button", { name: "Finish setup" }));
@@ -207,7 +208,7 @@ describe("features that need the model", () => {
     expect(await screen.findByText("Tauri permissions guide")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Found in today" })).toBeInTheDocument();
     expect(screen.getByText(/The on-device model is downloading \(40%\)\. Until it's ready, here is what Memoprism found\./)).toBeInTheDocument();
-    expect(api.searchWork).toHaveBeenCalledWith("What did I do today?", undefined);
+    expect(api.searchWork).toHaveBeenCalledWith("What did I do today?");
     expect(chat).not.toHaveBeenCalled();
   });
 

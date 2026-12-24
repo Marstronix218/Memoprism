@@ -106,12 +106,39 @@ Restoring loses any data recorded after the backup was taken.
   from the setup wizard). All existing grant rows are copied unchanged.
 - **v16** (`MIGRATION_MCP_PROJECT_ALLOWLIST`) adds the nullable
   `mcp_clients.project_allowlist` (a JSON array of project keys; `NULL` means
-  every project). Existing agents keep seeing every project.
+  every project; since v18 it holds project ids). Existing agents keep seeing
+  every project.
 - **v17** (`MIGRATION_COLLECTION_OFF_SINCE`) changes no schema. If the stored
   settings have collection off, it sets `collectionOffSince` to the migration
   time. This opens a collection-off span from then, never earlier, and
   backfills skip it like a pause. Settings with collection on, a span already
   set, or no settings row yet (a fresh install) are left unchanged. Builds
   without the field ignore it.
+- **v18** (`MIGRATION_PROJECT_REGISTRY`) adds `projects`, `project_names`,
+  `project_associations`, `project_resources`, `project_events` and
+  `work_session_overrides`. The migration only creates tables (also re-run
+  by schema repair). The rows are filled after migrations by
+  `project_registry::sync_in`, which every `Database::open` runs (app and MCP
+  helper): on the first sync every project the user could see becomes an
+  `active` project (origin `migrated`, or `user` for user-added ones), each
+  retired one `archived`, and earlier names stay as aliases. Agent
+  allowlists are converted once from project keys to project ids; a key
+  that names no active or archived project is dropped, so access only
+  narrows. Existing sessions, memory and reports keep their `project_key`
+  and resolve through `project_names`. The usual pre-migration backup is
+  taken.
+- **v19** (`MIGRATION_MCP_AUDIT_PROJECT`) adds the nullable
+  `mcp_audit.project_id` and a partial index on it. Project tool calls
+  (`get_project_context`, `report_project_update`) record the registry id of
+  the project served or asked for, when the agent may see it; a project page
+  shows each agent's last request from it. Older rows and other tools keep
+  `NULL`. Schema repair adds the column when it is missing.
+- **v20** (`MIGRATION_PROJECT_RESOURCES_EVENTS`) rebuilds `project_events`
+  so its `kind` check also admits `resource` (added and removed project
+  resources, shown in History). Every row is copied with its id.
+- **v21** (`MIGRATION_PROJECT_RESOURCES_ASSOCIATION`) adds the nullable
+  `project_resources.association_id`: the folder association a folder
+  resource created, removed with the resource. Schema repair re-applies v20
+  and v21 when their effect is missing.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

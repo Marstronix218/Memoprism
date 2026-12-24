@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./lib/api";
 import { mockBrowsers, mockSettings } from "./lib/mockData";
@@ -29,6 +29,7 @@ it("honors collection consent and preserves the choice after a setup failure", a
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   await screen.findByText("Excluded apps, sites and times are never recorded.");
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Skip" }));
   await screen.findByRole("heading", { name: /Downloading the local model/ });
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   expect(screen.getByText(/No past browser history will be imported/)).toBeInTheDocument();
@@ -41,4 +42,57 @@ it("honors collection consent and preserves the choice after a setup failure", a
   await waitFor(() => expect(screen.getByRole("button", { name: /Finish setup/ })).toBeEnabled());
   expect(screen.getByRole("checkbox", { name: /Start collecting app activity/ })).not.toBeChecked();
   expect(localStorage.getItem("memoprism.setup-complete")).toBeNull();
+});
+
+describe("first project step", () => {
+  async function reachProjectStep() {
+    render(<App />);
+    await screen.findAllByRole("checkbox");
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await screen.findByText("Excluded apps, sites and times are never recorded.");
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    return screen.findByRole("heading", { name: "Create your first project." });
+  }
+
+  it("is optional: Skip moves on without creating anything", async () => {
+    const create = vi.spyOn(api, "createProject");
+    await reachProjectStep();
+
+    expect(screen.getByText("3 of 5")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+
+    expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("creates the project with what the user is working on, then moves on", async () => {
+    const create = vi.spyOn(api, "createProject");
+    await reachProjectStep();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Give the project a name, or skip this step.");
+    expect(create).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Thesis" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /What are you working on/ }), { target: { value: "Chapter 3 on retrieval" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    await waitFor(() => expect(create).toHaveBeenCalledWith("Thesis", "Chapter 3 on retrieval"));
+    expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText(/Created Thesis\./)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Skip" })).not.toBeInTheDocument();
+  });
+
+  it("shows a failure and stays on the step", async () => {
+    vi.spyOn(api, "createProject").mockRejectedValue(new Error("“Thesis” already uses that name."));
+    await reachProjectStep();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "Thesis" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("already uses that name");
+    expect(screen.getByRole("heading", { name: "Create your first project." })).toBeInTheDocument();
+  });
 });

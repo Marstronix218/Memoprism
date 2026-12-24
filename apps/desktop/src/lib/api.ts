@@ -34,6 +34,7 @@ import type {
   SettingsData,
   ThreadContext,
   Workflow,
+  ProjectWorkflow,
   WorkSearchResult,
   AgentProjectReport,
   BriefSectionId,
@@ -43,6 +44,18 @@ import type {
   ProjectMemoryAction,
   ProjectMemoryItem,
   ProjectUnderstanding,
+  MergePreview,
+  ProjectAssociation,
+  ProjectContext,
+  ProjectContextField,
+  ProjectHistoryEntry,
+  ProjectRecord,
+  ProjectRecordPatch,
+  ProjectResourceInput,
+  ProjectResourcePatch,
+  ProjectResourceRecord,
+  ProjectAgentAccess,
+  AgentContextPreview,
 } from "../types";
 import {
   mockActivity,
@@ -60,7 +73,29 @@ import {
   mockProjectBrief,
   mockProjectMemory,
   mockProjectUnderstanding,
+  mockProjectIdentity,
+  previewAcceptSuggestion,
+  previewCreateProject,
+  previewDeleteProject,
+  previewGetProject,
+  previewIgnoreSuggestion,
+  previewListProjects,
+  previewMergePreview,
+  previewMergeProjects,
+  previewProjectContext,
+  previewProjectHistory,
+  previewProjectNames,
+  previewProjectResources,
+  previewGetResource,
+  previewAddResource,
+  previewUpdateResource,
+  previewRefreshResource,
+  previewRemoveResource,
+  previewSaveProjectContext,
+  previewSetProjectStatus,
+  previewUpdateProject,
 } from "./mockData";
+import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 export const isDesktopRuntime = isTauri;
@@ -87,7 +122,10 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
+
+/** Commands that change the project registry; open project lists reload after them. */
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -101,6 +139,60 @@ async function call<T>(command: string, args?: Record<string, unknown>, fallback
     // Again after the change lands, so a read that raced it is not kept.
     if (invalidates) clearResourceCache(command);
   }
+}
+
+/**
+ * Like `call`, but the browser-preview value is computed only in the preview,
+ * so stateful sample stores are never touched (or thrown from) in the desktop app.
+ */
+async function callPreview<T>(command: string, args: Record<string, unknown> | undefined, preview: () => T): Promise<T> {
+  if (isTauri()) return call<T>(command, args);
+  return call<T>(command, args, preview());
+}
+
+/** `save_project_user_context` rejects a stale `expectedUpdatedAt` with an error starting "conflict:". */
+export function isConflictError(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  return /^conflict:/i.test(message.trim());
+}
+
+/** In the preview, a registry id stands for its sample project's older name-keyed mocks. */
+function previewRef(project: string): string {
+  return previewProjectNames(project).find((name) => mockProjectIdentity(name)) ?? project;
+}
+
+/** The preview brief, with the registry project's own instructions, about text and picked resources. */
+function previewBrief(project: string, sections?: BriefSectionId[], budgetTokens?: number, resourceIds?: string[]): ProjectBrief | null {
+  let extras: Parameters<typeof mockProjectBrief>[3];
+  try {
+    const context = previewProjectContext(project);
+    const resources = previewProjectResources(project)
+      .filter((resource) => (resourceIds ? resourceIds.includes(resource.id) : resource.pinned))
+      .map((resource) => `- ${resource.label} (${resource.kind})${resource.kind === "url" && resource.location ? ` — ${resource.location}` : ""}`);
+    extras = { instructions: context.instructions, about: context.about, knowledge: resources };
+  } catch {
+    // Not a registry id: the plain preview brief.
+  }
+  return mockProjectBrief(previewRef(project), sections, budgetTokens, extras);
+}
+
+/** The preview links a workflow to a project whose name its topic mentions. */
+function previewProjectWorkflows(projectId: string): ProjectWorkflow[] {
+  const names = previewProjectNames(projectId).map((name) => name.toLowerCase());
+  return mockWorkflows
+    .filter((workflow) => workflow.status !== "dismissed" && names.some((name) => workflow.stats.thread?.toLowerCase().includes(name)))
+    .map((workflow) => ({ ...workflow, projectOccurrences: workflow.evidence.length, recordedOccurrences: workflow.evidence.length }));
+}
+
+function previewUnderstanding(project: string): ProjectUnderstanding | null {
+  const names = previewProjectNames(project);
+  const found = mockProjectUnderstanding(previewRef(project));
+  if (!names.length) return found;
+  const [name, ...aliases] = names;
+  const identity = { id: project, key: name.toLowerCase(), name, aliases };
+  if (found) return { ...found, project: identity };
+  const basedOn = { sessions: 0, events: 0, files: 0, pages: 0, searches: 0, screenSummaries: 0, memoryItems: 0, agentReports: 0, samples: [] };
+  return { project: identity, decisions: [], open: [], stale: [], progress: [], resources: [], uncertainties: [], sessions: [], history: [], basedOn, generatedAt: Math.floor(Date.now() / 1000) };
 }
 
 async function discoveryCall<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -172,13 +264,20 @@ export const api = {
    * With `project` (thread id, name or alias) only that project's memory, sessions and evidence are searched.
    */
   searchWork: (query: string, project?: string) =>
-    call<WorkSearchResult>("search_work", { query, project }, mockSearchWork(query, project)),
+    callPreview<WorkSearchResult>("search_work", { query, project }, () => {
+      const result = mockSearchWork(query, project && previewRef(project));
+      const name = project ? previewProjectNames(project)[0] : undefined;
+      return name ? { ...result, project: name, rangeLabel: result.rangeLabel.replace(/^[^,]+/, name) } : result;
+    }),
   /** What Memoprism understands about a project (thread id, name or alias); null for an unknown project. */
   projectUnderstanding: (project: string) =>
-    call<ProjectUnderstanding | null>("get_project_understanding", { project }, mockProjectUnderstanding(project)),
-  /** Markdown brief for a fresh AI session; sections default to all available ones. */
-  projectBrief: (project: string, sections?: BriefSectionId[], budgetTokens?: number) =>
-    call<ProjectBrief | null>("get_project_brief", { project, sections, budgetTokens }, mockProjectBrief(project, sections, budgetTokens)),
+    callPreview<ProjectUnderstanding | null>("get_project_understanding", { project }, () => previewUnderstanding(project)),
+  /**
+   * Markdown brief for a fresh AI session; sections default to all available ones. `resourceIds`, when
+   * given, are the attached resources its knowledge section lists (the pinned ones otherwise).
+   */
+  projectBrief: (project: string, sections?: BriefSectionId[], budgetTokens?: number, resourceIds?: string[]) =>
+    callPreview<ProjectBrief | null>("get_project_brief", { project, sections, budgetTokens, resourceIds }, () => previewBrief(project, sections, budgetTokens, resourceIds)),
   /** Confirm, edit (with text), dispute, forget, resolve or reopen a memory item; null once forgotten. */
   projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string) => {
     const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text }, previewMemoryAction(itemId, action, text));
@@ -190,9 +289,75 @@ export const api = {
     call<ProjectMemoryItem>("add_project_memory", { project, kind, text }, previewAddedMemory(project, kind, text)),
   /** Project memory including history, for one project or all. */
   projectMemory: (project?: string) =>
-    call<ProjectMemory[]>("list_project_memory", { project }, project
-      ? mockProjectMemory.filter((entry) => [entry.project.id, entry.project.name.toLowerCase()].includes(project.trim().toLowerCase()))
-      : mockProjectMemory),
+    callPreview<ProjectMemory[]>("list_project_memory", { project }, () => {
+      if (!project) return mockProjectMemory;
+      const ref = previewRef(project).trim().toLowerCase();
+      return mockProjectMemory
+        .filter((entry) => [entry.project.id, entry.project.name.toLowerCase()].includes(ref))
+        .map((entry) => (previewProjectNames(project).length ? { ...entry, project: { ...entry.project, id: project } } : entry));
+    }),
+  /* Project registry ---------------------------------------------------- */
+  /** Active and suggested projects, plus archived ones when asked. */
+  listProjects: (includeArchived = false) =>
+    callPreview<ProjectRecord[]>("list_projects", { includeArchived }, () => previewListProjects(includeArchived)),
+  getProject: (projectId: string) => callPreview<ProjectRecord>("get_project", { projectId }, () => previewGetProject(projectId)),
+  createProject: (name: string, description?: string) =>
+    callPreview<ProjectRecord>("create_project", { name, description }, () => previewCreateProject(name, description)),
+  updateProject: (projectId: string, patch: ProjectRecordPatch) =>
+    callPreview<ProjectRecord>("update_project", { projectId, patch }, () => previewUpdateProject(projectId, patch)),
+  setProjectStatus: (projectId: string, status: "active" | "archived") =>
+    callPreview<ProjectRecord>("set_project_status", { projectId, status }, () => previewSetProjectStatus(projectId, status)),
+  acceptProjectSuggestion: (projectId: string) =>
+    callPreview<ProjectRecord>("accept_project_suggestion", { projectId }, () => previewAcceptSuggestion(projectId)),
+  ignoreProjectSuggestion: (projectId: string) =>
+    callPreview<void>("ignore_project_suggestion", { projectId }, () => previewIgnoreSuggestion(projectId)),
+  /** Raw activity is never deleted; learned memory only with `forgetLearned`. */
+  deleteProject: (projectId: string, forgetLearned: boolean) =>
+    callPreview<void>("delete_project", { projectId, forgetLearned }, () => previewDeleteProject(projectId)),
+  projectUserContext: (projectId: string) =>
+    callPreview<ProjectContext>("get_project_user_context", { projectId }, () => previewProjectContext(projectId)),
+  /** Rejects with an error starting "conflict:" when `expectedUpdatedAt` is stale; see `isConflictError`. */
+  saveProjectUserContext: (projectId: string, patch: Partial<Record<ProjectContextField, string>>, expectedUpdatedAt: number) =>
+    callPreview<ProjectContext>("save_project_user_context", { projectId, patch, expectedUpdatedAt }, () => previewSaveProjectContext(projectId, patch, expectedUpdatedAt)),
+  previewProjectMerge: (sourceId: string, targetId: string) =>
+    callPreview<MergePreview>("preview_project_merge", { sourceId, targetId }, () => previewMergePreview(sourceId, targetId)),
+  mergeProjects: (sourceId: string, targetId: string) =>
+    callPreview<ProjectRecord>("merge_projects", { sourceId, targetId }, () => previewMergeProjects(sourceId, targetId)),
+  /** `projectId: null` leaves the session unassigned. */
+  reassignWorkSession: (sessionId: string, projectId: string | null) =>
+    call<void>("reassign_work_session", { sessionId, projectId }, undefined),
+  /** Newest first; pass the oldest `at` shown as `before` for the next page. */
+  projectHistory: (projectId: string, limit: number, before?: number) =>
+    callPreview<ProjectHistoryEntry[]>("get_project_history", { projectId, before, limit }, () => previewProjectHistory(projectId, before, limit)),
+  listProjectAssociations: (projectId: string) =>
+    call<ProjectAssociation[]>("list_project_associations", { projectId }, []),
+  /** Resources the user attached, without their stored text. */
+  listProjectResources: (projectId: string) =>
+    callPreview<ProjectResourceRecord[]>("list_project_resources", { projectId }, () => previewProjectResources(projectId)),
+  /** One resource with its stored text. */
+  getProjectResource: (id: string) =>
+    callPreview<ProjectResourceRecord>("get_project_resource", { id }, () => previewGetResource(id)),
+  /** Private (not shared with agents) until the user shares it. Links are never fetched. */
+  addProjectResource: (projectId: string, input: ProjectResourceInput) =>
+    callPreview<ProjectResourceRecord>("add_project_resource", { projectId, input }, () => previewAddResource(projectId, input)),
+  updateProjectResource: (id: string, patch: ProjectResourcePatch) =>
+    callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch)),
+  /** Re-imports a file; a missing file comes back with status "missing". */
+  refreshProjectResource: (id: string) =>
+    callPreview<ProjectResourceRecord>("refresh_project_resource", { id }, () => previewRefreshResource(id)),
+  /** Deletes Memoprism's stored copy only, never the original file. */
+  removeProjectResource: (id: string) =>
+    callPreview<void>("remove_project_resource", { id }, () => previewRemoveResource(id)),
+  /** Every connected agent and what it may do with this project. */
+  projectAgentAccess: (projectId: string) =>
+    callPreview<ProjectAgentAccess[]>("get_project_agent_access", { projectId }, () => previewProjectAgentAccess(projectId)),
+  /** Edits the agent's project list (the same one Agents edits); never grants a rule. */
+  setProjectAgentRead: (projectId: string, clientId: string, allowed: boolean) =>
+    callPreview<ProjectAgentAccess>("set_project_agent_read", { projectId, clientId, allowed }, () => previewSetProjectAgentRead(projectId, clientId, allowed)),
+  /** Exactly what the agent would receive from get_project_context; nothing is sent. */
+  previewAgentProjectContext: (projectId: string, clientId: string, task?: string) =>
+    callPreview<AgentContextPreview>("preview_agent_project_context", { projectId, clientId, task }, () => previewAgentContext(projectId, clientId, task)),
+
   agentReports: () => call<AgentProjectReport[]>("list_agent_reports", undefined, mockAgentReports),
   deleteAgentReport: (id: string) => call<boolean>("delete_agent_report", { id }, true),
   summarizeScreenContextNow: () => call<number>("summarize_screen_context_now", undefined, 0),
@@ -282,6 +447,9 @@ export const api = {
   reviewGoal: (goalId: string, status: "confirmed" | "dismissed" | "completed" | "inferred", title?: string) =>
     call<ContextOverview>("review_goal", { goalId, status, title }, previewGoalReview(goalId, status, title)),
   workflows: () => call<Workflow[]>("get_workflows", undefined, mockWorkflows),
+  /** Workflows seen during one project's work sessions (read only; never enables anything). */
+  projectWorkflows: (projectId: string) =>
+    callPreview<ProjectWorkflow[]>("list_project_workflows", { projectId }, () => previewProjectWorkflows(projectId)),
   rescanWorkflows: () => call<Workflow[]>("rescan_workflows", undefined, mockWorkflows),
   reviewWorkflow: (workflowId: string, status: Workflow["status"], title?: string) =>
     call<Workflow>("review_workflow", { workflowId, status, title }, previewWorkflowReview(workflowId, status, title)),
@@ -301,7 +469,7 @@ export const api = {
   /** `null` = every project; `[]` = none; otherwise project keys. */
   setMcpProjectAllowlist: (clientId: string, projects: string[] | null) => call<void>("set_mcp_project_allowlist", { clientId, projects }, undefined),
   revokeMcpGrant: (grantId: string) => call<void>("revoke_mcp_grant", { grantId }, undefined),
-  decideMcpRequest: (requestId: string, decision: McpDecision) => call<void>("decide_mcp_request", { requestId, decision }, undefined),
+  decideMcpRequest: (requestId: string, decision: McpDecision) => callPreview<void>("decide_mcp_request", { requestId, decision }, () => previewDecideAgentRequest(requestId, decision)),
   mcpAudit: (filter: McpAuditFilter) => call<McpAuditEntry[]>("get_mcp_audit", { filter }, []),
   exportMcpAudit: (format: "csv" | "json") => call<string>("export_mcp_audit", { format }),
   setAgentSharingPaused: (paused: boolean) => call<void>("set_agent_sharing_paused", { paused }, undefined),

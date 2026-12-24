@@ -1245,6 +1245,9 @@ fieldset:disabled { color: var(--text-disabled); }
 .now-brief-editor { margin-top: var(--space-4); }
 .now-brief-sections { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: 0 0 var(--space-3); padding: 0; border: 0; }
 .now-brief-sections legend { float: left; margin-right: var(--space-2); color: var(--text-3); font-size: var(--text-xs); line-height: 22px; }
+.now-brief-choice { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--text-sm); line-height: 22px; cursor: pointer; }
+.now-brief-choice input { margin: 0; accent-color: var(--accent); }
+.now-brief-local { margin: var(--space-2) 0 0; font-size: var(--text-xs); }
 .now-brief-text { display: block; width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); outline: none; resize: vertical; color: var(--text-2); background: var(--surface-sunken); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
 .now-brief-text:focus { border-color: var(--accent-border); box-shadow: 0 0 0 3px var(--accent-tint); }
 .now-brief-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }

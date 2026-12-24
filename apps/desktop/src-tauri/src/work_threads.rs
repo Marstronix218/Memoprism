@@ -424,6 +424,9 @@ pub fn build_threads(
     threads
 }
 
+/// Score of evidence a project's include association names: above any name match.
+const ASSOCIATION_SCORE: usize = usize::MAX / 2;
+
 /// The project (index into `projects`) each event matches, if any. An event
 /// matches at most one project: the best-scoring one, ties going to the earlier
 /// (higher-ranked) project. Threads and work sessions share this matching.
@@ -444,6 +447,10 @@ pub(crate) fn attribute_events(
         })
         .collect::<Vec<_>>();
     let chrome = SiteChrome::learn(events);
+    let ambiguous = crate::projects::ambiguous_bases(
+        projects.iter().flat_map(|project| &project.associations),
+        events,
+    );
     events
         .iter()
         .enumerate()
@@ -454,11 +461,27 @@ pub(crate) fn attribute_events(
             let text = Text::for_event(event, topic, &chrome);
             let mut best: Option<(usize, usize)> = None;
             for (project, names) in matchers.iter().enumerate() {
-                let score = names
+                // The user's associations: an exclude rule rules the project
+                // out; an include rule beats any name match.
+                let rules = &projects[project].associations;
+                if rules
                     .iter()
-                    .map(|matcher| matcher.score(&text))
-                    .max()
-                    .unwrap_or_default();
+                    .any(|rule| !rule.include && rule.matches(event, &ambiguous))
+                {
+                    continue;
+                }
+                let score = if rules
+                    .iter()
+                    .any(|rule| rule.include && rule.matches(event, &ambiguous))
+                {
+                    ASSOCIATION_SCORE
+                } else {
+                    names
+                        .iter()
+                        .map(|matcher| matcher.score(&text))
+                        .max()
+                        .unwrap_or_default()
+                };
                 // Strictly greater: ties keep the earlier (higher-ranked) project.
                 if score > 0 && best.is_none_or(|(_, top)| score > top) {
                     best = Some((project, score));
@@ -1034,9 +1057,7 @@ mod tests {
             .map(|value| Project {
                 name: value.to_string(),
                 aliases: Vec::new(),
-                added_by: None,
-                renamed: None,
-                model_name: None,
+                ..Default::default()
             })
             .collect()
     }
@@ -1448,9 +1469,7 @@ mod tests {
         let merged = vec![Project {
             name: "Memoprism".into(),
             aliases: vec!["Memoprism alpha".into(), "Memoprism site".into()],
-            added_by: None,
-            renamed: None,
-            model_name: None,
+            ..Default::default()
         }];
         let threads = build_threads(&events, &no_topics(3), &merged, &[], CLOCK);
         assert_eq!(titles(&threads), ["Memoprism"]);
@@ -1461,9 +1480,7 @@ mod tests {
         let renamed = vec![Project {
             name: "Orion".into(),
             aliases: vec!["Memoprism alpha".into()],
-            added_by: None,
-            renamed: None,
-            model_name: None,
+            ..Default::default()
         }];
         let threads = build_threads(&events[..1], &no_topics(1), &renamed, &[], CLOCK);
         assert_eq!(threads[0].events, [0]);

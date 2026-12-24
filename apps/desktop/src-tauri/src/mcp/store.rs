@@ -51,6 +51,12 @@ pub struct AuditRow {
     pub item_count: u32,
     pub bytes: u32,
     pub duration_ms: u64,
+    /// Registry id of the project a project tool call was about (the
+    /// project served or reported on, or the one asked for); `None` for
+    /// other tools and when the reference resolved to no project the agent
+    /// may see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 fn decode<T: DeserializeOwned>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
     let value: String = row.get(index)?;
@@ -301,37 +307,19 @@ impl Database {
         Ok(())
     }
     /// Sets which projects an agent may see: `None` = every project (the
-    /// default), an empty list = none. Each entry must name a current
-    /// effective project; it is stored as that project's key. The change is
-    /// recorded in the audit log as metadata (mode and count, no names).
+    /// default), an empty list = none. Each entry is a registry project id
+    /// (or, for compatibility, a current name) of an active or archived
+    /// project; it is stored as the project's id. The change is recorded in
+    /// the audit log as metadata (mode and count, no names).
     pub fn mcp_set_project_allowlist(
         &self,
         id: &str,
         projects: Option<&[String]>,
         now: i64,
     ) -> AppResult<Option<Vec<String>>> {
-        let keys = match projects {
-            None => None,
-            Some(projects) => {
-                let current = crate::projects::resolved(self)?
-                    .active
-                    .iter()
-                    .map(|project| crate::projects::project_key(&project.name))
-                    .filter(|key| !key.is_empty())
-                    .collect::<Vec<_>>();
-                let mut keys: Vec<String> = Vec::new();
-                for project in projects {
-                    let key = crate::projects::project_key(project);
-                    if !current.contains(&key) {
-                        return Err(invalid("Choose projects from your current project list."));
-                    }
-                    if !keys.contains(&key) {
-                        keys.push(key);
-                    }
-                }
-                Some(keys)
-            }
-        };
+        let keys = projects
+            .map(|projects| crate::project_registry::allowlist_ids(self, projects))
+            .transpose()?;
         let json = keys.as_ref().map(serde_json::to_string).transpose()?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -353,8 +341,8 @@ impl Database {
         tx.commit()?;
         Ok(keys)
     }
-    /// Drops every allowlist key that no current project has as its name or
-    /// an earlier name. See [`prune_project_allowlists`]. Returns how many
+    /// Drops every allowlist id that is not a current project. See
+    /// [`prune_project_allowlists`]. Returns how many
     /// agents changed.
     pub fn mcp_prune_project_allowlists(&self) -> AppResult<usize> {
         prune_project_allowlists(&self.conn())
@@ -464,11 +452,25 @@ impl Database {
         Ok(())
     }
     pub fn mcp_append_audit(&self, row: &AuditRow) -> AppResult<()> {
-        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms])?;
+        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms,row.project_id])?;
         Ok(())
     }
     pub fn mcp_audit(&self, filter: &AuditFilter) -> AppResult<Vec<AuditRow>> {
-        Ok(self.conn().prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?}))?.collect::<Result<Vec<_>,_>>()?)
+        Ok(self.conn().prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?,project_id:r.get(16)?}))?.collect::<Result<Vec<_>,_>>()?)
+    }
+    /// When `client_id` last called a project tool about `project_id`
+    /// (whatever the decision), from the audit log.
+    pub fn mcp_last_project_request(
+        &self,
+        client_id: &str,
+        project_id: &str,
+    ) -> AppResult<Option<i64>> {
+        Ok(self.conn().query_row(
+            "SELECT MAX(at) FROM mcp_audit WHERE project_id=?1 AND client_id=?2
+               AND tool IN ('get_project_context','report_project_update')",
+            params![project_id, client_id],
+            |row| row.get(0),
+        )?)
     }
 }
 fn put_grant(
@@ -508,50 +510,12 @@ fn put_grant(
     Ok(id)
 }
 
-/// Drops every allowlist key that no current project has as its name or an
-/// earlier name. Such a key already matches nothing; keeping it would let a
-/// later project with the same name (re-inferred, re-added) be shared without
-/// the user choosing it. Runs on `conn`, so a correction save or profile
-/// refresh prunes in its own transaction, before the change is visible. Not
-/// audited: it only removes keys that grant nothing. Returns how many agents
-/// changed.
+/// Drops every allowlist id that is no longer an active or archived project
+/// (deleted, merged away, ignored). Keeping it would grant nothing. Runs on
+/// `conn`, so a registry change prunes in its own transaction. Not audited:
+/// it only removes ids that grant nothing. Returns how many agents changed.
 pub(crate) fn prune_project_allowlists(conn: &rusqlite::Connection) -> AppResult<usize> {
-    let current = crate::projects::resolved_in(conn)?
-        .active
-        .iter()
-        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
-        .map(|name| crate::projects::project_key(name))
-        .filter(|key| !key.is_empty())
-        .collect::<std::collections::HashSet<_>>();
-    let stored = conn
-        .prepare(
-            "SELECT id,project_allowlist FROM mcp_clients WHERE project_allowlist IS NOT NULL",
-        )?
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut changed = 0;
-    for (id, json) in stored {
-        // An unreadable allowlist already fails closed (no projects).
-        let Ok(keys) = serde_json::from_str::<Vec<String>>(&json) else {
-            continue;
-        };
-        let kept = keys
-            .iter()
-            .filter(|key| current.contains(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        if kept.len() == keys.len() {
-            continue;
-        }
-        // Only if the list is still the one read, so a concurrent save wins.
-        changed += conn.execute(
-            "UPDATE mcp_clients SET project_allowlist=?2 WHERE id=?1 AND project_allowlist=?3",
-            params![id, serde_json::to_string(&kept)?, json],
-        )?;
-    }
-    Ok(changed)
+    crate::project_registry::prune_allowlists_in(conn)
 }
 
 #[cfg(test)]
@@ -830,6 +794,7 @@ mod tests {
                 item_count: 0,
                 bytes: 0,
                 duration_ms: 0,
+                project_id: None,
             })
             .unwrap();
         }

@@ -287,6 +287,112 @@ WHERE key='settings' AND CASE
   ELSE COALESCE(json_extract(value,'$.collectionEnabled'),0)=0
     AND json_extract(value,'$.collectionOffSince') IS NULL
   END;";
+/// v18: the project registry. Each project gets a stable id; every name key
+/// (current name, earlier names, model names) belongs to at most one project
+/// through `project_names`. Downstream tables stay keyed by `project_key`
+/// and resolve through it. Schema only: the rows are filled by
+/// `project_registry::sync_in` after migrations, never here. Re-run by
+/// schema repair (every statement is `IF NOT EXISTS`).
+const MIGRATION_PROJECT_REGISTRY: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY CHECK(id LIKE 'prj_%'),
+  name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 120),
+  description TEXT NOT NULL DEFAULT '',
+  about TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  color TEXT,
+  status TEXT NOT NULL CHECK(status IN ('active','archived','suggested','ignored','merged')),
+  origin TEXT NOT NULL CHECK(origin IN ('user','discovered','migrated')),
+  pinned INTEGER NOT NULL DEFAULT 0,
+  merged_into TEXT,
+  suggestion_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  archived_at INTEGER,
+  context_updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS projects_status_idx ON projects(status);
+CREATE TABLE IF NOT EXISTS project_names (
+  key TEXT PRIMARY KEY CHECK(length(key) > 0),
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  display TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('name','alias','model','merged')),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_names_project_idx ON project_names(project_id);
+CREATE TABLE IF NOT EXISTS project_associations (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('folder','repository','domain','urlPrefix')),
+  value TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('include','exclude')),
+  created_at INTEGER NOT NULL,
+  UNIQUE(project_id, kind, value, mode)
+);
+CREATE INDEX IF NOT EXISTS project_associations_project_idx ON project_associations(project_id);
+CREATE TABLE IF NOT EXISTS project_resources (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('note','text','file','folder','url')),
+  label TEXT NOT NULL,
+  location TEXT,
+  mode TEXT NOT NULL CHECK(mode IN ('reference','imported')),
+  content TEXT,
+  content_hash TEXT,
+  byte_size INTEGER,
+  status TEXT NOT NULL DEFAULT 'ready'
+    CHECK(status IN ('ready','missing','unsupported','tooLarge','error')),
+  error TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  shared_with_agents INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  refreshed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS project_resources_project_idx ON project_resources(project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS project_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('created','renamed','archived','restored','merged','contextEdited')),
+  title TEXT NOT NULL,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS project_events_project_idx ON project_events(project_id, at DESC);
+CREATE TABLE IF NOT EXISTS work_session_overrides (
+  session_id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);
+"#;
+/// v19: the audit log records which registry project a project tool call
+/// (`get_project_context`, `report_project_update`) was about, so a project
+/// page can show when each agent last asked for it. NULL for other tools and
+/// for rows written before. Schema repair adds the column to a table
+/// recreated by [`MIGRATION_MCP_CONSENT`].
+const MIGRATION_MCP_AUDIT_PROJECT: &str = "ALTER TABLE mcp_audit ADD COLUMN project_id TEXT;
+CREATE INDEX IF NOT EXISTS mcp_audit_project_idx ON mcp_audit(project_id, client_id, at DESC) WHERE project_id IS NOT NULL;";
+/// v20: `project_events` may log `resource` (added and removed project
+/// resources, for History). v21: a folder resource remembers the association
+/// it created, removed with it. Schema repair re-applies each when missing.
+const MIGRATION_PROJECT_RESOURCES_EVENTS: &str = r#"
+CREATE TABLE project_events_next (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('created','renamed','archived','restored','merged','contextEdited','resource')),
+  title TEXT NOT NULL,
+  detail TEXT
+);
+INSERT INTO project_events_next(id,project_id,at,kind,title,detail)
+  SELECT id,project_id,at,kind,title,detail FROM project_events;
+DROP TABLE project_events;
+ALTER TABLE project_events_next RENAME TO project_events;
+CREATE INDEX IF NOT EXISTS project_events_project_idx ON project_events(project_id, at DESC);
+"#;
+const MIGRATION_PROJECT_RESOURCES_ASSOCIATION: &str =
+    "ALTER TABLE project_resources ADD COLUMN association_id TEXT;";
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -570,6 +676,10 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_MCP_PROJECT_UPDATES,
     MIGRATION_MCP_PROJECT_ALLOWLIST,
     MIGRATION_COLLECTION_OFF_SINCE,
+    MIGRATION_PROJECT_REGISTRY,
+    MIGRATION_MCP_AUDIT_PROJECT,
+    MIGRATION_PROJECT_RESOURCES_EVENTS,
+    MIGRATION_PROJECT_RESOURCES_ASSOCIATION,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -634,8 +744,25 @@ pub struct Database {
 }
 
 impl Database {
+    /// Opens (and migrates) the database, then brings the project registry
+    /// up to date. Both the app and the MCP helper open it this way, so they
+    /// read the same registry. A failed registry sync is logged and does not
+    /// block startup: the stored registry stays readable.
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
-        Self::open_with_migrations(path, MIGRATIONS)
+        let db = Self::open_with_migrations(path, MIGRATIONS)?;
+        if let Err(error) = db.sync_project_registry() {
+            eprintln!("project registry sync failed: {error}");
+        }
+        Ok(db)
+    }
+
+    /// Runs [`crate::project_registry::sync_in`] in its own transaction.
+    pub fn sync_project_registry(&self) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        crate::project_registry::sync_in(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn open_with_migrations(path: impl AsRef<Path>, migrations: &[&str]) -> AppResult<Self> {
@@ -656,6 +783,9 @@ impl Database {
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        // Deleted rows are overwritten with zeros, so removed notes and
+        // imported files do not linger in free pages of the file.
+        connection.pragma_update(None, "secure_delete", "ON")?;
         let db = Self {
             connection: Mutex::new(connection),
             path,
@@ -663,6 +793,14 @@ impl Database {
         db.migrate(migrations)?;
         db.ensure_defaults()?;
         Ok(db)
+    }
+
+    /// Best effort: folds the write-ahead log into the database and empties
+    /// it, so pages of just-deleted content do not remain in the `-wal` file.
+    pub(crate) fn checkpoint_truncate(&self) {
+        let _ = self
+            .conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 
     #[cfg(test)]
@@ -734,7 +872,30 @@ impl Database {
         if !allowlist {
             conn.execute_batch(MIGRATION_MCP_PROJECT_ALLOWLIST)?;
         }
+        let audit_project = conn
+            .prepare("SELECT 1 FROM pragma_table_info('mcp_audit') WHERE name='project_id'")?
+            .exists([])?;
+        if !audit_project {
+            conn.execute_batch(MIGRATION_MCP_AUDIT_PROJECT)?;
+        }
         conn.execute_batch(SCHEMA_REPAIR)?;
+        conn.execute_batch(MIGRATION_PROJECT_REGISTRY)?;
+        let resource_events = conn
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='project_events' AND sql LIKE '%''resource''%'",
+            )?
+            .exists([])?;
+        if !resource_events {
+            conn.execute_batch(MIGRATION_PROJECT_RESOURCES_EVENTS)?;
+        }
+        let resource_association = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('project_resources') WHERE name='association_id'",
+            )?
+            .exists([])?;
+        if !resource_association {
+            conn.execute_batch(MIGRATION_PROJECT_RESOURCES_ASSOCIATION)?;
+        }
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -836,10 +997,19 @@ impl Database {
         &self,
         change: impl FnOnce(&mut Settings) -> AppResult<R>,
     ) -> AppResult<R> {
-        let conn = self.conn();
+        let mut conn = self.conn();
         let mut settings = read_settings(&conn)?;
+        let dismissed = settings.suppressed_profile_items.clone();
         let result = change(&mut settings)?;
-        write_settings(&conn, &settings)?;
+        if settings.suppressed_profile_items == dismissed {
+            write_settings(&conn, &settings)?;
+            return Ok(result);
+        }
+        // A dismissed model project changes the registry in the same transaction.
+        let tx = conn.transaction()?;
+        write_settings(&tx, &settings)?;
+        crate::project_registry::sync_in(&tx)?;
+        tx.commit()?;
         Ok(result)
     }
 
@@ -1064,7 +1234,9 @@ impl Database {
 
     /// Saves a note; a note with the same subject is updated in place.
     pub fn upsert_correction(&self, correction: &UserCorrection) -> AppResult<()> {
-        self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
              VALUES(?1,'note',?2,NULL,?3,?4,?5)
              ON CONFLICT(kind,subject) WHERE kind <> 'project_rename'
@@ -1077,6 +1249,9 @@ impl Database {
                 correction.updated_at
             ],
         )?;
+        // A note can say a project ended; the registry applies it once.
+        crate::project_registry::sync_in(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1114,7 +1289,7 @@ impl Database {
         )?;
         // A retired, renamed-over or replaced project name leaves the agents'
         // allowlists before the change is visible, so it can never come back.
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1129,7 +1304,7 @@ impl Database {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM user_corrections WHERE id=?1", [id])?;
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1192,7 +1367,7 @@ impl Database {
         write_settings(&tx, &settings)?;
         // Projects the model no longer lists leave the agents' allowlists in
         // the same transaction, before a later refresh could list them again.
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1653,6 +1828,12 @@ impl Database {
             "project_memory_items",
             "project_memory_tombstones",
             "agent_project_reports",
+            "work_session_overrides",
+            "project_events",
+            "project_resources",
+            "project_associations",
+            "project_names",
+            "projects",
             "intelligence_state",
             "settings",
         ] {
@@ -2734,6 +2915,18 @@ mod tests {
     }
 
     #[test]
+    fn opened_database_zeroes_deleted_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(directory.path().join("memoprism.sqlite3")).unwrap();
+        let secure: i64 = db
+            .conn()
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(secure, 1);
+        db.checkpoint_truncate();
+    }
+
+    #[test]
     fn fresh_install_and_current_database_take_no_backup() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memoprism.sqlite3");
@@ -3101,7 +3294,6 @@ mod tests {
             "project_memory_evidence",
             "project_memory_tombstones",
             "agent_project_reports",
-            "intelligence_state",
         ] {
             let count: i64 = db
                 .conn()
@@ -3111,6 +3303,23 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0, "{table}");
         }
+        // Opening synced the project registry (its only intelligence state).
+        let state: Vec<String> = db
+            .conn()
+            .prepare("SELECT key FROM intelligence_state ORDER BY key")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            state,
+            [
+                "projects_allowlist_ids_v1",
+                "projects_registry_applied",
+                "projects_registry_v1"
+            ]
+        );
         // Session links and memory evidence cascade with their parent row.
         let conn = db.conn();
         conn.execute_batch(

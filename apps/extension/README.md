@@ -5,7 +5,9 @@ Microsoft Edge and Firefox. It observes only the browser's
 tab metadata APIs and sends URL, title, focus timestamps, and duration to the
 paired Memoprism app on the same computer.
 
-This companion is an implemented, optional post-MVP experiment. The baseline
+This companion is a **parked experiment**. See the [product decision and
+criteria for resuming work](../../memoprism_prd.md#46-optional-post-mvp-chrome-extension).
+The baseline
 desktop MVP does not require it for onboarding, Chrome history import, or
 foreground app/window collection. Use this guide only for extension development
 and compatibility evaluation.

@@ -13,6 +13,7 @@ use crate::{
     models::{ActivityEvent, ActivitySource, ProfileDocument, Settings},
     redaction::external_text,
 };
+#[cfg(test)]
 use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -133,15 +134,15 @@ fn profile(
     profile.interests = section("interests", profile.interests);
     profile.skills = section("skills", profile.skills);
     profile.patterns = section("patterns", profile.patterns);
-    profile.active_projects = view.shared.iter().map(|(name, _)| name.clone()).collect();
+    profile.active_projects = view.shared.iter().map(|(name, ..)| name.clone()).collect();
     Ok(profile)
 }
 
 /// The user's projects as one client may see them.
 struct ProjectView {
     /// Effective projects inside the client's allowlist, as (name, earlier
-    /// names), redacted for agents.
-    shared: Vec<(String, Vec<String>)>,
+    /// names, registry id), redacted for agents.
+    shared: Vec<(String, Vec<String>, String)>,
     /// Project keys of every name of the shared projects (what work
     /// sessions store); `None` when the client has no allowlist.
     allowed: Option<HashSet<String>>,
@@ -191,7 +192,7 @@ impl ProjectView {
         let shared = self
             .shared
             .iter()
-            .flat_map(|(name, aliases)| std::iter::once(name).chain(aliases))
+            .flat_map(|(name, aliases, _)| std::iter::once(name).chain(aliases))
             .flat_map(|name| [fold_words(name, true), fold_words(name, false)])
             .map(|words| format!(" {} ", words.join(" ")))
             .collect::<Vec<_>>();
@@ -314,41 +315,23 @@ fn fold_words(value: &str, camel: bool) -> Vec<String> {
     words
 }
 
-/// Effective project names with their earlier names, as shared with
-/// `client`: only projects its allowlist covers (all without one). A stale
-/// allowlist key (no current project has that name) is pruned from storage,
-/// so a later project with the same name is not shared automatically.
-fn projects(
-    db: &Database,
-    settings: &Settings,
-    rules: &Exclusions,
-    client: &ClientView,
-) -> AppResult<ProjectView> {
+/// Active registry projects with their earlier names, as shared with
+/// `client`: only projects its allowlist (project ids) covers, all without
+/// one. Read-only, so the in-app preview (which builds its payload here)
+/// has no side effects: a stale allowlist id (deleted or merged project)
+/// covers nothing, since ids are never reused, and registry syncs and
+/// project writes prune it from storage.
+fn projects(db: &Database, rules: &Exclusions, client: &ClientView) -> AppResult<ProjectView> {
     let stored = db.profile()?;
     let corrections = db.corrections()?;
-    let resolved = crate::projects::effective_projects(
-        &stored.active_projects,
-        &corrections,
-        &settings.suppressed_profile_items,
-        rules,
-    );
+    // Confirmed projects only: suggested and archived ones are never served.
+    let resolved = crate::projects::resolved(db)?;
     let allowlist = client.project_allowlist.as_deref();
     let names = |project: &crate::projects::Project| {
         std::iter::once(project.name.clone())
             .chain(project.aliases.clone())
             .collect::<Vec<_>>()
     };
-    if allowlist.is_some_and(|keys| {
-        keys.iter().any(|key| {
-            !resolved.active.iter().any(|project| {
-                names(project)
-                    .iter()
-                    .any(|name| crate::projects::project_key(name) == *key)
-            })
-        })
-    }) {
-        db.mcp_prune_project_allowlists()?;
-    }
     let (allowed, hidden): (Vec<_>, Vec<_>) = resolved
         .active
         .iter()
@@ -362,7 +345,7 @@ fn projects(
                 .iter()
                 .filter_map(|alias| text(rules, alias, 300))
                 .collect::<Vec<_>>();
-            Some((name, aliases))
+            Some((name, aliases, project.id.clone()))
         })
         .take(20)
         .collect();
@@ -392,6 +375,13 @@ fn projects(
         .iter()
         .flat_map(|project| names(project).into_iter().chain(project.model_name.clone()))
         .chain(resolved.retired.iter().map(|project| project.name.clone()))
+        .chain(
+            resolved
+                .archived
+                .iter()
+                .chain(&resolved.suggested)
+                .flat_map(names),
+        )
         .chain(stored.active_projects.iter().cloned())
         .chain(
             corrections
@@ -567,7 +557,14 @@ fn shrink(data: &mut Value) -> bool {
     false
 }
 
-/// `project` focuses `get_project_context` on one project; other tools ignore it.
+/// The most bytes a served payload (other than raw activity) may take, and
+/// so the budget of a `get_project_context` package.
+pub const CONTEXT_MAX_BYTES: usize = 32 * 1024;
+/// [`CONTEXT_MAX_BYTES`] as an estimated token budget (four bytes a token).
+pub const CONTEXT_BUDGET_TOKENS: usize = CONTEXT_MAX_BYTES / 4;
+
+/// [`serve_project_at`] now.
+#[cfg(test)]
 pub fn serve(
     db: &Database,
     ask: &CallAsk,
@@ -576,18 +573,19 @@ pub fn serve(
     client: &ClientView,
     grants: &[GrantView],
 ) -> AppResult<ServedPayload> {
-    serve_project_at(
-        db,
-        ask,
-        project,
-        search_queries,
-        client,
-        grants,
-        Utc::now().timestamp(),
-    )
+    let now = Utc::now().timestamp();
+    serve_project_at(db, ask, project, search_queries, client, grants, now)
 }
 
-/// [`serve`] at a given time (deterministic evaluation).
+/// The project and task a `get_project_context` call focuses on; other
+/// tools ignore both.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Focus<'a> {
+    pub project: Option<&'a str>,
+    pub task: Option<&'a str>,
+}
+
+/// [`serve_focused_at`] without a focus (deterministic evaluation).
 #[allow(dead_code)] // Used by the evaluation harness.
 pub fn serve_at(
     db: &Database,
@@ -597,7 +595,15 @@ pub fn serve_at(
     grants: &[GrantView],
     now: i64,
 ) -> AppResult<ServedPayload> {
-    serve_project_at(db, ask, None, search_queries, client, grants, now)
+    serve_focused_at(
+        db,
+        ask,
+        Focus::default(),
+        search_queries,
+        client,
+        grants,
+        now,
+    )
 }
 
 /// Whether `client` may read `scope` itself right now, without a range and
@@ -670,6 +676,7 @@ fn scrub_with(value: Value, rules: &Exclusions, reject: &dyn Fn(&str) -> bool) -
 }
 
 /// [`serve_at`] with the `get_project_context` project.
+#[allow(dead_code)] // Used by tests and the evaluation harness.
 pub fn serve_project_at(
     db: &Database,
     ask: &CallAsk,
@@ -679,6 +686,26 @@ pub fn serve_project_at(
     grants: &[GrantView],
     now: i64,
 ) -> AppResult<ServedPayload> {
+    let focus = Focus {
+        project,
+        task: None,
+    };
+    serve_focused_at(db, ask, focus, search_queries, client, grants, now)
+}
+
+/// [`serve_at`] with the `get_project_context` project and task. The one
+/// place a payload is built: MCP calls and the in-app preview both reach it
+/// through `hub::prepare_read`.
+pub fn serve_focused_at(
+    db: &Database,
+    ask: &CallAsk,
+    focus: Focus<'_>,
+    search_queries: bool,
+    client: &ClientView,
+    grants: &[GrantView],
+    now: i64,
+) -> AppResult<ServedPayload> {
+    let project = focus.project;
     let settings = db.settings()?;
     let rules = Exclusions::from_settings(&settings);
     let start = ask.range.map(|r| now - r.seconds());
@@ -714,7 +741,7 @@ pub fn serve_project_at(
             json!({"clientStatus":client.status,"scopes":scopes,"tools":tools,"requestMore":"Call the tool with the scope or range you need. Memoprism will ask the user for approval."})
         }
         ToolName::GetProfile => {
-            let view = projects(db, &settings, &rules, client)?;
+            let view = projects(db, &rules, client)?;
             let profile = profile(db, &settings, &rules, &view)?;
             // Project corrections reach agents through get_projects.
             let preferences = db
@@ -728,7 +755,7 @@ pub fn serve_project_at(
             json!({"summary":profile.summary,"interests":profile.interests,"skills":profile.skills,"patterns":profile.patterns,"preferences":preferences})
         }
         ToolName::GetProjects => {
-            let view = projects(db, &settings, &rules, client)?;
+            let view = projects(db, &rules, client)?;
             let workflows = agent::workflows(db)?.into_iter().filter(|w|w.status!="dismissed").filter_map(|w| {
                 // A workflow naming a project hidden from this client is left
                 // out; with an allowlist, so is one not tied to a shared project.
@@ -750,19 +777,25 @@ pub fn serve_project_at(
                 .filter_map(|g| text(&rules, &g.title, 200))
                 .take(10)
                 .collect::<Vec<_>>();
-            // `activeProjects` stays a list of names; earlier names are additive.
+            // `activeProjects` stays a list of names; earlier names and
+            // `projects` (id and name, for get_project_context) are additive.
             let aliases = view
                 .shared
                 .iter()
-                .filter(|(_, aliases)| !aliases.is_empty())
-                .map(|(name, aliases)| (name.clone(), json!(aliases)))
+                .filter(|(_, aliases, _)| !aliases.is_empty())
+                .map(|(name, aliases, _)| (name.clone(), json!(aliases)))
                 .collect::<serde_json::Map<_, _>>();
+            let listed = view
+                .shared
+                .iter()
+                .map(|(name, _, id)| json!({"id":id,"name":name}))
+                .collect::<Vec<_>>();
             let names = view
                 .shared
                 .into_iter()
-                .map(|(name, _)| name)
+                .map(|(name, ..)| name)
                 .collect::<Vec<_>>();
-            json!({"activeProjects":names,"projectAliases":aliases,"workflows":workflows,"goals":goals})
+            json!({"activeProjects":names,"projects":listed,"projectAliases":aliases,"workflows":workflows,"goals":goals})
         }
         ToolName::GetProjectContext => {
             // Checked as recent activity with its range; project content
@@ -773,17 +806,19 @@ pub fn serve_project_at(
                     &rules,
                     client.project_allowlist.as_deref(),
                     project,
-                    ask.query.as_deref(),
+                    // A topic asked for wins; otherwise the task picks the
+                    // matching items, within the same budget.
+                    ask.query.as_deref().or(focus.task),
                     start.unwrap_or(now),
                     search_queries,
                     now,
-                    32 * 1024,
+                    CONTEXT_MAX_BYTES,
                 )?;
                 // Text in an allowed project's context that names a hidden
                 // project is dropped too, like profile entries and memories.
                 // A hidden name that is part of a shared project's own name
                 // ("Memoprism" vs "Memoprism app") cannot be told apart, so it is kept.
-                let view = projects(db, &settings, &rules, client)?.for_shared_data();
+                let view = projects(db, &rules, client)?.for_shared_data();
                 scrub_with(context, &rules, &|value| view.names_hidden(value))
                     .unwrap_or_else(|| json!({}))
             } else {
@@ -808,7 +843,7 @@ pub fn serve_project_at(
             // event shared with another project's session), and no event
             // whose text names another project.
             if client.project_allowlist.is_some() {
-                let view = projects(db, &settings, &rules, client)?.for_shared_data();
+                let view = projects(db, &rules, client)?.for_shared_data();
                 let keys = view.allowed.clone().unwrap_or_default();
                 let ids = db.mcp_project_event_ids(&keys, start.unwrap_or(now), now)?;
                 rows.retain(|e| {
@@ -910,7 +945,7 @@ pub fn serve_project_at(
                     ) {
                         // Only projects this client may see, and no entry
                         // naming one hidden from it.
-                        let view = projects(db, &settings, &rules, client)?;
+                        let view = projects(db, &rules, client)?;
                         let profile = profile(db, &settings, &rules, &view)?;
                         // Notes only; projects come from the resolver via `profile`.
                         let corrections = crate::projects::notes(db.corrections()?)
@@ -942,7 +977,7 @@ pub fn serve_project_at(
     let cap = if ask.tool == ToolName::GetRawActivity {
         256 * 1024
     } else {
-        32 * 1024
+        CONTEXT_MAX_BYTES
     };
     while serde_json::to_vec(&content)?.len() > cap && shrink(&mut content["data"]) {
         truncated = true;
@@ -1234,6 +1269,7 @@ mod tests {
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
         db.update_settings(|s| {
             s.excluded_apps = vec!["Slack".into()];
             s.suppressed_profile_items = vec![stable_profile_id("interests", "Suppressed")];
@@ -1266,6 +1302,7 @@ mod tests {
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
         let typed =
             |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
                 id: id.into(),
@@ -1317,11 +1354,12 @@ mod tests {
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
         let grants = [grant(Scope::Profile, None)];
         let mut query = ask(ToolName::SearchContext, Some(Range::D7));
         query.query = Some("Payroll Atlas Rust tooling".into());
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["atlas".into()]);
+        limited.project_allowlist = Some(vec![id_of(&db, "Atlas")]);
         let body = |client: &ClientView, ask: &CallAsk| {
             serve(&db, ask, None, false, client, &grants)
                 .unwrap()
@@ -1346,9 +1384,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(projects.content["data"]["activeProjects"], json!(["Atlas"]));
-        // A key no current project has (retired, renamed away, unknown)
-        // matches nothing.
-        limited.project_allowlist = Some(vec!["orion".into()]);
+        // An id no current project has (deleted, merged away) or a legacy
+        // name key matches nothing.
+        limited.project_allowlist = Some(vec!["prj_gone".into(), "orion".into()]);
         let projects = serve(
             &db,
             &ask(ToolName::GetProjects, None),
@@ -1413,8 +1451,20 @@ mod tests {
         }
     }
 
+    /// The registry id of the active project named `name` (allowlists hold ids).
+    fn id_of(db: &Database, name: &str) -> String {
+        crate::projects::resolved(db)
+            .unwrap()
+            .active
+            .into_iter()
+            .find(|project| project.name == name)
+            .unwrap_or_else(|| panic!("no active project {name}"))
+            .id
+    }
+
     fn insert_profile(db: &Database, created_at: i64, profile: &ProfileDocument) {
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(?1,?2,'daily',?3)",rusqlite::params![created_at, format!("day-{created_at}"), serde_json::to_string(profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
     }
 
     #[test]
@@ -1500,7 +1550,7 @@ mod tests {
         assert_eq!(open["preferences"].as_array().unwrap().len(), 1);
 
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["atlas".into()]);
+        limited.project_allowlist = Some(vec![id_of(&db, "Atlas")]);
         let data = get(&limited);
         assert_eq!(data["summary"], "");
         assert_eq!(
@@ -1584,7 +1634,7 @@ mod tests {
                 .to_string()
         };
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["memoprism".into()]);
+        limited.project_allowlist = Some(vec![id_of(&db, "Memoprism")]);
         for tool in [
             ToolName::GetRecentActivity,
             ToolName::GetRawActivity,
@@ -1630,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn correction_saves_and_profile_refreshes_prune_allowlists_as_they_retire_names() {
+    fn allowlists_keep_ids_through_renames_and_archives_and_drop_deleted_projects() {
         use crate::models::{CorrectionKind, UserCorrection};
         let db = Database::in_memory().unwrap();
         let refresh = |names: &[&str], day: &str| {
@@ -1656,14 +1706,30 @@ mod tests {
                 .project_allowlist
                 .unwrap()
         };
+        let visible = || {
+            serve(
+                &db,
+                &ask(ToolName::GetProjects, None),
+                None,
+                false,
+                &db.mcp_client(&agent.id).unwrap().unwrap(),
+                &[],
+            )
+            .unwrap()
+            .content["data"]["activeProjects"]
+                .clone()
+        };
         refresh(&["Atlas", "Orion", "Vega"], "2026-12-01");
+        let (atlas, orion, vega) = (id_of(&db, "Atlas"), id_of(&db, "Orion"), id_of(&db, "Vega"));
+        // Names are accepted for compatibility and stored as ids.
         db.mcp_set_project_allowlist(
             &agent.id,
-            Some(&["Atlas".into(), "Orion".into(), "Vega".into()]),
+            Some(&["Atlas".into(), orion.clone(), "Vega".into()]),
             2,
         )
         .unwrap();
-        // Retiring a project drops its key with the save, no read needed.
+        assert_eq!(stored(), vec![atlas.clone(), orion.clone(), vega.clone()]);
+        // Retiring archives: not served, but the entry stays for a restore.
         db.upsert_project_correction(&correction(
             "retire",
             CorrectionKind::ProjectRetire,
@@ -1671,8 +1737,9 @@ mod tests {
             None,
         ))
         .unwrap();
-        assert_eq!(stored(), vec!["atlas".to_string(), "vega".to_string()]);
-        // A rename keeps access: the earlier name still covers the project.
+        assert_eq!(stored(), vec![atlas.clone(), orion.clone(), vega.clone()]);
+        assert_eq!(visible(), json!(["Atlas", "Vega"]));
+        // A rename keeps access: the id is the same.
         db.upsert_project_correction(&correction(
             "rename",
             CorrectionKind::ProjectRename,
@@ -1680,94 +1747,66 @@ mod tests {
             Some("Atlas"),
         ))
         .unwrap();
-        assert_eq!(stored(), vec!["atlas".to_string(), "vega".to_string()]);
-        // A refresh whose model list drops Vega drops its key in the same commit.
+        assert_eq!(id_of(&db, "Atlas 2"), atlas);
+        assert_eq!(visible(), json!(["Atlas 2", "Vega"]));
+        // A refresh whose model list drops Vega keeps the confirmed project.
         refresh(&["Atlas", "Orion"], "2026-12-02");
-        assert_eq!(stored(), vec!["atlas".to_string()]);
-        // Removing an added project's correction drops its key.
-        db.upsert_project_correction(&correction("add", CorrectionKind::ProjectAdd, "Lyra", None))
-            .unwrap();
-        db.mcp_set_project_allowlist(&agent.id, Some(&["Atlas 2".into(), "Lyra".into()]), 3)
-            .unwrap();
-        db.remove_correction("add").unwrap();
-        assert_eq!(stored(), vec!["atlas 2".to_string()]);
-        // None of the retired names is granted when it returns.
-        refresh(&["Atlas", "Orion", "Vega", "Lyra"], "2026-12-03");
+        assert_eq!(visible(), json!(["Atlas 2", "Vega"]));
+        // Removing the retirement restores Orion with the same access.
         db.remove_correction("retire").unwrap();
-        assert_eq!(stored(), vec!["atlas 2".to_string()]);
-        let visible = serve(
-            &db,
-            &ask(ToolName::GetProjects, None),
-            None,
-            false,
-            &db.mcp_client(&agent.id).unwrap().unwrap(),
-            &[],
-        )
-        .unwrap()
-        .content["data"]["activeProjects"]
-            .clone();
-        assert_eq!(visible, json!(["Atlas 2"]));
+        assert_eq!(visible(), json!(["Atlas 2", "Orion", "Vega"]));
+        // Deleting Vega removes it from every allowlist; a new Vega (new id)
+        // is not shared.
+        crate::project_registry::delete_project(&db, &vega, false).unwrap();
+        assert_eq!(stored(), vec![atlas.clone(), orion.clone()]);
+        crate::project_registry::create_project(&db, "Vega", None).unwrap();
+        assert_ne!(id_of(&db, "Vega"), vega);
+        assert_eq!(visible(), json!(["Atlas 2", "Orion"]));
+        // Restricted names are refused, not silently dropped.
+        assert!(db
+            .mcp_set_project_allowlist(&agent.id, Some(&["Secret".into()]), 3)
+            .is_err());
     }
 
     #[test]
-    fn a_stale_allowlist_key_is_pruned_and_never_grants_a_returning_name() {
+    fn legacy_allowlist_keys_convert_once_to_ids_and_never_widen() {
         let db = Database::in_memory().unwrap();
-        let projects = |names: &[&str], at: i64| {
-            insert_profile(
-                &db,
-                at,
-                &ProfileDocument {
-                    active_projects: names.iter().map(|name| name.to_string()).collect(),
-                    ..Default::default()
-                },
-            )
-        };
-        projects(&["Atlas", "Orion"], 1);
         let (agent, _) = db.mcp_create_client("codex", "Agent", None, 1).unwrap();
         let (other, _) = db.mcp_create_client("cursor", "Other", None, 1).unwrap();
-        db.mcp_set_project_allowlist(&agent.id, Some(&["Orion".into(), "Atlas".into()]), 2)
+        let (open, _) = db
+            .mcp_create_client("claude_code", "Open", None, 1)
             .unwrap();
-        db.mcp_set_project_allowlist(&other.id, Some(&["Orion".into()]), 2)
-            .unwrap();
-        let visible = |id: &str| {
-            let client = db.mcp_client(id).unwrap().unwrap();
-            serve(
-                &db,
-                &ask(ToolName::GetProjects, None),
-                None,
-                false,
-                &client,
-                &[],
-            )
-            .unwrap()
-            .content["data"]["activeProjects"]
-                .clone()
-        };
-        let stored = |id: &str| db.mcp_client(id).unwrap().unwrap().project_allowlist;
-        assert_eq!(visible(&agent.id), json!(["Atlas", "Orion"]));
-        // A rename keeps the key: the earlier name still covers the project.
-        db.upsert_project_correction(&crate::models::UserCorrection {
-            id: "n".into(),
-            kind: crate::models::CorrectionKind::ProjectRename,
-            subject: "Atlas 2".into(),
-            target: Some("Atlas".into()),
+        // A pre-registry database: profile, a rename, and key allowlists.
+        db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&ProfileDocument {
+            active_projects: vec!["Atlas".into(), "Orion".into()],
             ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(db.mcp_prune_project_allowlists().unwrap(), 0);
-        // The model drops Orion: the first read prunes its key everywhere.
-        projects(&["Atlas"], 2);
-        assert_eq!(visible(&agent.id), json!(["Atlas 2"]));
-        assert_eq!(stored(&agent.id), Some(vec!["atlas".to_string()]));
-        assert_eq!(stored(&other.id), Some(vec![]));
-        // A new Orion later is not shared with either agent.
-        projects(&["Atlas", "Orion"], 3);
-        assert_eq!(visible(&agent.id), json!(["Atlas 2"]));
-        assert_eq!(visible(&other.id), json!([]));
-        // Without an allowlist nothing is stored or pruned.
-        db.mcp_set_project_allowlist(&other.id, None, 4).unwrap();
-        assert_eq!(db.mcp_prune_project_allowlists().unwrap(), 0);
-        assert_eq!(stored(&other.id), None);
+        }).unwrap()]).unwrap();
+        db.conn()
+            .execute_batch(
+                r#"INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
+                   VALUES('n','project_rename','Atlas 2','Atlas','',1,1);"#,
+            )
+            .unwrap();
+        let set_raw = |id: &str, json: &str| {
+            db.conn()
+                .execute(
+                    "UPDATE mcp_clients SET project_allowlist=?2 WHERE id=?1",
+                    rusqlite::params![id, json],
+                )
+                .unwrap();
+        };
+        set_raw(&agent.id, r#"["atlas","orion"]"#);
+        set_raw(&other.id, r#"["unknown","orion"]"#);
+        db.sync_project_registry().unwrap();
+        let stored = |id: &str| db.mcp_client(id).unwrap().unwrap().project_allowlist;
+        let (atlas, orion) = (id_of(&db, "Atlas 2"), id_of(&db, "Orion"));
+        assert_eq!(stored(&agent.id), Some(vec![atlas.clone(), orion.clone()]));
+        assert_eq!(stored(&other.id), Some(vec![orion.clone()]));
+        assert_eq!(stored(&open.id), None);
+        // Converting is once: a later key-looking entry is not reinterpreted.
+        set_raw(&other.id, &format!(r#"["{orion}","atlas"]"#));
+        db.sync_project_registry().unwrap();
+        assert_eq!(stored(&other.id), Some(vec![orion]));
     }
 
     #[test]
@@ -1778,6 +1817,7 @@ mod tests {
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
         let typed =
             |id: &str, kind, subject: &str, target: Option<&str>| crate::models::UserCorrection {
                 id: id.into(),
@@ -1839,6 +1879,7 @@ mod tests {
             ..Default::default()
         };
         db.conn().execute("INSERT INTO profile_versions(created_at,run_day,run_kind,document) VALUES(1,'2026-12-20','daily',?1)",[serde_json::to_string(&profile).unwrap()]).unwrap();
+        db.sync_project_registry().unwrap();
         let agent = AgentIdentity {
             client_id: "c".into(),
             client_name: "Agent".into(),
@@ -1975,7 +2016,7 @@ mod tests {
         // Without an allowlist the mention is shared, as before.
         assert!(body(&client()).contains("Payroll importer"));
         let mut limited = client();
-        limited.project_allowlist = Some(vec!["memoprism".into()]);
+        limited.project_allowlist = Some(vec![id_of(&db, "Memoprism")]);
         let limited = body(&limited);
         assert!(!limited.contains("Payroll"), "{limited}");
         assert!(!limited.contains("Cafe menu"), "{limited}");
