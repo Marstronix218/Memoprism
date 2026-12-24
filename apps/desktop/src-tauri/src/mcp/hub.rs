@@ -90,7 +90,7 @@ impl ConsentHub {
             .mcp_clients()?
             .into_iter()
             .find(|v| v.id == client.id)
-            .ok_or_else(|| AppError::InvalidInput("Agent was removed.".into()))?;
+            .ok_or_else(|| AppError::InvalidInput("That AI app was removed.".into()))?;
         Ok((client, token))
     }
     pub fn with_policy_write<T>(&self, apply: impl FnOnce() -> AppResult<T>) -> AppResult<T> {

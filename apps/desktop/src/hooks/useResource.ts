@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { errorMessage } from "../lib/errors";
 
 /** A cached result younger than this is shown without refetching on remount. */
 export const RESOURCE_FRESH_MS = 10_000;
@@ -70,7 +71,7 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
       }
     } catch (cause) {
       if (generation === requestGeneration.current) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(errorMessage(cause));
       }
     } finally {
       if (generation === requestGeneration.current) setLoading(false);

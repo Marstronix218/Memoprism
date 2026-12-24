@@ -162,7 +162,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 7. After a Yes to a plan, preference or skill, one optional question asks “Want to add why?”, with a field for the reason and one for what they ruled out. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
 8. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same shared part. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
 9. Personal decisions are about the user. Decisions about a project stay on that project’s page, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
-10. Agents get what fits their question, not the whole list. Ask and Search in the app use the same approved facts and decisions.
+10. AI apps get what fits their question, not the whole list, and **See what an app gets** shows the exact text for one app and topic. Ask and Search in the app use the same approved facts and decisions.
 11. Before the first fact, Now says what will appear, when, and what it depends on.
 
 ### Weekly workflow
@@ -186,15 +186,16 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Primary navigation:
   - **Now** — use and retrieve current context: where you left off, ask/search, and a brief for your AI
   - **About you** — the profile, second in the sidebar, in three parts with one sharing rule each: Waiting for you (not shared), Shared with your AI apps, Only on this Mac
-  - **Agents** — which agents can access your context, scopes, approvals, and audit
-  - **Workflows** — repeated work Memoprism noticed and automation opportunities
-  - **Threads** — explore projects and history reconstructed from behavior
+  - **Search** — one box that lists what matches and answers when the local model is ready
+  - **Projects** — each project’s page, with everything Memoprism knows about it
+  - **AI apps** — which apps are connected, what each can read, and what they asked for
   - **Activity** — raw observations, plus the Attention tab for suggestions and patterns
-  - **Settings** — capture, privacy, extension, retention, deletion
+  - **Settings** — grouped into Recording, Privacy and Advanced
+  - **Labs** (off by default) — Workflows, Workflow Discovery and Predictions
 - Core routes/screens:
   - Replace current **Overview** with **Now**.
   - Fold the standalone **Assistant** and **Ask** page into Now. `#/ask` and `#/assistant` redirect to Now. Chat is an action on context, not the product’s separate destination.
-  - The profile is called **About you**. Project memory stays on each project’s Context tab; About you links to it, folded.
+  - The profile is called **About you**. Project memory stays on each project’s About tab; About you links to it, folded.
   - Keep Activity as the factual ledger rather than the home experience.
 - Content hierarchy on Now:
   1. Quiet status line: capture state, context freshness, which agents can use your context, pending agent requests
@@ -282,7 +283,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 - Loading: show which local sources are being aggregated and allow Activity/Settings access while synthesis runs.
 - Empty: offer a useful path—start collection, select a thread manually, or ask about existing raw activity—rather than “nothing here.”
-- Error: distinguish local collection, extension connection, provider, and inference failures with recovery actions.
+- Error: say in plain words what happened and what to do, never the technical text (`lib/errors.ts`), with **Try again** wherever a view could not load.
 - Success: show the generated context packet or opened resource and preserve an undoable recent action where appropriate.
 - Disabled: explain why an action is unavailable and whether raw local data is still present.
 - Offline/slow network: raw timeline, thread browsing, corrections, and existing memories remain usable; mark model-backed synthesis as waiting rather than failed. Without the on-device model, ask/search still returns results with a note.
@@ -303,6 +304,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - Ask why, never state why. A reason appears only in the user’s words.
   - Show suggestion quality as plain local counts, never as a score or percentage.
   - Prefer action language: “Resume this thread” over “Recommendation.”
+  - Use the user’s words on screen: AI app (not agent), what it can read (not context or scope), Memoprism’s guess (not inferred), Seen in your activity (not observed), key (not token), 7 days (not 7d). Code, routes and the MCP interface keep their own names.
+  - Suggestions are about the work. No break, rest or focus advice.
 
 ## Implementation constraints
 

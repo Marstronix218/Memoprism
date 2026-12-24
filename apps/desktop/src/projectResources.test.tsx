@@ -40,7 +40,30 @@ describe("knowledge and resources", () => {
 
     await waitFor(() => expect(add).toHaveBeenCalledWith("prj_research_copilot", { kind: "note", label: undefined, content: "Prefer SPECTER embeddings for clustering." }));
     const item = await within(section).findByText("Prefer SPECTER embeddings for clustering.", { selector: "strong" });
-    expect(within(item.closest("li")!).getByRole("switch", { name: "Shared with agents" })).not.toBeChecked();
+    expect(within(item.closest("li")!).getByRole("switch", { name: "Shared with AI apps" })).not.toBeChecked();
+  });
+
+  it("attaches a file or folder chosen in the Mac's own window, and keeps typing a path possible", async () => {
+    const add = vi.spyOn(api, "addProjectResource");
+    const choose = vi.spyOn(api, "chooseProjectPath").mockResolvedValueOnce(null).mockResolvedValue("/Users/me/code/site");
+    const section = await openContext("prj_research_copilot");
+    fireEvent.click(within(section).getByRole("button", { name: "Add" }));
+    fireEvent.click(within(section).getByRole("menuitem", { name: "Folder…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Attach a folder" });
+    const path = within(dialog).getByRole("textbox", { name: /Or type its path/ });
+
+    // Cancel in that window changes nothing.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose a folder…" }));
+    await waitFor(() => expect(choose).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "Choose a folder…" })).toBeEnabled());
+    expect(path).toHaveValue("");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose a folder…" }));
+    await waitFor(() => expect(path).toHaveValue("/Users/me/code/site"));
+    expect(add).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith("prj_research_copilot", { kind: "folder", path: "/Users/me/code/site", label: undefined }));
   });
 
   it("shows links as references that are never fetched", async () => {
@@ -49,16 +72,16 @@ describe("knowledge and resources", () => {
     expect(within(link.closest("li")!).getByText(/saved as a reference, not fetched/)).toBeInTheDocument();
   });
 
-  it("toggles sharing with agents", async () => {
+  it("toggles sharing with AI apps", async () => {
     const update = vi.spyOn(api, "updateProjectResource");
     const section = await openContext("prj_memoprism");
     await within(section).findByText("Release checklist");
-    const toggle = within(row(section, "Release checklist")).getByRole("switch", { name: "Shared with agents" });
+    const toggle = within(row(section, "Release checklist")).getByRole("switch", { name: "Shared with AI apps" });
     expect(toggle).not.toBeChecked();
     fireEvent.click(toggle);
 
     await waitFor(() => expect(update).toHaveBeenCalledWith("res-preview-2", { sharedWithAgents: true }));
-    await waitFor(() => expect(within(row(section, "Release checklist")).getByRole("switch", { name: "Shared with agents" })).toBeChecked());
+    await waitFor(() => expect(within(row(section, "Release checklist")).getByRole("switch", { name: "Shared with AI apps" })).toBeChecked());
   });
 
   it("removes a resource only after confirming, explaining the original is untouched", async () => {

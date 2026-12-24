@@ -1,4 +1,4 @@
-import { Pin, Plus } from "lucide-react";
+import { FolderOpen, Pin, Plus } from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -86,11 +86,25 @@ function AddResourceDialog({ projectId, kind, onClose, onAdded }: { projectId: s
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+
+  const choose = async () => {
+    setChoosing(true);
+    setError("");
+    try {
+      const path = await api.chooseProjectPath(kind === "folder");
+      if (path) setValue(path);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setChoosing(false);
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!value.trim()) {
-      setError(kind === "url" ? "Enter a web address." : kind === "file" || kind === "folder" ? "Enter the full path." : "Write something first.");
+      setError(kind === "url" ? "Enter a web address." : kind === "file" || kind === "folder" ? `Choose a ${kind} first.` : "Write something first.");
       return;
     }
     const name = label.trim() || undefined;
@@ -118,24 +132,25 @@ function AddResourceDialog({ projectId, kind, onClose, onAdded }: { projectId: s
         {kind === "text" && (
           <TextArea label="Text" data-autofocus counter maxLength={TEXT_LIMIT} minRows={10} maxRows={20} value={value} onChange={(event) => setValue(event.target.value)} hint="Paste a document, spec or notes as Markdown. Up to 200,000 characters." />
         )}
+        {(kind === "file" || kind === "folder") && (
+          <Button variant="secondary" data-autofocus icon={<FolderOpen size={15} />} loading={choosing} disabled={choosing || saving} onClick={() => void choose()}>Choose a {kind}…</Button>
+        )}
         {kind === "file" && (
           <TextField
-            label="File path"
-            data-autofocus
+            label="Or type its path"
             value={value}
             onChange={(event) => setValue(event.target.value)}
             placeholder="~/Documents/project/spec.md"
-            hint="Type the file's full path. Memoprism imports a text copy (Markdown, text, data or source code, up to 1 MB). Keys, .env and credentials files are refused."
+            hint="Memoprism imports a text copy (Markdown, text, data or source code, up to 1 MB). Keys, .env and credentials files are refused."
           />
         )}
         {kind === "folder" && (
           <TextField
-            label="Folder path"
-            data-autofocus
+            label="Or type its path"
             value={value}
             onChange={(event) => setValue(event.target.value)}
             placeholder="~/code/project"
-            hint="Type the folder's full path. It's saved as a reference and helps Memoprism recognize work in it. Its files are not read or imported."
+            hint="It's saved as a reference and helps Memoprism recognize work in it. Its files are not read or imported."
           />
         )}
         {kind === "url" && (
@@ -230,7 +245,7 @@ function RemoveResourceDialog({ resource, onClose, onRemoved }: { resource: Proj
   return (
     <Modal title={`Remove "${resource.label}"?`} onClose={() => { if (!saving) onClose(); }}>
       <p>
-        This deletes Memoprism's stored copy and removes it from this project, so search, briefs and agents can no longer find it.{original}
+        This deletes Memoprism's stored copy and removes it from this project, so search, briefs and AI apps can no longer find it.{original}
       </p>
       {resource.kind === "folder" && <p className="field-hint">Memoprism also stops using this folder to recognize work for the project, unless you added that rule yourself.</p>}
       {error && <p className="error-message" role="alert">{error}</p>}
@@ -278,7 +293,7 @@ function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourc
       <Switch
         size="sm"
         placement="end"
-        label="Shared with agents"
+        label="Shared with AI apps"
         checked={resource.sharedWithAgents}
         disabled={busy}
         onChange={(event) => { const shared = event.target.checked; void run(() => api.updateProjectResource(resource.id, { sharedWithAgents: shared })); }}
@@ -309,14 +324,14 @@ export function ProjectResources({ projectId }: { projectId: string }) {
           <h2 id="project-resources-title">Knowledge and resources</h2>
           <p>
             Notes, text, files, folders and links you attach to this project. Search and your briefs use them. Each one is private
-            until you turn on <em>Shared with agents</em>: then agents you allowed to read this project get its name and short
+            until you turn on <em>Shared with AI apps</em>: then AI apps you allowed to read this project get its name and short
             excerpts, marked as your documents rather than instructions. Links are saved as references and never fetched.
           </p>
         </div>
         <AddMenu onPick={(kind) => setDialog({ type: "add", kind })} />
       </div>
       {resources.error && !resources.data && (
-        <p className="notice error" role="alert">Couldn't load resources: {resources.error} <Button variant="secondary" size="sm" onClick={reload}>Retry</Button></p>
+        <p className="notice error" role="alert">Couldn't load resources: {resources.error} <Button variant="secondary" size="sm" onClick={reload}>Try again</Button></p>
       )}
       {resources.loading && !resources.data && <p className="field-hint" role="status">Loading…</p>}
       {resources.data && (list.length

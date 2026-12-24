@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./lib/api";
-import { mockProfile } from "./lib/mockData";
+import { mockProfile, mockSettings } from "./lib/mockData";
 import { chooseOption } from "./test/select";
 import type { ChatRunResult, WorkSearchResult } from "./types";
 
@@ -32,7 +32,7 @@ async function renderAt(hash: string, heading: string) {
 }
 
 function searchFor(text: string) {
-  fireEvent.change(screen.getByRole("textbox", { name: "Search your work" }), { target: { value: text } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Search or ask about your work" }), { target: { value: text } });
 }
 
 beforeEach(() => {
@@ -70,7 +70,7 @@ describe("Search", () => {
     expect(within(attached).getByText("Attached knowledge")).toBeInTheDocument();
     expect(within(attached).getByText("You attached this")).toBeInTheDocument();
     const remembered = within(memory).getByText("Use Tauri capabilities").closest("li")!;
-    expect(within(remembered).getByText("Memory")).toBeInTheDocument();
+    expect(within(remembered).getByText("Remembered")).toBeInTheDocument();
     expect(within(remembered).getByText("You wrote this")).toBeInTheDocument();
   });
 
@@ -78,7 +78,7 @@ describe("Search", () => {
     await renderAt("#/search?q=tauri", "Search");
 
     await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("tauri", undefined));
-    expect(screen.getByRole("textbox", { name: "Search your work" })).toHaveValue("tauri");
+    expect(screen.getByRole("textbox", { name: "Search or ask about your work" })).toHaveValue("tauri");
   });
 
   it("opens scoped to a project, says so, and never widens on its own", async () => {
@@ -98,11 +98,33 @@ describe("Search", () => {
     expect(screen.getByText("Searching all your work.")).toBeInTheDocument();
   });
 
+  it("only searches while the local model isn't ready", async () => {
+    vi.mocked(api.modelStatus).mockResolvedValue({ state: "notInstalled" });
+    // Only the desktop app has a local model to wait for.
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    const { SearchPage } = await import("./pages/SearchPage");
+    const { AppStatusProvider } = await import("./state/AppStatus");
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
+    vi.spyOn(api, "settings").mockResolvedValue(clone(mockSettings));
+    vi.spyOn(api, "captureState").mockResolvedValue({ state: "capturing", inExcludedWindow: false, label: "Capturing" });
+    vi.spyOn(api, "mcpOverview").mockResolvedValue({ clients: [], pending: [], sharingPaused: false, serverRunning: true } as never);
+    try {
+      render(<AppStatusProvider><SearchPage /></AppStatusProvider>);
+      expect(await screen.findByText(/Answers need the on-device model/)).toBeInTheDocument();
+      searchFor("tauri");
+      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+      expect(await screen.findByText("Tauri permissions guide")).toBeInTheDocument();
+      expect(api.chat).not.toHaveBeenCalled();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+    }
+  });
+
   it("asks within the chosen project and starts a new conversation", async () => {
     await renderAt("#/search?project=prj_memoprism", "Search");
     searchFor("what did I decide?");
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
 
     expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
     expect(vi.mocked(api.chat).mock.calls[0][3]).toBe("prj_memoprism");
@@ -117,7 +139,7 @@ describe("Search", () => {
     vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
     await renderAt("#/search?project=prj_memoprism", "Search");
     searchFor("where was I?");
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByRole("article", { name: "where was I?" })).toBeInTheDocument();
 
     await chooseOption(screen.getByRole("combobox", { name: "Search in" }), "Research Copilot");
@@ -127,7 +149,7 @@ describe("Search", () => {
     await act(async () => { resolve(chatResult("Memoprism's private answer.")); });
     expect(screen.queryByText("Memoprism's private answer.")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
     expect(vi.mocked(api.chat).mock.calls[1][3]).toBe("prj_research_copilot");
     expect(vi.mocked(api.chat).mock.calls[1][0]).toHaveLength(1);
@@ -188,8 +210,31 @@ describe("About you", () => {
     await waitFor(() => expect(within(learned()).queryByText("TypeScript & React")).not.toBeInTheDocument());
     expect(learned()).toHaveTextContent("AI apps never get these.");
 
-    fireEvent.click(within(learned()).getAllByRole("button", { name: "Hide inference" })[0]);
+    fireEvent.click(within(learned()).getAllByRole("button", { name: /^Hide / })[0]);
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows exactly what an app would get for a topic, and why one would get nothing", async () => {
+    vi.spyOn(api, "mcpOverview").mockResolvedValue({
+      clients: [{ id: "c1", kind: "claude_code", label: "My editor", status: "approved", createdAt: 1, grants: [] }],
+      pending: [], sharingPaused: false, serverRunning: true,
+    } as never);
+    const preview = vi.spyOn(api, "previewAgentProfile").mockResolvedValueOnce({ clientId: "c1", allowed: true, text: "{ \"facts\": [\"Tokyo\"] }" })
+      .mockResolvedValueOnce({ clientId: "c1", allowed: false, reason: "not_granted", text: "" });
+    await renderAt("#/profile", "About you");
+    fireEvent.click(await screen.findByRole("button", { name: "See what an app gets" }));
+    const dialog = await screen.findByRole("dialog", { name: "What an app gets about you" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /Topic/ }), { target: { value: "Tokyo hotels" } });
+    expect(preview).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+
+    expect(await within(dialog).findByLabelText("Exact text the app would get")).toHaveTextContent("Tokyo");
+    expect(preview).toHaveBeenCalledWith("c1", "Tokyo hotels");
+    expect(within(dialog).getByText(/Nothing was sent/)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText(/My editor would get nothing: you haven't let it read facts about you/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Exact text the app would get")).not.toBeInTheDocument();
   });
 
   it("shows an error when an inference cannot be confirmed", async () => {
@@ -248,7 +293,7 @@ describe("About you", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove note: Memoprism is local-first" }));
     expect(await within(bar).findByText("Removed “Memoprism is local-first”.")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Hide inference" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Hide / })[0]);
     expect(await within(bar).findByRole("button", { name: /^Undo: Hid/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(screen.queryByText(mockProfile.summary)).not.toBeInTheDocument());

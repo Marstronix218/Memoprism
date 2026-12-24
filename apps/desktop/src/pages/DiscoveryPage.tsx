@@ -77,14 +77,14 @@ export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: 
       {error && <p role="alert" className="notice error">{error}</p>}
       <div className="discovery-layout">
         <aside className="discovery-sessions" aria-label="Saved interviews"><h2>Saved interviews</h2>
-          {sessions.error && <p role="alert" className="notice error">{sessions.error} <Button variant="secondary" size="sm" onClick={() => void sessions.reload()}>Retry</Button></p>}
+          {sessions.error && <p role="alert" className="notice error">{sessions.error} <Button variant="secondary" size="sm" onClick={() => void sessions.reload()}>Try again</Button></p>}
           <ResourceState {...sessions}>{(items) => items.length ? items.map((item) => <button key={item.id} className={`discovery-session ${selected === item.id ? "selected" : ""}`} aria-pressed={selected === item.id} disabled={busy} onClick={() => { setSelected(item.id); setAnswer(""); setError(""); setConfirmDelete(false); }}><strong>{item.workflow.name || item.threadContext?.subject || "New workflow"}</strong><span>{item.status} · {new Date(item.updatedAt * 1000).toLocaleDateString()}</span></button>) : <p className="field-hint">Start a conversation to save your first interview. You can pause and return anytime.</p>}</ResourceState>
         </aside>
         <section className="discovery-conversation" aria-label="Workflow interview">
           {!session ? <form className="stack-form discovery-start" onSubmit={start}>
             <MessageSquare size={28} /><h2>Walk through a real workflow</h2><p>Allow about 10–15 minutes. Start with one recurring task; you can stop whenever you have enough detail.</p>
             <Select label="Work thread" optional options={[{ value: "", label: "Describe a workflow from scratch" }, ...contexts.map((context, index) => ({ value: String(index), label: context.subject, description: `${context.signalCount} signals` }))]} value={contextIndex} disabled={dashboard.loading} onChange={setContextIndex} />
-            {dashboard.error && <p className="notice error" role="alert">Thread context could not load: {dashboard.error} <Button variant="secondary" size="sm" onClick={() => void dashboard.reload()}>Retry</Button></p>}
+            {dashboard.error && <p className="notice error" role="alert">Thread context could not load: {dashboard.error} <Button variant="secondary" size="sm" onClick={() => void dashboard.reload()}>Try again</Button></p>}
             {contextIndex !== "" && contexts[Number(contextIndex)] && <details><summary>Review selected metadata before sharing</summary><pre>{JSON.stringify(contexts[Number(contextIndex)], null, 2)}</pre><p>Related intent is a hypothesis until you confirm it.</p></details>}
             <TextArea label="What work would you like to understand?" minRows={4} required={contextIndex === ""} value={description} maxLength={4000} onChange={(event) => setDescription(event.target.value)} placeholder="For example: I reconcile incoming invoices every Friday…" />
             <Button type="submit" variant="primary" icon={<Plus size={16} />} loading={busy} disabled={!description.trim() && contextIndex === ""}>Start interview</Button>

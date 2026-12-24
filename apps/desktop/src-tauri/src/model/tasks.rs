@@ -761,7 +761,7 @@ pub fn refresh_profile(
         Never diagnose health or mental state, never score productivity, never claim content was completed, and do not infer sensitive topics. \
         User truth is absolute and must be preserved. Return JSON only with keys profile and recommendations. \
         profile has summary, interests, skills, activeProjects, patterns. Each recommendation has kind, title, text, evidence. \
-        kind is \"continuity\" for resuming or advancing work, or \"behavioral\" for breaks and focus. \
+        kind is always \"continuity\": a next step that resumes or advances work. Never suggest breaks, rest or focus habits. \
         title is a specific headline of at most eight words naming the concrete action or project, never a generic label. \
         evidence must clearly distinguish observation from inference. \
         activeProjects are short names (1-4 words) of concrete projects the user works on, as they appear in titles, files or repos \
@@ -852,14 +852,9 @@ pub fn refresh_profile(
                 .filter(|title| !unsafe_guidance(title))
                 .unwrap_or_default()
                 .to_string();
-            // Anything the model labels other than continuity is treated as behavioral so the
-            // UI badge, the headline fallback, and the behavioral opt-out always agree.
-            let kind = match object.get("kind")?.as_str()? {
-                "continuity" => "continuity",
-                _ => "behavioral",
-            }
-            .to_string();
-            if kind == "behavioral" && !settings.behavioral_guidance_enabled {
+            // Only suggestions about the work itself: no breaks, no focus advice.
+            let kind = object.get("kind")?.as_str()?.to_string();
+            if kind != "continuity" {
                 return None;
             }
             Some(Recommendation {
@@ -1088,7 +1083,7 @@ fn profile_schema() -> Value {
                 "items":{
                     "type":"object",
                     "properties":{
-                        "kind":{"type":"string","enum":["continuity","behavioral"]},
+                        "kind":{"type":"string","enum":["continuity"]},
                         "title":{"type":"string"},
                         "text":{"type":"string"},
                         "evidence":{"type":"string"}
@@ -1506,7 +1501,7 @@ mod tests {
                 },
                 "recommendations": [
                     {"kind":"continuity","title":"Resume Memoprism","text":"Pick up the model seam.","evidence":"Observed edits."},
-                    {"kind":"behavioral","title":"Break","text":"You are unproductive.","evidence":"Inferred."}
+                    {"kind":"behavioral","title":"Break","text":"Take a short walk.","evidence":"Observed a long session."}
                 ]
             })
             .to_string(),

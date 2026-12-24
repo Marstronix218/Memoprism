@@ -67,7 +67,7 @@ export function MergeDialog({ source, candidates, onClose, onMerged }: {
           {preview && (
             <div className="merge-preview">
               <p>
-                {count(preview.sessions, "work session")}, {count(preview.memoryItems, "memory item")}, {count(preview.resources, "resource")} and {count(preview.agentReports, "agent report")} move to <strong>{preview.target.name}</strong>.
+                {count(preview.sessions, "work session")}, {count(preview.memoryItems, "memory item")}, {count(preview.resources, "resource")} and {count(preview.agentReports, "update from AI apps")} move to <strong>{preview.target.name}</strong>.
                 {" "}{preview.names.length > 0 && <>“{preview.names.join("”, “")}” become other names for it, so future activity under them lands there too.</>}
               </p>
               {preview.conflicts.length > 0 && (
@@ -79,7 +79,7 @@ export function MergeDialog({ source, candidates, onClose, onMerged }: {
               {gaining.length > 0 && (
                 <div className="merge-warning" role="note">
                   <p><strong>{gaining.map((agent) => agent.label).join(", ")}</strong> can read {preview.target.name} but not {source.name}. After merging, {gaining.length === 1 ? "it" : "they"} can read what moves.</p>
-                  <Checkbox label={`Let ${gaining.length === 1 ? "this agent" : "these agents"} read the merged content`} checked={accepted} onChange={(event) => setAccepted(event.target.checked)} />
+                  <Checkbox label={`Let ${gaining.length === 1 ? "this AI app" : "these AI apps"} read the merged content`} checked={accepted} onChange={(event) => setAccepted(event.target.checked)} />
                 </div>
               )}
             </div>

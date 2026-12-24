@@ -38,9 +38,9 @@ export function provenanceLabel(provenance: MemoryProvenance | "user_authored", 
   switch (provenance) {
     case "user_authored": return "Added by you";
     case "user_confirmed": return "Confirmed by you";
-    case "observed": return "Observed";
-    case "inferred": return "Inferred";
-    case "agent_reported": return `Reported by ${agentName || "an agent"}`;
+    case "observed": return "Seen in your activity";
+    case "inferred": return "Memoprism's guess";
+    case "agent_reported": return `Reported by ${agentName || "an AI app"}`;
   }
 }
 
@@ -92,7 +92,7 @@ export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
           minRows={3}
           value={description}
           onChange={(event) => setDescription(event.target.value)}
-          hint="A sentence or two. You can add more on the project's Context tab."
+          hint="A sentence or two. You can add more on the project's About tab."
         />
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="modal-actions">

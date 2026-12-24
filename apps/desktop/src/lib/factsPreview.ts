@@ -2,7 +2,7 @@
  * Sample "Facts about you" for the browser preview and tests. Stateful, so
  * Yes, Edit, No and delete behave as they do in the app. All made up.
  */
-import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData, SharedProfile } from "../types";
+import type { AgentProfilePreview, DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactEvidence, PersonalFacts, ProfileData, SharedProfile } from "../types";
 import { mockProfile } from "./mockData";
 
 const DAY = 86_400;
@@ -116,6 +116,20 @@ export function previewSharedProfile(): SharedProfile {
       .filter((item) => item.provenance === "user")
       .map((item) => (item.description ? `${item.label} — ${item.description}` : item.label)),
   };
+}
+
+/** Sample answer to one app's question: what shares a word with the topic, or preferences and notes without one. */
+export function previewAgentProfile(clientId: string, topic?: string): AgentProfilePreview {
+  const words = (topic ?? "").toLowerCase().split(/\W+/).filter((word) => word.length > 3);
+  const fits = (text: string) => words.some((word) => text.toLowerCase().includes(word));
+  const { facts: all, notes } = previewSharedProfile();
+  const kept = all.filter((fact) => (topic ? fits([fact.text, fact.reason, fact.ruledOut].join(" ")) : fact.category === "preference"));
+  const data = {
+    facts: kept.filter((fact) => fact.category !== "decision").map(({ text, category }) => ({ text, category })),
+    decisions: kept.filter((fact) => fact.category === "decision").map(({ text, reason, ruledOut }) => ({ choice: text, ...(reason && { reason }), ...(ruledOut && { ruledOut }) })),
+    notes: topic ? notes.filter(fits) : notes,
+  };
+  return { clientId, allowed: true, text: JSON.stringify({ data }, null, 2) };
 }
 
 export function previewFacts(): PersonalFacts {

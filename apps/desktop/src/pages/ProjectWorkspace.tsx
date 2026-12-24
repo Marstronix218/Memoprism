@@ -20,20 +20,22 @@ import "./projects.css";
 
 const TAB_LABELS: Record<ProjectTab, string> = {
   overview: "Overview",
-  context: "Context",
+  context: "About",
   history: "History",
-  agents: "Agents",
+  agents: "AI apps",
   workflows: "Workflows",
 };
 const DESCRIPTION_LIMIT = 280;
 
 /**
- * One project: its header (rename, describe, pin, more actions) and five
+ * One project: its header (rename, describe, pin, more actions) and its
  * sections as nested routes. Sections stay mounted once opened, so switching
  * keeps their state (drafts, expanded lists, history pages).
  */
 export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: ProjectTab }) {
-  const { projects } = useAppStatus();
+  const { projects, settings } = useAppStatus();
+  // Workflows is a Labs feature. A saved link to its tab still opens it.
+  const tabs = PROJECT_TABS.filter((value) => value !== "workflows" || value === tab || settings.data?.labsEnabled);
   const listed = projects.data?.find((project) => project.id === projectId);
   // Not in the list (e.g. just created elsewhere): ask for it directly.
   const fetched = useResource(() => (listed ? Promise.resolve(listed) : api.getProject(projectId)), [projectId, Boolean(listed)]);
@@ -60,7 +62,7 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
     <div className="page project-page project-workspace">
       <ProjectHeader project={project} />
       <nav className="project-tabs" aria-label="Project sections">
-        {PROJECT_TABS.map((value) => (
+        {tabs.map((value) => (
           <a key={value} href={projectHref(project.id, value)} aria-current={value === tab ? "page" : undefined} className={value === tab ? "active" : undefined}>
             {TAB_LABELS[value]}
           </a>
@@ -109,7 +111,7 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
   const togglePin = () => void run(() => api.updateProject(project.id, { pinned: !project.pinned }));
   const setArchived = (archived: boolean) => void run(
     () => api.setProjectStatus(project.id, archived ? "archived" : "active"),
-    archived ? `Archived ${project.name}. Agents can't read it until you restore it.` : `Restored ${project.name}.`,
+    archived ? `Archived ${project.name}. AI apps can't read it until you restore it.` : `Restored ${project.name}.`,
   );
 
   return (
@@ -179,13 +181,13 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
 
       {project.status === "archived" && (
         <div className="project-banner" role="note">
-          <span>Archived. Memoprism keeps its history, but agents can't read or report on it until you restore it.</span>
+          <span>Archived. Memoprism keeps its history, but AI apps can't read or report on it until you restore it.</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => setArchived(false)}>Restore</Button>
         </div>
       )}
       {project.status === "suggested" && (
         <div className="project-banner" role="note">
-          <span>{project.suggestionReason ?? "Memoprism noticed this work and suggests it as a project."} It isn't shared with agents until you add it.</span>
+          <span>{project.suggestionReason ?? "Memoprism noticed this work and suggests it as a project."} It isn't shared with AI apps until you add it.</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => { await api.ignoreProjectSuggestion(project.id); window.location.hash = "#/projects"; })}>Ignore</Button>
         </div>
@@ -329,12 +331,12 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectRecord; onC
     <Modal title={`Delete “${project.name}”?`} onClose={() => { if (!busy) onClose(); }}>
       <form className="stack-form delete-project" onSubmit={(event) => void submit(event)}>
         <div className="delete-project-scope">
-          <p><strong>Deleted:</strong> the project, its other names, what you wrote on its Context tab, its attached resources and links, and its place in every agent's project list.</p>
+          <p><strong>Deleted:</strong> the project, its other names, what you wrote on its About tab, its attached resources and links, and its place in every AI app's project list.</p>
           <p><strong>Kept:</strong> your raw activity. Memoprism never deletes it here; its work sessions become unassigned and expire with the rest of your activity.</p>
         </div>
         <Checkbox
           label="Also delete what Memoprism learned about this project"
-          description="Objectives, decisions, open items and agent reports. Leave unticked to keep them."
+          description="Objectives, decisions, open items and updates from AI apps. Leave unticked to keep them."
           checked={forgetLearned}
           onChange={(event) => setForgetLearned(event.target.checked)}
         />

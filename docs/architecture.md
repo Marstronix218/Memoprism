@@ -7,7 +7,7 @@ hosted backend.
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| React/Vite | `apps/desktop/src` | Setup, Now (cross-project ask, continue working, attention), Search, Projects (overview, context, resources, history, agents, workflows), Memory, Agents, read-only Workflows, Activity, Settings |
+| React/Vite | `apps/desktop/src` | Setup, Now (cross-project ask, continue working, attention), Search, Projects (overview, context, resources, history, agents, workflows), About you, AI apps, Activity, Settings, and under Labs: read-only Workflows, Workflow Discovery and Predictions |
 | Rust/Tauri | `apps/desktop/src-tauri/src` | Native IPC, collection, scheduling and application lifecycle |
 | `db.rs`, `exclusions.rs`, `capture.rs` | Rust core | SQLite, backups, shared exclusion and pause rules, preview and purge |
 | `model/` | Rust core | Pinned model manifest, resumable download, verified model, local inference tasks, llama-server supervision |

@@ -89,7 +89,7 @@ describe("application navigation", () => {
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
     const labels = within(nav).getAllByRole("link").filter((link) => !link.closest(".sidebar-projects")).map((link) => link.textContent);
-    expect(labels).toEqual(["Now", "About you", "Search", "Agents", "Workflows", "Activity", "Settings"]);
+    expect(labels).toEqual(["Now", "About you", "Search", "AI apps", "Activity", "Settings"]);
   });
 
   it("maps ⌘ number shortcuts to the on-screen order", async () => {
@@ -101,7 +101,7 @@ describe("application navigation", () => {
     await waitFor(() => expect(window.location.hash).toBe("#/projects"));
     fireEvent.keyDown(window, { key: "5", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/agents"));
-    fireEvent.keyDown(window, { key: "8", metaKey: true });
+    fireEvent.keyDown(window, { key: "7", metaKey: true });
     await waitFor(() => expect(window.location.hash).toBe("#/settings"));
   });
 
@@ -151,7 +151,7 @@ describe("onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(screen.getByRole("heading", { name: "Connect an AI agent." })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Connect an AI app." })).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Finish setup/ }));
 
@@ -170,8 +170,8 @@ describe("dashboard", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     try {
       await renderRoute("#/dashboard");
-      fireEvent.click(await screen.findByRole("button", { name: "Prepare AI context for Memoprism" }));
-      const field = await screen.findByRole("textbox", { name: "Context brief" });
+      fireEvent.click(await screen.findByRole("button", { name: "Prepare an AI brief for Memoprism" }));
+      const field = await screen.findByRole("textbox", { name: "Brief for your AI" });
       expect(writeText).not.toHaveBeenCalled();
       fireEvent.change(field, { target: { value: "Share this only" } });
       fireEvent.click(screen.getByRole("button", { name: "Copy brief" }));
@@ -248,14 +248,14 @@ describe("dashboard", () => {
 
   it("keeps the sidebar capture card to one line until expanded, and remembers the choice", async () => {
     await renderRoute("#/dashboard");
-    const toggle = await screen.findByRole("button", { name: "Show capture options" });
+    const toggle = await screen.findByRole("button", { name: "Show pause choices" });
     expect(screen.getByRole("status", { name: "Capture status" })).toBeInTheDocument();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("group", { name: "Pause capture" })).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
 
-    expect(screen.getByRole("button", { name: "Hide capture options" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Hide pause choices" })).toHaveAttribute("aria-expanded", "true");
     expect(localStorage.getItem("memoprism.sidebar.capture-expanded")).toBe("true");
     expect(document.querySelector(".capture-options")).toBeInTheDocument();
   });
@@ -325,13 +325,14 @@ describe("suggestions in Activity", () => {
     const suggestions = await openAttention();
 
     expect(within(suggestions).getByText("Native desktop development")).toBeInTheDocument();
-    expect(within(suggestions).getByText("A short reset may help")).toBeInTheDocument();
+    expect(within(suggestions).getByText("Next step")).toBeInTheDocument();
+    expect(within(suggestions).queryByText(/break|reset/i)).not.toBeInTheDocument();
   });
 
   it("labels suggestions as inferences and attention as not a productivity score", async () => {
     await openAttention();
 
-    expect(screen.getByText(/Cautious inferences, not conclusions/)).toBeInTheDocument();
+    expect(screen.getByText(/Guesses, not conclusions/)).toBeInTheDocument();
     expect(screen.getByText(/not a productivity score/)).toBeInTheDocument();
   });
 
@@ -347,22 +348,22 @@ describe("suggestions in Activity", () => {
     await screen.findByRole("heading", { level: 2, name: "Continue working" });
 
     expect(screen.queryByRole("region", { name: "Suggestions" })).not.toBeInTheDocument();
-    expect(screen.queryByText("A short reset may help")).not.toBeInTheDocument();
+    expect(screen.queryByText("Continue the native collector")).not.toBeInTheDocument();
   });
 
   it("shows recommendation evidence and records irrelevant guidance", async () => {
     await openAttention();
 
-    expect(screen.getByText("A short reset may help")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: "Not relevant" })[1]);
+    expect(screen.getByText("Continue the native collector")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Not relevant" }));
 
     await waitFor(() => {
       expect(api.dismissRecommendation).toHaveBeenCalledWith(
-        "recommendation-2",
+        "recommendation-1",
         "not-relevant",
       );
     });
-    expect(screen.queryByText("A short reset may help")).not.toBeInTheDocument();
+    expect(screen.queryByText("Continue the native collector")).not.toBeInTheDocument();
   });
 
   it("shows recommendations before enough activity exists to form a thread", async () => {
@@ -375,7 +376,7 @@ describe("suggestions in Activity", () => {
 
     await openAttention();
 
-    expect(screen.getByText("A short reset may help")).toBeInTheDocument();
+    expect(screen.getByText("Continue the native collector")).toBeInTheDocument();
   });
 
   it("keeps a recommendation visible when local dismissal fails", async () => {
@@ -693,12 +694,12 @@ describe("settings privacy disclosures", () => {
 
     expect(
       await screen.findByText(
-        "Foreground app, window title, selected browser history, and editor workspace-change metadata.",
+        "App names, window titles, times, and the browser history you choose. It all stays on this Mac.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Git working-tree paths/i)).toBeInTheDocument();
+    expect(screen.getByText(/which files changed in Git/i)).toBeInTheDocument();
     expect(
-      screen.getByText(/never opens saved code snapshots or source contents/i),
+      screen.getByText(/never opens the files themselves/i),
     ).toBeInTheDocument();
   });
 
@@ -706,7 +707,7 @@ describe("settings privacy disclosures", () => {
     await renderRoute("#/settings");
 
     expect(
-      await screen.findByText("Select local Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari profiles for history import and continuous backfill."),
+      await screen.findByText("Choose which browsers Memoprism reads page visits from: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari."),
     ).toBeInTheDocument();
     expect(screen.queryByText("Chrome companion pairing")).not.toBeInTheDocument();
     expect(screen.queryByText(/Chrome extension is disconnected/i)).not.toBeInTheDocument();
@@ -761,12 +762,37 @@ describe("settings privacy disclosures", () => {
     expect(screen.getByRole("checkbox", { name: "Select all Safari profiles" })).toBeDisabled();
   });
 
+  it("groups settings into Recording, Privacy and Advanced, without folder paths, IDs or a required label", async () => {
+    await renderRoute("#/settings");
+
+    const groups = ["Recording", "Privacy", "Advanced"].map((name) => screen.getByRole("heading", { level: 2, name }));
+    const follows = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(groups[0], groups[1]) && follows(groups[1], groups[2])).toBe(true);
+    expect(follows(groups[0], screen.getByText("Browser profiles"))).toBe(true);
+    expect(follows(screen.getByText("Exclusions"), groups[2])).toBe(true);
+    expect(follows(groups[2], screen.getByRole("switch", { name: /^Labs/ }))).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: /Google Chrome\s*2 of 2 selected/ }));
+    const page = document.querySelector(".settings-grid")!;
+    expect(page).not.toHaveTextContent(/chrome-default|Application Support|Local database/);
+    expect(within(page as HTMLElement).queryByText("required")).not.toBeInTheDocument();
+    expect(screen.queryByText("Behavioral guidance")).not.toBeInTheDocument();
+  });
+
+  it("offers Try again, in plain words, when a page can't load", async () => {
+    vi.mocked(api.activity).mockRejectedValueOnce("database error: database is locked");
+    await renderRoute("#/activity");
+
+    expect(await screen.findByText("Memoprism is busy saving something. Try again in a moment.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/busy saving something/)).not.toBeInTheDocument());
+  });
+
   it("discloses the full scope of permanent deletion", async () => {
     await renderRoute("#/settings");
 
     expect(
       await screen.findByText(
-        "Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain.",
+        "Permanently removes everything Memoprism stored: your activity, profile, facts, decisions, notes, projects and settings, and any API keys earlier versions stored in Keychain.",
       ),
     ).toBeInTheDocument();
   });

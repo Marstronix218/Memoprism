@@ -86,7 +86,7 @@ matches nothing. Such a stale key is also deleted from every agent's list
 after each save) and when a restricted agent's call finds one, so a later
 project that reuses the name is not shared without the user selecting it
 again. Pruning only removes keys that grant nothing, so it is not audited.
-The Agents page shows any stale key it still receives as "no longer a
+The AI apps page shows any stale key it still receives as "no longer a
 project" instead of counting it.
 
 "Hidden" below means every project name Memoprism knows that the allowlist does
@@ -175,7 +175,7 @@ rangeless and off by default:
 
 ## UI
 
-The Agents page displays client connection status, scope rules and ranges
+The AI apps page displays client connection status, scope rules and ranges
 (including project updates, which never appear in the setup wizard), the
 per-agent project selection,
 last-access time, audit filtering/export, token rotation, and one-click

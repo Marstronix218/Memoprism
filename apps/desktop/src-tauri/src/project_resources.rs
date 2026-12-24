@@ -1140,7 +1140,7 @@ pub(crate) fn update_resource(
                 .unwrap_or_default();
             if let Some(what) = secret_in(text) {
                 return invalid(format!(
-                    "This {} looks like it contains {what}, so Memoprism won't share it with agents. Remove the credential first, or keep it private.",
+                    "This {} looks like it contains {what}, so Memoprism won't share it with AI apps. Remove the credential first, or keep it private.",
                     kind_noun(&current.kind)
                 ));
             }

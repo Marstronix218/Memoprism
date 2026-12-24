@@ -1,4 +1,4 @@
-import { ArrowUpRight, MessageSquare, Search, SquarePen } from "lucide-react";
+import { ArrowUpRight, Search, SquarePen } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
@@ -31,7 +31,6 @@ interface Turn {
   pending: boolean;
   answer?: ChatMessage;
   error?: string;
-  modelNote?: string;
 }
 
 /** Projects whose name, other names or description contain every word of the query. */
@@ -47,8 +46,8 @@ function matchingProjects(projects: ProjectRecord[], query: string): ProjectReco
 }
 
 /**
- * Search past work, across everything or within one project, and ask for an
- * answer in the same scope. The scope never widens on its own: a project
+ * One box over past work, across everything or within one project: it lists
+ * what matches and, when the local model is ready, answers in the same scope. The scope never widens on its own: a project
  * search stays in that project until the user picks All work. Changing scope
  * starts a new conversation, and answers still on their way are dropped.
  */
@@ -67,7 +66,6 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
   const all = projects.data ?? [];
   const scoped = scope === ALL ? undefined : all.find((project) => project.id === scope);
   const scopeName = scope === ALL ? "all your work" : scoped?.name ?? (projects.data ? "a project that no longer exists" : "this project");
-  const asking = turns.some((turn) => turn.pending);
 
   const runSearch = async (text: string, within: string) => {
     const query = text.trim();
@@ -113,12 +111,13 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void runSearch(draft, scope);
+    const text = draft.trim();
+    if (!text) return;
+    void runSearch(text, scope);
+    if (modelReady) void answer(text);
   };
 
-  const ask = async () => {
-    const text = draft.trim();
-    if (!text || asking) return;
+  const answer = async (text: string) => {
     const mine = epoch.current;
     const id = crypto.randomUUID();
     const update = (patch: Partial<Turn>) => {
@@ -128,9 +127,8 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
       .filter((turn) => turn.answer)
       .slice(-3)
       .flatMap((turn) => [{ id: `${turn.id}-q`, role: "user" as const, content: turn.question, createdAt: turn.answer!.createdAt }, turn.answer!]);
-    setTurns((current) => [...current, { id, question: text, pending: modelReady, modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error) }]);
-    void runSearch(text, scope);
-    if (!modelReady) return;
+    // A new question replaces one still waiting for its answer.
+    setTurns((current) => [...current.filter((turn) => !turn.pending), { id, question: text, pending: true }]);
     const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
     try {
       const result = await api.chat([...history, message], "optimized", undefined, scope === ALL ? undefined : scope);
@@ -158,7 +156,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
       <form className="search-page-form" role="search" onSubmit={submit}>
         <TextField
           className="search-field"
-          aria-label="Search your work"
+          aria-label="Search or ask about your work"
           prefix={<Search size={16} aria-hidden="true" />}
           autoComplete="off"
           spellCheck={false}
@@ -168,10 +166,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           placeholder="A page, a file, a decision, or a question…"
         />
         <Select className="search-scope" aria-label="Search in" options={options} value={scope} onChange={(value) => changeScope(value)} />
-        <div className="search-page-actions">
-          <Button type="submit" variant="primary" disabled={!draft.trim() || Boolean(searched?.pending)} loading={searched?.pending}>Search</Button>
-          <Button variant="secondary" icon={<MessageSquare size={15} />} disabled={!draft.trim() || asking} onClick={() => void ask()}>Ask</Button>
-        </div>
+        <Button type="submit" variant="primary" disabled={!draft.trim() || Boolean(searched?.pending)} loading={searched?.pending}>Search</Button>
       </form>
       <p className="search-scope-line" role="status">
         {scope === ALL
@@ -179,7 +174,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           : <>Searching only <strong>{scopeName}</strong>. Other projects are left out. <button type="button" className="now-link" onClick={() => changeScope(ALL)}>Search all work instead</button></>}
       </p>
       {!modelReady && !model.loading && (
-        <p className="now-muted">On-device answers aren't ready yet, so Ask shows what Memoprism found. <a className="now-link" href="#/settings">Model status</a></p>
+        <p className="now-muted">{modelUnavailable(model.status, model.error)} <a className="now-link" href="#/settings">Model status</a></p>
       )}
 
       {turns.length > 0 && (
@@ -192,7 +187,6 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
             <article key={turn.id} className="search-turn" aria-label={turn.question}>
               <p className="project-ask-question">{turn.question}</p>
               {turn.pending && <p className="now-quiet" role="status"><Spinner size={14} /> Thinking about {scopeName}…</p>}
-              {turn.modelNote && <p className="now-muted">{turn.modelNote}</p>}
               {turn.answer && <div className="now-answer"><MarkdownMessage>{turn.answer.content}</MarkdownMessage></div>}
               {turn.error && <p className="now-error" role="alert">Couldn't answer: {turn.error}</p>}
             </article>

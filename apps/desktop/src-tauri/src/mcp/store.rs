@@ -244,7 +244,7 @@ impl Database {
             || label.chars().count() > 80
             || !["claude_desktop", "claude_code", "cursor", "codex", "other"].contains(&kind)
         {
-            return Err(invalid("Choose a valid agent type and label."));
+            return Err(invalid("Choose an AI app and give it a name."));
         }
         let token = token()?;
         let hash = token_hash(&token);
@@ -542,7 +542,7 @@ impl Database {
             client_row,
         )?;
         if client.status == "revoked" {
-            return Err(invalid("This agent was revoked."));
+            return Err(invalid("This AI app was revoked."));
         }
         if request.kind == RequestKind::Connect {
             if decision != "allow" && decision != "deny" {
@@ -550,7 +550,7 @@ impl Database {
             }
             if decision == "allow" {
                 if client.token_hint.is_none() || client.reported_name.is_none() {
-                    return Err(invalid("Set up this agent with a token first."));
+                    return Err(invalid("Set up this AI app first."));
                 }
                 tx.execute("UPDATE mcp_clients SET status='approved',approved_at=?2,approved_name=reported_name WHERE id=?1",params![client.id,now])?;
             }
@@ -651,7 +651,7 @@ fn put_grant(
         }
         if input.mode != "deny" && (client_id.is_none() || source == "wizard") {
             return Err(invalid(
-                "Project updates are allowed only for one agent, after you choose to.",
+                "Progress reports are allowed for one AI app at a time, after you choose to.",
             ));
         }
     }
