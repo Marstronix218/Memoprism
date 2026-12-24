@@ -49,7 +49,8 @@ execution tables.
 | Tool | Scope | Notes |
 | --- | --- | --- |
 | `get_capabilities` | connection approval | Current rule per scope and the tool list |
-| `get_profile`, `get_projects` | profile, projects | Rangeless |
+| `get_profile` | profile | `{query?}`, rangeless; only what matches the query |
+| `get_projects` | projects | Rangeless |
 | `get_recent_activity`, `search_context` | recent_activity, search | 24h, 7d or 30d |
 | `get_raw_activity` | raw_activity | 1h or 24h, client-specific expiring rule |
 | `get_project_context` | recent_activity (range), then projects | `{project?, range?, query?}`, default 7d |
@@ -106,10 +107,20 @@ because the two cannot be told apart.
 | `get_project_context` | Hidden projects do not exist for the call: naming one gives the unknown-project error; the default project and `otherRecentProjects` come from covered projects only |
 | `report_project_update` | A hidden project is rejected with the same message as an unknown one, before a one-time approval is consumed |
 | `get_recent_activity`, `search_context`, `get_raw_activity` | Only events that work sessions attribute to a covered project (direct or contextual, as for project context) and to no other project's session; unassigned activity is excluded; an event whose app, title, URL or search query names a hidden project is dropped. Aggregates, matches and search memories are computed from what is left |
-| `get_profile`, `search_context` (memories) | Approved facts and notes naming a hidden project are dropped |
+| `get_profile`, `search_context` (memories) | Approved facts, decisions and notes naming a hidden project in any field are dropped |
 
-`get_profile` returns `facts` (text, category and confirmation date) and `notes`:
-only facts the user approved and notes they wrote, for every agent. It no longer
+`get_profile` returns `facts` (text, category and confirmation date), `decisions`
+(choice, confirmation date, and `reason` and `ruledOut` when the user gave them),
+`notes` and `selection`: only what the user approved or wrote, for every agent.
+
+- With `query` (2 to 200 characters), up to 10 entries that match it, best first.
+- Without one, or with one that names no topic ("what do you know about me"), up
+  to 10 confirmed preferences and 10 notes. These can apply to any answer.
+- `selection` says which of the two it was (`basis`: `query` or `general`), how
+  many entries were left out (`notShown`) and what to do next. The general
+  answer adds counts by kind (`confirmedByKind`), never the text left out.
+
+A decision the user has changed is never returned. It no longer
 returns `summary`, `interests`, `skills`, `patterns` or `preferences`. The
 `search_context` memories follow the same rule and no longer include project
 names; use the project tools for those. The scope checks are unchanged: `get_project_context` is still

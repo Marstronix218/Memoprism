@@ -53,6 +53,10 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 - Work sessions, validated summaries, project memory lifecycle, invalidation on
   purge/exclusion/retention, project-scoped search/chat/brief, agent context
   range and search-query gating, agent report consent and caps, opt-in Git evidence.
+- Personal facts and decisions: what may be suggested, that only confirmed ones
+  are served by any tool, reasons only from the user, changed decisions,
+  relevance to a query, exclusions and hidden projects in every field, deletion
+  and migration.
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.

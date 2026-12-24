@@ -148,10 +148,16 @@ export interface ProfileData {
   restoredProject?: string;
 }
 
-export type PersonalFactCategory = "interest" | "preference" | "plan" | "skill" | "routine";
-/** `expired` is a confirmed plan without recent activity: no longer shared until the user answers "Still true?". */
-export type PersonalFactStatus = "suggested" | "confirmed" | "expired";
-export type PersonalFactAction = "approve" | "edit" | "reject" | "delete" | "still_true" | "no_longer_true";
+export type PersonalFactCategory = "interest" | "preference" | "plan" | "skill" | "routine" | "decision";
+/** `expired` is a confirmed plan without recent activity: no longer shared until the user answers "Still true?". `replaced` is a decision the user has changed: kept as history, never shared. */
+export type PersonalFactStatus = "suggested" | "confirmed" | "expired" | "replaced";
+export type PersonalFactAction = "approve" | "edit" | "change" | "reject" | "delete" | "still_true" | "no_longer_true";
+
+/** What only the user can say about a choice. An empty text clears the field. */
+export interface DecisionDetails {
+  reason: string;
+  ruledOut: string;
+}
 
 /** One activity event a fact cites. Times are Unix seconds. */
 export interface PersonalFactEvidence {
@@ -180,6 +186,11 @@ export interface PersonalFact {
   evidenceHidden: boolean;
   /** Agents allowed to read the profile can see it (false when it names an excluded app). */
   shared: boolean;
+  /** Why the user chose this and what they decided against, in their words. Never inferred. */
+  reason: string | null;
+  ruledOut: string | null;
+  /** When the user replaced this decision with another. */
+  replacedAt: number | null;
 }
 
 /** Why a model suggestion was dropped before the user saw it. */
@@ -190,6 +201,8 @@ export interface PersonalFacts {
   confirmed: PersonalFact[];
   /** Confirmed plans waiting for "Still true?". */
   needsReview: PersonalFact[];
+  /** Decisions the user has changed, newest first. Never shared. */
+  earlier: PersonalFact[];
   counts: { approvedUnchanged: number; approvedEdited: number; rejected: number };
   dropped: Record<PersonalFactDropReason, number>;
 }

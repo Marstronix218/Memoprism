@@ -6,7 +6,7 @@
 - Last refreshed: 2026-12-24
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
 - Evidence reviewed: `README.md`, `memoprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/memoprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
-- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, continue working, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. Memory holds the personal profile, notes and Facts about you: short personal facts Memoprism suggests and the user approves, the only personal inferences agents ever receive. Attention analytics remain available as secondary evidence.
+- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, continue working, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. Memory holds the personal profile, notes and Facts about you: short personal facts Memoprism suggests and the user approves, the only personal inferences agents ever receive, and decisions with the user’s own reason and what they ruled out. Attention analytics remain available as secondary evidence.
 - Design inference: project identity, merges and corrections now live in the native registry; topic threads remain dashboard-derived and appear only as Unassigned work.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
 
@@ -159,6 +159,10 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 4. No is durable: the same fact, or a reworded one, is not suggested again.
 5. A confirmed plan with no supporting activity for 30 days stops being shared and asks **Still true?**. Other confirmed facts stay until the user removes them.
 6. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
+7. After a Yes to a plan, preference or skill, one optional question asks what made the user pick it and what they ruled out. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
+8. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same Memory section. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
+9. Personal decisions are about the user. Decisions about a project stay on that project’s page, and the Decisions note says so.
+10. Agents get what fits their question, not the whole list.
 
 ### Weekly workflow
 
@@ -242,13 +246,14 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - ContextScopePicker
   - ContextBrief (section checkboxes, editable text, Copy, Undo edits)
   - MemoryClaim with observed/inferred/user-authored states
-  - Facts about you: the review card on Now (Yes, Edit, No, Why this?) and the Memory section with suggested, confirmed and Still true? facts
+  - Facts about you: the review card on Now (Yes, Edit, No, Why this?) the optional why question after a Yes, and the Memory section with suggested, confirmed and Still true? facts, decisions and earlier decisions
   - FirstRevealReview for confirm/rename/merge/discard
   - PrivacyBoundary strip showing Local facts → Minimized digest → Approved agent
 - Variants and states:
   - Thread: active, cooling, stalled, completed, unknown
   - Claim: observed, inferred, user-authored, corrected, disputed
   - Fact: suggested, confirmed, still true?, removed
+  - Decision: current, earlier (changed), removed
   - Context packet: built-in assistant, clipboard, MCP/API destination (future)
   - Evidence: locally available, excluded, expired, unavailable
 - Token/component ownership: extend `apps/desktop/src/App.css` variables initially; do not add a second design-system dependency during alpha validation.
@@ -289,6 +294,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - State evidence and uncertainty directly: “Likely related because…”
   - Pair every capture statement with its boundary: “Window titles on; screenshots never captured.”
   - Suggest facts as something the user seems to be doing, never as something they finished, bought or read. Never suggest facts about health, money, religion, politics, sexuality, relationships or other people.
+  - Ask why, never state why. A reason appears only in the user’s words.
   - Show suggestion quality as plain local counts, never as a score or percentage.
   - Prefer action language: “Resume this thread” over “Recommendation.”
 

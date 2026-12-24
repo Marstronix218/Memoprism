@@ -18,29 +18,9 @@ pub struct MemoryRecord {
     pub score: Option<f64>,
 }
 
-/// The entries that share a word with `query`, best match first. For
-/// agents: only what the user confirmed or wrote is ever passed in.
-pub fn matching_entries(
-    entries: impl IntoIterator<Item = String>,
-    query: &str,
-    limit: usize,
-) -> Vec<String> {
-    let query = terms(query);
-    let mut scored = entries
-        .into_iter()
-        .map(|entry| (query.intersection(&terms(&entry)).count(), entry))
-        .filter(|(overlap, _)| *overlap > 0)
-        .collect::<Vec<_>>();
-    scored.sort_by_key(|(overlap, _)| std::cmp::Reverse(*overlap));
-    scored
-        .into_iter()
-        .take(limit)
-        .map(|(_, entry)| entry)
-        .collect()
-}
-
 /// The locally inferred profile and the user's notes as memories, for the
-/// app's own chat and search. Never for agents: see [`matching_entries`].
+/// app's own chat and search. Never for agents, which get only what
+/// `intelligence::personal_facts::shared` returns.
 pub fn local_profile_memories(
     profile: &ProfileDocument,
     corrections: &[UserCorrection],

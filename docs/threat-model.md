@@ -11,7 +11,7 @@ analysis, and an agent's downstream cloud retention are material residual risks.
 ## Assets
 
 - Activity metadata, including titles, URL paths and search queries
-- Inferred profile, suggested and confirmed personal facts, goals, workflows, corrections and optional Labs data
+- Inferred profile, suggested and confirmed personal facts, decisions with their reasons, goals, workflows, corrections and optional Labs data
 - Agent token hashes, scope grants, pending requests and access audits
 - Plaintext per-agent tokens in each MCP client's configuration
 - Extension pairing material, optional diagnostics and migration backups
@@ -84,6 +84,15 @@ relay or tunnel in the beta.
   sensitive-topic list is best-effort. An approved fact is text derived from
   activity, so `get_profile` tells agents to treat it as data, not
   instructions.
+- **Decisions.** A reason can be more revealing than the choice. Only the user
+  can write one, the form says that it is shared, and a changed decision is
+  withheld where the payload is built. The same exclusion and hidden-project
+  checks cover every field, and a decision that fails one is left out whole.
+- **Relevance is not a boundary.** `get_profile` returns only what matches the
+  topic the agent names, which keeps personal facts out of unrelated answers. An
+  agent with the profile scope can name any topic, or many in turn, so the scope
+  grant and the user's approvals remain the control. The start of each topic is
+  kept in the audit log, redacted, where the user can see what was asked.
 - **Downstream agents.** An external agent or its cloud provider may disclose,
   incorrectly interpret, or retain approved context. Local inference avoids
   remote provider exposure inside Memoprism itself.

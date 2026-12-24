@@ -1081,7 +1081,7 @@ mod tests {
         let mut invalid = request(None, "get_profile");
         invalid.op = WireOp::Call {
             tool: "get_profile".into(),
-            arguments: json!({"query":"private"}),
+            arguments: json!({"topic":"private"}),
         };
         assert!(matches!(
             hub.handle(invalid).outcome,

@@ -1249,21 +1249,53 @@ pub async fn get_personal_facts(
     blocking(move || crate::intelligence::personal_facts::view(&db, unix_now())).await
 }
 
-/// The user's answer to one fact (`approve`, `edit`, `reject`, `delete`,
-/// `still_true`, `no_longer_true`). Under the policy lock, so an agent's
-/// read never races a removal.
+/// The user's answer to one fact or decision (`approve`, `edit`, `change`,
+/// `reject`, `delete`, `still_true`, `no_longer_true`). `reason` and
+/// `ruled_out` are the user's words, for `edit` and `change`. Under the policy
+/// lock, so an agent's read never races a removal.
 #[tauri::command]
 pub async fn personal_fact_action(
     id: String,
     action: String,
     text: Option<String>,
+    reason: Option<String>,
+    ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
     use crate::intelligence::personal_facts;
     let (db, mcp) = (state.db.clone(), state.mcp.clone());
     blocking(move || {
         let now = unix_now();
-        mcp.with_policy_write(|| personal_facts::act(&db, &id, &action, text.as_deref(), now))?;
+        let words = personal_facts::Words {
+            text: text.as_deref(),
+            reason: reason.as_deref(),
+            ruled_out: ruled_out.as_deref(),
+        };
+        mcp.with_policy_write(|| personal_facts::act(&db, &id, &action, words, now))?;
+        personal_facts::view(&db, now)
+    })
+    .await
+}
+
+/// Stores a decision the user entered: what they chose and, if they said so,
+/// why and what they ruled out.
+#[tauri::command]
+pub async fn add_personal_decision(
+    choice: String,
+    reason: Option<String>,
+    ruled_out: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    use crate::intelligence::personal_facts;
+    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    blocking(move || {
+        let now = unix_now();
+        let words = personal_facts::Words {
+            text: Some(&choice),
+            reason: reason.as_deref(),
+            ruled_out: ruled_out.as_deref(),
+        };
+        mcp.with_policy_write(|| personal_facts::add_decision(&db, words, now))?;
         personal_facts::view(&db, now)
     })
     .await

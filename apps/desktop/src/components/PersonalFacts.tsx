@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { AlertDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -7,16 +7,23 @@ import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "./ui";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
-import type { PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactDropReason, PersonalFactEvidence, PersonalFacts } from "../types";
+import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactDropReason, PersonalFactEvidence, PersonalFacts } from "../types";
 
 /** Longest wording a fact can be given. */
 const FACT_MAX_CHARS = 120;
+/** Longest reason or ruled-out text. */
+const DETAIL_MAX_CHARS = 300;
 /** Facts Now asks about at once; the rest wait in Memory. */
 const NOW_LIMIT = 3;
 
 const CATEGORY_WORDS: Record<PersonalFactCategory, string> = {
-  interest: "Interest", preference: "Preference", plan: "Plan", skill: "Skill", routine: "Routine",
+  interest: "Interest", preference: "Preference", plan: "Plan", skill: "Skill", routine: "Routine", decision: "Decision",
 };
+
+/** Kinds that can be a choice, so asking why makes sense. Interests and routines rarely are. */
+const CHOICES = new Set<PersonalFactCategory>(["plan", "preference", "skill", "decision"]);
+
+const isDecision = (fact: PersonalFact) => fact.category === "decision" || Boolean(fact.reason || fact.ruledOut);
 
 const SOURCE_WORDS: Record<PersonalFactEvidence["source"], string> = { app: "app use", page: "page visit", search: "search" };
 
@@ -46,15 +53,15 @@ export function usePersonalFacts() {
   const resource = useResource(() => api.personalFacts(), [], "personal-facts");
   // One answer at a time, so an older reply never replaces a newer list.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
-  const act = (fact: PersonalFact, action: PersonalFactAction, text?: string) => {
+  const act: Act = (fact, action, text, details) => {
     const answer = queue.current.then(async () => {
       try {
-        resource.setData(await api.personalFactAction(fact.id, action, text));
+        resource.setData(await (details ? api.personalFactAction(fact.id, action, text, details) : api.personalFactAction(fact.id, action, text)));
         return true;
       } catch (cause) {
         // Expired, excluded or answered meanwhile: show what is there now.
         const latest = await api.personalFacts().catch(() => null);
-        const present = !latest || [...latest.suggested, ...latest.needsReview, ...latest.confirmed].some((item) => item.id === fact.id);
+        const present = !latest || [...latest.suggested, ...latest.needsReview, ...latest.confirmed, ...latest.earlier].some((item) => item.id === fact.id);
         if (latest) resource.setData(latest);
         if (present) throw cause;
         return false;
@@ -63,10 +70,15 @@ export function usePersonalFacts() {
     queue.current = answer.catch(() => undefined);
     return answer;
   };
-  return { ...resource, act };
+  const add = (choice: string, details: DecisionDetails) => {
+    const added = queue.current.then(async () => resource.setData(await api.addPersonalDecision(choice, details)));
+    queue.current = added.catch(() => undefined);
+    return added;
+  };
+  return { ...resource, act, add };
 }
 
-type Act = (fact: PersonalFact, action: PersonalFactAction, text?: string) => Promise<boolean>;
+type Act = (fact: PersonalFact, action: PersonalFactAction, text?: string, details?: DecisionDetails) => Promise<boolean>;
 
 function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
   return (
@@ -100,11 +112,11 @@ function WhyThis({ fact }: { fact: PersonalFact }) {
 function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const run = async (action: PersonalFactAction, text?: string): Promise<boolean> => {
+  const run = async (action: PersonalFactAction, text?: string, details?: DecisionDetails): Promise<boolean> => {
     setBusy(true);
     setError("");
     try {
-      const done = await act(fact, action, text);
+      const done = await act(fact, action, text, details);
       onDone(done ? action : "gone", fact);
       return done;
     } catch (cause) {
@@ -117,33 +129,59 @@ function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
   return { busy, error, run };
 }
 
-function FactEditForm({ fact, submitLabel, busy, onSubmit, onCancel }: {
-  fact: PersonalFact;
+/** The two things only the user can say about a choice. */
+function DetailFields({ details, onChange, autoFocus = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean }) {
+  return (
+    <>
+      <TextField size="sm" label="Why (optional)" autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
+      <TextField size="sm" label="Ruled out (optional)" maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
+    </>
+  );
+}
+
+/** Edits a wording and, with `initial.details`, why it was chosen and what was ruled out. */
+function FactForm({ label, initial, submitLabel, busy, onSubmit, onCancel }: {
+  label: string;
+  initial: { text: string; details?: DecisionDetails };
   submitLabel: string;
   busy: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, details?: DecisionDetails) => void;
   onCancel: () => void;
 }) {
-  const [draft, setDraft] = useState(fact.text);
+  const [draft, setDraft] = useState(initial.text);
+  const [details, setDetails] = useState(initial.details);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (draft.trim()) onSubmit(draft.trim());
+    if (draft.trim()) onSubmit(draft.trim(), details && { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
   };
   return (
-    <form className="fact-edit" onSubmit={submit}>
+    <form className={`fact-edit${details ? " has-details" : ""}`} onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onCancel(); } }}>
       <TextField
         size="sm"
-        label="Edit the wording"
+        label={label}
         autoFocus
         required
-        maxLength={Math.max(FACT_MAX_CHARS, fact.text.length)}
+        maxLength={Math.max(FACT_MAX_CHARS, initial.text.length)}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onCancel(); } }}
       />
-      <Button type="submit" size="sm" variant="primary" disabled={busy || !draft.trim()}>{submitLabel}</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      {details && <DetailFields details={details} onChange={setDetails} />}
+      <div className="fact-form-actions">
+        <Button type="submit" size="sm" variant="primary" disabled={busy || !draft.trim()}>{submitLabel}</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
     </form>
+  );
+}
+
+/** Why the user chose it and what they ruled out, when they said so. */
+function Details({ fact }: { fact: PersonalFact }) {
+  if (!fact.reason && !fact.ruledOut) return null;
+  return (
+    <p className="fact-details">
+      {fact.reason && <span>Because {fact.reason.replace(/^because\s+/i, "")}</span>}
+      {fact.ruledOut && <span>Ruled out: {fact.ruledOut}</span>}
+    </p>
   );
 }
 
@@ -164,6 +202,7 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
     <li className="fact-row">
       <div className="fact-body">
         <span className="fact-text">{fact.text}</span>
+        <Details fact={fact} />
         <small>
           {stale
             ? `Still true? Nothing since ${day(fact.lastSupportedAt)}, so agents no longer see it`
@@ -177,81 +216,162 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(stale ? "no_longer_true" : "reject")}>No</Button>
         </div>
       )}
-      {editing && <FactEditForm fact={fact} submitLabel="Save and approve" busy={busy} onSubmit={(text) => void run("approve", text)} onCancel={stopEditing} />}
+      {editing && <FactForm label="Edit the wording" initial={{ text: fact.text }} submitLabel="Save and approve" busy={busy} onSubmit={(text) => void run("approve", text)} onCancel={stopEditing} />}
       {error && <p className="now-error" role="alert">{error}</p>}
       <WhyThis fact={fact} />
     </li>
   );
 }
 
-/** An approved fact: edit it, or delete it after confirming. */
+/**
+ * An approved fact or decision: edit it, or delete it after confirming. A
+ * decision can also be changed, which keeps the old one as history.
+ */
 function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; onDone: OnDone }) {
-  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState<"edit" | "change">();
   const [deleting, setDeleting] = useState(false);
   const { busy, error, run } = useRowAction(fact, act, onDone);
   const editButton = useRef<HTMLButtonElement>(null);
-  const stopEditing = () => {
-    setEditing(false);
+  const decision = isDecision(fact);
+  const noun = decision ? "decision" : "fact";
+  const details: DecisionDetails = { reason: fact.reason ?? "", ruledOut: fact.ruledOut ?? "" };
+  const close = () => {
+    setForm(undefined);
     setTimeout(() => editButton.current?.focus(), 0);
+  };
+  const edit = (text: string, next?: DecisionDetails) => {
+    if (text === fact.text && (!next || (next.reason === details.reason && next.ruledOut === details.ruledOut))) return close();
+    void run("edit", text, next).then((saved) => { if (saved) close(); });
   };
   return (
     <li className="fact-row">
       <div className="fact-body">
         <span className="fact-text">{fact.text}</span>
+        <Details fact={fact} />
         <small>
-          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You approved it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined, fact.shared ? undefined : "not shared with agents: it names something you exclude"].filter(Boolean).join(" · ")}
+          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined, fact.shared ? undefined : "not shared with agents: it names something you exclude"].filter(Boolean).join(" · ")}
         </small>
       </div>
-      {!editing && (
+      {!form && (
         <div className="row-actions">
-          <IconButton ref={editButton} variant="secondary" size="sm" label={`Edit fact: ${fact.text}`} title="Edit" icon={<Pencil size={15} />} disabled={busy} onClick={() => setEditing(true)} />
-          <IconButton variant="secondary" size="sm" label={`Delete fact: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+          {decision && <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>}
+          <IconButton ref={editButton} variant="secondary" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
+          <IconButton variant="secondary" size="sm" label={`Delete ${noun}: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
         </div>
       )}
-      {editing && (
-        <FactEditForm
-          fact={fact}
+      {form === "edit" && (
+        <FactForm
+          label="Edit the wording"
+          initial={{ text: fact.text, details: decision || CHOICES.has(fact.category) ? details : undefined }}
           submitLabel="Save"
           busy={busy}
-          onSubmit={(text) => { if (text === fact.text) stopEditing(); else void run("edit", text).then((saved) => { if (saved) stopEditing(); }); }}
-          onCancel={stopEditing}
+          onSubmit={edit}
+          onCancel={close}
+        />
+      )}
+      {form === "change" && (
+        <FactForm
+          label="What did you decide instead?"
+          initial={{ text: "", details: { reason: "", ruledOut: "" } }}
+          submitLabel="Save new decision"
+          busy={busy}
+          onSubmit={(text, next) => void run("change", text, next)}
+          onCancel={close}
         />
       )}
       {error && <p className="now-error" role="alert">{error}</p>}
-      <WhyThis fact={fact} />
-      <AlertDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        title="Delete this fact?"
-        description={`“${fact.text}” is removed from Memoprism, agents stop seeing it, and it won't be suggested again. Agents that already read it may keep a copy.`}
-        confirmLabel="Delete fact"
-        danger
-        onConfirm={() => run("delete").then(() => undefined)}
-      />
+      {fact.category !== "decision" && <WhyThis fact={fact} />}
+      <DeleteDialog fact={fact} noun={noun} open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />
     </li>
+  );
+}
+
+function DeleteDialog({ fact, noun, open, onOpenChange, onConfirm }: { fact: PersonalFact; noun: string; open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => Promise<void> }) {
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Delete this ${noun}?`}
+      description={fact.status === "replaced"
+        ? `“${fact.text}” is removed from Memoprism. Agents that read it while it was current may keep a copy.`
+        : `“${fact.text}” is removed from Memoprism, agents stop seeing it, and it won't be suggested again. Agents that already read it may keep a copy.`}
+      confirmLabel={`Delete ${noun}`}
+      danger
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+/** A decision the user has changed: history only. */
+function EarlierDecision({ fact, act, onDone }: { fact: PersonalFact; act: Act; onDone: OnDone }) {
+  const [deleting, setDeleting] = useState(false);
+  const { busy, error, run } = useRowAction(fact, act, onDone);
+  return (
+    <li className="fact-row">
+      <div className="fact-body">
+        <span className="fact-text">{fact.text}</span>
+        <Details fact={fact} />
+        <small>{fact.replacedAt ? `You changed it ${day(fact.replacedAt)}` : "You changed it"}</small>
+      </div>
+      <div className="row-actions">
+        <IconButton variant="secondary" size="sm" label={`Delete earlier decision: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+      </div>
+      {error && <p className="now-error" role="alert">{error}</p>}
+      <DeleteDialog fact={fact} noun="decision" open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />
+    </li>
+  );
+}
+
+/**
+ * One optional question after a Yes. Activity can show what someone compared,
+ * never why they chose, so Memoprism asks and guesses nothing.
+ */
+function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: Act; onSaved: OnDone; onSkip: () => void }) {
+  const [details, setDetails] = useState<DecisionDetails>({ reason: "", ruledOut: "" });
+  const { busy, error, run } = useRowAction(fact, act, onSaved);
+  const empty = !details.reason.trim() && !details.ruledOut.trim();
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!empty) void run("edit", fact.text, { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
+  };
+  return (
+    <form className="fact-ask" aria-label="Why you chose this" onSubmit={submit}>
+      <p className="fact-text">“{fact.text}”: what made you pick this one?</p>
+      <div className="fact-edit has-details">
+        <DetailFields details={details} onChange={setDetails} />
+        <div className="fact-form-actions">
+          <Button type="submit" size="sm" variant="primary" disabled={busy || empty}>Save</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onSkip}>Skip</Button>
+        </div>
+      </div>
+      <p className="memory-section-note">Only you know this, so Memoprism never fills it in. What you save is shared together with the fact.</p>
+      {error && <p className="now-error" role="alert">{error}</p>}
+    </form>
   );
 }
 
 function doneMessage(outcome: PersonalFactAction | "gone", fact: PersonalFact): string {
   switch (outcome) {
     case "gone": return `“${fact.text}” is no longer available, so nothing was changed.`;
-    case "approve": return "Added to Facts about you. Agents allowed to read your profile can now see it.";
+    case "approve": return "Added to Facts about you. Agents allowed to read your profile can now see it when it fits what they ask.";
     case "still_true": return `Kept “${fact.text}”. Agents allowed to read your profile can see it again.`;
     case "reject": return "Got it. Memoprism won't suggest that again.";
     case "no_longer_true": return `Removed “${fact.text}”.`;
-    case "edit": return "Saved your wording.";
-    case "delete": return "Fact deleted.";
+    case "edit": return "Saved.";
+    case "change": return `Saved. Agents no longer get “${fact.text}”; it's under Earlier decisions.`;
+    case "delete": return isDecision(fact) ? "Decision deleted." : "Fact deleted.";
   }
 }
 
 /**
- * Says what an answer did and keeps the keyboard in the section: the row the
- * focus was in is gone by then.
+ * Says what an answer did, asks why after a Yes, and keeps the keyboard in the
+ * section: the row the focus was in is gone by then.
  */
-function useAnswerFeedback() {
+function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [message, setMessage] = useState("");
   const [answers, setAnswers] = useState(0);
+  const [askingId, setAskingId] = useState<string>();
   useEffect(() => {
     if (answers && (document.activeElement === document.body || !document.activeElement)) heading.current?.focus();
   }, [answers]);
@@ -259,14 +379,30 @@ function useAnswerFeedback() {
     setMessage(doneMessage(action, fact));
     // An edited fact stays in place, and so does its focus.
     if (action !== "edit") setAnswers((value) => value + 1);
+    if (action === "approve") setAskingId(CHOICES.has(fact.category) ? fact.id : undefined);
   };
-  return { heading, message, onDone };
+  const stopAsking = () => {
+    setAskingId(undefined);
+    setAnswers((value) => value + 1);
+  };
+  // As approved, so an edited wording is the one asked about.
+  const asking = data?.confirmed.find((fact) => fact.id === askingId && !isDecision(fact));
+  const question = asking && (
+    <WhyQuestion
+      key={asking.id}
+      fact={asking}
+      act={act}
+      onSaved={(outcome, fact) => { setMessage(outcome === "gone" ? doneMessage("gone", fact) : "Saved with why you chose it."); stopAsking(); }}
+      onSkip={() => { setMessage("Skipped. You can add why in Memory at any time."); stopAsking(); }}
+    />
+  );
+  return { heading, message, setMessage, onDone, question };
 }
 
 /** Now's card: plans to re-check first, then new suggestions, at most three. */
 export function FactsToReview() {
   const { data, error, act } = usePersonalFacts();
-  const { heading, message, onDone } = useAnswerFeedback();
+  const { heading, message, onDone, question } = useAnswerFeedback(data, act);
   const waiting = data ? [...data.needsReview, ...data.suggested] : [];
   const failed = !data && error;
   if (!waiting.length && !message && !failed) return null;
@@ -283,14 +419,15 @@ export function FactsToReview() {
         {waiting.slice(0, NOW_LIMIT).map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
       </ul>
       <p className="fact-status" role="status">{message}</p>
+      {question}
     </section>
   );
 }
 
-function FactGroup({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+function FactGroup({ title, note, action, children }: { title: string; note?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="memory-group">
-      <h3>{title}</h3>
+      {action ? <div className="fact-group-head"><h3>{title}</h3>{action}</div> : <h3>{title}</h3>}
       {note && <p className="memory-section-note">{note}</p>}
       <ul className="fact-list">{children}</ul>
     </div>
@@ -317,17 +454,71 @@ function FactCounts({ facts }: { facts: PersonalFacts }) {
   );
 }
 
+/** What the user chose, why and what they ruled out, with the ones they changed since folded below. */
+function Decisions({ facts, act, add, onDone, onAdded }: { facts: PersonalFacts; act: Act; add: ReturnType<typeof usePersonalFacts>["add"]; onDone: OnDone; onAdded: () => void }) {
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const addButton = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    setAdding(false);
+    setError("");
+    setTimeout(() => addButton.current?.focus(), 0);
+  };
+  const save = async (choice: string, details?: DecisionDetails) => {
+    setBusy(true);
+    setError("");
+    try {
+      await add(choice, details ?? { reason: "", ruledOut: "" });
+      close();
+      onAdded();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const current = facts.confirmed.filter(isDecision);
+  return (
+    <>
+      <FactGroup
+        title="Decisions"
+        note="What you chose, why, and what you ruled out, so agents don't suggest it again. A project's own decisions stay on its page in Projects."
+        action={!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
+      >
+        {adding && (
+          <li className="fact-row">
+            <FactForm label="What did you decide?" initial={{ text: "", details: { reason: "", ruledOut: "" } }} submitLabel="Save decision" busy={busy} onSubmit={(text, details) => void save(text, details)} onCancel={close} />
+            {error && <p className="now-error" role="alert">{error}</p>}
+          </li>
+        )}
+        {current.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
+      </FactGroup>
+      {!current.length && !adding && <p className="field-hint">No decisions yet. Add one, or say why when you approve a fact.</p>}
+      {facts.earlier.length > 0 && (
+        <details className="fact-why">
+          <summary>Earlier decisions ({facts.earlier.length})</summary>
+          <p>You changed these. Agents don't get them.</p>
+          <ul className="fact-list">{facts.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 /** Memory's section: what waits for an answer, what agents can read, and the local counts. */
 export function PersonalFactsSection({ facts }: { facts: ReturnType<typeof usePersonalFacts> }) {
-  const { data, error, act } = facts;
-  const { heading, message, onDone } = useAnswerFeedback();
+  const { data, error, act, add } = facts;
+  const { heading, message, setMessage, onDone, question } = useAnswerFeedback(data, act);
+  const plain = data?.confirmed.filter((fact) => !isDecision(fact)) ?? [];
   return (
     <section className="memory-section" aria-labelledby="memory-facts-title">
       <div className="memory-section-head">
         <h2 id="memory-facts-title" ref={heading} tabIndex={-1}>Facts about you</h2>
       </div>
-      <p className="memory-section-note">Agents you allow to read your profile see only the facts you approve here and the notes you wrote.</p>
+      <p className="memory-section-note">Agents you allow to read your profile see only what you approve here and the notes you wrote. They get what fits their question, not everything at once.</p>
       <p className="fact-status" role="status">{message}</p>
+      {question}
       {error && <p className="now-error" role="alert">{error}</p>}
       {data && (
         <>
@@ -341,14 +532,15 @@ export function PersonalFactsSection({ facts }: { facts: ReturnType<typeof usePe
               {data.suggested.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
             </FactGroup>
           )}
-          {data.confirmed.length > 0 && (
+          {plain.length > 0 && (
             <FactGroup title="Approved by you">
-              {data.confirmed.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
+              {plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
             </FactGroup>
           )}
-          {!data.needsReview.length && !data.suggested.length && !data.confirmed.length && (
+          {!data.needsReview.length && !data.suggested.length && !plain.length && (
             <p className="field-hint">No facts yet. Memoprism suggests one when related activity shows up on different days.</p>
           )}
+          <Decisions facts={data} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. Agents allowed to read your profile can now see it when it fits what they ask.")} />
           <FactCounts facts={data} />
         </>
       )}

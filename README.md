@@ -185,8 +185,11 @@ see**) reads only those projects in every tool: activity tools return only
 activity attributed to them (no unassigned activity), text naming any other
 project is left out.
 
-`get_profile` returns only facts you approved under **Facts about you** and notes
-you wrote. Suggestions and the inferred profile stay on your Mac.
+`get_profile` returns only facts and decisions you approved under **Facts about
+you** and notes you wrote. The agent names a topic and gets up to 10 that match;
+without a topic it gets only your preferences and notes, and a count of the
+rest. Suggestions, decisions you have changed and the inferred profile stay on
+your Mac.
 
 Raw activity requires explicit time-boxed approval. Project updates are off
 until you allow them for one agent; reports are stored as agent-reported, never
