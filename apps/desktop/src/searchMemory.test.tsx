@@ -4,7 +4,7 @@ import App from "./App";
 import { api } from "./lib/api";
 import { mockProfile } from "./lib/mockData";
 import { chooseOption } from "./test/select";
-import type { ChatRunResult, ProfileData, WorkSearchResult } from "./types";
+import type { ChatRunResult, WorkSearchResult } from "./types";
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -170,18 +170,48 @@ describe("Memory", () => {
     expect(screen.queryByRole("button", { name: /^Retire / })).not.toBeInTheDocument();
   });
 
-  it("confirms an inference by keeping it as the user's own, and hides one", async () => {
-    const confirmed: ProfileData = clone(mockProfile);
-    const save = vi.spyOn(api, "saveCorrection").mockResolvedValue(confirmed);
-    const dismiss = vi.spyOn(api, "dismissInference").mockResolvedValue(confirmed);
+  it("confirms an inference into Facts about you, never as a note, and hides one", async () => {
+    const save = vi.spyOn(api, "saveCorrection");
+    const confirm = vi.spyOn(api, "confirmProfileItem");
+    const dismiss = vi.spyOn(api, "dismissInference").mockResolvedValue(clone(mockProfile));
+    await renderAt("#/profile", "What Memoprism remembers about you");
+    const facts = memorySection("Facts about you");
+    const learned = memorySection.bind(null, "What Memoprism has learned");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm TypeScript & React" }));
+
+    expect(await within(facts).findByText("TypeScript & React")).toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledWith("skill-ts");
+    expect(save).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    await waitFor(() => expect(within(learned()).queryByText("TypeScript & React")).not.toBeInTheDocument());
+    expect(learned()).toHaveTextContent("Not shared with agents.");
+
+    fireEvent.click(within(learned()).getAllByRole("button", { name: "Hide inference" })[0]);
+    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows an error when an inference cannot be confirmed", async () => {
+    vi.spyOn(api, "confirmProfileItem").mockRejectedValue(new Error("Could not confirm this."));
     await renderAt("#/profile", "What Memoprism remembers about you");
 
     fireEvent.click(await screen.findByRole("button", { name: "Confirm TypeScript & React" }));
-    await waitFor(() => expect(dismiss).toHaveBeenCalledWith("skill-ts"));
-    expect(save).toHaveBeenCalledWith("TypeScript & React", undefined);
 
-    fireEvent.click(within(memorySection("What Memoprism has learned")).getAllByRole("button", { name: "Hide inference" })[0]);
-    await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not confirm this.");
+    expect(within(memorySection("What Memoprism has learned")).getByText("TypeScript & React")).toBeInTheDocument();
+  });
+
+  it("offers Confirm only for interests, skills and patterns", async () => {
+    vi.spyOn(api, "profile").mockResolvedValue({
+      summary: "", sections: [
+        { id: "patterns", title: "Patterns", items: [{ id: "p1", label: "Writes in the morning", provenance: "inferred" }] },
+        { id: "other", title: "Other", items: [{ id: "o1", label: "Something else", provenance: "inferred" }] },
+      ],
+    });
+    await renderAt("#/profile", "What Memoprism remembers about you");
+
+    expect(await screen.findByRole("button", { name: "Confirm Writes in the morning" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm Something else" })).not.toBeInTheDocument();
   });
 
   it("keeps refresh, add, edit and remove for corrections, and the summary editor", async () => {

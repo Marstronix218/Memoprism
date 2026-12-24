@@ -183,7 +183,7 @@ describe("Now status line", () => {
 describe("Now layout", () => {
   beforeEach(stubApi);
 
-  it("has a visible Now heading and orders ask, continue working, attention, then recently remembered", async () => {
+  it("has a visible Now heading and orders ask, continue working, facts to review, attention, then recently remembered", async () => {
     await renderNow();
 
     const ask = screen.getByRole("region", { name: "Ask about your work" });
@@ -193,7 +193,9 @@ describe("Now layout", () => {
     const follows = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(screen.getByRole("heading", { level: 1, name: "Now" })).not.toHaveClass("sr-only");
     expect(follows(ask, continuing)).toBe(true);
-    expect(follows(continuing, attention)).toBe(true);
+    const facts = await screen.findByRole("region", { name: "Is this right about you?" });
+    expect(follows(continuing, facts)).toBe(true);
+    expect(follows(facts, attention)).toBe(true);
     expect(follows(attention, remembered)).toBe(true);
   });
 
@@ -673,7 +675,7 @@ describe("asking from Now", () => {
     expect(screen.queryByText("You were validating the permission bridge.")).not.toBeInTheDocument();
   });
 
-  it.each(["save_settings", "purge_excluded_data", "delete_all_data", "set_browser_profiles", "reimport_chrome_history", "dismiss_profile_inference", "delete_agent_report", "forget_project_memory"])(
+  it.each(["save_settings", "purge_excluded_data", "delete_all_data", "set_browser_profiles", "reimport_chrome_history", "dismiss_profile_inference", "delete_agent_report", "forget_project_memory", "forget_personal_fact"])(
     "forgets the conversation after %s",
     async (command) => {
       await renderNow();
@@ -686,7 +688,7 @@ describe("asking from Now", () => {
     },
   );
 
-  it.each(["review_goal", "set_capture_pause", "remove_mcp_client", "dismiss_recommendation", "save_project_correction", "set_mcp_grant"])("keeps the conversation after %s", async (command) => {
+  it.each(["review_goal", "set_capture_pause", "remove_mcp_client", "dismiss_recommendation", "save_project_correction", "set_mcp_grant", "personal_fact_action", "confirm_profile_item"])("keeps the conversation after %s", async (command) => {
     await renderNow();
     await ask("tauri");
     await screen.findByText("You were validating the permission bridge.");
