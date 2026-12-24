@@ -174,7 +174,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           : <>Searching only <strong>{scopeName}</strong>. Other projects are left out. <button type="button" className="now-link" onClick={() => changeScope(ALL)}>Search all work instead</button></>}
       </p>
       {!modelReady && !model.loading && (
-        <p className="now-muted">{modelUnavailable(model.status, model.error)} Until then you'll see what Memoprism found, without a written answer. <a className="now-link" href="#/settings">Model status</a></p>
+        <p className="now-muted">{modelUnavailable(model.status, model.error)} <a className="now-link" href="#/settings">Model status</a></p>
       )}
 
       {turns.length > 0 && (

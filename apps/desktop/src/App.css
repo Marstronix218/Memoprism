@@ -203,10 +203,7 @@ svg { flex-shrink: 0; }
 .capture-toggle { display: inline-flex; align-items: center; gap: 2px; height: 22px; padding: 0 var(--space-1); font-size: var(--text-xs); border: 0; border-radius: var(--radius-sm); color: var(--text-3); background: transparent; cursor: pointer; transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
 .capture-toggle svg { transition: transform var(--duration-base) var(--ease-out); }
 .capture-card.expanded .capture-toggle svg { transform: rotate(180deg); }
-@media (hover: hover) and (pointer: fine) { .capture-summary:hover .settings-group { grid-column: 1 / -1; margin: var(--space-4) 0 0; font-size: var(--text-lg); font-weight: var(--weight-semibold); }
-.settings-error { position: sticky; bottom: var(--space-4); z-index: 5; margin: 0; background: var(--surface-raised); }
-.settings-group:first-child { margin-top: 0; }
-.capture-toggle { color: var(--text); background: var(--surface-tint); } }
+@media (hover: hover) and (pointer: fine) { .capture-summary:hover .capture-toggle { color: var(--text); background: var(--surface-tint); } }
 .capture-options { margin-top: var(--space-2); }
 .capture-card p { margin: 0 0 var(--space-2); color: var(--muted); font-size: var(--text-xs); line-height: 1.45; }
 .privacy-note { display: flex; gap: var(--space-2); align-items: center; padding: var(--space-4) var(--space-2) 0; color: var(--text-3); font-size: var(--text-xs); }
