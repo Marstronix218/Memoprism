@@ -3,6 +3,7 @@ import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { clearResourceCache } from "../hooks/useResource";
 import { resetNowConversation } from "../lib/nowConversation";
+import { resetSearchSession } from "../lib/searchSession";
 import { resetPreviewProjects } from "../lib/mockData";
 import { resetPreviewFacts } from "../lib/factsPreview";
 import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
@@ -46,6 +47,7 @@ afterEach(() => {
   cleanup();
   clearResourceCache();
   resetNowConversation();
+  resetSearchSession();
   resetPreviewProjects();
   resetPreviewAgentAccess();
   resetUndo();

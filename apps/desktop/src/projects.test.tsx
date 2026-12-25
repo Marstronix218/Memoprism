@@ -363,6 +363,30 @@ describe("project context editor", () => {
 });
 
 describe("project ask", () => {
+  it("stops an answer, keeps a question typed too early, and stops the model on leaving the project", async () => {
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
+    vi.spyOn(api, "chat").mockReturnValue(new Promise(() => undefined));
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    await renderRoute("#/projects/prj_memoprism");
+    const input = await screen.findByRole("textbox", { name: "Ask about Memoprism" });
+    fireEvent.change(input, { target: { value: "What did I decide?" } });
+    fireEvent.submit(input.closest("form")!);
+    await screen.findByRole("button", { name: "Stop answering" });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByText(/^Not sent yet/)).toBeInTheDocument();
+    expect(input).toHaveValue("What did I decide?");
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+    expect(screen.getByText("You stopped this answer.")).toBeInTheDocument();
+    expect(cancel).toHaveBeenLastCalledWith(vi.mocked(api.chat).mock.calls[0][4]);
+
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    window.location.hash = "#/projects/prj_research_copilot";
+    await screen.findByRole("textbox", { name: "Ask about Research Copilot" });
+    expect(cancel).toHaveBeenLastCalledWith(vi.mocked(api.chat).mock.calls[1][4]);
+  });
+
   it("starts fresh in another project and drops an answer meant for the previous one", async () => {
     let resolve!: (value: Awaited<ReturnType<typeof api.chat>>) => void;
     vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });

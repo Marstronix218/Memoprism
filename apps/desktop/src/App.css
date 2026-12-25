@@ -1094,6 +1094,9 @@ fieldset:disabled { color: var(--text-disabled); }
 .now-msg.assistant > :first-child { margin-top: 0; }
 .now-thinking { display: inline-flex; align-items: center; gap: var(--space-2); }
 .now-thinking svg { margin: 0; }
+.now-thinking [role="timer"] { font-variant-numeric: tabular-nums; }
+.answer-progress > p { margin: 0 0 var(--space-1); }
+.now-sources-note { margin: 0 0 var(--space-2); font-size: var(--text-sm); }
 .now-answer .message-content { padding: 0; border: 0; background: transparent; color: var(--text-2); font-size: var(--text-md); line-height: var(--leading-relaxed); }
 .now-answer-text { margin: 0; color: var(--text-2); font-size: var(--text-md); line-height: var(--leading-relaxed); }
 .now-answer-text strong { color: var(--text); font-weight: var(--weight-medium); }

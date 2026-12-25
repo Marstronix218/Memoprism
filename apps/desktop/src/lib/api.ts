@@ -238,6 +238,8 @@ export const api = {
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
   activity: (range: ActivityRange, query = "") =>
     call<ActivityEvent[]>("get_activity_history", { range, query }, mockActivity),
+  /** Unix seconds of the newest activity recorded, in any project or none. */
+  lastRecordedAt: () => call<number | null>("get_last_recorded_at", undefined, Math.floor(Date.parse(mockActivity[0].startedAt) / 1000)),
   profile: () => call<ProfileData>("get_profile", undefined, previewProfile()),
   settings: () => call<SettingsData>("get_settings", undefined, mockSettings),
   predictionsDashboard: () =>
@@ -458,11 +460,13 @@ export const api = {
   openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),
+  /** Stops the `chat` started with this `requestId`; the model stops working on it. */
+  cancelChat: (requestId: string) => call<void>("cancel_chat", { requestId }),
   /** With `project` (thread id, name or alias) the answer is scoped to that project. */
-  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string) =>
+  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string, requestId?: string) =>
     call<ChatRunResult>(
       "chat",
-      { messages, mode, threadContext, project },
+      { messages, mode, threadContext, project, requestId },
       {
         message: {
           id: crypto.randomUUID(),

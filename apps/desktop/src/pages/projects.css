@@ -235,6 +235,11 @@
 .search-scope { flex: 0 1 220px; min-width: 160px; }
 .search-scope-line { margin: var(--space-3) 0 0; color: var(--text-3); font-size: var(--text-sm); }
 .search-scope-line strong { color: var(--text); font-weight: var(--weight-medium); }
+/* Which query the results below belong to. */
+.search-results-for { margin: var(--space-8) 0 0; color: var(--text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.search-results-for ~ .search-results .search-section:first-child, .search-results-for ~ .search-empty { margin-top: var(--space-4); }
+.search-turn-sources { margin-top: var(--space-2); color: var(--text-3); font-size: var(--text-sm); }
+.search-turn-sources summary { cursor: pointer; }
 .search-section { margin-top: var(--space-8); }
 .search-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); padding-bottom: var(--space-2); border-bottom: 1px solid var(--line); }
 .search-section-head h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); }
