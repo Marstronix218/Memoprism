@@ -467,7 +467,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <p>App names, times and durations, on this Mac. Never screenshots, audio, keystrokes or your clipboard. Never the contents of pages or documents either, unless you turn on Screen context in Settings.</p>
           <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Without it, Memoprism still records which apps you use.</p>
+          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Memoprism uses it only for titles, unless you turn on Screen context later: that also reads the text in your windows. Without the permission, Memoprism still records which apps you use.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
@@ -1104,6 +1104,12 @@ function threadMeasure(thread: WorkThread): string {
     : formatDuration(thread.totalSeconds);
 }
 
+/** What the macOS permission is used for right now. It allows more than titles, so say what Memoprism reads. */
+function accessibilityUse(settings: SettingsData): string {
+  if (!settings.screenContextEnabled) return "Used only to read window titles. If you turn on Screen context, it's also used to read the text in your windows.";
+  return `Used to read window titles and, because Screen context is on, the text in the window you're using${settings.screenContextAllDisplays ? " and in the window each other display shows" : ""}.`;
+}
+
 function SettingsPage() {
   const { settings: resource, setCollectionEnabled } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
@@ -1165,7 +1171,7 @@ function SettingsPage() {
           <div className="settings-grid">
             <h2 className="settings-group">Recording</h2>
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<Eye />} title="What gets recorded" detail="App names, window titles, times, and the browser history you choose. It all stays on this Mac." />
+              <SettingsHeading icon={<Eye />} title="What gets recorded" detail={`App names, window titles, times, and the browser history you choose.${settings.screenContextEnabled ? " Screen context also keeps summaries of the text in your windows." : ""} It all stays on this Mac.`} />
               <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
               <div className="permission-row capture-pause-row">
                 <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
@@ -1176,7 +1182,7 @@ function SettingsPage() {
               <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
               <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
               <div className="permission-row">
-                <div><strong>Accessibility permission</strong><p>Needed only for window titles.</p></div>
+                <div><strong>Accessibility permission</strong><p>{accessibilityUse(settings)}</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
                 {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
