@@ -746,7 +746,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   onFocused?: () => void;
   onClose?: () => void;
 }) {
-  const { mcp } = useAppStatus();
+  const { mcp, projects } = useAppStatus();
   const { goal, unresolved, profile, included } = useBriefInputs(recap);
   const [sections, setSections] = useState<BriefSections>(DEFAULT_BRIEF_SECTIONS);
   const [picked, setPicked] = useState<BriefSectionId[] | undefined>();
@@ -754,6 +754,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   const [resourceIds, setResourceIds] = useState<string[] | undefined>();
   const [edited, setEdited] = useState<string | undefined>();
   const projectId = recap.thread.origin === "project" ? recap.thread.id : undefined;
+  const projectStatus = projects.data?.find((project) => project.id === projectId)?.status;
   const remote = useProjectBrief(recap.thread, picked, detail, resourceIds, revision);
   const attached = useResource(
     () => (projectId ? api.listProjectResources(projectId) : Promise.resolve([])),
@@ -770,6 +771,8 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   );
   const text = edited ?? generated;
   const preparing = !remote.data && !local;
+  // Until the new choice arrives, the text still holds what was just unticked.
+  const updating = remote.loading && Boolean(projectId) && edited === undefined;
   const remoteSections = remote.data ? optionalSections(remote.data) : [];
   const togglePicked = (id: BriefSectionId, checked: boolean) => {
     const current = picked ?? remoteSections.map((section) => section.id);
@@ -811,7 +814,9 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
     <div className="now-brief-editor">
       {onClose && (
         <p className="now-agent-note">
-          {mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
+          {projectStatus === "archived" ? "This project is archived, so AI apps can't read this brief until you restore it."
+            : projectStatus === "suggested" ? "This project is only a suggestion, so AI apps can't read this brief until you add it."
+            : mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
             ? remote.data
               ? <>{listNames(agents)} can also read this if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
               : <>{listNames(agents)} can ask Memoprism for this within the access you approved.</>
@@ -872,6 +877,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
             <Checkbox
               key={resource.id}
               label={resource.label}
+              description={resources.some((other) => other.id !== resource.id && other.label === resource.label) ? resource.kind === "url" ? displayUrl(resource.location ?? "") : resource.location ?? resource.preview : undefined}
               checked={chosen.includes(resource.id)}
               onChange={(event) => toggleResource(resource.id, event.target.checked)}
             />
@@ -890,7 +896,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
         onChange={(event) => { setEdited(event.target.value); setStatus("idle"); }}
       />
       <div className="now-brief-actions">
-        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim()} onClick={() => void copy()}>
+        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim() || updating} onClick={() => void copy()}>
           {status === "copied" ? "Copied" : "Copy brief"}
         </Button>
         {edited !== undefined && <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={() => { setEdited(undefined); setStatus("idle"); }}>Undo edits</Button>}

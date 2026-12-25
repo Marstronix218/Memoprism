@@ -787,6 +787,8 @@ export interface ProjectIdentity {
 export interface UnderstandingStatement {
   text: string;
   basis: "observed" | "inferred";
+  /** Inferred only: when the session it describes started. */
+  at?: number;
 }
 
 export interface UnderstandingItem {
@@ -808,6 +810,13 @@ export interface UnderstandingItem {
   updatedAt: number;
   /** Short labels of supporting evidence (app only). */
   evidence?: string[];
+  /** Supporting activity that current exclusions allow, to open in Activity (app only). */
+  sources?: EvidenceSource[];
+}
+
+export interface EvidenceSource {
+  label: string;
+  at: number;
 }
 
 export interface ProjectProgressItem {
@@ -817,6 +826,7 @@ export interface ProjectProgressItem {
   sourceAgentName?: string;
   itemId?: string;
   sessionId?: string;
+  sources?: EvidenceSource[];
 }
 
 export interface ProjectResource {
@@ -906,6 +916,8 @@ export interface MemoryEvidenceRef {
   refId: string;
   modelDerived: boolean;
   label: string | null;
+  /** When the activity happened; only for events and screen summaries current exclusions allow. */
+  at?: number | null;
 }
 
 /** One stored project memory item, as the Memory page lists it. */
