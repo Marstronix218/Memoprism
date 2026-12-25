@@ -380,8 +380,8 @@ pub struct QueryActivityFacts {
     pub editor_changes: i64,
     #[serde(default)]
     pub modified_files: Vec<String>,
-    /// The newest distinct pages or windows behind this subject, newest
-    /// first, so Ask can name what was seen and not only count it. They hold
+    /// The distinct pages or windows behind this subject that match the
+    /// question best, then newest first, so Ask can name what was seen and not only count it. They hold
     /// raw titles and URLs, so they never serialize: only the context packer
     /// reads them, and it strips URL queries and credential-like text.
     #[serde(skip)]
@@ -399,6 +399,9 @@ pub struct RecentActivityItem {
     pub source: String,
     pub last_seen_at: i64,
     pub occurrences: i64,
+    /// The activity event behind `last_seen_at`.
+    #[serde(default)]
+    pub event_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

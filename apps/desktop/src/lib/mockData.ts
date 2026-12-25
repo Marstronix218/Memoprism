@@ -620,6 +620,7 @@ export function mockSearchWork(query: string, project?: string): WorkSearchResul
       source: event.source,
       lastSeenAt: event.startedAt,
       occurrences: 1,
+      eventId: event.id,
     }));
   if (project) {
     const identity = mockProjectIdentity(project);

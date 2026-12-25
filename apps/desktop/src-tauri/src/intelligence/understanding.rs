@@ -2276,7 +2276,11 @@ fn collect_evidence(
             }
             let (Some(title), summary) = (
                 clean(rules, &segment.title, LABEL_MAX_CHARS),
-                clean(rules, &segment.summary, TEXT_MAX_CHARS),
+                clean(
+                    rules,
+                    &segment.summary,
+                    crate::model::tasks::SCREEN_SUMMARY_MAX_CHARS,
+                ),
             ) else {
                 continue;
             };
@@ -3931,7 +3935,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(search.since, Some(NOW - 7 * DAY));
+        // From the start of the last calendar week, local time.
+        let last_week =
+            crate::commands::query_activity_range("last week", local_day_start(NOW), NOW);
+        assert_eq!(search.since, Some(last_week.0));
+        assert_eq!(search.until, None);
         let text = serde_json::to_string(&search.hits).unwrap();
         assert!(text.contains("new_parser.rs"), "{text}");
         assert!(!text.contains("legacy_parser"), "{text}");

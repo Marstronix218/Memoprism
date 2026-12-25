@@ -1700,7 +1700,7 @@ impl Database {
         let searches = if terms.is_empty() && activity_metric_intent(query) {
             vec![None]
         } else {
-            terms.into_iter().map(Some).collect::<Vec<_>>()
+            terms.iter().cloned().map(Some).collect::<Vec<_>>()
         };
         if searches.is_empty() {
             return Ok(Vec::new());
@@ -1849,17 +1849,12 @@ impl Database {
                 historical_reported_seconds: merged_interval_seconds(&mut history_intervals),
                 editor_changes,
                 modified_files: Vec::new(),
-                recent_items: newest_recent_items(recent_items),
+                recent_items: recent_items.into_values().collect(),
                 coverage_start_at: start_at,
                 coverage_end_at: end_at,
             });
         }
-        facts.sort_by(|left, right| {
-            query_subject_priority(&right.subject)
-                .cmp(&query_subject_priority(&left.subject))
-                .then_with(|| right.matched_events.cmp(&left.matched_events))
-                .then_with(|| right.subject.len().cmp(&left.subject.len()))
-        });
+        rank_recent_items(&mut facts, &terms);
         facts.truncate(3);
         Ok(facts)
     }
@@ -2376,7 +2371,8 @@ fn collect_recent_item(
     let key = match (title.as_deref(), url) {
         (Some(title), _) => format!("title:{}", title.to_lowercase()),
         (None, Some(url)) => format!("url:{url}"),
-        (None, None) => return,
+        // An app without a window title is still something that was in front.
+        (None, None) => format!("app:{}", event.app_name.to_lowercase()),
     };
     let item = items.entry(key).or_insert_with(|| RecentActivityItem {
         title,
@@ -2385,10 +2381,12 @@ fn collect_recent_item(
         source: event.source.as_str().into(),
         last_seen_at: seen_at,
         occurrences: 0,
+        event_id: Some(event.id),
     });
     item.occurrences += 1;
     if seen_at >= item.last_seen_at {
         item.last_seen_at = seen_at;
+        item.event_id = Some(event.id);
         item.app_name.clone_from(&event.app_name);
         item.source = event.source.as_str().into();
         if url.is_some() {
@@ -2397,16 +2395,94 @@ fn collect_recent_item(
     }
 }
 
-fn newest_recent_items(items: HashMap<String, RecentActivityItem>) -> Vec<RecentActivityItem> {
-    let mut items = items.into_values().collect::<Vec<_>>();
-    items.sort_by(|left, right| {
-        right
-            .last_seen_at
-            .cmp(&left.last_seen_at)
-            .then_with(|| left.title.cmp(&right.title))
+/// The text a listed item is matched and ranked by.
+pub(crate) fn recent_item_text(item: &RecentActivityItem) -> String {
+    format!(
+        "{} {} {}",
+        item.app_name,
+        item.title.as_deref().unwrap_or_default(),
+        item.url.as_deref().unwrap_or_default()
+    )
+}
+
+/// How well each text matches the query terms: every matched term counts one,
+/// two terms side by side as in the query count one more, and terms few of the
+/// texts hold break ties, so an exact hit outranks newer generic ones.
+pub(crate) fn query_relevance(texts: &[String], terms: &[String]) -> Vec<f64> {
+    let texts = texts
+        .iter()
+        .map(|text| {
+            let words = text
+                .to_lowercase()
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(" {words} ")
+        })
+        .collect::<Vec<_>>();
+    let held_by = terms
+        .iter()
+        .map(|term| {
+            let word = format!(" {term} ");
+            texts.iter().filter(|text| text.contains(&word)).count()
+        })
+        .collect::<Vec<_>>();
+    texts
+        .iter()
+        .map(|text| {
+            let mut score = 0.0;
+            for (term, held_by) in terms.iter().zip(&held_by) {
+                if text.contains(&format!(" {term} ")) {
+                    score += 1.0 + 0.9 / (*held_by as f64 * terms.len() as f64);
+                }
+            }
+            let phrases = terms
+                .windows(2)
+                .filter(|pair| text.contains(&format!(" {} {} ", pair[0], pair[1])))
+                .count();
+            score + phrases as f64
+        })
+        .collect()
+}
+
+/// Orders the subjects and their items by the best match to the whole query,
+/// then newest, and keeps the first few items of each. Subjects lead with
+/// known products, then the best match.
+fn rank_recent_items(facts: &mut Vec<QueryActivityFacts>, terms: &[String]) {
+    let texts = facts
+        .iter()
+        .flat_map(|facts| &facts.recent_items)
+        .map(recent_item_text)
+        .collect::<Vec<_>>();
+    let mut scores = query_relevance(&texts, terms).into_iter();
+    let mut ranked = std::mem::take(facts)
+        .into_iter()
+        .map(|mut facts| {
+            let mut items = std::mem::take(&mut facts.recent_items)
+                .into_iter()
+                .map(|item| (scores.next().unwrap_or_default(), item))
+                .collect::<Vec<_>>();
+            items.sort_by(|(left_score, left), (right_score, right)| {
+                right_score
+                    .total_cmp(left_score)
+                    .then_with(|| right.last_seen_at.cmp(&left.last_seen_at))
+                    .then_with(|| left.title.cmp(&right.title))
+            });
+            items.truncate(MAX_RECENT_ITEMS_PER_SUBJECT);
+            let best = items.first().map_or(0.0, |(score, _)| *score);
+            facts.recent_items = items.into_iter().map(|(_, item)| item).collect();
+            (best, facts)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(left_best, left), (right_best, right)| {
+        query_subject_priority(&right.subject)
+            .cmp(&query_subject_priority(&left.subject))
+            .then_with(|| right_best.total_cmp(left_best))
+            .then_with(|| right.matched_events.cmp(&left.matched_events))
+            .then_with(|| right.subject.len().cmp(&left.subject.len()))
     });
-    items.truncate(MAX_RECENT_ITEMS_PER_SUBJECT);
-    items
+    *facts = ranked.into_iter().map(|(_, facts)| facts).collect();
 }
 
 pub(crate) fn metadata_contains_query_term(text: &str, term: &str) -> bool {
@@ -2456,16 +2532,23 @@ fn is_activity_query_stopword(value: &str) -> bool {
         "about"
             | "answer"
             | "activity"
+            | "after"
             | "architecture"
+            | "around"
             | "been"
+            | "before"
+            | "between"
             | "browser"
             | "chrome"
+            | "chronological"
+            | "chronologically"
             | "could"
             | "days"
             | "does"
             | "doing"
             | "done"
             | "during"
+            | "earliest"
             | "first"
             | "file"
             | "files"
@@ -2478,13 +2561,17 @@ fn is_activity_query_stopword(value: &str) -> bool {
             | "last"
             | "long"
             | "many"
+            | "midnight"
             | "minutes"
             | "month"
             | "most"
             | "much"
+            | "noon"
+            | "oldest"
             | "overall"
             | "please"
             | "project"
+            | "recap"
             | "recent"
             | "recently"
             | "change"
@@ -2510,6 +2597,7 @@ fn is_activity_query_stopword(value: &str) -> bool {
             | "today"
             | "total"
             | "tracked"
+            | "until"
             | "touch"
             | "touched"
             | "using"

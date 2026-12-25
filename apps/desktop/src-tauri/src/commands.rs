@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{Local, TimeZone, Utc};
+use chrono::{Datelike, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -36,7 +36,10 @@ use crate::{
     db::{Database, PurgeCounts},
     error::{AppError, AppResult},
     exclusions::{self, Exclusions, TimeWindow},
-    intelligence::personal_facts::{self, SharedFact},
+    intelligence::{
+        asked,
+        personal_facts::{self, SharedFact},
+    },
     legacy_keys,
     memory::safe_local_search,
     model::{
@@ -2132,7 +2135,8 @@ pub async fn chat(
         scoped.as_ref(),
     )?;
     let memory_provider = "local-profile";
-    let (activity_start, activity_end) = query_activity_range(&last.content, today_start, now);
+    let span = asked::span(&last.content, today_start, now);
+    let (activity_start, activity_end) = (span.start, span.end);
     let scope_events = match &scoped {
         Some(understanding) => {
             chat_fact_scope(&state.db, understanding, activity_start, activity_end)?
@@ -2146,6 +2150,28 @@ pub async fn chat(
         &rules,
         scope_events.as_ref(),
     )?;
+    let mut asked_evidence = asked::load(
+        &state.db,
+        &rules,
+        &last.content,
+        &crate::db::meaningful_query_terms(&activity_query),
+        &span,
+        now,
+        scope_events.as_ref(),
+    )?;
+    if asked_evidence.app_switches.is_some() {
+        // The order of apps answers it; word matches only distract.
+        activity_facts.clear();
+    }
+    if let Some(understanding) = &scoped {
+        asked_evidence.screens = project_screens(
+            &state.db,
+            &rules,
+            &understanding.project.name,
+            &last.content,
+            now,
+        )?;
+    }
     // Scoped answers name files from the project's own sessions (its
     // understanding); the editor's working tree may belong to another project.
     if scoped.is_none() && crate::db::recent_file_activity_intent(&last.content) {
@@ -2178,6 +2204,7 @@ pub async fn chat(
         )
     });
     let optimized_package = build_scoped_context_package(
+        &asked_evidence,
         &retrieved_memories,
         &activity_facts,
         thread_context.as_ref(),
@@ -2245,11 +2272,11 @@ pub async fn chat(
 
 const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
 const MAX_WORK_SEARCH_ACTIVITY_HITS: usize = 12;
-const MAX_WORK_SEARCH_SCREEN_HITS: usize = 4;
 const MAX_WORK_SEARCH_MEMORY_HITS: usize = 4;
 const MAX_WORK_SEARCH_FACT_HITS: usize = 6;
 /// Approved facts and decisions one Ask answer can draw on.
 const MAX_CHAT_FACTS: usize = 6;
+const MAX_CHAT_PROJECT_SCREENS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2270,6 +2297,9 @@ pub struct WorkSearchHit {
     pub occurrences: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_confirmed: Option<bool>,
+    /// The Activity row (`get_activity_history` id) this was last seen in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2344,7 +2374,21 @@ pub(crate) fn search_work_project(
                 "Memoprism does not know a project named \"{project}\"."
             ))
         })?;
-    let hits = search
+    let (today_start, _) = range_bounds("today")?;
+    let span = asked::span(query, today_start, now);
+    if span.clock {
+        // A clock time asks what was in front then, not for its words.
+        let ids = understanding::project_event_ids(db, &search.project, span.start, span.end)?;
+        let seen = asked::load(db, &rules, query, &[], &span, now, Some(&ids))?;
+        return Ok(WorkSearchResult {
+            query: query.into(),
+            range_label: format!("{}, {}", search.project.name, span.label),
+            terms: search.terms,
+            hits: moment_hits(seen.clock.iter().flat_map(|(_, moments)| moments)),
+            project: Some(search.project.name),
+        });
+    }
+    let mut hits = search
         .hits
         .into_iter()
         .map(|hit| {
@@ -2368,19 +2412,24 @@ pub(crate) fn search_work_project(
                 occurrences: Some(hit.occurrences as i64),
                 user_confirmed: (kind == "memory")
                     .then_some(hit.provenance == Provenance::UserConfirmed),
+                event_id: None,
             }
         })
-        .collect();
-    let range = match search.since {
-        Some(since) => format!(
-            "since {}",
-            Local
-                .timestamp_opt(since, 0)
-                .single()
-                .map(|time| time.format("%b %-d, %H:%M").to_string())
-                .unwrap_or_default()
-        ),
-        None => "the last 60 days".into(),
+        .collect::<Vec<_>>();
+    if asked::wants_oldest_first(query) {
+        oldest_hits_first(&mut hits);
+    }
+    let time = |at: i64| {
+        Local
+            .timestamp_opt(at, 0)
+            .single()
+            .map(|time| time.format("%b %-d, %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    let range = match (search.since, search.until) {
+        (Some(since), Some(until)) => format!("{} to {}", time(since), time(until)),
+        (Some(since), None) => format!("since {}", time(since)),
+        (None, _) => "the last 60 days".into(),
     };
     Ok(WorkSearchResult {
         query: query.into(),
@@ -2399,11 +2448,22 @@ pub(crate) fn search_work_local(
 ) -> AppResult<WorkSearchResult> {
     let query = checked_search_query(query)?;
     let terms = crate::db::meaningful_query_terms(query);
-    let (start_at, end_at) = query_activity_range(query, today_start, now);
+    let span = asked::span(query, today_start, now);
+    let (start_at, end_at) = (span.start, span.end);
     // A stated time ("yesterday", "since last week") is a filter: only what
     // was seen inside it, and no undated Memory.
-    let states_time = query_range_label(query) != DEFAULT_QUERY_RANGE_LABEL;
+    let states_time = span.stated;
     let exclusions = Exclusions::from_settings(&db.settings()?);
+    let found = asked::load(db, &exclusions, query, &terms, &span, now, None)?;
+    if let Some(switches) = &found.app_switches {
+        return Ok(WorkSearchResult {
+            query: query.into(),
+            range_label: "the last 24 hours".into(),
+            terms,
+            hits: moment_hits(switches),
+            project: None,
+        });
+    }
 
     let mut facts = db.query_activity_facts(query, start_at, end_at, &exclusions)?;
     if states_time {
@@ -2413,10 +2473,16 @@ pub(crate) fn search_work_local(
                 .retain(|item| item.last_seen_at >= start_at && item.last_seen_at <= end_at);
         }
     }
-    let mut hits = activity_hits(&facts);
-
-    let segments = crate::screen_context::segments_between(db, start_at, end_at)?;
-    hits.extend(screen_hits(&segments, &terms, &exclusions));
+    let mut hits = seen_hits(&facts, &found.screens, &terms);
+    if let Some((_, moments)) = &found.clock {
+        // What was in front then, app-only rows included, after word matches.
+        let mut moments = moment_hits(moments);
+        moments.retain(|moment| !hits.iter().any(|hit| hit.event_id == moment.event_id));
+        hits.extend(moments);
+    }
+    if found.oldest_first {
+        oldest_hits_first(&mut hits);
+    }
 
     let settings = db.settings()?;
     let (mut profile, corrections) = crate::projects::ask_profile(db)?;
@@ -2461,20 +2527,21 @@ pub(crate) fn search_work_local(
                     last_seen_at: Some(timestamp(hit.at)),
                     occurrences: None,
                     user_confirmed: Some(true),
+                    event_id: None,
                 }),
         );
     }
 
     Ok(WorkSearchResult {
         query: query.into(),
-        range_label: query_range_label(query).into(),
+        range_label: span.label,
         terms,
         hits,
         project: None,
     })
 }
 
-const DEFAULT_QUERY_RANGE_LABEL: &str = "the last 30 days";
+pub(crate) const DEFAULT_QUERY_RANGE_LABEL: &str = "the last 30 days";
 
 // ------------------------------------------------------------ project understanding
 
@@ -2671,21 +2738,8 @@ pub async fn delete_agent_report(id: String, state: State<'_, AppState>) -> AppR
 }
 
 /// Plain-language name of the range `query_activity_range` picks.
-fn query_range_label(query: &str) -> &'static str {
-    let query = query.to_ascii_lowercase();
-    if query.contains("yesterday") {
-        "yesterday"
-    } else if query.contains("today") {
-        "today"
-    } else if query.contains("this week")
-        || query.contains("past week")
-        || query.contains("last week")
-        || query.contains("7 days")
-    {
-        "the last 7 days"
-    } else {
-        DEFAULT_QUERY_RANGE_LABEL
-    }
+pub(crate) fn query_range_label(query: &str) -> &'static str {
+    query_range(query, 0, 0).2
 }
 
 /// A web URL safe to show: http(s), no userinfo, no query or fragment.
@@ -2710,16 +2764,24 @@ fn url_label(url: &str) -> Option<String> {
     crate::context::safe_detail(&format!("{host}{}", url.path().trim_end_matches('/')), 300)
 }
 
-/// Recent matching items across subjects, one per page or title, newest first.
-fn activity_hits(facts: &[crate::models::QueryActivityFacts]) -> Vec<WorkSearchHit> {
-    let mut hits = Vec::<(i64, String, WorkSearchHit)>::new();
+/// Matching items across subjects, one per page or title, best match to the
+/// query first, then newest.
+fn activity_hits(facts: &[crate::models::QueryActivityFacts], terms: &[String]) -> Vec<RankedHit> {
+    let mut hits = Vec::<(String, RankedHit)>::new();
     for item in facts.iter().flat_map(|facts| &facts.recent_items) {
         let url = item.url.as_deref().and_then(safe_web_url);
+        let app_name = crate::context::safe_detail(&item.app_name, 100);
         let Some(title) = item
             .title
             .as_deref()
             .and_then(|title| crate::context::safe_detail(title, 300))
             .or_else(|| url.as_deref().and_then(url_label))
+            // Only a row that never had a title is named by its app.
+            .or_else(|| {
+                (item.title.is_none() && item.url.is_none())
+                    .then(|| app_name.clone())
+                    .flatten()
+            })
         else {
             continue;
         };
@@ -2727,90 +2789,161 @@ fn activity_hits(facts: &[crate::models::QueryActivityFacts]) -> Vec<WorkSearchH
             Some(url) => format!("url:{url}"),
             None => format!("title:{}", title.to_lowercase()),
         };
-        if let Some((last_seen, _, existing)) = hits.iter_mut().find(|(_, k, _)| *k == key) {
-            if item.last_seen_at > *last_seen {
-                *last_seen = item.last_seen_at;
-                existing.last_seen_at = Some(timestamp(item.last_seen_at));
+        if let Some((_, existing)) = hits.iter_mut().find(|(k, _)| *k == key) {
+            if item.last_seen_at > existing.at {
+                existing.at = item.last_seen_at;
+                existing.hit.last_seen_at = Some(timestamp(item.last_seen_at));
+                existing.hit.event_id = item.event_id.map(|id| id.to_string());
             }
-            existing.occurrences = existing.occurrences.max(Some(item.occurrences));
+            existing.hit.occurrences = existing.hit.occurrences.max(Some(item.occurrences));
             continue;
         }
         hits.push((
-            item.last_seen_at,
             key,
-            WorkSearchHit {
-                kind: "activity",
-                title,
-                detail: None,
-                url,
-                app_name: crate::context::safe_detail(&item.app_name, 100),
-                source: Some(crate::context::recent_item_source(&item.source).into()),
-                last_seen_at: Some(timestamp(item.last_seen_at)),
-                occurrences: Some(item.occurrences),
-                user_confirmed: None,
+            RankedHit {
+                at: item.last_seen_at,
+                text: crate::db::recent_item_text(item),
+                hit: WorkSearchHit {
+                    kind: "activity",
+                    title,
+                    detail: None,
+                    url,
+                    app_name,
+                    source: Some(crate::context::recent_item_source(&item.source).into()),
+                    last_seen_at: Some(timestamp(item.last_seen_at)),
+                    occurrences: Some(item.occurrences),
+                    user_confirmed: None,
+                    event_id: item.event_id.map(|id| id.to_string()),
+                },
             },
         ));
     }
-    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
-    hits.into_iter()
-        .take(MAX_WORK_SEARCH_ACTIVITY_HITS)
-        .map(|(_, _, hit)| hit)
+    let mut hits = hits.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>();
+    rank_hits(&mut hits, terms);
+    hits.truncate(MAX_WORK_SEARCH_ACTIVITY_HITS);
+    hits
+}
+
+/// A hit with the text it matched by, which may say more than it shows.
+struct RankedHit {
+    at: i64,
+    text: String,
+    hit: WorkSearchHit,
+}
+
+fn rank_hits(hits: &mut Vec<RankedHit>, terms: &[String]) {
+    let texts = hits.iter().map(|hit| hit.text.clone()).collect::<Vec<_>>();
+    let mut ranked = crate::db::query_relevance(&texts, terms)
+        .into_iter()
+        .zip(std::mem::take(hits))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .total_cmp(left_score)
+            .then_with(|| right.at.cmp(&left.at))
+    });
+    hits.extend(ranked.into_iter().map(|(_, hit)| hit));
+}
+
+/// Activity and screen summaries in one order, so an exact match on screen
+/// comes before a generic window title.
+fn seen_hits(
+    facts: &[crate::models::QueryActivityFacts],
+    screens: &[crate::screen_context::Segment],
+    terms: &[String],
+) -> Vec<WorkSearchHit> {
+    let mut hits = activity_hits(facts, terms);
+    hits.extend(screens.iter().filter_map(|segment| {
+        Some(RankedHit {
+            at: segment.ended_at,
+            text: asked::segment_text(segment),
+            hit: screen_hit(segment)?,
+        })
+    }));
+    rank_hits(&mut hits, terms);
+    hits.into_iter().map(|hit| hit.hit).collect()
+}
+
+fn screen_hit(segment: &crate::screen_context::Segment) -> Option<WorkSearchHit> {
+    Some(WorkSearchHit {
+        kind: "screen",
+        title: crate::context::safe_detail(&segment.title, 300)?,
+        // The whole summary: the UI shortens it and can show the rest.
+        detail: crate::context::safe_detail(&segment.summary, tasks::SCREEN_SUMMARY_MAX_CHARS),
+        url: None,
+        app_name: segment
+            .apps
+            .first()
+            .and_then(|app| crate::context::safe_detail(app, 100)),
+        source: None,
+        last_seen_at: Some(timestamp(segment.ended_at)),
+        occurrences: None,
+        user_confirmed: None,
+        event_id: None,
+    })
+}
+
+/// Stretches in front as hits; one without a window title is named by its app.
+fn moment_hits<'a>(moments: impl IntoIterator<Item = &'a asked::Moment>) -> Vec<WorkSearchHit> {
+    moments
+        .into_iter()
+        .filter_map(|moment| {
+            let app_name = crate::context::safe_detail(&moment.app_name, 100)?;
+            Some(WorkSearchHit {
+                kind: "activity",
+                title: moment
+                    .title
+                    .as_deref()
+                    .and_then(|title| crate::context::safe_detail(title, 300))
+                    .unwrap_or_else(|| app_name.clone()),
+                detail: None,
+                url: moment.url.as_deref().and_then(safe_web_url),
+                app_name: Some(app_name),
+                source: Some(crate::context::recent_item_source(moment.source.as_str()).into()),
+                last_seen_at: Some(timestamp(moment.ended_at)),
+                occurrences: None,
+                user_confirmed: None,
+                event_id: moment.event_id.map(|id| id.to_string()),
+            })
+        })
         .collect()
 }
 
-/// Screen summaries that contain a query term as a whole word, newest first.
-/// Segments involving an excluded app or site are skipped, by the purge rule.
-fn screen_hits(
-    segments: &[crate::screen_context::Segment],
-    terms: &[String],
-    exclusions: &Exclusions,
-) -> Vec<WorkSearchHit> {
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut matched = segments
-        .iter()
-        .filter(|segment| {
-            let text = format!(
-                "{} {} {} {}",
-                segment.title,
-                segment.summary,
-                segment.artifacts.join(" "),
-                segment.actions.join(" ")
-            );
-            let lowered = text.to_lowercase();
-            !segment.apps.iter().any(|app| exclusions.excludes_app(app))
-                && !exclusions.mentions_excluded(&text)
-                && terms
-                    .iter()
-                    .any(|term| crate::db::metadata_contains_query_term(&lowered, term))
-        })
-        .filter_map(|segment| {
-            Some((
-                segment.ended_at,
-                WorkSearchHit {
-                    kind: "screen",
-                    title: crate::context::safe_detail(&segment.title, 300)?,
-                    detail: crate::context::safe_detail(&segment.summary, 280),
-                    url: None,
-                    app_name: segment
-                        .apps
-                        .first()
-                        .and_then(|app| crate::context::safe_detail(app, 100)),
-                    source: None,
-                    last_seen_at: Some(timestamp(segment.ended_at)),
-                    occurrences: None,
-                    user_confirmed: None,
-                },
-            ))
-        })
-        .collect::<Vec<_>>();
-    matched.sort_by_key(|hit| std::cmp::Reverse(hit.0));
-    matched
+/// Dated hits oldest first; undated ones keep their place at the end.
+fn oldest_hits_first(hits: &mut [WorkSearchHit]) {
+    // `timestamp` writes UTC in one format, so the text sorts by time.
+    hits.sort_by(|left, right| {
+        (left.last_seen_at.is_none(), &left.last_seen_at)
+            .cmp(&(right.last_seen_at.is_none(), &right.last_seen_at))
+    });
+}
+
+/// The project's own screen summaries that fit the question, for its chat.
+fn project_screens(
+    db: &Database,
+    rules: &Exclusions,
+    project: &str,
+    question: &str,
+    now: i64,
+) -> AppResult<Vec<crate::screen_context::Segment>> {
+    let search =
+        crate::intelligence::understanding::search_project(db, rules, project, question, now)?;
+    Ok(search
         .into_iter()
-        .take(MAX_WORK_SEARCH_SCREEN_HITS)
-        .map(|(_, hit)| hit)
-        .collect()
+        .flat_map(|search| search.hits)
+        .filter(|hit| hit.kind == "screen")
+        .take(MAX_CHAT_PROJECT_SCREENS)
+        .map(|hit| crate::screen_context::Segment {
+            id: 0,
+            started_at: hit.at,
+            ended_at: hit.at,
+            apps: hit.app_name.into_iter().collect(),
+            title: hit.title,
+            summary: hit.detail.unwrap_or_default(),
+            artifacts: Vec::new(),
+            actions: Vec::new(),
+        })
+        .collect())
 }
 
 /// A fact or decision the user approved, in their words, with why and what
@@ -2839,6 +2972,7 @@ fn fact_hit(fact: &SharedFact) -> WorkSearchHit {
         last_seen_at: Some(timestamp(fact.confirmed_at)),
         occurrences: None,
         user_confirmed: Some(true),
+        event_id: None,
     }
 }
 
@@ -2866,9 +3000,12 @@ fn memory_hits(
                 url: None,
                 app_name: None,
                 source: None,
-                last_seen_at: None,
+                // The profile's guesses carry no time of their own.
+                last_seen_at: (memory.source == "explicit_user")
+                    .then(|| timestamp(memory.created_at)),
                 occurrences: None,
                 user_confirmed: Some(memory.source == "explicit_user"),
+                event_id: None,
             })
         })
         .take(MAX_WORK_SEARCH_MEMORY_HITS)
@@ -3472,20 +3609,56 @@ fn day_bounds(range: &str) -> AppResult<(i64, i64)> {
 }
 
 pub(crate) fn query_activity_range(query: &str, today_start: i64, now: i64) -> (i64, i64) {
+    let (start, end, _) = query_range(query, today_start, now);
+    (start, end)
+}
+
+/// The range a question states and its name, kept together so they agree.
+/// "This week" and "last week" are calendar weeks, "past week" and "7 days"
+/// the 7 days up to now. "Since" runs any of them up to now.
+fn query_range(query: &str, today_start: i64, now: i64) -> (i64, i64, &'static str) {
     let query = query.to_ascii_lowercase();
+    let since = query
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| word == "since");
     if query.contains("yesterday") {
-        (today_start - 86_400, today_start.saturating_sub(1))
+        let start = today_start - 86_400;
+        if since {
+            (start, now, "the time since yesterday")
+        } else {
+            (start, today_start.saturating_sub(1), "yesterday")
+        }
     } else if query.contains("today") {
-        (today_start, now)
-    } else if query.contains("this week")
-        || query.contains("past week")
-        || query.contains("last week")
-        || query.contains("7 days")
-    {
-        (now - 7 * 86_400, now)
+        (today_start, now, "today")
+    } else if query.contains("last week") {
+        let start = week_start(today_start, 1);
+        if query.contains("this week") {
+            (start, now, "last week and this week")
+        } else if since {
+            (start, now, "the time since last week")
+        } else {
+            (start, week_start(today_start, 0) - 1, "last week")
+        }
+    } else if query.contains("this week") {
+        (week_start(today_start, 0), now, "this week")
+    } else if query.contains("past week") || query.contains("7 days") {
+        (now - 7 * 86_400, now, "the last 7 days")
     } else {
-        (now - 30 * 86_400, now)
+        (now - 30 * 86_400, now, DEFAULT_QUERY_RANGE_LABEL)
     }
+}
+
+/// Local midnight of the Sunday that starts today's week, or one `weeks_back`:
+/// the week the day picker in Activity shows.
+fn week_start(today_start: i64, weeks_back: i64) -> i64 {
+    let Some(today) = Local.timestamp_opt(today_start, 0).single() else {
+        return today_start - weeks_back * 7 * 86_400;
+    };
+    let days = i64::from(today.weekday().num_days_from_sunday()) + weeks_back * 7;
+    (today.date_naive() - chrono::Duration::days(days))
+        .and_hms_opt(0, 0, 0)
+        .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
+        .map_or(today_start - days * 86_400, |start| start.timestamp())
 }
 
 fn activity_query_text(
@@ -4316,6 +4489,7 @@ mod tests {
             source: "chrome_history".into(),
             last_seen_at: at,
             occurrences: 1,
+            event_id: None,
         }
     }
 
@@ -4367,13 +4541,18 @@ mod tests {
         for (query, label) in [
             ("what did I read yesterday about snowflake", "yesterday"),
             ("pricing work today", "today"),
-            ("invoices this week", "the last 7 days"),
+            ("invoices this week", "this week"),
+            ("invoices last week", "last week"),
+            ("invoices since last week", "the time since last week"),
+            ("invoices in the past week", "the last 7 days"),
             ("invoices in the past 7 days", "the last 7 days"),
             ("snowflake pricing", "the last 30 days"),
         ] {
             assert_eq!(query_range_label(query), label);
             let (start, _) = query_activity_range(query, today_start, now);
             let expected = match label {
+                "this week" => week_start(today_start, 0),
+                "last week" | "the time since last week" => week_start(today_start, 1),
                 "yesterday" => today_start - 86_400,
                 "today" => today_start,
                 "the last 7 days" => now - 7 * 86_400,
@@ -4381,6 +4560,173 @@ mod tests {
             };
             assert_eq!(start, expected, "{query}");
         }
+    }
+
+    #[test]
+    fn this_week_and_last_week_are_calendar_weeks_and_the_past_week_rolls() {
+        let at = |day: u32, hour: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, hour, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        // Wednesday, in the week of Sunday, December 20.
+        let (today_start, now) = (at(23, 0), at(23, 15));
+        for (query, expected) in [
+            ("invoices this week", (at(20, 0), now)),
+            ("invoices last week", (at(13, 0), at(20, 0) - 1)),
+            ("this week against last week", (at(13, 0), now)),
+            ("what changed since last week", (at(13, 0), now)),
+            ("what changed since yesterday", (at(22, 0), now)),
+            ("invoices past week", (now - 7 * 86_400, now)),
+            ("invoices in the last 7 days", (now - 7 * 86_400, now)),
+        ] {
+            assert_eq!(
+                query_activity_range(query, today_start, now),
+                expected,
+                "{query}"
+            );
+        }
+        // On a Sunday the week has just begun.
+        assert_eq!(week_start(at(20, 0), 0), at(20, 0));
+    }
+
+    #[test]
+    fn asked_evidence_reaches_search_and_the_model() {
+        let db = Database::in_memory().unwrap();
+        let at = |hour: u32, minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, 23, hour, minute, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let (today_start, now) = (at(0, 0), at(20, 0));
+        let focus = |at: i64, app: &str, title: Option<&str>| ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at + 60),
+            duration_seconds: 60,
+            app_name: app.into(),
+            window_title: title.map(str::to_owned),
+            url: None,
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        };
+        db.insert_event(&focus(at(9, 38), "Finder", None), "finder")
+            .unwrap();
+        db.insert_event(
+            &focus(at(10, 0), "Code", Some("Focus styling notes")),
+            "exact",
+        )
+        .unwrap();
+        // Newer rows that share only one word, more than one subject lists.
+        for index in 0..20 {
+            let title = format!("Focus timer {index}");
+            db.insert_event(
+                &focus(at(12, index), "Clock", Some(&title)),
+                &format!("generic-{index}"),
+            )
+            .unwrap();
+        }
+        let screen = |title: &str, summary: &str, end: i64, app: &str| {
+            let conn = db.conn();
+            conn.execute(
+                "INSERT INTO screen_segments
+                 (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                 VALUES (?1,?2,?3,?4,?5,'[]','[]','m',?2)",
+                rusqlite::params![end - 600, end, format!("[\"{app}\"]"), title, summary],
+            )
+            .unwrap();
+        };
+        let summary = format!(
+            "Changed the focus styling of buttons. {}finished.",
+            "Compared several outlines and ".repeat(11)
+        );
+        assert!(summary.chars().count() > 280 && summary.chars().count() <= 400);
+        screen("Reviewed button outlines", &summary, at(9, 0), "Code");
+        screen(
+            "Focus styling in private",
+            "Hidden focus styling.",
+            at(9, 10),
+            "Signal",
+        );
+        let mut settings = db.settings().unwrap();
+        settings.excluded_apps = vec!["Signal".into()];
+        db.save_settings(&settings).unwrap();
+        let rules = Exclusions::from_settings(&settings);
+        let context = |question: &str| {
+            let span = asked::span(question, today_start, now);
+            let terms = crate::db::meaningful_query_terms(question);
+            let found = asked::load(&db, &rules, question, &terms, &span, now, None).unwrap();
+            let facts = db
+                .query_activity_facts(question, span.start, span.end, &rules)
+                .unwrap();
+            build_scoped_context_package(&found, &[], &facts, None, None, 2_500).text
+        };
+
+        // Exact matches, on screen or in a title, come before newer generic ones.
+        let question = "What did I change about focus styling?";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        let titles = result
+            .hits
+            .iter()
+            .map(|hit| hit.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles[..2],
+            ["Focus styling notes", "Reviewed button outlines"]
+        );
+        assert_eq!(result.hits[1].detail.as_deref(), Some(summary.as_str()));
+        assert!(!titles.contains(&"Focus styling in private"));
+        assert!(result.hits[0].event_id.is_some());
+        for hit in result.hits.iter().filter(|hit| hit.kind != "memory") {
+            let seen = hit.last_seen_at.as_deref().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(seen).is_ok());
+        }
+        let text = context(question);
+        assert!(text.contains("[screen-summary]") && text.contains("Reviewed button outlines"));
+        assert!(text.contains("Never answer that there is no record"));
+        assert!(!text.contains("in private"));
+        assert!(text.contains("Wed, Dec 23, 2026, 09:00"), "{text}");
+        assert!(!text.contains("00Z") && !text.contains("+00:00"));
+
+        // Asked for order, the same evidence runs oldest first.
+        let question = "List focus styling in chronological order";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Reviewed button outlines");
+        assert!(result
+            .hits
+            .windows(2)
+            .all(|pair| pair[0].last_seen_at <= pair[1].last_seen_at));
+        let text = context(question);
+        assert!(text.contains("answer oldest first"));
+        let place = |needle: &str| text.find(needle).expect(needle);
+        assert!(place("Reviewed button outlines") < place("Focus styling notes"));
+        assert!(place("Focus styling notes") < place("Focus timer"));
+
+        // A clock time finds the app-only row; so does the app's name.
+        let result =
+            search_work_local(&db, "What was I doing at 9:38 AM?", today_start, now).unwrap();
+        assert_eq!(result.range_label, "today, 09:23–09:53");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].title, "Finder");
+        assert!(context("What was I doing at 9:38 AM?").contains("app=\"Finder\""));
+        let result = search_work_local(&db, "finder", today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Finder");
+
+        // The previous app is stated, not guessed.
+        db.insert_event(&focus(at(19, 50), "Finder", None), "last")
+            .unwrap();
+        let question = "Which app was I in before this?";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Finder");
+        assert!(context(question).contains("[previous-app] app=\"Finder\""));
+
+        // A recap without a topic names the latest screen work.
+        assert!(context("Recap my recent work").contains("Reviewed button outlines"));
     }
 
     #[test]
@@ -4417,7 +4763,8 @@ mod tests {
             ]),
         ];
 
-        let hits = activity_hits(&facts);
+        let terms = ["snowflake".to_string(), "pricing".to_string()];
+        let hits = seen_hits(&facts, &[], &terms);
 
         let titles = hits
             .iter()
@@ -4428,7 +4775,7 @@ mod tests {
             [
                 "Snowflake pricing",
                 "docs.snowflake.com/warehouses",
-                "Pricing page in [local-path-redacted]"
+                "Pricing page in [local-path-redacted]",
             ]
         );
         assert_eq!(
@@ -4471,14 +4818,15 @@ mod tests {
             ..Default::default()
         });
 
-        let hits = screen_hits(&segments, &terms, &exclusions);
+        let matching = asked::matching_screens(&segments, &terms, &exclusions);
+        let hits = seen_hits(&[], &matching, &terms);
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, "screen");
         assert_eq!(hits[0].title, "Snowflake rollout");
         assert_eq!(hits[0].app_name.as_deref(), Some("Slack"));
         assert_eq!(hits[0].last_seen_at, Some(timestamp(500)));
-        assert!(screen_hits(&segments, &[], &Exclusions::default()).is_empty());
+        assert!(asked::matching_screens(&segments, &[], &Exclusions::default()).is_empty());
     }
 
     fn decide(db: &Database, choice: &str, reason: &str, ruled_out: &str) {
@@ -4582,7 +4930,8 @@ mod tests {
         let approved = personal_facts::for_question(&db, &rules, question, 6, unix_now()).unwrap();
         let memories =
             chat_memories(&db, &Default::default(), &[], &approved, question, None).unwrap();
-        let package = build_scoped_context_package(&memories, &[], None, None, 2_000);
+        let package =
+            build_scoped_context_package(&Default::default(), &memories, &[], None, None, 2_000);
         assert!(package
             .text
             .contains("Host on Hetzner (reason: One predictable bill; ruled out: Vercel)"));
@@ -5434,7 +5783,11 @@ mod tests {
             (today_start - 86_400, today_start - 1)
         );
         assert_eq!(
-            query_activity_range("How much Snowflake time this week?", today_start, now),
+            query_activity_range(
+                "How much Snowflake time in the past week?",
+                today_start,
+                now
+            ),
             (now - 7 * 86_400, now)
         );
         assert_eq!(
@@ -5920,6 +6273,7 @@ mod tests {
         let text = crate::intelligence::understanding::chat_context_text(&scoped, 800);
         // chat() sends no client thread context with a scoped project.
         let package = build_scoped_context_package(
+            &Default::default(),
             &memories,
             &facts,
             None,
