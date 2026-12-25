@@ -3129,6 +3129,12 @@ fn project_screens(
             own.contains(&segment.id)
                 && crate::intelligence::evidence::segment_allowed(segment, rules)
         });
+        // The ones on the asked topic, or whatever that time held.
+        let terms = crate::db::meaningful_query_terms(question);
+        let matching = asked::matching_screens(&screens, &terms, rules);
+        if !matching.is_empty() {
+            screens = matching;
+        }
         screens.truncate(MAX_CHAT_PROJECT_SCREENS);
         return Ok(screens);
     }
@@ -4892,6 +4898,17 @@ mod tests {
                 .timestamp()
         };
         let now = at(23, 20, 0);
+        // Later screens of the same session must not push out the asked topic.
+        for minute in 5..10 {
+            db.conn()
+                .execute(
+                    "INSERT INTO screen_segments
+                     (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                     VALUES (?1,?2,'[\"Code\"]','Release notes','Edited notes.','[]','[]','m',?2)",
+                    rusqlite::params![at(23, 15, minute), at(23, 15, minute) + 30],
+                )
+                .unwrap();
+        }
         for (index, (day, title)) in [(22, "Invoice export old"), (23, "Invoice export new")]
             .into_iter()
             .enumerate()

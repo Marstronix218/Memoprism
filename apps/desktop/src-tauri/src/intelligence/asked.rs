@@ -507,6 +507,11 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     let (index, first, second, to_now) = (0..words.len()).find_map(|index| {
         let (first, next) = clock_at(&words, index)?;
         let before = index.checked_sub(1).map(|index| words[index]);
+        // "From 5pm yesterday to now": the day may sit before the joining word.
+        let next = match words.get(next) {
+            Some(&("yesterday" | "today")) => next + 1,
+            _ => next,
+        };
         let joined = match words.get(next).copied() {
             Some("to" | "until" | "till") => true,
             Some("and") => before == Some("between"),
@@ -545,6 +550,7 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
                 } else if first.pm.is_none() && second.pm.is_some() {
                     from -= DAY_MINUTES / 2;
                 } else if first.pm.is_none()
+                    && first.hour <= 12
                     && !second.padded
                     && second.hour < 12
                     && to + DAY_MINUTES / 2 > from
@@ -562,7 +568,8 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     // Without am or pm, "at 8:41" asked in the evening means this evening.
     let either_half = first.pm.is_none()
         && second.is_none_or(|second| second.pm.is_none() && first.hour <= second.hour)
-        && !to_now
+        // "Since 9" is the morning at any hour; "since 2:30" is not the night.
+        && (!to_now || first.hour < 7)
         && !first.padded
         && (1..12).contains(&first.hour);
     if either_half && !yesterday && local_minute(day, from + DAY_MINUTES / 2)? <= now {
@@ -703,6 +710,20 @@ mod tests {
                 "yesterday, 09:00–23:59",
             ),
             ("What did I do from 9:00 to 5:00?", "today, 09:00–17:00"),
+            ("What have I done since 2:30?", "today, 14:30–20:55"),
+            ("What have I done since 9:00?", "today, 09:00–20:55"),
+            (
+                "What did I do yesterday from 20:00 to 9:00?",
+                "yesterday, 20:00 to today, 09:00",
+            ),
+            (
+                "What did I do from 5pm yesterday to now?",
+                "yesterday, 17:00 to today, 20:55",
+            ),
+            (
+                "What did I do between 5pm yesterday and now?",
+                "yesterday, 17:00 to today, 20:55",
+            ),
             (
                 "What did I do yesterday from 22:00 to 6:00?",
                 "yesterday, 22:00 to today, 06:00",
