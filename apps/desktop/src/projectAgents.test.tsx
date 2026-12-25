@@ -84,6 +84,24 @@ describe("project AI apps tab", () => {
     expect(within(panel).queryByLabelText("Exact text the AI app would receive")).not.toBeInTheDocument();
   });
 
+  it("reloads access and drops the preview when the project is archived or restored", async () => {
+    const access = vi.spyOn(api, "projectAgentAccess");
+    await renderAgentsTab();
+    const panel = screen.getByRole("region", { name: "Preview what it would get" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Preview" }));
+    await within(panel).findByLabelText("Exact text the AI app would receive");
+    for (const [open, restore] of [[true, false], [false, true]]) {
+      const calls = access.mock.calls.length;
+      if (open) {
+        fireEvent.click(screen.getByRole("button", { name: "More project actions" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      }
+      if (restore) fireEvent.click(within(await screen.findByRole("note")).getByRole("button", { name: "Restore" }));
+      await waitFor(() => expect(access.mock.calls.length).toBeGreaterThan(calls));
+      await waitFor(() => expect(screen.queryByLabelText("Exact text the AI app would receive")).not.toBeInTheDocument());
+    }
+  });
+
   it("shows one quiet line and a connect link when no AI apps are connected", async () => {
     resetPreviewAgentAccess([]);
     window.location.hash = "#/projects/prj_memoprism/agents";

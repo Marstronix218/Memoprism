@@ -20,6 +20,16 @@
 .sidebar-project-pin { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--text-3); }
 .sidebar-project.active { color: var(--text); background: var(--surface-hover); box-shadow: inset 2px 0 0 var(--accent); }
 .sidebar-projects-all { display: block; padding: var(--space-1-5) var(--space-3) var(--space-1-5) var(--space-6); border-radius: var(--radius-md); color: var(--text-3); font-size: var(--text-xs); }
+.sidebar-projects-all.has-more { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); color: var(--text-2); }
+.sidebar-projects-more { flex: none; padding: 0 var(--space-1-5); border-radius: var(--radius-sm); background: var(--surface-tint-strong); font-variant-numeric: tabular-nums; }
+/* A short window scrolls the list: an edge shade shows there is more. The first two layers scroll along and cover it at the ends. */
+.sidebar-nav {
+  background:
+    linear-gradient(var(--sidebar) 40%, transparent) top / 100% 36px no-repeat local,
+    linear-gradient(transparent, var(--sidebar) 60%) bottom / 100% 36px no-repeat local,
+    linear-gradient(var(--line-strong), transparent) top / 100% 14px no-repeat scroll,
+    linear-gradient(transparent, var(--line-strong)) bottom / 100% 14px no-repeat scroll;
+}
 .sidebar-projects-all.active { color: var(--text); background: var(--surface-hover); }
 .sidebar-projects-empty { margin: 0; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-6); color: var(--text-3); font-size: var(--text-xs); }
 
@@ -123,8 +133,9 @@
 .overview-claim > div, .overview-resource > div { flex: 1; min-width: 0; }
 .overview-claim > .memory-actions > :is(.fact-edit, .memory-edit, .memory-action-row) { flex: 1 0 100%; }
 .overview-claim span { color: var(--text); line-height: var(--leading-normal); }
-.overview-claim small, .overview-resource small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); }
+.overview-claim small, .overview-resource small { display: block; margin-top: 2px; overflow-wrap: anywhere; color: var(--text-3); font-size: var(--text-xs); }
 .overview-resource code, .overview-resource span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.evidence-links { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .overview-objective { padding-top: var(--space-3); }
 .overview-objective > p { max-width: 700px; margin: 0; color: var(--text); font-size: var(--text-md); line-height: var(--leading-relaxed); }
 .overview-objective > small { display: block; margin-top: var(--space-1); color: var(--text-3); font-size: var(--text-xs); }
@@ -193,6 +204,7 @@
 .project-linked-more { display: inline-flex; align-items: center; gap: var(--space-1); margin-top: var(--space-4); }
 
 /* Dialogs ------------------------------------------------------------------- */
+.create-project-form .ui-tf__box:focus-within, .create-project-form .ui-ta__box:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .merge-preview p, .delete-project-scope p { margin: 0 0 var(--space-2); color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-relaxed); }
 .merge-warning { padding: var(--space-3); border: 1px solid var(--orange-border); border-radius: var(--radius-md); }
 .project-memory-links .project-memory-link-list { margin: var(--space-2) 0 0; padding: 0; list-style: none; }
@@ -271,7 +283,7 @@ details.project-memory-links > summary { padding-bottom: var(--space-2); border-
 .project-memory-review { flex: none; color: var(--text-3); font-size: var(--text-xs); }
 
 /* Facts about you (Now and Memory) */
-#home-facts-title:focus, #memory-facts-title:focus { outline: none; }
+#home-facts-title:focus, #memory-facts-title:focus, .fact-group-head h3:focus { outline: none; }
 .fact-list { margin: 0; padding: 0; list-style: none; }
 .fact-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--surface-tint-strong); }
 .fact-body { min-width: 0; }

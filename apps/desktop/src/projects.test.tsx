@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api } from "./lib/api";
+import { mockProjectUnderstanding } from "./lib/mockData";
 import { parseProjectRoute, projectHref } from "./lib/routes";
 import type { ProjectRecord } from "./types";
 
@@ -135,6 +136,17 @@ describe("sidebar projects", () => {
   });
 });
 
+describe("sidebar overflow", () => {
+  it("says how many projects the sidebar leaves out", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue(
+      ["A", "B", "C", "D", "E", "F", "G", "H"].map((name, index) => project(`p${name}`, name, { lastActiveAt: now() - index * 60 })),
+    );
+    await renderRoute("#/dashboard");
+    const all = await screen.findByRole("link", { name: "View all projects", description: "2 more" });
+    expect(all).toHaveTextContent("2 more");
+  });
+});
+
 describe("create project", () => {
   it("requires a name, then creates the project and opens its Overview", async () => {
     const create = vi.spyOn(api, "createProject");
@@ -145,6 +157,7 @@ describe("create project", () => {
     await waitFor(() => expect(within(dialog).getByRole("textbox", { name: /Project name/ })).toHaveFocus());
     fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
     expect(await within(dialog).findByText("Give the project a name.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("textbox", { name: /Project name/ })).toHaveFocus();
     expect(create).not.toHaveBeenCalled();
 
     fireEvent.change(within(dialog).getByRole("textbox", { name: /Project name/ }), { target: { value: "Garden Planner" } });
@@ -165,6 +178,7 @@ describe("create project", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create project" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("already uses that name");
+    expect(within(dialog).getByRole("textbox", { name: /Project name/ })).toHaveFocus();
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
@@ -229,6 +243,59 @@ describe("All projects", () => {
     const main = screen.getByRole("main");
     expect(within(main).getByRole("link", { name: "Portfolio Website" })).toBeInTheDocument();
     expect(within(main).queryByRole("link", { name: "Research Copilot" })).not.toBeInTheDocument();
+  });
+});
+
+describe("All projects search", () => {
+  it("tells no matching archived project from an empty archive", async () => {
+    await renderRoute("#/projects");
+    await screen.findByRole("heading", { name: "Pinned" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Find a project" }), { target: { value: "portfolio" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Archived/ }));
+    expect(await screen.findByText("No archived project matches.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing archived.")).not.toBeInTheDocument();
+  });
+});
+
+describe("project history", () => {
+  it("does not repeat what a title already says", async () => {
+    const entry = { at: now() - 60, projectId: "prj_memoprism" };
+    vi.spyOn(api, "projectHistory").mockResolvedValue([
+        { ...entry, id: "h1", kind: "renamed", title: "Renamed to Memoprism" },
+        { ...entry, id: "h2", kind: "merged", title: "Merged Recall into this project" },
+        { ...entry, id: "h3", kind: "decision", title: "Use Tauri capabilities" },
+    ] as unknown as Awaited<ReturnType<typeof api.projectHistory>>);
+    await renderRoute("#/projects/prj_memoprism/history");
+    const text = async (title: string) => (await screen.findByText((_, node) => node?.tagName === "P" && Boolean(node.textContent?.endsWith(title)))).textContent;
+    expect(await text("Renamed to Memoprism")).toBe("Renamed to Memoprism");
+    expect(await text("Merged Recall into this project")).toBe("Merged Recall into this project");
+    expect(await text("Use Tauri capabilities")).toBe("Decision Use Tauri capabilities");
+  });
+});
+
+describe("project overview", () => {
+  const hrefAt = (seconds: number) => `#/activity?at=${encodeURIComponent(new Date(seconds * 1000).toISOString())}`;
+
+  it("keeps the actions above what loads", async () => {
+    vi.spyOn(api, "projectUnderstanding").mockReturnValue(new Promise(() => undefined));
+    await renderRoute("#/projects/prj_memoprism");
+    const button = await screen.findByRole("button", { name: "Prepare an AI brief" });
+    const heading = screen.getByRole("heading", { level: 2, name: "Where you left off" });
+    expect(heading.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(button.compareDocumentPosition(screen.getByText(/Reading this project/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("links a guess to its evidence, and says where same-named pages lead without their query", async () => {
+    const at = now() - 90 * 60;
+    const understanding = structuredClone(mockProjectUnderstanding("Memoprism implementation")!);
+    understanding.open[0].sources = [{ label: "Xcode: Permissions.swift", at }];
+    understanding.resources = ["one", "two"].map((page) => ({ kind: "site" as const, label: "Sign in", detail: "example.com", url: `https://example.com/${page}?token=secret`, count: 1, lastAt: at }));
+    vi.spyOn(api, "projectUnderstanding").mockResolvedValue(understanding);
+    await renderRoute("#/projects/prj_memoprism");
+    expect(await screen.findByRole("link", { name: "Xcode: Permissions.swift" })).toHaveAttribute("href", hrefAt(at));
+    expect(screen.getByText(/example\.com\/one/)).toBeInTheDocument();
+    expect(screen.getByText(/example\.com\/two/)).toBeInTheDocument();
+    expect(screen.queryByText(/secret/)).not.toBeInTheDocument();
   });
 });
 
@@ -413,6 +480,30 @@ describe("AI context brief", () => {
 
     fireEvent.change(screen.getByRole("textbox", { name: "Brief for your AI" }), { target: { value: "Only this" } });
     expect(briefText()).toBe("Only this");
+  });
+});
+
+describe("AI context brief: what is left out", () => {
+  const text = () => (screen.getByRole("textbox", { name: "Brief for your AI" }) as HTMLTextAreaElement).value;
+
+  it("does not bring an unticked section's facts back, or copy the old text meanwhile", async () => {
+    vi.mocked(api.projectBrief).mockRestore();
+    await renderRoute("#/projects/prj_memoprism");
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare an AI brief" }));
+    await waitFor(() => expect(text()).toContain("Accessibility permission prompt"));
+    const copy = screen.getByRole("button", { name: "Copy brief" });
+    await waitFor(() => expect(copy).toBeEnabled());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Still open" }));
+    expect(copy).toBeDisabled();
+    await waitFor(() => expect(text()).not.toContain("Accessibility permission prompt"));
+    await waitFor(() => expect(copy).toBeEnabled());
+  });
+
+  it("does not say AI apps can read an archived project's brief", async () => {
+    vi.mocked(api.projectBrief).mockRestore();
+    await renderRoute("#/projects/prj_thesis");
+    fireEvent.click(await screen.findByRole("button", { name: "Prepare an AI brief" }));
+    expect(await screen.findByText(/This project is archived, so AI apps can't read this brief until you restore it\./)).toBeInTheDocument();
   });
 });
 
