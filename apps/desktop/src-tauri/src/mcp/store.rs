@@ -615,16 +615,45 @@ impl Database {
     pub fn mcp_audit(&self, filter: &AuditFilter) -> AppResult<Vec<AuditRow>> {
         let conn = self.conn();
         let mut rows = conn.prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id,details FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?,project_id:r.get(16)?,details:r.get::<_,Option<String>>(17)?.and_then(|json|serde_json::from_str(&json).ok()),project_names:vec![],projects_gone:0}))?.collect::<Result<Vec<_>,_>>()?;
-        let names = conn
-            .prepare("SELECT id,name FROM projects WHERE status IN ('active','archived')")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<HashMap<String, String>, _>>()?;
+        let projects = conn
+            .prepare("SELECT id,name,status,merged_into FROM projects")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ),
+                ))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        // A merged project lives on in the one it was merged into.
+        let surviving = |id: &String| {
+            let mut id = id.clone();
+            let mut seen = BTreeSet::new();
+            while seen.insert(id.clone()) {
+                match projects.get(&id) {
+                    Some((_, status, Some(target))) if status == "merged" => id.clone_from(target),
+                    _ => break,
+                }
+            }
+            id
+        };
         for row in &mut rows {
             let listed = row.details.iter().flat_map(|details| &details.projects);
-            for id in row.project_id.iter().chain(listed).collect::<BTreeSet<_>>() {
-                match names.get(id) {
-                    Some(name) => row.project_names.push(name.clone()),
-                    None => row.projects_gone += 1,
+            let ids = row
+                .project_id
+                .iter()
+                .chain(listed)
+                .map(surviving)
+                .collect::<BTreeSet<_>>();
+            for id in ids {
+                match projects.get(&id) {
+                    Some((name, status, _)) if status == "active" || status == "archived" => {
+                        row.project_names.push(name.clone())
+                    }
+                    _ => row.projects_gone += 1,
                 }
             }
         }
@@ -1068,6 +1097,56 @@ mod tests {
         assert_eq!(rows[1].projects_gone, 1);
         assert_eq!(rows[1].details.as_ref().unwrap().kinds["projects"], 2);
         assert!(rows[0].details.is_none() && rows[0].project_names.is_empty());
+    }
+    #[test]
+    fn audit_rows_of_a_merged_project_name_the_one_that_survives() {
+        let db = Database::in_memory().unwrap();
+        let project = |name: &str| {
+            crate::project_registry::create_project(&db, name, None)
+                .unwrap()
+                .id
+        };
+        let (first, second, last) = (project("Atlas"), project("Borealis"), project("Cygnus"));
+        crate::project_registry::merge_projects(&db, &first, &second).unwrap();
+        crate::project_registry::merge_projects(&db, &second, &last).unwrap();
+        let row = AuditRow {
+            id: 0,
+            at: NOW,
+            client_id: None,
+            client_label: "Codex".into(),
+            reported_name: None,
+            tool: "get_projects".into(),
+            scope: Some("projects".into()),
+            range: None,
+            query_preview: None,
+            decision: "allowed".into(),
+            reason: "granted".into(),
+            grant_id: None,
+            request_id: None,
+            item_count: 3,
+            bytes: 10,
+            duration_ms: 0,
+            project_id: Some(first.clone()),
+            details: Some(AuditDetails {
+                kinds: BTreeMap::new(),
+                projects: vec![first.clone(), second.clone(), last],
+            }),
+            project_names: vec![],
+            projects_gone: 0,
+        };
+        db.mcp_append_audit(&row).unwrap();
+        let read = || db.mcp_audit(&AuditFilter::default()).unwrap().remove(0);
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert_eq!(read().projects_gone, 0);
+        // A cycle ends instead of hanging.
+        db.conn()
+            .execute(
+                "UPDATE projects SET merged_into=?2 WHERE id=?1",
+                [&second, &first],
+            )
+            .unwrap();
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert!(read().projects_gone > 0);
     }
     #[test]
     fn audit_filters_paginate_retention_and_delete_all() {

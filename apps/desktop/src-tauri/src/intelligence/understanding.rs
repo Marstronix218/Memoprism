@@ -832,11 +832,14 @@ fn recency_weight(at: i64, now: i64) -> f64 {
     1.0 / (1.0 + days / 3.0)
 }
 
+/// With `name_workspaces`, the same path in two workspaces says which one each
+/// is in. For the app's own views only.
 fn resources(
     rules: &Exclusions,
     sessions: &[StoredSession],
     now: i64,
     limit: usize,
+    name_workspaces: bool,
 ) -> Vec<Resource> {
     struct Tally {
         resource: Resource,
@@ -978,7 +981,7 @@ fn resources(
         .collect::<Vec<_>>();
     for (index, (_, tally)) in files.iter_mut().enumerate() {
         let own = &paths[index];
-        if paths.iter().filter(|other| *other == own).count() > 1 {
+        if name_workspaces && paths.iter().filter(|other| *other == own).count() > 1 {
             if let Some(workspace) = &tally.workspace {
                 tally.resource.detail = Some(format!("{workspace}/{own}"));
             }
@@ -1583,7 +1586,13 @@ fn build_understanding(
         open,
         stale,
         progress,
-        resources: resources(rules, &sessions, now, if compact { 6 } else { 8 }),
+        resources: resources(
+            rules,
+            &sessions,
+            now,
+            if compact { 6 } else { 8 },
+            purpose == Purpose::Ui,
+        ),
         knowledge: Vec::new(),
         uncertainties,
         sessions: session_views,
@@ -1949,7 +1958,13 @@ fn search_in(
     let mut candidates = Vec::new();
     collect_memory(rules, &data, &found, &mut candidates);
     collect_sessions(rules, &data, &found, &mut candidates);
-    collect_evidence(db, rules, &data, &found, &mut candidates)?;
+    // Agents get summaries as short as every other text; the app shows them whole.
+    let summary_chars = if bounds == Bounds::ALL {
+        crate::model::tasks::SCREEN_SUMMARY_MAX_CHARS
+    } else {
+        TEXT_MAX_CHARS
+    };
+    collect_evidence(db, rules, &data, &found, summary_chars, &mut candidates)?;
     collect_knowledge(db, rules, project, &terms, bounds, &mut candidates)?;
 
     let mut hits = Vec::new();
@@ -2166,6 +2181,7 @@ fn collect_evidence(
     rules: &Exclusions,
     data: &ProjectData,
     found: &[Intent],
+    summary_chars: usize,
     out: &mut Vec<Candidate>,
 ) -> AppResult<()> {
     let searched = &data.sessions[..data.sessions.len().min(MAX_SEARCH_SESSIONS)];
@@ -2333,11 +2349,7 @@ fn collect_evidence(
             }
             let (Some(title), summary) = (
                 clean(rules, &segment.title, LABEL_MAX_CHARS),
-                clean(
-                    rules,
-                    &segment.summary,
-                    crate::model::tasks::SCREEN_SUMMARY_MAX_CHARS,
-                ),
+                clean(rules, &segment.summary, summary_chars),
             ) else {
                 continue;
             };
@@ -5202,6 +5214,68 @@ mod tests {
         .to_string();
         assert!(week.contains("oldledger"), "{week}");
         assert!(week.contains("archive tables"), "{week}");
+    }
+
+    #[test]
+    fn agents_get_no_workspace_names_and_no_longer_summaries_than_other_text() {
+        let db = database(&["Ledger API"]);
+        let start = NOW - 3 * HOUR;
+        insert(
+            &db,
+            &[
+                focus(start, "Code", "main.rs — Ledger API"),
+                save(start + MIN, "ledger-api", "src/main.rs"),
+                save(start + 2 * MIN, "ledger-api-tools", "src/main.rs"),
+            ],
+        );
+        let summary = format!("Compared zorblax tables{}.", " and rounded them".repeat(21));
+        assert!((TEXT_MAX_CHARS + 50..=400).contains(&summary.chars().count()));
+        db.conn()
+            .execute(
+                "INSERT INTO screen_segments(started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                 VALUES(?1,?2,'[\"Code\"]','Zorblax',?3,'[]','[]','m',?2)",
+                rusqlite::params![start, start + 2 * MIN, summary],
+            )
+            .unwrap();
+        refresh_sessions(&db, NOW).unwrap();
+
+        let context = agent_context(
+            &db,
+            &rules(&db),
+            Some("Ledger API"),
+            Some("zorblax"),
+            NOW - DAY,
+            true,
+            NOW,
+            1 << 20,
+        )
+        .unwrap();
+
+        let labels = context["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|resource| resource["kind"] == "file")
+            .map(|resource| resource["label"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(!labels.is_empty());
+        assert!(
+            labels.iter().all(|label| *label == "src/main.rs"),
+            "{labels:?}"
+        );
+        let screen = context["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hit| hit["kind"] == "screen")
+            .expect("screen match");
+        assert!(screen["detail"].as_str().unwrap().chars().count() <= TEXT_MAX_CHARS);
+        // The app's own search shows the whole summary.
+        let search = search_project(&db, &rules(&db), "Ledger API", "zorblax", NOW)
+            .unwrap()
+            .unwrap();
+        let screen = search.hits.iter().find(|hit| hit.kind == "screen").unwrap();
+        assert_eq!(screen.detail.as_deref(), Some(summary.as_str()));
     }
 
     #[test]

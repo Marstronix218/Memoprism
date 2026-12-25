@@ -293,17 +293,39 @@ fn names_any(text: &str, phrases: &[&str]) -> bool {
         .any(|phrase| text.contains(&format!(" {phrase} ")))
 }
 
-/// "Which app was I in before this?"
+/// "Which app was I in before this?", with no time and nothing else asked.
 fn asks_previous_app(question: &str) -> bool {
+    /// Words that phrase this question, besides those of any recap.
+    const PHRASING: &[&str] = &[
+        "application",
+        "window",
+        "program",
+        "previous",
+        "prior",
+        "right",
+        "immediately",
+        "one",
+        "now",
+        "open",
+        "opening",
+        "opened",
+        "using",
+        "switched",
+        "memoprism",
+    ];
+    /// Lengths and dates `states_time` does not read.
+    const TIMES: &[&str] = &[
+        "day", "days", "hour", "hours", "minute", "minutes", "week", "month", "time",
+    ];
     let text = normalized(question);
     let previous = names_any(
         &text,
         &[
             "before this",
-            "before memoprism",
             "before now",
-            "just before",
-            "right before",
+            "before memoprism",
+            "before opening memoprism",
+            "before i opened memoprism",
             "previous app",
             "previous application",
             "prior app",
@@ -311,8 +333,17 @@ fn asks_previous_app(question: &str) -> bool {
             "last application",
         ],
     ) || text.ends_with(" before ");
-    (previous && names_any(&text, &["app", "application", "window", "program"]))
-        || names_any(&text, &["was i doing before this", "was i in before this"])
+    let other_words = text
+        .split_whitespace()
+        .filter(|word| !PHRASING.contains(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    ((previous && names_any(&text, &["app", "application", "window", "program"]))
+        || names_any(&text, &["was i doing before this", "was i in before this"]))
+        && !crate::commands::states_time(question)
+        && !crate::db::activity_metric_intent(question)
+        && !names_any(&text, TIMES)
+        && has_no_topic(&other_words)
 }
 
 pub(crate) fn wants_oldest_first(question: &str) -> bool {
@@ -473,7 +504,7 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     if names_another_day(&words) {
         return None;
     }
-    let (index, first, second) = (0..words.len()).find_map(|index| {
+    let (index, first, second, to_now) = (0..words.len()).find_map(|index| {
         let (first, next) = clock_at(&words, index)?;
         let before = index.checked_sub(1).map(|index| words[index]);
         let joined = match words.get(next).copied() {
@@ -481,6 +512,7 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
             Some("and") => before == Some("between"),
             _ => false,
         };
+        let to_now = joined && words.get(next + 1) == Some(&"now");
         let second = joined
             .then(|| clock_at(&words, next + 1))
             .flatten()
@@ -488,11 +520,15 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
             .filter(|second| first.alone || second.alone);
         // "The 3pm standup" names a thing, not when to look.
         let names_thing = matches!(before, Some("the" | "my" | "our" | "a"));
-        (second.is_some() || (first.alone && !names_thing)).then_some((index, first, second))
+        (second.is_some() || (first.alone && !names_thing))
+            .then_some((index, first, second, to_now))
     })?;
 
     let today = Local.timestamp_opt(now, 0).single()?.date_naive();
     let yesterday = words.contains(&"yesterday");
+    let before = index.checked_sub(1).map(|index| words[index]);
+    // "Since 5pm", "from 9am" and "2pm to now" run up to now.
+    let to_now = second.is_none() && (to_now || matches!(before, Some("since" | "from")));
     let mut day = if yesterday { today.pred_opt()? } else { today };
     let (mut from, mut to) = match second {
         Some(second) => {
@@ -503,6 +539,13 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
                     to += DAY_MINUTES / 2;
                 } else if first.pm.is_none() && second.pm.is_some() {
                     from -= DAY_MINUTES / 2;
+                } else if first.pm.is_none()
+                    && !second.padded
+                    && second.hour < 12
+                    && to + DAY_MINUTES / 2 > from
+                {
+                    // "9:00 to 5:00" is a working day, not a night.
+                    to += DAY_MINUTES / 2;
                 } else {
                     to += DAY_MINUTES;
                 }
@@ -513,7 +556,8 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     };
     // Without am or pm, "at 8:41" asked in the evening means this evening.
     let either_half = first.pm.is_none()
-        && second.is_none_or(|second| second.pm.is_none())
+        && second.is_none_or(|second| second.pm.is_none() && first.hour <= second.hour)
+        && !to_now
         && !first.padded
         && (1..12).contains(&first.hour);
     if either_half && !yesterday && local_minute(day, from + DAY_MINUTES / 2)? <= now {
@@ -523,10 +567,13 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     if !yesterday && !words.contains(&"today") && local_minute(day, from)? > now {
         day = day.pred_opt()?;
     }
-    let before = index.checked_sub(1).map(|index| words[index]);
     let (start, end) = match (second, before) {
+        _ if to_now => {
+            let start = local_minute(day, from)?;
+            (start, now.max(start))
+        }
         (Some(_), _) => (local_minute(day, from)?, local_minute(day, to)?),
-        (None, Some("after" | "since")) => (
+        (None, Some("after")) => (
             local_minute(day, from)?,
             local_minute(day, DAY_MINUTES)? - 1,
         ),
@@ -539,21 +586,27 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
         }
     };
     let end = if start <= now { end.min(now) } else { end };
-    let clock = |at: i64| {
-        Local
-            .timestamp_opt(at, 0)
-            .single()
-            .map(|time| time.format("%H:%M").to_string())
+    // Each end with its own day, said once when both share it.
+    let named = |at: i64| {
+        let time = Local.timestamp_opt(at, 0).single()?;
+        let day = if time.date_naive() == today {
+            "today".to_string()
+        } else if Some(time.date_naive()) == today.pred_opt() {
+            "yesterday".into()
+        } else {
+            time.format("%b %-d").to_string()
+        };
+        Some((day, time.format("%H:%M").to_string()))
     };
+    let ((from_day, from), (to_day, to)) = (named(start)?, named(end)?);
     Some(Span {
         start,
         end,
-        label: format!(
-            "{}, {}–{}",
-            if day == today { "today" } else { "yesterday" },
-            clock(start)?,
-            clock(end)?
-        ),
+        label: if from_day == to_day {
+            format!("{from_day}, {from}–{to}")
+        } else {
+            format!("{from_day}, {from} to {to_day}, {to}")
+        },
         stated: true,
         clock: true,
         whole_period: false,
@@ -628,6 +681,23 @@ mod tests {
             ("What did I do from 9am to 5?", "today, 09:00–17:00"),
             ("What did I read after 6 pm", "today, 18:00–20:55"),
             ("What did I read before noon", "today, 00:00–12:00"),
+            (
+                "What did I do since 5pm yesterday?",
+                "yesterday, 17:00 to today, 20:55",
+            ),
+            (
+                "What did I do after 5pm yesterday?",
+                "yesterday, 17:00–23:59",
+            ),
+            ("What did I do from 2pm to now?", "today, 14:00–20:55"),
+            ("What did I do from 2pm until now?", "today, 14:00–20:55"),
+            ("What did I do between 2pm and now?", "today, 14:00–20:55"),
+            ("What did I do from 9am?", "today, 09:00–20:55"),
+            ("What did I do from 9:00 to 5:00?", "today, 09:00–17:00"),
+            (
+                "What did I do yesterday from 22:00 to 6:00?",
+                "yesterday, 22:00 to today, 06:00",
+            ),
         ] {
             let span = clock_span(question, evening()).expect(question);
             assert_eq!(span.label, label, "{question}");
@@ -644,6 +714,23 @@ mod tests {
         ] {
             assert_eq!(clock_span(question, evening()), None, "{question}");
         }
+    }
+
+    #[test]
+    fn since_a_late_hour_asked_after_midnight_runs_to_now() {
+        let one = local_minute(today(), 60).unwrap();
+        let span = clock_span("What did I do since 11pm?", one).unwrap();
+        assert_eq!(span.start, one - 2 * 3_600);
+        assert_eq!(span.end, one);
+        assert_eq!(span.label, "yesterday, 23:00 to today, 01:00");
+        // "After" keeps to its own day.
+        let span = clock_span("What did I do after 11pm?", one).unwrap();
+        assert_eq!(span.end, one - 3_600 - 1);
+        assert_eq!(span.label, "yesterday, 23:00–23:59");
+        // A working day asked about late at night is still that day.
+        let night = local_minute(today(), 23 * 60).unwrap();
+        let span = clock_span("What did I do from 9:00 to 5:00?", night).unwrap();
+        assert_eq!(span.label, "today, 09:00–17:00");
     }
 
     #[test]
@@ -680,6 +767,9 @@ mod tests {
             "Which app was I in before this?",
             "What was my previous app?",
             "What was I doing before this?",
+            "Which window was I in just before this?",
+            "Which app was I using right before Memoprism?",
+            "What app was I in just before?",
         ] {
             let switches = ask(&db, &rules, question).app_switches.expect(question);
             let apps = switches
@@ -692,6 +782,10 @@ mod tests {
         for question in [
             "What was I reading before lunch?",
             "Which app did I use most this week?",
+            "What was the last app I used yesterday?",
+            "Which window did I have open right before lunch?",
+            "What did I write in my last application?",
+            "What was the last app I used 3 days ago?",
         ] {
             assert!(!asks_previous_app(question), "{question}");
         }

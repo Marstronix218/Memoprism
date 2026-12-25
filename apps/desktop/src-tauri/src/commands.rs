@@ -186,9 +186,9 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         // Break and focus suggestions stored by earlier versions are no longer shown.
         .filter(|item| item.kind != "behavioral")
         .map(|mut item| {
-            for text in [&mut item.title, &mut item.text, &mut item.evidence] {
-                *text = plain_measures(text);
-            }
+            // Titles and advice may state other numbers ("raise the timeout to
+            // 90 seconds"); only the evidence reports what was measured.
+            item.evidence = plain_measures(&item.evidence);
             item
         })
         .collect::<Vec<_>>();
@@ -2197,8 +2197,9 @@ pub async fn chat(
         asked_evidence.screens = project_screens(
             &state.db,
             &rules,
-            &understanding.project.name,
+            &understanding.project,
             &last.content,
+            &span,
             now,
         )?;
     }
@@ -3103,19 +3104,47 @@ fn oldest_hits_first(hits: &mut [WorkSearchHit]) {
 }
 
 /// The project's own screen summaries that fit the question, for its chat.
+/// With a clock time, only those of the project's sessions at that time.
 fn project_screens(
     db: &Database,
     rules: &Exclusions,
-    project: &str,
+    project: &crate::intelligence::understanding::ProjectIdentity,
     question: &str,
+    span: &asked::Span,
     now: i64,
 ) -> AppResult<Vec<crate::screen_context::Segment>> {
-    let search =
-        crate::intelligence::understanding::search_project(db, rules, project, question, now)?;
+    if span.clock {
+        let own = crate::intelligence::sessions::sessions_between(db, span.start, span.end)?
+            .into_iter()
+            .filter(|session| {
+                session
+                    .project_key
+                    .as_ref()
+                    .is_some_and(|key| project.keys.contains(key))
+            })
+            .flat_map(|session| session.facts.segment_ids)
+            .collect::<HashSet<_>>();
+        let mut screens = crate::screen_context::segments_between(db, span.start, span.end)?;
+        screens.retain(|segment| {
+            own.contains(&segment.id)
+                && crate::intelligence::evidence::segment_allowed(segment, rules)
+        });
+        screens.truncate(MAX_CHAT_PROJECT_SCREENS);
+        return Ok(screens);
+    }
+    let search = crate::intelligence::understanding::search_project(
+        db,
+        rules,
+        &project.name,
+        question,
+        now,
+    )?;
     Ok(search
         .into_iter()
         .flat_map(|search| search.hits)
         .filter(|hit| hit.kind == "screen")
+        // The search bounds stated times itself; a recap's week it does not know.
+        .filter(|hit| !span.whole_period || (span.start..=span.end).contains(&hit.at))
         .take(MAX_CHAT_PROJECT_SCREENS)
         .map(|hit| crate::screen_context::Segment {
             id: 0,
@@ -3806,7 +3835,7 @@ fn query_range(query: &str, today_start: i64, now: i64) -> (i64, i64, &'static s
         .split(|character: char| !character.is_alphanumeric())
         .any(|word| word == "since");
     if query.contains("yesterday") {
-        let start = today_start - 86_400;
+        let start = midnight_before(today_start, 1);
         if since {
             (start, now, "the time since yesterday")
         } else {
@@ -3835,12 +3864,20 @@ fn query_range(query: &str, today_start: i64, now: i64) -> (i64, i64, &'static s
 /// Local midnight of the Sunday that starts today's week, or one `weeks_back`:
 /// the week the day picker in Activity shows.
 fn week_start(today_start: i64, weeks_back: i64) -> i64 {
-    let Some(today) = Local.timestamp_opt(today_start, 0).single() else {
-        return today_start - weeks_back * 7 * 86_400;
-    };
-    let days = i64::from(today.weekday().num_days_from_sunday()) + weeks_back * 7;
-    (today.date_naive() - chrono::Duration::days(days))
-        .and_hms_opt(0, 0, 0)
+    let weekday = Local
+        .timestamp_opt(today_start, 0)
+        .single()
+        .map_or(0, |today| today.weekday().num_days_from_sunday());
+    midnight_before(today_start, i64::from(weekday) + weeks_back * 7)
+}
+
+/// Local midnight `days` before today's: not always 24 hours a day, since
+/// clocks change.
+fn midnight_before(today_start: i64, days: i64) -> i64 {
+    Local
+        .timestamp_opt(today_start, 0)
+        .single()
+        .and_then(|today| (today.date_naive() - chrono::Duration::days(days)).and_hms_opt(0, 0, 0))
         .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
         .map_or(today_start - days * 86_400, |start| start.timestamp())
 }
@@ -4291,8 +4328,22 @@ pub(crate) fn format_duration(seconds: i64) -> String {
     }
 }
 
+/// "1h 27m 10s", "10m": every second kept, empty units left out.
+fn exact_duration(seconds: i64) -> String {
+    [
+        (seconds / 3_600, "h"),
+        (seconds % 3_600 / 60, "m"),
+        (seconds % 60, "s"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, unit)| format!("{count}{unit}"))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
 /// Rewrites raw measures a model copied from its input, such as "5,230 seconds"
-/// or "12 spent occurrences", as "1h 27m" and "12 visits".
+/// or "12 spent occurrences", as "1h 27m 10s" and "12 visits", losing nothing.
 fn plain_measures(text: &str) -> String {
     let mut words = Vec::<String>::new();
     for word in text.split(' ') {
@@ -4319,7 +4370,7 @@ fn plain_measures(text: &str) -> String {
             number.filter(|(_, _, value)| is_seconds && *value >= 60)
         {
             words.truncate(at);
-            words.push(prefix + &word.replace(unit, &format_duration(value)));
+            words.push(prefix + &word.replace(unit, &exact_duration(value)));
         } else {
             words.push(word.to_string());
         }
@@ -4788,13 +4839,100 @@ mod tests {
             let expected = match label {
                 "this week" => week_start(today_start, 0),
                 "last week" | "the time since last week" => week_start(today_start, 1),
-                "yesterday" => today_start - 86_400,
+                "yesterday" => midnight_before(today_start, 1),
                 "today" => today_start,
                 "the last 7 days" => now - 7 * 86_400,
                 _ => now - 30 * 86_400,
             };
             assert_eq!(start, expected, "{query}");
         }
+    }
+
+    /// Runs itself in a time zone that changes its clocks, whatever this
+    /// machine uses.
+    #[test]
+    fn yesterday_starts_at_midnight_after_a_clock_change() {
+        const ZONE: &str = "America/New_York";
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "commands::tests::yesterday_starts_at_midnight_after_a_clock_change",
+                    "--exact",
+                ])
+                .env("TZ", ZONE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let midnight = |month: u32, day: u32| {
+            Local
+                .with_ymd_and_hms(2026, month, day, 0, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        // Clocks went forward on March 8 and back on November 1.
+        for (month, day, hours) in [(3, 9, 23), (11, 2, 25)] {
+            let today_start = midnight(month, day);
+            let (start, end) =
+                query_activity_range("What did I do yesterday?", today_start, today_start + 60);
+            assert_eq!(start, midnight(month, day - 1));
+            assert_eq!(end + 1 - start, hours * 3_600);
+        }
+    }
+
+    #[test]
+    fn project_chat_with_a_clock_time_gets_only_the_screens_of_that_time() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Ledger API"]);
+        let at = |day: u32, hour: u32, minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let now = at(23, 20, 0);
+        for (index, (day, title)) in [(22, "Invoice export old"), (23, "Invoice export new")]
+            .into_iter()
+            .enumerate()
+        {
+            let start = at(day, 15, 0);
+            let (event, _) = focus_event("", start - 60, "Code", "export.rs — Ledger API");
+            let event = ActivityEvent {
+                id: None,
+                ended_at: Some(start + 600),
+                duration_seconds: 660,
+                ..event
+            };
+            db.insert_event(&event, &format!("ledger-{index}")).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO screen_segments
+                     (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                     VALUES (?1,?2,'[\"Code\"]',?3,'Edited the invoice export.','[]','[]','m',?2)",
+                    rusqlite::params![start, start + 300, title],
+                )
+                .unwrap();
+        }
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let rules = Exclusions::default();
+        let scoped = chat_project_scope(&db, &rules, Some("Ledger API"), now)
+            .unwrap()
+            .unwrap();
+        let titles = |question: &str| {
+            let span = asked::span(question, at(23, 0, 0), now);
+            project_screens(&db, &rules, &scoped.project, question, &span, now)
+                .unwrap()
+                .into_iter()
+                .map(|segment| segment.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles("invoice export").len(), 2);
+        assert_eq!(
+            titles("What did I do on the invoice export at 3pm?"),
+            ["Invoice export new"]
+        );
+        assert!(titles("What did I do on the invoice export at 6pm?").is_empty());
     }
 
     #[test]
@@ -5708,10 +5846,40 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_keep_numbers_that_are_not_measured() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument::default(),
+            &[crate::models::Recommendation {
+                id: "r1".into(),
+                kind: "workflow".into(),
+                title: "Raise the timeout to 90 seconds".into(),
+                text: "Raise the timeout to 90 seconds in the client.".into(),
+                evidence: "Xcode was in front for 90 seconds.".into(),
+                created_at: unix_now(),
+                dismissed: false,
+                feedback: None,
+            }],
+            "2026-12-21",
+            "manual",
+            None,
+        )
+        .unwrap();
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        let shown = &ui["recommendations"][0];
+        assert_eq!(shown["title"], "Raise the timeout to 90 seconds");
+        assert_eq!(
+            shown["body"],
+            "Raise the timeout to 90 seconds in the client."
+        );
+        assert_eq!(shown["evidence"], "Xcode was in front for 1m 30s.");
+    }
+
+    #[test]
     fn suggestions_use_plain_words_for_measures() {
         assert_eq!(
             plain_measures("Spent 5,230 seconds in Xcode (12 spent occurrences)."),
-            "Spent 1h 27m in Xcode (12 visits)."
+            "Spent 1h 27m 10s in Xcode (12 visits)."
         );
         assert_eq!(
             plain_measures("Terminal had (600 spent seconds), 1 occurrence."),
@@ -6233,15 +6401,20 @@ mod tests {
 
     #[test]
     fn query_activity_range_honors_explicit_recent_scopes() {
-        let now = 10 * 86_400;
-        let today_start = 9 * 86_400;
+        let midnight = |day: u32| {
+            Local
+                .with_ymd_and_hms(2026, 1, day, 0, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let (today_start, now) = (midnight(9), midnight(10));
         assert_eq!(
             query_activity_range("How long did I work today?", today_start, now),
             (today_start, now)
         );
         assert_eq!(
             query_activity_range("What did I do yesterday?", today_start, now),
-            (today_start - 86_400, today_start - 1)
+            (midnight(8), today_start - 1)
         );
         assert_eq!(
             query_activity_range(
