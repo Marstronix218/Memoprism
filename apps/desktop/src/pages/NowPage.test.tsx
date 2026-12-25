@@ -758,7 +758,7 @@ describe("asking from Now", () => {
   });
 
   it("skips the model for a lookup that found nothing, but not for a general question or a follow-up", async () => {
-    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ terms: ["zebra"], hits: [] }));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "the last 30 days", terms: ["zebra"], hits: [] }));
     await renderNow();
 
     await ask("When did I read about zebras?");
@@ -784,6 +784,32 @@ describe("asking from Now", () => {
     expect(cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(api.chat).mock.calls[0][4]);
     await act(async () => { resolve(chatResult("Nothing found.")); });
     expect(screen.queryByText("Nothing found.")).not.toBeInTheDocument();
+  });
+
+  it("answers anyway after an empty period even while the stopped request never reports back", async () => {
+    vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderNow();
+    await ask("What was I working on yesterday?");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Answer anyway" }));
+
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+    const [first, second] = vi.mocked(api.chat).mock.calls.map((call) => call[4]);
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    ["What am I busy with this week?", { rangeLabel: "this week", terms: [], wholePeriod: true }],
+    ["When did I read about pricing yesterday?", { rangeLabel: "yesterday", terms: ["pricing"] }],
+  ])("still asks the model when unsearched memory might answer: %s", async (question, found) => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], ...found }));
+    await renderNow();
+    await ask(question);
+
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+    expect(screen.queryByText(/No answer was written/)).not.toBeInTheDocument();
   });
 
   it.each([["this week", "What Memoprism saw this week"], ["the last 7 days", "What Memoprism saw in the last 7 days"]])("titles a whole period of %s", async (rangeLabel, title) => {

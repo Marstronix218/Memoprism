@@ -293,7 +293,7 @@ export const api = {
   projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
     const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details));
     // Answers already shown may cite what was just forgotten or disputed.
-    if (action === "forget" || action === "dispute") clearResourceCache(FORGET_MEMORY_EVENT);
+    if (action === "forget" || action === "dispute" || action === "change") clearResourceCache(FORGET_MEMORY_EVENT);
     return item;
   },
   addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: DecisionDetails) =>
@@ -351,8 +351,12 @@ export const api = {
   /** Private (not shared with agents) until the user shares it. Links are never fetched. */
   addProjectResource: (projectId: string, input: ProjectResourceInput) =>
     callPreview<ProjectResourceRecord>("add_project_resource", { projectId, input }, () => previewAddResource(projectId, input)),
-  updateProjectResource: (id: string, patch: ProjectResourcePatch) =>
-    callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch)),
+  updateProjectResource: async (id: string, patch: ProjectResourcePatch) => {
+    const resource = await callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch));
+    // New text replaces the old; answers built on it must go. Pinning or renaming leaves them.
+    if (patch.content !== undefined) clearResourceCache(FORGET_MEMORY_EVENT);
+    return resource;
+  },
   /** Re-imports a file; a missing file comes back with status "missing". */
   refreshProjectResource: (id: string) =>
     callPreview<ProjectResourceRecord>("refresh_project_resource", { id }, () => previewRefreshResource(id)),
