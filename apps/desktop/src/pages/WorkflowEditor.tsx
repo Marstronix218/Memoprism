@@ -8,6 +8,7 @@ import { NumberInput } from "@/components/ui/number-input";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { api } from "../lib/api";
+import { count } from "../lib/agentFormat";
 import type { DiscoveredStep, WorkflowDocument } from "../types";
 
 const list = (value: string) => value.split("\n").map((item) => item.trim()).filter(Boolean);
@@ -18,18 +19,35 @@ const listFields = [
   ["actors", "Actors"], ["applications", "Applications"], ["resources", "Resources"], ["inputs", "Inputs"], ["outputs", "Outputs"], ["decisions", "Decision points / business rules"], ["dependencies", "Dependencies"], ["approvals", "Approvals"], ["exceptions", "Exceptions"], ["bottlenecks", "Frustrations / bottlenecks"], ["automationOpportunities", "Possible automation (hypotheses)"],
 ] as const;
 
+/** Zero is what a workflow starts with before anything has been estimated. */
+export function confidenceLabel(value: number): string {
+  return value > 0 ? `${Math.round(value * 100)}% confidence` : "No confidence data yet";
+}
+
+/** What tells a workflow apart from others with the same name: its apps, its steps or its description. */
+export function sameNameHint(workflow: WorkflowDocument, all: WorkflowDocument[]): string | undefined {
+  const twins = all.filter((other) => other.id !== workflow.id && other.name === workflow.name);
+  if (!twins.length) return undefined;
+  const details: ((item: WorkflowDocument) => string)[] = [
+    (item) => [...new Set([...item.applications, ...item.steps.map((step) => step.application)])].filter(Boolean).join(", "),
+    (item) => item.steps.map((step) => step.name).join(" → "),
+    (item) => item.description,
+  ];
+  return details.find((detail) => detail(workflow) && twins.every((twin) => detail(twin) !== detail(workflow)))?.(workflow);
+}
+
 export function WorkflowDiagram({ workflow }: { workflow: WorkflowDocument }) {
   const [selected, setSelected] = useState<string>();
   const step = workflow.steps.find((item) => item.id === selected);
   return <div className="discovery-diagram"><h3>Process · {workflow.confirmed ? "User confirmed" : "Draft hypothesis"}</h3>
-    {!workflow.steps.length ? <p className="field-hint">Steps will appear as the workflow becomes clearer.</p> : <ol className="discovery-process" aria-label="Ordered workflow steps">{workflow.steps.map((item, index) => <li key={item.id}><button type="button" aria-pressed={selected === item.id} onClick={() => setSelected(selected === item.id ? undefined : item.id)}><small>Step {index + 1} · {Math.round(item.confidence * 100)}% confidence</small><strong>{item.name}</strong><span>{[item.actor, item.application].filter(Boolean).join(" · ") || "Actor / tool not yet specified"}</span>{item.decision && <em>Decision: {item.decision}</em>}{item.requiresApproval && <em>Human approval required</em>}{item.dependsOn.length > 0 && <span>Depends on: {item.dependsOn.map((id) => workflow.steps.find((candidate) => candidate.id === id)?.name ?? id).join(", ")}</span>}</button></li>)}</ol>}
+    {!workflow.steps.length ? <p className="field-hint">Steps will appear as the workflow becomes clearer.</p> : <ol className="discovery-process" aria-label="Ordered workflow steps">{workflow.steps.map((item, index) => <li key={item.id}><button type="button" aria-pressed={selected === item.id} onClick={() => setSelected(selected === item.id ? undefined : item.id)}><small>Step {index + 1} · {confidenceLabel(item.confidence)}</small><strong>{item.name}</strong><span>{[item.actor, item.application].filter(Boolean).join(" · ") || "Actor / tool not yet specified"}</span>{item.decision && <em>Decision: {item.decision}</em>}{item.requiresApproval && <em>Human approval required</em>}{item.dependsOn.length > 0 && <span>Depends on: {item.dependsOn.map((id) => workflow.steps.find((candidate) => candidate.id === id)?.name ?? id).join(", ")}</span>}</button></li>)}</ol>}
     {step && <section className="discovery-step-detail" aria-label={`Details: ${step.name}`}><h4>{step.name}</h4><p>{step.description}</p><p>Inputs: {step.inputs.join(", ") || "Not specified"}</p><p>Outputs: {step.outputs.join(", ") || "Not specified"}</p><h4>Supporting evidence</h4>{step.evidence.length ? <ul>{step.evidence.map((value, index) => <li key={index}>{value}</li>)}</ul> : <p>No supporting evidence provided yet.</p>}</section>}
     {workflow.bottlenecks.length > 0 && <p className="notice info">Bottlenecks: {workflow.bottlenecks.join(" · ")}</p>}
   </div>;
 }
 
 export function WorkflowEvidence({ workflow }: { workflow: WorkflowDocument }) {
-  return <details className="discovery-evidence"><summary>Evidence & provenance · {workflow.evidence.length} sources · {Math.round(workflow.confidence * 100)}% confidence</summary><p>Confidence is a model estimate. Confirmation records your review; underlying source history is retained.</p>{workflow.evidence.length ? <ul>{workflow.evidence.map((item, index) => <li key={index}><strong>{item.source.replace(/_/g, " ")}</strong><span>{item.detail}</span></li>)}</ul> : <p>No evidence recorded yet.</p>}</details>;
+  return <details className="discovery-evidence"><summary>Evidence & provenance · {count(workflow.evidence.length, "source")} · {confidenceLabel(workflow.confidence)}</summary><p>Confidence is a model estimate. Confirmation records your review; underlying source history is retained.</p>{workflow.evidence.length ? <ul>{workflow.evidence.map((item, index) => <li key={index}><strong>{item.source.replace(/_/g, " ")}</strong><span>{item.detail}</span></li>)}</ul> : <p>No evidence recorded yet.</p>}</details>;
 }
 
 export function WorkflowEditor({ workflow, onClose, onSaved }: { workflow: WorkflowDocument; onClose: () => void; onSaved: (updated: WorkflowDocument) => void }) {
