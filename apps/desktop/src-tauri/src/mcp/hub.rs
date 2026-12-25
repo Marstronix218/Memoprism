@@ -1,7 +1,7 @@
 use super::{
     catalog::{parse_arguments, ProjectReport, ToolArguments, ToolName},
     consent::{evaluate, CallAsk, ClientView, GrantView, RequestView, Verdict},
-    store::{AuditRow, GrantInput, RemovedClient, ReplacedToken, RevokedClient},
+    store::{AuditDetails, AuditRow, GrantInput, RemovedClient, ReplacedToken, RevokedClient},
     wire::{WireErrorCode, WireOp, WireOutcome, WireRequest, WireResponse, WIRE_VERSION},
 };
 use crate::{
@@ -125,6 +125,9 @@ impl ConsentHub {
             bytes: 0,
             duration_ms: 0,
             project_id: None,
+            details: None,
+            project_names: vec![],
+            projects_gone: 0,
         })
     }
     /// The new token, and the one it replaced for undo.
@@ -741,6 +744,10 @@ impl ConsentHub {
             }
             _ => None,
         };
+        let details = match &outcome {
+            WireOutcome::Ok { content, .. } => Some(audit_details(content)),
+            _ => None,
+        };
         self.db.mcp_append_audit(&AuditRow {
             id: 0,
             at: Utc::now().timestamp(),
@@ -764,6 +771,9 @@ impl ConsentHub {
             bytes,
             duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             project_id,
+            details,
+            project_names: vec![],
+            projects_gone: 0,
         })?;
         writer(&WireResponse {
             v: WIRE_VERSION,
@@ -772,6 +782,64 @@ impl ConsentHub {
         })?;
         Ok(())
     }
+}
+
+/// What the audit log keeps of an answer: how many entries of each kind and
+/// the ids of listed projects. Only the kinds named here are counted, and no
+/// text of the answer is kept.
+fn audit_details(content: &serde_json::Value) -> AuditDetails {
+    const LISTS: [&str; 17] = [
+        "facts",
+        "decisions",
+        "notes",
+        "memories",
+        "projects",
+        "workflows",
+        "goals",
+        "apps",
+        "sites",
+        "editors",
+        "searchQueries",
+        "events",
+        "openItems",
+        "recentProgress",
+        "resources",
+        "uncertainties",
+        "matches",
+    ];
+    const SINGLE: [&str; 4] = ["about", "instructions", "objective", "lastSession"];
+    // A report's answer holds what it changed.
+    const CHANGES: [&str; 3] = ["created", "merged", "resolved"];
+    let data = &content["data"];
+    let count = |value: &serde_json::Value| value.as_array().map_or(0, |list| list.len() as u64);
+    let kinds = LISTS
+        .iter()
+        .map(|key| (*key, count(&data[*key])))
+        .chain(
+            SINGLE
+                .iter()
+                .map(|key| (*key, u64::from(data[*key].is_object()))),
+        )
+        .chain([(
+            "sharedResources",
+            count(&data["attachedResources"]["items"]),
+        )])
+        .chain(
+            CHANGES
+                .iter()
+                .map(|key| (*key, content[*key].as_u64().unwrap_or(0))),
+        )
+        .filter(|(_, count)| *count > 0)
+        .map(|(key, count)| (key.to_string(), count.min(u64::from(u32::MAX)) as u32))
+        .collect();
+    let projects = data["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|project| project["id"].as_str())
+        .map(str::to_owned)
+        .collect();
+    AuditDetails { kinds, projects }
 }
 
 /// The consent question a tool call with `args` asks.
@@ -994,6 +1062,52 @@ mod tests {
         assert!(hub.db.mcp_audit(&AuditFilter::default()).unwrap()[0]
             .grant_id
             .is_some());
+    }
+    #[test]
+    fn an_expired_rule_refuses_the_next_call() {
+        let (hub, _rx) = setup(Duration::ZERO);
+        let (_, token) = approved(&hub);
+        let call = || hub.handle(request(Some(&token), "get_profile")).outcome;
+        let until = |seconds: i64| {
+            hub.db
+                .conn()
+                .execute(
+                    "UPDATE mcp_grants SET created_at=?1-7200,expires_at=?1+?2",
+                    rusqlite::params![Utc::now().timestamp(), seconds],
+                )
+                .unwrap();
+        };
+        until(3600);
+        assert!(matches!(call(), WireOutcome::Ok { .. }));
+        until(-1);
+        // Nothing is served: the app has to ask again.
+        assert!(matches!(call(), WireOutcome::Pending { .. }));
+        let latest = &hub.db.mcp_audit(&AuditFilter::default()).unwrap()[0];
+        assert_eq!((latest.decision.as_str(), latest.bytes), ("pending", 0));
+        assert!(latest.details.is_none());
+    }
+    #[test]
+    fn audit_details_keep_counts_and_never_content() {
+        let details = audit_details(&json!({"data":{
+            "facts":[{"text":"Planning a trip to Tokyo"}],
+            "notes":[],
+            "projects":[{"id":"prj_1","name":"Secret plan"}],
+            "projectAliases":{"Secret plan":["Old name"]},
+            "objective":{"text":"Ship it"},
+            "attachedResources":{"items":[{"label":"Budget"},{"label":"Notes"}]}
+        }}));
+        assert_eq!(
+            serde_json::to_value(&details).unwrap(),
+            json!({
+                "kinds":{"facts":1,"objective":1,"projects":1,"sharedResources":2},
+                "projects":["prj_1"]
+            })
+        );
+        let report = audit_details(&json!({"stored":true,"created":2,"merged":0,"resolved":1}));
+        assert_eq!(
+            serde_json::to_value(report.kinds).unwrap(),
+            json!({"created":2,"resolved":1})
+        );
     }
     #[test]
     fn revoke_during_wait_wakes_promptly_and_cancels_pending() {

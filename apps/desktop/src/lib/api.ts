@@ -458,6 +458,8 @@ export const api = {
     call<void>("dismiss_recommendation", { id, feedback }, undefined),
   diagnosticReport: () => call<DiagnosticReport>("get_diagnostic_report", undefined, { version: "0.1.0", platform: "macos", architecture: "aarch64", periodDays: 30, crashes: 0, usage: null }),
   clearCrashReports: () => call<void>("clear_crash_reports"),
+  /** Where feedback goes; null when this build has no address. */
+  feedbackAddress: () => call<string | null>("get_feedback_address", undefined, null),
   openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),

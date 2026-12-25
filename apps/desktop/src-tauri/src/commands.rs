@@ -855,7 +855,8 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
                 "support":if profile.support_level == "unavailable" { "unavailable" } else { "required" },
                 "note":profile.note,
                 "avatarUrl":profile.avatar_url,
-                "color":profile.color
+                "color":profile.color,
+                "account":profile.account
             })
         })
         .collect())
@@ -1575,6 +1576,11 @@ pub fn get_diagnostic_report(
 pub fn clear_crash_reports(state: State<'_, AppState>) -> AppResult<()> {
     crate::diagnostics::clear(&crate::diagnostics::directory(&state.db))
 }
+/// Where feedback goes, or `None` when this build has no address.
+#[tauri::command]
+pub fn get_feedback_address() -> Option<&'static str> {
+    crate::diagnostics::recipient()
+}
 #[tauri::command]
 pub fn open_feedback(
     report: Option<crate::diagnostics::DiagnosticReport>,
@@ -2013,6 +2019,8 @@ pub async fn export_mcp_audit(format: String, state: State<'_, AppState>) -> App
                 "itemCount",
                 "bytes",
                 "durationMs",
+                "details",
+                "projectNames",
             ];
             writeln!(file, "{}", columns.join(","))?;
             for row in rows {

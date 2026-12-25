@@ -32,7 +32,19 @@ it("keeps diagnostics off by default and requires review before opening mail", a
 
 it("opens feedback without attaching diagnostics", async () => {
   const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
+  vi.spyOn(api, "feedbackAddress").mockResolvedValue("hi@app.example");
   render(<FeedbackButton />);
   fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+  await waitFor(() => expect(mail).toHaveBeenCalledWith());
+});
+
+it("says so before opening a draft when this build has no feedback address", async () => {
+  vi.spyOn(api, "feedbackAddress").mockResolvedValue(null);
+  const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
+  render(<FeedbackButton />);
+  fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+  expect(await screen.findByRole("dialog", { name: "Send feedback" })).toHaveTextContent("the draft's To field will be empty");
+  expect(mail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open email draft" }));
   await waitFor(() => expect(mail).toHaveBeenCalledWith());
 });

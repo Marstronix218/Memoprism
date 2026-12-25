@@ -69,6 +69,9 @@ describe("project AI apps tab", () => {
     expect(panel).not.toHaveTextContent("tokens");
     expect(within(panel).getByText(/Your project instructions/)).toBeInTheDocument();
     expect(within(panel).getByText("Resources and notes you have not shared")).toBeInTheDocument();
+    // The same payload in words first; the exact text stays folded.
+    expect(within(panel).getByRole("region", { name: "Project" })).toHaveTextContent("Memoprism");
+    expect(within(panel).getByText("Show the exact text").closest("details")).not.toHaveAttribute("open");
     const text = within(panel).getByLabelText("Exact text the AI app would receive");
     expect(text.tagName).toBe("PRE");
     expect(text.textContent).toContain("\"name\": \"Memoprism\"");

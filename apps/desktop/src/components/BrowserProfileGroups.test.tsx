@@ -35,3 +35,17 @@ it("shows each browser's app icon next to its name, or its first letter when the
   // The logo is decoration: the toggle is still named by the browser alone.
   expect(screen.getByRole("button", { name: /^Vivaldi\s*0 of 1 selected$/ })).toBeInTheDocument();
 });
+
+it("tells profiles apart by account, and by folder when the account doesn't", () => {
+  const chrome = (folder: string, name: string, account?: string): BrowserProfile => ({ ...profile(`chrome:${folder}`, "chrome", "Google Chrome"), path: `/tmp/${folder}`, name, account });
+  const { container } = render(
+    <BrowserProfileGroups
+      profiles={[chrome("Default", "Sam", "sam@home.example"), chrome("Profile 1", "Sam", "sam@work.example"), chrome("Profile 2", "Sam", "sam@work.example"), chrome("Profile 3", "Guest")]}
+      selected={[]}
+      onChange={() => {}}
+    />,
+  );
+  expect([...container.querySelectorAll(".profile-detail")].map((detail) => detail.textContent)).toEqual([
+    "sam@home.example", "sam@work.example · Profile 1", "sam@work.example · Profile 2", "Profile 3",
+  ]);
+});

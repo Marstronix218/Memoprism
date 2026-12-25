@@ -173,6 +173,7 @@ fn discover_profiles_in(
             id,
             support_level: "history".into(),
             avatar_url: None,
+            account: None,
             color: None,
             browser: browser.key.into(),
             browser_name: browser.app_name.into(),

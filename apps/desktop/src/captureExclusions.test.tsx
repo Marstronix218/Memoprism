@@ -93,3 +93,15 @@ it.each(["1h", "tomorrow", "indefinite"] as const)("pauses with %s and resumes t
   await waitFor(() => expect(pause).toHaveBeenLastCalledWith("resume"));
   expect(pause).toHaveBeenNthCalledWith(1, request);
 });
+
+it("names each weekday in full and says which days are chosen", () => {
+  render(<Exclusions />);
+  const days = within(screen.getByRole("group", { name: "Days to exclude" }));
+  expect(days.getAllByRole("button").map((day) => [day.textContent, day.getAttribute("aria-label"), day.getAttribute("aria-pressed")])).toEqual([
+    ["Mon", "Monday", "true"], ["Tue", "Tuesday", "true"], ["Wed", "Wednesday", "true"], ["Thu", "Thursday", "true"], ["Fri", "Friday", "true"],
+    ["Sat", "Saturday", "false"], ["Sun", "Sunday", "false"],
+  ]);
+  expect(screen.getByText("Days to exclude: Weekdays")).toBeInTheDocument();
+  fireEvent.click(days.getByRole("button", { name: "Tuesday" }));
+  expect(screen.getByText("Days to exclude: Mon, Wed–Fri")).toBeInTheDocument();
+});

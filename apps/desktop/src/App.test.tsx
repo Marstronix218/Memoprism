@@ -862,6 +862,18 @@ describe("settings privacy disclosures", () => {
     expect(screen.getByRole("checkbox", { name: "Select all Safari profiles" })).toBeDisabled();
   });
 
+  it.each([
+    [{ screenContextEnabled: false }, "Used only to read window titles."],
+    [{ screenContextEnabled: true, screenContextAllDisplays: false }, "because Screen context is on, the text in the window you're using."],
+    [{ screenContextEnabled: true, screenContextAllDisplays: true }, "and in the window each other display shows."],
+  ])("says what Accessibility is used for with %o", async (choice, copy) => {
+    vi.spyOn(api, "settings").mockResolvedValue({ ...structuredClone(mockSettings), ...choice });
+    window.location.hash = "#/settings";
+    render(<App />);
+    const row = (await screen.findByText("Accessibility permission")).closest("div")!;
+    expect(row).toHaveTextContent(copy);
+  });
+
   it("groups settings into Recording, Privacy and Advanced, without folder paths, IDs or a required label", async () => {
     await renderRoute("#/settings");
 

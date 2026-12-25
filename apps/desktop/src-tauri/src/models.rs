@@ -65,6 +65,9 @@ pub struct ChromeProfile {
     pub support_level: String,
     /// Google account photo as a `data:` URL, when Chrome has one on disk.
     pub avatar_url: Option<String>,
+    /// The signed-in account's email, to tell profiles apart in the picker.
+    /// Read from the browser each time and never stored.
+    pub account: Option<String>,
     /// Chrome's profile colour as `#rrggbb`, for the initial fallback.
     pub color: Option<String>,
     /// Which Chromium browser the profile belongs to (`chrome`, `brave`…).

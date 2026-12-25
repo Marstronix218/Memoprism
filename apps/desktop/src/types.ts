@@ -238,6 +238,8 @@ export interface BrowserProfile {
   note?: string | null;
   /** Google account photo as a data: URL, when Chrome has one */
   avatarUrl?: string | null;
+  /** The signed-in account's email, when the browser lists one */
+  account?: string | null;
   /** Chrome's profile colour (#rrggbb), used behind the initial fallback */
   color?: string | null;
 }
@@ -649,6 +651,8 @@ export interface McpClient {
   status: "pending" | "approved" | "revoked";
   tokenHint?: string;
   reportedName?: string;
+  /** The name it had when the user approved it; a different one needs approval again. */
+  approvedName?: string;
   lastSeenAt?: number;
   grants: McpGrant[];
   /** Project keys this agent may see; null/absent = every project. */
@@ -712,6 +716,11 @@ export interface McpAuditEntry {
   itemCount: number;
   bytes: number;
   durationMs: number;
+  /** What it got, as counts by kind; absent when it got nothing or the entry is older. */
+  details?: { kinds: Record<string, number>; projects: string[] };
+  projectNames?: string[];
+  /** Projects involved that no longer exist. */
+  projectsGone?: number;
 }
 
 /** A model summary of a few minutes of focused-window text. */

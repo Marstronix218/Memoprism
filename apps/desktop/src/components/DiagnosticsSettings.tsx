@@ -7,14 +7,30 @@ import { useResource } from "../hooks/useResource";
 import { FactCounts } from "./PersonalFacts";
 import { errorMessage, Modal, SettingsHeading, Toggle } from "./ui";
 
+const NO_ADDRESS = "This version of Memoprism has no feedback address, so the draft's To field will be empty. Send it to the person who gave you Memoprism.";
+
 export function FeedbackButton() {
   const [error, setError] = useState("");
+  const [noAddress, setNoAddress] = useState(false);
+  const run = async (work: () => Promise<void>) => {
+    setError("");
+    try { await work(); }
+    catch (cause) { setError(errorMessage(cause)); }
+  };
   return <>
-    <Button variant="secondary" size="sm" className="sidebar-feedback" icon={<MessageSquareText size={15} />} onClick={() => {
-      setError("");
-      void api.openFeedback().catch((cause) => setError(errorMessage(cause)));
-    }}>Feedback</Button>
-    {error && <p className="error-message" role="alert">{error}</p>}
+    <Button variant="secondary" size="sm" className="sidebar-feedback" icon={<MessageSquareText size={15} />} onClick={() => void run(async () => {
+      if (await api.feedbackAddress()) await api.openFeedback();
+      else setNoAddress(true);
+    })}>Feedback</Button>
+    {error && !noAddress && <p className="error-message" role="alert">{error}</p>}
+    {noAddress && <Modal title="Send feedback" onClose={() => setNoAddress(false)}>
+      <p className="modal-copy">{NO_ADDRESS}</p>
+      {error && <p className="error-message" role="alert">{error}</p>}
+      <div className="modal-actions">
+        <Button variant="secondary" onClick={() => setNoAddress(false)}>Cancel</Button>
+        <Button variant="primary" onClick={() => void run(async () => { await api.openFeedback(); setNoAddress(false); })}>Open email draft</Button>
+      </div>
+    </Modal>}
   </>;
 }
 
@@ -23,6 +39,7 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const address = useResource(() => api.feedbackAddress(), []);
   const facts = useResource(() => api.personalFacts(), []);
   const run = async (work: () => Promise<void>) => {
     setBusy(true); setError(""); setNotice("");
@@ -44,6 +61,7 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
     {error && !report && <p role="alert" className="error-message">{error}</p>}
     {report && <Modal title="Review diagnostic report" onClose={() => setReport(undefined)} wide>
       <p>This is everything that will appear in your email draft.</p>
+      {address.data === null && <p>{NO_ADDRESS}</p>}
       <pre className="mcp-snippet" aria-label="Diagnostic report contents">{JSON.stringify(report, null, 2)}</pre>
       {error && <p role="alert" className="error-message">{error}</p>}
       <div className="modal-actions">

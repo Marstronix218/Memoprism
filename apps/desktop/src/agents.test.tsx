@@ -36,9 +36,9 @@ it("shows AI app statuses and revokes with immediate row refresh", async () => {
   const revoke = vi.spyOn(api, "revokeMcpClient").mockImplementation(async (id) => { overview.clients = overview.clients.map((row) => row.id === id ? { ...row, status: "revoked" } : row); return undefined; });
   await agents();
   const row = screen.getByRole("article", { name: "My editor" });
-  expect(within(row).getByText("connected")).toBeInTheDocument();
+  expect(within(row).getByText("approved")).toBeInTheDocument();
   expect(within(row).getByText("Recent activity · allowed · last 7 days")).toBeInTheDocument();
-  expect(within(screen.getByRole("article", { name: "New AI app" })).getByText("waiting for you")).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "New AI app" })).getByText("waiting for it to connect")).toBeInTheDocument();
   fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
   await waitFor(() => expect(revoke).toHaveBeenCalledWith("c1"));
   await waitFor(() => expect(within(row).getByText("revoked")).toBeInTheDocument());
@@ -213,7 +213,9 @@ it("keeps project updates off at setup and allows them per AI app, revocably", a
 
   fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: "Edit sharing" }));
   let editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
-  await chooseOption(within(editor).getByRole("combobox", { name: "What it can read" }), "Report progress on projects");
+  await chooseOption(within(editor).getByRole("combobox", { name: "Kind of access" }), "Writing");
+  expect(within(editor).getByText("What it can write: Report progress on projects")).toBeInTheDocument();
+  expect(within(editor).queryByRole("combobox", { name: "What it can read" })).not.toBeInTheDocument();
   expect(within(editor).getByText(/never treats it as confirmed/)).toBeInTheDocument();
   expect(within(editor).queryByRole("checkbox", { name: "Include what you searched for" })).not.toBeInTheDocument();
   await chooseOption(within(editor).getByRole("combobox", { name: "Permission" }), "Allow");
@@ -232,7 +234,9 @@ it("lets rules for all AI apps only deny project updates", async () => {
   await agents();
   fireEvent.click(screen.getByRole("button", { name: "Rules for all AI apps" }));
   const editor = await screen.findByRole("dialog", { name: "Rules for all AI apps" });
-  await chooseOption(within(editor).getByRole("combobox", { name: "What it can read" }), "Report progress on projects");
+  await chooseOption(within(editor).getByRole("combobox", { name: "Kind of access" }), "Writing");
+  expect(within(editor).getByText("What it can write: Report progress on projects")).toBeInTheDocument();
+  expect(within(editor).queryByRole("combobox", { name: "What it can read" })).not.toBeInTheDocument();
   expect(within(editor).getByRole("combobox", { name: "Permission" })).toHaveTextContent("Always deny");
   fireEvent.click(within(editor).getByRole("button", { name: "Save rule" }));
   await waitFor(() => expect(set).toHaveBeenCalledWith(undefined, expect.objectContaining({ scope: "project_updates", mode: "deny", maxRange: undefined })));
@@ -326,7 +330,7 @@ it("offers Undo for a revoke, which takes effect at once", async () => {
   expect(undone).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole("button", { name: "Undo: Revoked My editor. It can no longer read anything." }));
   await waitFor(() => expect(undone).toHaveBeenCalledWith("u1"));
-  expect(await within(row).findByText("connected")).toBeInTheDocument();
+  expect(await within(row).findByText("approved")).toBeInTheDocument();
 });
 
 it("lets a rotated token go back to the earlier one", async () => {
@@ -353,4 +357,65 @@ it("adds itself to Claude Desktop on one press, with the hand-made way folded", 
   expect(await within(dialog).findByText(/Quit Claude Desktop and open it again/)).toHaveTextContent("Memoprism asks you before it can read anything");
   expect(connect).toHaveBeenCalledWith("c1", "shown-once");
   expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("shows a rule past its end as expired, never as allowed", async () => {
+  const ended = Math.floor(Date.now() / 1000) - 60;
+  overview.clients[0].grants = [{ id: "g1", clientId: "c1", scope: "raw_activity", mode: "allow", maxRange: "1h", includeSearchQueries: false, createdAt: ended - 3600, expiresAt: ended }];
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  expect(within(row).getByText(/^Every page and window title · expired /)).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("allowed");
+  fireEvent.click(within(row).getByRole("button", { name: "Edit sharing" }));
+  const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
+  expect(within(editor).getByText(/^Every page and window title · expired /)).toBeInTheDocument();
+});
+
+it("says where each connection stands and what Memoprism itself is doing", async () => {
+  overview.clients[0].approvedName = "Codex";
+  overview.clients[1].tokenHint = undefined;
+  overview.sharingPaused = true;
+  await agents();
+  expect(within(screen.getByRole("article", { name: "My editor" })).getByText("needs your approval again")).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "New AI app" })).getByText("not set up yet")).toBeInTheDocument();
+  expect(screen.getByText("Sharing is paused, so AI apps can't read or report anything.")).toBeInTheDocument();
+  expect(screen.queryByText(/Ready to connect/)).not.toBeInTheDocument();
+});
+
+it("lists writing apart from reading on each AI app", async () => {
+  overview.clients[0].grants.push({ id: "g2", clientId: "c1", scope: "project_updates", mode: "allow", includeSearchQueries: false, createdAt: 2 });
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  expect(within(row).getByRole("group", { name: "Can read" })).not.toHaveTextContent("Report progress");
+  expect(within(row).getByRole("group", { name: "Can write" })).toHaveTextContent("Report progress on projects · allowed");
+});
+
+it("names the active filters when no request matches, and clears them", async () => {
+  await agents();
+  const audit = screen.getByRole("region", { name: "What AI apps asked for" });
+  expect(await within(audit).findByText("No AI app asked for anything in the last 24 hours.")).toBeInTheDocument();
+  await chooseOption(within(audit).getByRole("combobox", { name: "Decision" }), "Denied");
+  expect(await within(audit).findByText(/No requests match “Denied” in the last 24 hours\. There may be others\./)).toBeInTheDocument();
+  fireEvent.click(within(audit).getByRole("button", { name: "Clear filters" }));
+  await waitFor(() => expect(api.mcpAudit).toHaveBeenLastCalledWith({ clientId: undefined, decision: undefined, tool: undefined, range: "24h", limit: 200 }));
+  expect(await within(audit).findByText("No AI app asked for anything in the last 24 hours.")).toBeInTheDocument();
+});
+
+it("shows what each request got, and says when an older entry holds less", async () => {
+  const entry = { at: 1_800_000_000, clientId: "c1", clientLabel: "My editor", decision: "allowed", reason: "granted", durationMs: 1 };
+  vi.mocked(api.mcpAudit).mockResolvedValue([
+    { ...entry, id: 3, tool: "search_context", scope: "search", range: "7d", queryPreview: "tokyo hotels", itemCount: 3, bytes: 2048, details: { kinds: { sites: 2, memories: 1 }, projects: [] } },
+    { ...entry, id: 2, tool: "get_project_context", scope: "recent_activity", range: "7d", itemCount: 4, bytes: 500, projectNames: ["Atlas"], projectsGone: 1 },
+    { ...entry, id: 1, tool: "get_profile", scope: "profile", decision: "denied", reason: "denied_by_user", itemCount: 0, bytes: 0 },
+  ]);
+  await agents();
+  const audit = screen.getByRole("region", { name: "What AI apps asked for" });
+  const [, search, older, denied] = await within(audit).findAllByRole("row");
+  expect(search).toHaveTextContent("2 sites, 1 fact or note");
+  expect(search).toHaveTextContent("Its search: “tokyo hotels”");
+  expect(search).toHaveTextContent("2.0 KB sent");
+  expect(older).toHaveTextContent("4 items, kind not recorded");
+  expect(older).toHaveTextContent("Projects: Atlas, 1 no longer in Memoprism");
+  expect(denied).toHaveTextContent("Nothing about you");
+  expect(within(audit).getByText(/^Older entries say less\./)).toBeInTheDocument();
 });

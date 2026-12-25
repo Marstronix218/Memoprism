@@ -514,6 +514,11 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
 );
 "#;
 
+/// What an allowed request got: counts by kind and project ids, never
+/// content. Rows written before this have none. Only `repair_schema` adds it,
+/// so it isn't in `MIGRATIONS`.
+const MCP_AUDIT_DETAILS: &str = "ALTER TABLE mcp_audit ADD COLUMN details TEXT;";
+
 pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE activity_events (
@@ -977,6 +982,12 @@ impl Database {
             .exists([])?;
         if !audit_project {
             conn.execute_batch(MIGRATION_MCP_AUDIT_PROJECT)?;
+        }
+        let audit_details = conn
+            .prepare("SELECT 1 FROM pragma_table_info('mcp_audit') WHERE name='details'")?
+            .exists([])?;
+        if !audit_details {
+            conn.execute_batch(MCP_AUDIT_DETAILS)?;
         }
         conn.execute_batch(SCHEMA_REPAIR)?;
         conn.execute_batch(MIGRATION_PROJECT_REGISTRY)?;
@@ -3518,6 +3529,29 @@ mod tests {
         let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
         assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
         assert_eq!(one("SELECT COUNT(*) FROM project_decision_details"), 0);
+    }
+
+    #[test]
+    fn audit_details_are_added_to_an_existing_log_after_a_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE mcp_audit DROP COLUMN details;
+                 INSERT INTO mcp_audit(at,client_label,tool,decision,reason) VALUES(1,'Cursor','get_profile','allowed','granted');",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        let row: (String, Option<String>) = db
+            .conn()
+            .query_row("SELECT tool,details FROM mcp_audit", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("get_profile".into(), None));
+        assert_eq!(backup_files(directory.path()).len(), 1);
     }
 
     #[test]
