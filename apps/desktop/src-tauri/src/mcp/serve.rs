@@ -25,6 +25,8 @@ pub struct ServedPayload {
     pub content: Value,
     pub items: u32,
     pub truncated: bool,
+    /// Ids of the projects `content` names. For the audit log only.
+    pub projects: Vec<String>,
 }
 
 impl Database {
@@ -917,6 +919,8 @@ pub fn serve_focused_at(
     let rules = Exclusions::from_settings(&settings);
     let start = ask.range.map(|r| now - r.seconds());
     let mut truncated = false;
+    // Name and id of each project the answer may name.
+    let mut known = Vec::new();
     let data = match ask.tool {
         ToolName::GetCapabilities => {
             let mut scopes = BTreeMap::new();
@@ -988,6 +992,12 @@ pub fn serve_focused_at(
                 .iter()
                 .map(|(name, _, id)| json!({"id":id,"name":name}))
                 .collect::<Vec<_>>();
+            let resolved = crate::projects::resolved(db)?;
+            for project in resolved.active.iter().chain(&resolved.archived) {
+                for name in std::iter::once(&project.name).chain(&project.aliases) {
+                    known.extend(text(&rules, name, 300).map(|name| (name, project.id.clone())));
+                }
+            }
             let names = view
                 .shared
                 .into_iter()
@@ -999,7 +1009,7 @@ pub fn serve_focused_at(
             // Checked as recent activity with its range; project content
             // also needs the projects scope, like search memories need profile.
             if scope_allowed(db, &settings, client, grants, ToolName::GetProjects, now)? {
-                let context = crate::intelligence::understanding::agent_context_for(
+                let (context, named) = crate::intelligence::understanding::agent_context_naming(
                     db,
                     &rules,
                     client.project_allowlist.as_deref(),
@@ -1016,6 +1026,7 @@ pub fn serve_focused_at(
                 // project is dropped too, like profile entries and memories.
                 // A hidden name that is part of a shared project's own name
                 // ("Memoprism" vs "Memoprism app") cannot be told apart, so it is kept.
+                known = named;
                 let view = projects(db, &rules, client)?.for_shared_data();
                 scrub_with(context, &rules, &|value| view.names_hidden(value))
                     .unwrap_or_else(|| json!({}))
@@ -1184,7 +1195,10 @@ pub fn serve_focused_at(
             .map(|list| list.len() as u32)
             .sum()
     });
+    #[cfg(test)]
+    super::audit::assert_known(&content);
     Ok(ServedPayload {
+        projects: super::audit::named_projects(&content["data"], known),
         content,
         items,
         truncated,
@@ -1873,6 +1887,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(projects.content["data"]["activeProjects"], json!(["Atlas"]));
+        assert_eq!(projects.projects, [id_of(&db, "Atlas")]);
         // An id no current project has (deleted, merged away) or a legacy
         // name key matches nothing.
         limited.project_allowlist = Some(vec!["prj_gone".into(), "orion".into()]);
@@ -2450,6 +2465,7 @@ mod tests {
             assert!(!body.contains(private), "{body}");
         }
         assert_eq!(served.content["range"]["start"], now - Range::D7.seconds());
+        assert_eq!(served.projects, [id_of(&db, "Memoprism")]);
     }
     #[test]
     fn project_context_drops_mentions_of_projects_hidden_from_the_agent() {

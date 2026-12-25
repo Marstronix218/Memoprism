@@ -390,10 +390,14 @@ function ProjectAccess({ client, projects, onSaved }: { client: McpClient; proje
 const KIND_WORDS: Record<string, [string, string]> = {
   facts: ["fact about you", "facts about you"], decisions: ["decision", "decisions"], notes: ["note", "notes"], memories: ["fact or note", "facts or notes"],
   projects: ["project", "projects"], workflows: ["workflow", "workflows"], goals: ["goal", "goals"], apps: ["app", "apps"], sites: ["site", "sites"], editors: ["code editor", "code editors"],
-  searchQueries: ["search you made", "searches you made"], events: ["page or window title", "page and window titles"], openItems: ["open item", "open items"],
+  searchQueries: ["search you made", "searches you made"], events: ["page or app visit, with title and address", "page and app visits, with titles and addresses"], openItems: ["open item", "open items"],
   recentProgress: ["progress entry", "progress entries"], resources: ["file or page label", "file and page labels"], sharedResources: ["resource you share", "resources you share"],
   uncertainties: ["uncertainty", "uncertainties"], matches: ["match for its task", "matches for its task"], about: ["project description", "project descriptions"],
   instructions: ["set of project instructions", "sets of project instructions"], objective: ["objective", "objectives"], lastSession: ["last session summary", "last session summaries"],
+  projectName: ["project name", "project names"], earlierNames: ["earlier project name", "earlier project names"], otherProjects: ["other project's name", "other projects' names"],
+  currentWork: ["summary of current work", "summaries of current work"], narrative: ["summary of a work session", "summaries of work sessions"], sessions: ["work session headline", "work session headlines"],
+  newItems: ["new item", "new items"], resolvedItems: ["resolved item", "resolved items"], replacedItems: ["replaced item", "replaced items"],
+  activityTotals: ["activity total", "activity totals"], savedTotals: ["count of facts and notes", "counts of facts and notes"], other: ["other detail", "other details"],
   created: ["entry added", "entries added"], merged: ["entry updated", "entries updated"], resolved: ["entry resolved", "entries resolved"],
 };
 const kindText = ([kind, count]: [string, number]) => `${count} ${KIND_WORDS[kind]?.[count === 1 ? 0 : 1] ?? kind}`;
@@ -407,7 +411,9 @@ function auditResult(row: McpAuditEntry): string {
   if (row.decision !== "allowed" || NO_CONTENT_TOOLS.has(row.tool)) return "Nothing about you";
   if (!row.details) return `${row.itemCount} ${row.itemCount === 1 ? "item" : "items"}, kind not recorded`;
   const kinds = Object.entries(row.details.kinds);
-  return kinds.length ? kinds.map(kindText).join(", ") : row.tool === "report_project_update" ? "Changed nothing" : "Nothing matched";
+  if (kinds.length) return kinds.map(kindText).join(", ");
+  if (row.tool === "report_project_update") return "Changed nothing";
+  return row.bytes > 0 ? "No entries, only details about the answer" : "Nothing matched";
 }
 
 function AuditResult({ row }: { row: McpAuditEntry }) {

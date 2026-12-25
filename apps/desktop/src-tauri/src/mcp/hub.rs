@@ -1,7 +1,7 @@
 use super::{
     catalog::{parse_arguments, ProjectReport, ToolArguments, ToolName},
     consent::{evaluate, CallAsk, ClientView, GrantView, RequestView, Verdict},
-    store::{AuditDetails, AuditRow, GrantInput, RemovedClient, ReplacedToken, RevokedClient},
+    store::{AuditRow, GrantInput, RemovedClient, ReplacedToken, RevokedClient},
     wire::{WireErrorCode, WireOp, WireOutcome, WireRequest, WireResponse, WIRE_VERSION},
 };
 use crate::{
@@ -617,6 +617,7 @@ impl ConsentHub {
                 }),
                 items: 0,
                 truncated: false,
+                projects: vec![],
             },
             Ok(stored) => {
                 let changes = stored.changes;
@@ -652,6 +653,7 @@ impl ConsentHub {
                     content,
                     items: (changes.created + changes.merged + changes.resolved) as u32,
                     truncated: stored.truncated_by.is_some(),
+                    projects: vec![],
                 }
             }
             Err(AppError::InvalidInput(_)) => WireOutcome::Error {
@@ -745,7 +747,9 @@ impl ConsentHub {
             _ => None,
         };
         let details = match &outcome {
-            WireOutcome::Ok { content, .. } => Some(audit_details(content)),
+            WireOutcome::Ok {
+                content, projects, ..
+            } => Some(super::audit::details(content, projects)),
             _ => None,
         };
         self.db.mcp_append_audit(&AuditRow {
@@ -782,64 +786,6 @@ impl ConsentHub {
         })?;
         Ok(())
     }
-}
-
-/// What the audit log keeps of an answer: how many entries of each kind and
-/// the ids of listed projects. Only the kinds named here are counted, and no
-/// text of the answer is kept.
-fn audit_details(content: &serde_json::Value) -> AuditDetails {
-    const LISTS: [&str; 17] = [
-        "facts",
-        "decisions",
-        "notes",
-        "memories",
-        "projects",
-        "workflows",
-        "goals",
-        "apps",
-        "sites",
-        "editors",
-        "searchQueries",
-        "events",
-        "openItems",
-        "recentProgress",
-        "resources",
-        "uncertainties",
-        "matches",
-    ];
-    const SINGLE: [&str; 4] = ["about", "instructions", "objective", "lastSession"];
-    // A report's answer holds what it changed.
-    const CHANGES: [&str; 3] = ["created", "merged", "resolved"];
-    let data = &content["data"];
-    let count = |value: &serde_json::Value| value.as_array().map_or(0, |list| list.len() as u64);
-    let kinds = LISTS
-        .iter()
-        .map(|key| (*key, count(&data[*key])))
-        .chain(
-            SINGLE
-                .iter()
-                .map(|key| (*key, u64::from(data[*key].is_object()))),
-        )
-        .chain([(
-            "sharedResources",
-            count(&data["attachedResources"]["items"]),
-        )])
-        .chain(
-            CHANGES
-                .iter()
-                .map(|key| (*key, content[*key].as_u64().unwrap_or(0))),
-        )
-        .filter(|(_, count)| *count > 0)
-        .map(|(key, count)| (key.to_string(), count.min(u64::from(u32::MAX)) as u32))
-        .collect();
-    let projects = data["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|project| project["id"].as_str())
-        .map(str::to_owned)
-        .collect();
-    AuditDetails { kinds, projects }
 }
 
 /// The consent question a tool call with `args` asks.
@@ -937,6 +883,7 @@ fn read_outcome(
             content: served.content,
             items: served.items,
             truncated: served.truncated,
+            projects: served.projects,
         },
         Err(AppError::InvalidInput(_)) if ask.tool == ToolName::GetProjectContext => {
             WireOutcome::Error {
@@ -1085,29 +1032,6 @@ mod tests {
         let latest = &hub.db.mcp_audit(&AuditFilter::default()).unwrap()[0];
         assert_eq!((latest.decision.as_str(), latest.bytes), ("pending", 0));
         assert!(latest.details.is_none());
-    }
-    #[test]
-    fn audit_details_keep_counts_and_never_content() {
-        let details = audit_details(&json!({"data":{
-            "facts":[{"text":"Planning a trip to Tokyo"}],
-            "notes":[],
-            "projects":[{"id":"prj_1","name":"Secret plan"}],
-            "projectAliases":{"Secret plan":["Old name"]},
-            "objective":{"text":"Ship it"},
-            "attachedResources":{"items":[{"label":"Budget"},{"label":"Notes"}]}
-        }}));
-        assert_eq!(
-            serde_json::to_value(&details).unwrap(),
-            json!({
-                "kinds":{"facts":1,"objective":1,"projects":1,"sharedResources":2},
-                "projects":["prj_1"]
-            })
-        );
-        let report = audit_details(&json!({"stored":true,"created":2,"merged":0,"resolved":1}));
-        assert_eq!(
-            serde_json::to_value(report.kinds).unwrap(),
-            json!({"created":2,"resolved":1})
-        );
     }
     #[test]
     fn revoke_during_wait_wakes_promptly_and_cancels_pending() {

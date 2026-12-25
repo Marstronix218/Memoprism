@@ -1,3 +1,4 @@
+pub(crate) mod audit;
 pub mod catalog;
 pub(crate) mod claude_desktop;
 pub mod config;

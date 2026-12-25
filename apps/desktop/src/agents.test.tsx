@@ -407,15 +407,20 @@ it("shows what each request got, and says when an older entry holds less", async
     { ...entry, id: 3, tool: "search_context", scope: "search", range: "7d", queryPreview: "tokyo hotels", itemCount: 3, bytes: 2048, details: { kinds: { sites: 2, memories: 1 }, projects: [] } },
     { ...entry, id: 2, tool: "get_project_context", scope: "recent_activity", range: "7d", itemCount: 4, bytes: 500, projectNames: ["Atlas"], projectsGone: 1 },
     { ...entry, id: 1, tool: "get_profile", scope: "profile", decision: "denied", reason: "denied_by_user", itemCount: 0, bytes: 0 },
+    { ...entry, id: 5, tool: "get_project_context", scope: "recent_activity", range: "7d", itemCount: 0, bytes: 900, details: { kinds: { narrative: 1, otherProjects: 2, newItems: 1 }, projects: ["prj_1", "prj_2"] }, projectNames: ["Atlas", "Vega"] },
+    { ...entry, id: 4, tool: "get_project_context", scope: "recent_activity", range: "7d", itemCount: 0, bytes: 90, details: { kinds: {}, projects: [] } },
   ]);
   await agents();
   const audit = screen.getByRole("region", { name: "What AI apps asked for" });
-  const [, search, older, denied] = await within(audit).findAllByRole("row");
+  const [, search, older, denied, context, bare] = await within(audit).findAllByRole("row");
   expect(search).toHaveTextContent("2 sites, 1 fact or note");
   expect(search).toHaveTextContent("Its search: “tokyo hotels”");
   expect(search).toHaveTextContent("2.0 KB sent");
   expect(older).toHaveTextContent("4 items, kind not recorded");
   expect(older).toHaveTextContent("Projects: Atlas, 1 no longer in Memoprism");
   expect(denied).toHaveTextContent("Nothing about you");
+  expect(context).toHaveTextContent("1 summary of a work session, 2 other projects' names, 1 new item");
+  expect(context).toHaveTextContent("Projects: Atlas, Vega");
+  expect(bare).toHaveTextContent("No entries, only details about the answer");
   expect(within(audit).getByText(/^Older entries say less\./)).toBeInTheDocument();
 });
