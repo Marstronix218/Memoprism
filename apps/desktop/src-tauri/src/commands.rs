@@ -1996,6 +1996,8 @@ pub async fn export_mcp_audit(format: String, state: State<'_, AppState>) -> App
                 "itemCount",
                 "bytes",
                 "durationMs",
+                "details",
+                "projectNames",
             ];
             writeln!(file, "{}", columns.join(","))?;
             for row in rows {

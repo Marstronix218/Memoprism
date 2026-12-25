@@ -962,17 +962,22 @@ fieldset:disabled { color: var(--text-disabled); }
 /* Agent sharing and audit */
 .sharing-copy { max-width: 78ch; color: var(--muted); line-height: 1.6; }
 .agents-toolbar, .audit-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); margin: var(--space-5) 0; }
-.mcp-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--space-4); }
+.mcp-clients { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: var(--space-4); }
 .mcp-client { padding: var(--space-5); }
 .mcp-client header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.mcp-client h2 { font-size: var(--text-lg); }
+.mcp-client h2 { min-width: 0; overflow-wrap: anywhere; font-size: var(--text-lg); }
+.mcp-client .thread-chip, .mcp-client .status-chip { min-width: 0; max-width: 100%; padding-block: 3px; border-radius: var(--radius-md); line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
+.mcp-client .thread-chip.expired { --badge-fg: var(--text-3); --badge-bg: transparent; --badge-border: var(--line-strong); }
+.mcp-access { display: grid; gap: var(--space-1); margin-top: var(--space-3); }
+.mcp-access > small { color: var(--text-3); font-size: var(--text-xs); }
 .mcp-client p, .context-summary p { color: var(--muted); font-size: var(--text-sm); }
 .mcp-audit { padding: var(--space-5); margin-top: var(--space-7); }
 .audit-filters label:not(.ui-selc__label) { display: flex; flex-direction: column; gap: var(--space-1-5); font-size: var(--text-xs); }
 .audit-filters .ui-selc { width: 200px; }
 .audit-table { overflow-x: auto; }
 .audit-table table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); text-align: left; font-variant-numeric: tabular-nums; }
-.audit-table th, .audit-table td { padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--line); }
+.audit-table th, .audit-table td { padding: var(--space-3) var(--space-2); border-bottom: 1px solid var(--line); vertical-align: top; }
+.audit-table td small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .mcp-snippet { max-height: 300px; overflow: auto; padding: var(--space-4); background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--radius-md); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-xs); font-family: var(--font-mono); line-height: var(--leading-relaxed); }
 .mcp-review-request { position: fixed; bottom: 24px; right: 24px; z-index: 20; }
 

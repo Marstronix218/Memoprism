@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
+import { AgentPayload } from "../AgentPayload";
 import { errorMessage, ResourceState } from "../ui";
 import { relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
@@ -175,7 +176,7 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
                 <div><h4>Included</h4><ul>{preview.included.map((item) => <li key={item}>{item}</li>)}</ul></div>
                 <div><h4>Not included</h4><ul>{preview.excluded.map((item) => <li key={item}>{item}</li>)}</ul></div>
               </div>
-              <pre className="project-agent-preview-text" tabIndex={0} aria-label="Exact text the AI app would receive">{preview.text}</pre>
+              <AgentPayload text={preview.text} rawLabel="Exact text the AI app would receive" />
             </>
           ) : (
             <p className="project-agent-preview-denied">{label} would receive nothing: {PREVIEW_REASONS[preview.reason ?? ""] ?? "it isn't allowed to read this project"}.</p>
