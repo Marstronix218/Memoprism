@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { WorkflowEditor } from "./pages/WorkflowEditor";
+import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
 import { mockDashboard } from "./lib/mockData";
 import { chooseOption } from "./test/select";
@@ -132,6 +133,44 @@ describe("Workflow Discovery", () => {
     await finish(answered);
     expect(await screen.findByText("What happens when amounts differ?")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText("Your answer")).toBeEnabled());
+  });
+
+  async function failWhileAway() {
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
+    let reject!: (cause: Error) => void;
+    vi.spyOn(api, "advanceDiscovery").mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    const page = renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Our ledger" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    page.unmount();
+    await act(async () => reject(new Error("The model took too long.")));
+  }
+
+  it("restores an answer that failed while the user was away, until it has been shown", async () => {
+    await failWhileAway();
+    // Coming back without opening the interview does not use the failure up.
+    const visit = renderDiscovery();
+    await screen.findByRole("button", { name: /Invoice reconciliation/ });
+    visit.unmount();
+    const back = renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.getByRole("alert")).toHaveTextContent("The model took too long.");
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
+    expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled();
+    back.unmount();
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops an answer that failed while away when all data is deleted", async () => {
+    await failWhileAway();
+    clearResourceCache("delete_all_data");
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("");
   });
 
   it("scrolls a new question into view and returns focus to the answer box", async () => {

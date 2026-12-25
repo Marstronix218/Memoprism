@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { TextArea } from "@/components/ui/text-area";
 import { useModelStatus } from "../hooks/useModelStatus";
-import { useResource } from "../hooks/useResource";
+import { onResourceCacheClear, useResource } from "../hooks/useResource";
 import { api, isDesktopRuntime } from "../lib/api";
 import type { DashboardData, InterviewSession, ThreadContext, WorkflowDocument } from "../types";
 import { count } from "../lib/agentFormat";
@@ -23,8 +23,8 @@ export function DiscoveryTabs({ active }: { active: "interviews" | "saved" }) {
   </nav>;
 }
 
-/** An answer the model is still working on. */
-interface Turn { result: Promise<InterviewSession>; answer: string; stopped: boolean }
+/** An answer the model is still working on, or one that failed and has not been shown yet (`failure`). */
+interface Turn { result: Promise<InterviewSession>; answer: string; stopped: boolean; failure?: string }
 /** By interview. Kept outside the page so that leaving Labs and coming back does not lose track of one. */
 const turns = new Map<string, Turn>();
 
@@ -35,6 +35,11 @@ function forgetTurn(id: string): boolean {
   return turns.delete(id);
 }
 
+// Deleting everything also drops answers still held in memory.
+onResourceCacheClear((command) => {
+  if (command === "delete_all_data") [...turns.keys()].forEach(forgetTurn);
+});
+
 export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: DashboardData) => ThreadContext[] }) {
   const sessions = useResource(() => api.discoverySessions(), []);
   const dashboard = useResource(() => api.dashboard("7d"), [], "dashboard:7d");
@@ -44,8 +49,8 @@ export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: 
   const [contextIndex, setContextIndex] = useState("");
   /** Unsent answers and failures, per interview, so switching between interviews keeps them. */
   const [drafts, setDrafts] = useState<Record<string, string>>(() => Object.fromEntries([...turns].map(([id, turn]) => [id, turn.answer])));
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [waiting, setWaiting] = useState<string[]>(() => [...turns.keys()]);
+  const [errors, setErrors] = useState<Record<string, string>>(() => Object.fromEntries([...turns].map(([id, turn]) => [id, turn.failure ?? ""])));
+  const [waiting, setWaiting] = useState<string[]>(() => [...turns].filter(([, turn]) => !turn.failure).map(([id]) => id));
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState<WorkflowDocument>();
@@ -82,8 +87,13 @@ export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: 
     return () => { left = true; };
   }, [reload]);
 
-  // Bring the newest message into view, and return the keyboard to the answer box when a question arrives.
+  // A failure is only let go once its interview is open and showing it.
   const sessionId = session?.id;
+  useEffect(() => {
+    if (sessionId && error && turns.get(sessionId)?.failure) forgetTurn(sessionId);
+  }, [sessionId, error]);
+
+  // Bring the newest message into view, and return the keyboard to the answer box when a question arrives.
   const messageCount = session?.messages.length ?? 0;
   useEffect(() => {
     const before = shown.current;
@@ -136,18 +146,18 @@ export function DiscoveryPage({ threadContexts }: { threadContexts: (dashboard: 
     if (!session) return;
     const { id } = session;
     const turn: Turn = { result: api.advanceDiscovery(id, action, action === "answer" ? answer.trim() : undefined), answer, stopped: false };
+    forgetTurn(id);
     turns.set(id, turn);
     setWaiting((current) => [...current, id]);
     setError(id, "");
     const settle = (apply: () => void) => {
       if (turn.stopped) return;
-      turns.delete(id);
       apply();
       stopShowingWait(id);
     };
     turn.result.then(
-      (updated) => settle(() => { show(updated); setDraft(id, ""); }),
-      (cause) => settle(() => setError(id, errorMessage(cause))),
+      (updated) => settle(() => { turns.delete(id); show(updated); setDraft(id, ""); }),
+      (cause) => settle(() => { turn.failure = errorMessage(cause); setError(id, turn.failure); }),
     );
   };
 
