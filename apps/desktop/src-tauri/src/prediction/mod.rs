@@ -783,6 +783,11 @@ mod tests {
         );
 
         db.insert_prediction(&candidate, "batch", 1, "{}").unwrap();
+        // Nothing evaluated yet: there is no rate, rather than a rate of zero.
+        let unevaluated = db.prediction_stats().unwrap();
+        assert_eq!(unevaluated.workflow_top1_accuracy, None);
+        assert_eq!(unevaluated.high_confidence_accuracy, None);
+        assert_eq!(unevaluated.user_positive_feedback_rate, None);
         let visible = db.visible_predictions(1_001, 0.65).unwrap();
         assert_eq!(visible[0].workflow_id.as_deref(), Some("wf-1"));
 
