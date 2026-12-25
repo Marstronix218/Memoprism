@@ -1,5 +1,5 @@
-import { Pencil, Plus, Trash2 } from "lucide-react";
-import { FormEvent, ReactNode, Ref, useEffect, useRef, useState } from "react";
+import { AppWindow, CalendarDays, Check, ChevronRight, EyeOff, Globe, GraduationCap, Heart, History, type LucideIcon, MessageCircleQuestion, Pencil, Plus, Repeat, Search, SlidersHorizontal, Split, Trash2, X } from "lucide-react";
+import { FormEvent, Ref, useEffect, useRef, useState } from "react";
 import { AlertDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -12,6 +12,7 @@ import { offerUndo } from "../lib/undo";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { useAppStatus } from "../state/AppStatus";
 import type { DecisionDetails, PersonalFact, PersonalFactAction, PersonalFactCategory, PersonalFactDropReason, PersonalFactEvidence, PersonalFacts } from "../types";
+import "./facts.css";
 
 /** Longest wording a fact can be given. */
 const FACT_MAX_CHARS = 120;
@@ -24,12 +25,28 @@ const CATEGORY_WORDS: Record<PersonalFactCategory, string> = {
   interest: "Interest", preference: "Preference", plan: "Plan", skill: "Skill", routine: "Routine", decision: "Decision",
 };
 
-/** Kinds that can be a choice, so asking why makes sense. Interests and routines rarely are. */
+const CATEGORY_ICONS: Record<PersonalFactCategory, LucideIcon> = {
+  interest: Heart, preference: SlidersHorizontal, plan: CalendarDays, skill: GraduationCap, routine: Repeat, decision: Split,
+};
+
+/** Approved facts sit in this order, so one kind stays together. */
+const CATEGORY_ORDER = Object.keys(CATEGORY_WORDS) as PersonalFactCategory[];
+
+/** Kinds that are usually a choice, so a Yes is followed by asking why. */
+const ASKS_WHY = new Set<PersonalFactCategory>(["plan", "preference"]);
+
+/** Kinds that can be a choice, so editing one offers a reason. Interests and routines rarely are. */
 const CHOICES = new Set<PersonalFactCategory>(["plan", "preference", "skill", "decision"]);
 
 const isDecision = (fact: PersonalFact) => fact.category === "decision" || Boolean(fact.reason || fact.ruledOut);
 
 const SOURCE_WORDS: Record<PersonalFactEvidence["source"], string> = { app: "app use", page: "page visit", search: "search" };
+const SOURCE_ICONS: Record<PersonalFactEvidence["source"], LucideIcon> = { app: AppWindow, page: Globe, search: Search };
+/** Sites and apps a card names before it counts the rest. */
+const SOURCE_LIMIT = 2;
+/** The day strip covers at least a week; past this it would be unreadable, so only the words are shown. */
+const STRIP_MIN_DAYS = 7;
+const STRIP_MAX_DAYS = 35;
 
 const DROP_REASONS: [PersonalFactDropReason, string][] = [
   ["evidence", "Not seen on at least two different days"],
@@ -86,22 +103,81 @@ export function usePersonalFacts() {
 
 type Act = (fact: PersonalFact, action: PersonalFactAction, text?: string, details?: DecisionDetails) => Promise<boolean>;
 
+function CategoryTile({ category }: { category: PersonalFactCategory }) {
+  const Icon = CATEGORY_ICONS[category];
+  return <span className="fact-tile" aria-hidden="true"><Icon size={17} /></span>;
+}
+
+const startOfDay = (seconds: number) => new Date(new Date(seconds * 1000).setHours(0, 0, 0, 0));
+
+/** The calendar days evidence was seen on, among the days around them. Local days, so a clock change never shifts one. */
+function dayStrip(evidence: PersonalFactEvidence[]) {
+  const cited = new Map(evidence.map((item) => [startOfDay(item.at).getTime(), item.at]));
+  const times = [...cited.keys()].sort((a, b) => a - b);
+  const seen = times.map((time) => day(cited.get(time)!));
+  const cells: { time: number; cited: boolean }[] = [];
+  const cursor = new Date(times[times.length - 1]);
+  while (cells.length < STRIP_MAX_DAYS && (cells.length < STRIP_MIN_DAYS || cursor.getTime() >= times[0])) {
+    cells.unshift({ time: cursor.getTime(), cited: cited.has(cursor.getTime()) });
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return { cells: cells[0].time <= times[0] ? cells : [], seen };
+}
+
+/** What a suggestion rests on, at a glance: the days and the sites or apps it cites. Only what is still there and allowed. */
+function EvidenceGlance({ fact }: { fact: PersonalFact }) {
+  if (!fact.evidence.length) {
+    return (
+      <p className="fact-glance-note">
+        {fact.evidenceHidden && !fact.evidenceExpired && <EyeOff size={14} aria-hidden="true" />}
+        {fact.evidenceExpired ? `From ${supportedDays(fact)}. That activity has since been deleted.` : fact.evidenceHidden ? "Its activity is hidden by your exclusions." : `From ${supportedDays(fact)}`}
+      </p>
+    );
+  }
+  // The app sends only the newest items, so days are counted only when they reach back to the first one.
+  const complete = startOfDay(fact.firstSupportedAt).getTime() >= Math.min(...fact.evidence.map((item) => startOfDay(item.at).getTime()));
+  const { cells, seen } = dayStrip(fact.evidence);
+  const sources = new Map(fact.evidence.map((item) => [item.site || item.app, item.site && item.source === "app" ? "page" as const : item.source]));
+  const more = sources.size - SOURCE_LIMIT;
+  return (
+    <div className="fact-glance">
+      {complete && cells.length > 0 && (
+        <div className="fact-days" role="img" aria-label={`Seen on ${seen.join(", ")}`}>
+          {cells.map((cell) => <i key={cell.time} className={cell.cited ? "is-cited" : undefined} />)}
+        </div>
+      )}
+      <p>{!complete ? `Seen from ${supportedDays(fact)}` : seen.length === 1 ? `Seen on ${seen[0]}` : `Seen on ${seen.length} days, ${seen[0]} to ${seen[seen.length - 1]}`}</p>
+      <ul className="fact-sources" aria-label="Sites and apps">
+        {[...sources].slice(0, SOURCE_LIMIT).map(([name, source]) => {
+          const Icon = SOURCE_ICONS[source];
+          return <li key={name} title={name}><Icon size={13} aria-hidden="true" /><span>{name}</span></li>;
+        })}
+        {more > 0 && <li>{complete ? `${more} more` : "and more"}</li>}
+      </ul>
+    </div>
+  );
+}
+
 function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
+  const Icon = SOURCE_ICONS[item.source];
   return (
     <li>
-      <span>{item.title || item.site || item.app}</span>
-      <small>
-        {[item.app, item.title ? item.site : null, SOURCE_WORDS[item.source]].filter(Boolean).join(" · ")}
-        {" · "}<a className="now-link" href={activityHref(new Date(item.at * 1000).toISOString())} title="See in Activity"><time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time></a>
-      </small>
+      <Icon size={14} aria-hidden="true" />
+      <div>
+        <span>{item.title || item.site || item.app}</span>
+        <small>
+          {[item.app, item.title ? item.site : null, SOURCE_WORDS[item.source]].filter(Boolean).join(" · ")}
+          {" · "}<a className="now-link" href={activityHref(new Date(item.at * 1000).toISOString())} title="See in Activity"><time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time></a>
+        </small>
+      </div>
     </li>
   );
 }
 
 function WhyThis({ fact }: { fact: PersonalFact }) {
   return (
-    <details className="fact-why">
-      <summary aria-label={`Why this? ${fact.text}`}>Why this?</summary>
+    <details className="fact-drawer">
+      <summary aria-label={`Why this? ${fact.text}`}><ChevronRight size={14} aria-hidden="true" />Why this?</summary>
       {fact.evidence.length > 0 && (
         <ul>{fact.evidence.map((item) => <EvidenceRow key={item.eventId} item={item} />)}</ul>
       )}
@@ -135,12 +211,17 @@ function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
   return { busy, error, run };
 }
 
-/** The two things only the user can say about a choice. */
-export function DetailFields({ details, onChange, autoFocus = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean }) {
+/**
+ * The two things only the user can say about a choice. `asking` puts the first
+ * as a question and holds the second back until there is a reason.
+ */
+export function DetailFields({ details, onChange, autoFocus = false, asking = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean; asking?: boolean }) {
   return (
     <>
-      <TextField size="sm" label="Why (optional)" autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
-      <TextField size="sm" label="Ruled out (optional)" maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
+      <TextField size="sm" label={asking ? "Why did you choose this? (optional)" : "Why (optional)"} autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
+      {(!asking || details.reason.trim() || details.ruledOut) && (
+        <TextField size="sm" label={asking ? "What did you decide against? (optional)" : "Decided against (optional)"} hint="For example, another tool or place you considered." maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
+      )}
     </>
   );
 }
@@ -180,14 +261,27 @@ export function FactForm({ label, initial, submitLabel, busy, onSubmit, onCancel
   );
 }
 
-/** Why the user chose it and what they ruled out, when they said so. */
-function Details({ fact }: { fact: PersonalFact }) {
-  if (!fact.reason && !fact.ruledOut) return null;
+/** A decision at a glance: what was chosen against what was ruled out, and why in the user's own words. */
+function DecisionBody({ fact, earlier = false }: { fact: PersonalFact; earlier?: boolean }) {
   return (
-    <p className="fact-details">
-      {fact.reason && <span>Why: {fact.reason}</span>}
-      {fact.ruledOut && <span>Ruled out: {fact.ruledOut}</span>}
-    </p>
+    <>
+      <div className={`decision-sides${fact.ruledOut ? " has-both" : ""}`}>
+        <div className="decision-side is-chosen">
+          <span className="decision-mark" aria-hidden="true">{earlier ? <History size={15} /> : <Check size={15} />}</span>
+          <div>
+            <small>{earlier ? "Chosen before" : "Chosen"}</small>
+            <span className="decision-text">{fact.text}</span>
+          </div>
+        </div>
+        {fact.ruledOut && (
+          <div className="decision-side is-ruled-out">
+            <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+            <div><small>Ruled out: </small><s className="decision-text">{fact.ruledOut}</s></div>
+          </div>
+        )}
+      </div>
+      {fact.reason && <p className="decision-reason"><small>Why: </small><q>{fact.reason}</q></p>}
+    </>
   );
 }
 
@@ -205,26 +299,42 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
     setTimeout(() => editButton.current?.focus(), 0);
   };
   return (
-    <li className="fact-row">
-      <div className="fact-body">
-        <span className="fact-text">{fact.text}</span>
-        <Details fact={fact} />
-        <small>
-          {stale
-            ? `Still true? Nothing since ${day(fact.lastSupportedAt)}, so AI apps no longer get it`
-            : `${CATEGORY_WORDS[fact.category]} · Memoprism's guess from ${supportedDays(fact)}`}
-        </small>
+    <li className={`fact-card${stale ? " is-stale" : ""}${editing ? " is-editing" : ""}`}>
+      <div className="fact-card-body">
+        <div className="fact-card-claim">
+          <div className="fact-card-head">
+            <CategoryTile category={fact.category} />
+            <div>
+              <strong>{CATEGORY_WORDS[fact.category]}</strong>
+              <small>{stale ? "You approved it" : "Memoprism's guess"}</small>
+            </div>
+            {stale && <span className="fact-stale-tag"><History size={13} aria-hidden="true" />Still true?</span>}
+          </div>
+          <p className="fact-card-text">{fact.text}</p>
+          {/* Yes shares these too, so they are shown before the answer. */}
+          {(fact.reason || fact.ruledOut) && (
+            <p className="fact-card-details">
+              {fact.reason && <span>Why: {fact.reason}</span>}
+              {fact.ruledOut && <span>Ruled out: {fact.ruledOut}</span>}
+            </p>
+          )}
+        </div>
+        {!editing && (stale
+          ? <p className="fact-glance-note">Nothing since {day(fact.lastSupportedAt)}, so AI apps no longer get it.</p>
+          : <EvidenceGlance fact={fact} />)}
+        {editing && <FactForm label="Edit the wording" initial={{ text: fact.text }} submitLabel="Save and approve" busy={busy} onSubmit={(text) => void run("approve", text)} onCancel={stopEditing} />}
       </div>
       {!editing && (
-        <div className="fact-actions" role="group" aria-label={stale ? `Still true? ${fact.text}` : fact.text}>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(stale ? "still_true" : "approve")}>Yes</Button>
+        <div className="fact-card-actions" role="group" aria-label={stale ? `Still true? ${fact.text}` : fact.text}>
+          <Button className="fact-yes" size="sm" variant="secondary" icon={<Check size={15} />} disabled={busy} onClick={() => void run(stale ? "still_true" : "approve")}>Yes</Button>
           {!stale && <Button ref={editButton} size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(stale ? "no_longer_true" : "reject")}>No</Button>
         </div>
       )}
-      {editing && <FactForm label="Edit the wording" initial={{ text: fact.text }} submitLabel="Save and approve" busy={busy} onSubmit={(text) => void run("approve", text)} onCancel={stopEditing} />}
-      {error && <p className="now-error" role="alert">{error}</p>}
-      <WhyThis fact={fact} />
+      <div className="fact-card-foot">
+        {error && <p className="now-error" role="alert">{error}</p>}
+        <WhyThis fact={fact} />
+      </div>
     </li>
   );
 }
@@ -249,44 +359,59 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
     if (text === fact.text && (!next || (next.reason === details.reason && next.ruledOut === details.ruledOut))) return close();
     void run("edit", text, next).then((saved) => { if (saved) close(); });
   };
+  const provenance = [
+    fact.category === "decision" ? undefined : CATEGORY_WORDS[fact.category],
+    fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it",
+    fact.userEdited ? "edited by you" : undefined,
+  ].filter(Boolean).join(" · ");
+  const actions = !form && (
+    <div className="fact-tools">
+      {decision && <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>}
+      <IconButton ref={editButton} variant="ghost" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
+      <IconButton variant="ghost" size="sm" label={`Delete ${noun}: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+    </div>
+  );
   return (
-    <li className="fact-row">
-      <div className="fact-body">
-        <span className="fact-text">{fact.text}</span>
-        <Details fact={fact} />
-        <small>
-          {[CATEGORY_WORDS[fact.category], fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it", fact.userEdited ? "edited by you" : undefined].filter(Boolean).join(" · ")}
-        </small>
-      </div>
-      {!form && (
-        <div className="row-actions">
-          {decision && <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>}
-          <IconButton ref={editButton} variant="secondary" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
-          <IconButton variant="secondary" size="sm" label={`Delete ${noun}: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+    <li className={decision ? "decision-card" : "fact-chip"}>
+      {decision ? (
+        <>
+          <DecisionBody fact={fact} />
+          <div className="decision-foot"><small>{provenance}</small>{actions}</div>
+        </>
+      ) : (
+        <div className="fact-chip-main">
+          <CategoryTile category={fact.category} />
+          <div className="fact-chip-body">
+            <span className="fact-chip-text">{fact.text}</span>
+            <small>{provenance}</small>
+          </div>
+          {actions}
         </div>
       )}
-      {form === "edit" && (
-        <FactForm
-          label="Edit the wording"
-          initial={{ text: fact.text, details: decision || CHOICES.has(fact.category) ? details : undefined }}
-          submitLabel="Save"
-          busy={busy}
-          onSubmit={edit}
-          onCancel={close}
-        />
-      )}
-      {form === "change" && (
-        <FactForm
-          label="What did you decide instead?"
-          initial={{ text: "", details: { reason: "", ruledOut: "" } }}
-          submitLabel="Save new decision"
-          busy={busy}
-          onSubmit={(text, next) => void run("change", text, next)}
-          onCancel={close}
-        />
-      )}
-      {error && <p className="now-error" role="alert">{error}</p>}
-      {fact.category !== "decision" && <WhyThis fact={fact} />}
+      <div className="fact-card-foot">
+        {form === "edit" && (
+          <FactForm
+            label="Edit the wording"
+            initial={{ text: fact.text, details: decision || CHOICES.has(fact.category) ? details : undefined }}
+            submitLabel="Save"
+            busy={busy}
+            onSubmit={edit}
+            onCancel={close}
+          />
+        )}
+        {form === "change" && (
+          <FactForm
+            label="What did you decide instead?"
+            initial={{ text: "", details: { reason: "", ruledOut: "" } }}
+            submitLabel="Save new decision"
+            busy={busy}
+            onSubmit={(text, next) => void run("change", text, next)}
+            onCancel={close}
+          />
+        )}
+        {error && <p className="now-error" role="alert">{error}</p>}
+        {fact.category !== "decision" && <WhyThis fact={fact} />}
+      </div>
       <DeleteDialog fact={fact} noun={noun} open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />
     </li>
   );
@@ -313,14 +438,13 @@ function EarlierDecision({ fact, act, onDone }: { fact: PersonalFact; act: Act; 
   const [deleting, setDeleting] = useState(false);
   const { busy, error, run } = useRowAction(fact, act, onDone);
   return (
-    <li className="fact-row">
-      <div className="fact-body">
-        <span className="fact-text">{fact.text}</span>
-        <Details fact={fact} />
+    <li className="decision-card is-earlier">
+      <DecisionBody fact={fact} earlier />
+      <div className="decision-foot">
         <small>{fact.replacedAt ? `You changed it ${day(fact.replacedAt)}` : "You changed it"}</small>
-      </div>
-      <div className="row-actions">
-        <IconButton variant="secondary" size="sm" label={`Delete earlier decision: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+        <div className="fact-tools">
+          <IconButton variant="ghost" size="sm" label={`Delete earlier decision: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+        </div>
       </div>
       {error && <p className="now-error" role="alert">{error}</p>}
       <DeleteDialog fact={fact} noun="decision" open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />
@@ -341,16 +465,16 @@ function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: 
     if (!empty) void run("edit", fact.text, { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
   };
   return (
-    <form className="fact-ask" aria-label="Why you chose this" onSubmit={submit}>
-      <p className="fact-text">“{fact.text}”. Want to add why?</p>
+    <form className="fact-followup" aria-label="Why you chose this" onSubmit={submit}>
+      <div className="fact-followup-head"><CategoryTile category={fact.category} /><p>“{fact.text}”</p></div>
       <div className="fact-edit has-details">
-        <DetailFields details={details} onChange={setDetails} />
+        <DetailFields asking details={details} onChange={setDetails} />
         <div className="fact-form-actions">
           <Button type="submit" size="sm" variant="primary" disabled={busy || empty}>Save</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={onSkip}>Skip</Button>
         </div>
       </div>
-      <p className="memory-section-note">Only you know this, so Memoprism never fills it in. What you save is shared together with the fact.</p>
+      <p className="memory-section-note">AI apps you let read your profile get your answer with this fact, so their suggestions can fit it. Memoprism never guesses it.</p>
       {error && <p className="now-error" role="alert">{error}</p>}
     </form>
   );
@@ -392,7 +516,7 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
     decisionAnswered.current = isDecision(fact);
     // An edited fact stays in place, and so does its focus.
     if (action !== "edit") setAnswers((value) => value + 1);
-    if (action === "approve") setAskingId(CHOICES.has(fact.category) ? fact.id : undefined);
+    if (action === "approve") setAskingId(ASKS_WHY.has(fact.category) ? fact.id : undefined);
   };
   const stopAsking = () => {
     setAskingId(undefined);
@@ -461,22 +585,12 @@ export function FactsToReview() {
       </div>
       {failed && <p className="now-error" role="alert">{error}</p>}
       {waiting.length > 0 && <p className="memory-section-note">AI apps don't get these. Yes shares that fact with every app you let read your profile.</p>}
-      <ul className="fact-list">
+      <ul className="fact-cards">
         {waiting.slice(0, NOW_LIMIT).map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}
       </ul>
       <p className="fact-status" role="status">{message}</p>
       {question}
     </section>
-  );
-}
-
-function FactGroup({ title, headingRef, note, action, children }: { title: string; headingRef?: Ref<HTMLHeadingElement>; note?: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="memory-group">
-      {action ? <div className="fact-group-head"><h3 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h3>{action}</div> : <h3>{title}</h3>}
-      {note && <p className="memory-section-note">{note}</p>}
-      <ul className="fact-list">{children}</ul>
-    </div>
   );
 }
 
@@ -525,23 +639,23 @@ function Decisions({ headingRef, current, act, add, onDone, onAdded }: { heading
     }
   };
   return (
-    <>
-      <FactGroup
-        title="Decisions"
-        headingRef={headingRef}
-        note="What you chose, why, and what you ruled out, so an app doesn't suggest it again. A project's own decisions stay on its page in Projects."
-        action={!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
-      >
+    <div className="memory-group fact-group">
+      <div className="fact-group-title">
+        <h3 ref={headingRef} tabIndex={-1}>Decisions</h3>
+        {!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
+      </div>
+      <p className="fact-group-note">Apps can get what you chose, why, and what you ruled out, so they don't suggest it again. A project's own decisions stay on its page in Projects.</p>
+      <ul className="decision-cards">
         {adding && (
-          <li className="fact-row">
+          <li className="decision-card">
             <FactForm label="What did you decide?" initial={{ text: "", details: { reason: "", ruledOut: "" } }} submitLabel="Save decision" busy={busy} onSubmit={(text, details) => void save(text, details)} onCancel={close} />
             {error && <p className="now-error" role="alert">{error}</p>}
           </li>
         )}
         {current.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
-      </FactGroup>
-      {!current.length && !adding && <p className="field-hint">No decisions yet. Add one, or say why when you approve a fact.</p>}
-    </>
+      </ul>
+      {!current.length && !adding && <p className="fact-empty">No decisions yet. Add one, or say why when you approve a fact.</p>}
+    </div>
   );
 }
 
@@ -553,19 +667,24 @@ export function WaitingFacts({ facts }: { facts: Facts }) {
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);
   const waiting = data ? [...data.needsReview, ...data.suggested] : [];
   return (
-    <section className="memory-section" aria-labelledby="profile-waiting-title">
-      <div className="memory-section-head">
-        <h2 id="profile-waiting-title" ref={heading} tabIndex={-1}>Waiting for you</h2>
+    <section className="about-part" aria-labelledby="profile-waiting-title">
+      <div className="about-part-head">
+        <span className="about-part-icon is-waiting" aria-hidden="true"><MessageCircleQuestion size={20} /></span>
+        <div>
+          <h2 id="profile-waiting-title" ref={heading} tabIndex={-1}>Waiting for you</h2>
+          <p>AI apps don't get these. Yes moves a fact to the shared list below.</p>
+        </div>
       </div>
-      <p className="memory-section-note">AI apps don't get these. Yes moves a fact to the shared list below.</p>
       <p className="fact-status" role="status">{message}</p>
       {question}
       {error && <p className="now-error" role="alert">{error}</p>}
-      {waiting.length > 0 && <ul className="fact-list">{waiting.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
-      {data && !waiting.length && <p className="field-hint">Nothing right now. Memoprism suggests a fact when related activity shows up on different days.</p>}
+      {waiting.length > 0 && <ul className="fact-cards">{waiting.map((fact) => <FactQuestion key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
+      {data && !waiting.length && <p className="fact-empty">Nothing right now. Memoprism suggests a fact when related activity shows up on different days.</p>}
     </section>
   );
 }
+
+const byCategory = (facts: PersonalFact[]) => [...facts].sort((a, b) => CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category));
 
 /** About you, part two: approved facts, then decisions. */
 export function SharedFacts({ facts }: { facts: Facts }) {
@@ -573,15 +692,15 @@ export function SharedFacts({ facts }: { facts: Facts }) {
   const { heading, decisionsHeading, message, setMessage, onDone } = useAnswerFeedback(data, act);
   if (!data) return null;
   const shared = data.confirmed.filter((fact) => fact.shared);
-  const plain = shared.filter((fact) => !isDecision(fact));
+  const plain = byCategory(shared.filter((fact) => !isDecision(fact)));
   return (
     <>
       <p className="fact-status" role="status">{message}</p>
-      <div className="memory-group">
+      <div className="memory-group fact-group">
         <h3 ref={heading} tabIndex={-1}>Facts</h3>
         {plain.length > 0
-          ? <ul className="fact-list">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
-          : <p className="field-hint">No facts yet. The ones you say Yes to appear here.</p>}
+          ? <ul className="fact-chips">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+          : <p className="fact-empty">No facts yet. The ones you say Yes to appear here.</p>}
       </div>
       <Decisions headingRef={decisionsHeading as Ref<HTMLHeadingElement>} current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
     </>
@@ -594,12 +713,15 @@ export function UnsharedFacts({ facts }: { facts: Facts }) {
   const { heading, message, onDone } = useAnswerFeedback(data, act);
   const unshared = data?.confirmed.filter((fact) => !fact.shared) ?? [];
   if (!unshared.length && !message) return null;
+  const plain = byCategory(unshared.filter((fact) => !isDecision(fact)));
+  const decisions = unshared.filter(isDecision);
   return (
-    <div className="memory-group">
+    <div className="memory-group fact-group">
       <h3 ref={heading} tabIndex={-1}>Approved, but not shared</h3>
-      <p className="memory-section-note">These name an app or site you exclude.</p>
+      <p className="fact-group-note">These name an app or site you exclude.</p>
       <p className="fact-status" role="status">{message}</p>
-      <ul className="fact-list">{unshared.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+      {plain.length > 0 && <ul className="fact-chips">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
+      {decisions.length > 0 && <ul className="decision-cards">{decisions.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
     </div>
   );
 }
@@ -610,13 +732,13 @@ export function EarlierDecisions({ facts }: { facts: Facts }) {
   const { decisionsHeading, message, onDone } = useAnswerFeedback(data, act);
   if (!data?.earlier.length && !message) return null;
   return (
-    <div className="memory-group">
+    <div className="memory-group fact-group">
       <p className="fact-status" role="status">{message}</p>
       {data && data.earlier.length > 0 && (
-        <details className="fact-why">
-          <summary ref={decisionsHeading}>Earlier decisions ({data.earlier.length})</summary>
+        <details className="fact-drawer earlier-decisions">
+          <summary ref={decisionsHeading}><ChevronRight size={14} aria-hidden="true" />Earlier decisions ({data.earlier.length})</summary>
           <p>You changed your mind about these.</p>
-          <ul className="fact-list">{data.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+          <ul className="decision-cards">{data.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
         </details>
       )}
     </div>

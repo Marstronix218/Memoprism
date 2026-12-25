@@ -1,4 +1,8 @@
-import { ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, History, Plus, RotateCcw, Search, SquarePen } from "lucide-react";
+import {
+  AppWindow, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FileText, Folder, FolderPlus, GitCompareArrows, Globe,
+  Heart, History, Inbox, KeyRound, Lightbulb, Link2, OctagonAlert, Paperclip, Pin, Plus, RotateCcw, Ruler, ScanText, Search, Signpost, SquarePen, StickyNote, Target,
+  UserCheck, X, type LucideIcon,
+} from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -7,8 +11,10 @@ import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
+import { conflictOf, decisionLabel } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
+import { ProjectMark } from "../components/projects/ProjectMark";
 import { requestCreateProject } from "../components/projects/projectShared";
 import { errorMessage } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
@@ -37,6 +43,8 @@ import type {
   BriefSectionId,
   ChatMessage,
   McpRequest,
+  MemoryKind,
+  MemoryProvenance,
   ModelStatus,
   PredictionDashboard,
   ProjectBrief,
@@ -47,6 +55,9 @@ import type {
   WorkSearchResult,
   WorkThread,
 } from "../types";
+import "../components/facts.css";
+import "./home.css";
+import "./search.css";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
 export const FOCUS_ASK_EVENT = "memoprism:focus-ask";
@@ -116,13 +127,22 @@ function ContinueWorking() {
   const { projects } = useAppStatus();
   const now = useNow(60_000);
   const [briefFor, setBriefFor] = useState<string>();
+  const briefId = useId();
+  const cardsRef = useRef<HTMLUListElement>(null);
   const all = projects.data ?? [];
   const list = continueWorking(all);
   const suggested = all.filter((project) => project.status === "suggested").length;
+  const briefed = list.find((project) => project.id === briefFor);
+
+  // The panel sits below the cards, away from its button: closing it returns there.
+  const closeBrief = () => {
+    cardsRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus();
+    setBriefFor(undefined);
+  };
 
   return (
-    <section className="home-section" aria-labelledby="home-continue-title">
-      <div className="home-section-head">
+    <section className="home-block" aria-labelledby="home-continue-title">
+      <div className="home-block-head">
         <h2 id="home-continue-title">Continue working</h2>
         {list.length > 0 && <a className="now-link" href="#/projects">All projects <ChevronRight size={14} aria-hidden="true" /></a>}
       </div>
@@ -131,9 +151,9 @@ function ContinueWorking() {
       ) : projects.error && !projects.data ? (
         <p className="now-error" role="alert">Couldn't load your projects: {projects.error} <Button variant="secondary" size="sm" onClick={() => void projects.reload()}>Try again</Button></p>
       ) : list.length === 0 ? (
-        <div className="home-empty">
+        <div className="home-blank">
           <p>No projects yet. Create one for work you want Memoprism to keep together{suggested > 0 ? ", or review the ones it noticed" : ""}.</p>
-          <div className="home-empty-actions">
+          <div className="home-blank-actions">
             <Button variant="primary" size="sm" icon={<Plus size={15} />} onClick={requestCreateProject}>Create project</Button>
             {suggested > 0 && <a className="ghost-button" href="#/projects">Review {suggested} suggested project{suggested === 1 ? "" : "s"}</a>}
           </div>
@@ -141,37 +161,36 @@ function ContinueWorking() {
         </div>
       ) : (
         <>
-          <ul className="home-projects">
-            {list.map((project) => (
-              <li key={project.id} className="home-project">
-                <div className="home-project-row">
-                  <div className="home-project-main">
-                    <div className="home-project-title">
-                      <a href={projectHref(project.id)} title={project.name}>{project.name}</a>
-                      <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
-                    </div>
-                    {project.latestHeadline && <p>{project.latestHeadline}</p>}
-                  </div>
-                  <button
-                    type="button"
-                    className="home-project-brief"
-                    aria-expanded={briefFor === project.id}
-                    aria-label={`Prepare an AI brief for ${project.name}`}
-                    onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
-                  >
-                    <Copy size={14} aria-hidden="true" />Prepare an AI brief
-                  </button>
+          <ul ref={cardsRef} className="home-cards" data-count={list.length}>
+            {list.map((project, index) => (
+              <li key={project.id} className={`home-card${index === 0 ? " is-featured" : ""}`}>
+                <ProjectMark project={project} size={index === 0 ? "lg" : "md"} />
+                <div className="home-card-title">
+                  <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
+                  <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
                 </div>
-                {briefFor === project.id && (
-                  <div className="home-project-panel">
-                    <ProjectBriefPanel projectId={project.id} name={project.name} onClose={() => setBriefFor(undefined)} />
-                  </div>
-                )}
+                {project.latestHeadline && <p className="home-card-latest" title={project.latestHeadline}>{project.latestHeadline}</p>}
+                <button
+                  type="button"
+                  className="home-card-brief"
+                  aria-expanded={briefFor === project.id}
+                  aria-controls={briefFor === project.id ? briefId : undefined}
+                  aria-label={`Prepare an AI brief for ${project.name}`}
+                  onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
+                >
+                  <Copy size={14} aria-hidden="true" />Prepare an AI brief
+                </button>
               </li>
             ))}
           </ul>
+          {briefed && (
+            <div id={briefId} className="home-brief" role="group" aria-labelledby={`${briefId}-title`}>
+              <h3 id={`${briefId}-title`}>AI brief for {briefed.name}</h3>
+              <ProjectBriefPanel projectId={briefed.id} name={briefed.name} onClose={closeBrief} />
+            </div>
+          )}
           {!list.some((project) => project.lastActiveAt) && (
-            <div className="home-empty">
+            <div className="home-blank">
               <p>No activity on your projects yet. As you work, Memoprism links what it sees to them.</p>
               <CaptureNote />
             </div>
@@ -199,8 +218,13 @@ function CaptureNote() {
 
 /* Needs your attention and Recently remembered ----------------------------- */
 
+type AttentionKind = "request" | "suggestion" | "conflict" | "update";
+
+const ATTENTION_ICONS: Record<AttentionKind, LucideIcon> = { request: KeyRound, suggestion: FolderPlus, conflict: GitCompareArrows, update: Inbox };
+
 interface AttentionItem {
   id: string;
+  kind: AttentionKind;
   text: string;
   href: string;
   action: string;
@@ -224,18 +248,18 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (pending.length) {
-    items.push({ id: "agent-requests", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
+    items.push({ id: "agent-requests", kind: "request", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
   }
   const suggested = projects.filter((project) => project.status === "suggested").length;
   if (suggested) {
-    items.push({ id: "suggestions", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
+    items.push({ id: "suggestions", kind: "suggestion", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
   }
   const active = projects.filter((project) => project.status === "active");
   for (const entry of memory) {
     const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
-    const conflicts = entry.items.filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
+    const conflicts = entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status)).length;
     if (project && conflicts) {
-      items.push({ id: `conflicts-${project.id}`, text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
+      items.push({ id: `conflicts-${project.id}`, kind: "conflict", text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
     }
   }
   const updates = new Map<string, { project: ProjectRecord; count: number }>();
@@ -246,7 +270,7 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
     updates.set(project.id, { project, count: (updates.get(project.id)?.count ?? 0) + 1 });
   }
   for (const { project, count: value } of updates.values()) {
-    items.push({ id: `updates-${project.id}`, text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
+    items.push({ id: `updates-${project.id}`, kind: "update", text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
   }
   return items;
 }
@@ -273,6 +297,20 @@ export function recentlyRemembered(memory: ProjectMemory[], projects: ProjectRec
     .slice(0, REMEMBERED_LIMIT);
 }
 
+const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> = {
+  objective: { label: "Objective", icon: Target },
+  decision: { label: "Decision", icon: Signpost },
+  blocker: { label: "Blocker", icon: OctagonAlert },
+  open_question: { label: "Open question", icon: CircleHelp },
+  completed: { label: "Done", icon: CircleCheck },
+  finding: { label: "Finding", icon: Lightbulb },
+  constraint: { label: "Constraint", icon: Ruler },
+  preference: { label: "Preference", icon: Heart },
+  fact: { label: "Fact", icon: Pin },
+};
+
+const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
+
 /** Both read project memory, so they share one request. */
 function HomeMemory() {
   const { projects, mcp } = useAppStatus();
@@ -290,40 +328,53 @@ function HomeMemory() {
   });
   const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);
 
+  if (!attention.length && !remembered.length) return null;
   return (
-    <>
+    <div className="home-pair">
       {attention.length > 0 && (
-        <section className="home-section" aria-labelledby="home-attention-title">
-          <div className="home-section-head"><h2 id="home-attention-title">Needs your attention</h2></div>
-          <ul className="home-list">
-            {attention.map((item) => (
-              <li key={item.id} className="home-item">
-                <span>{item.text}</span>
-                <a className="now-link" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
-              </li>
-            ))}
+        <section className="home-block" aria-labelledby="home-attention-title">
+          <div className="home-block-head"><h2 id="home-attention-title">Needs your attention</h2></div>
+          <ul className="home-tasks">
+            {attention.map((item) => {
+              const Icon = ATTENTION_ICONS[item.kind];
+              return (
+                <li key={item.id} className={`home-task is-${item.kind}`}>
+                  <div className="home-task-what">
+                    <span className="home-task-icon" aria-hidden="true"><Icon size={17} /></span>
+                    <span>{item.text}</span>
+                  </div>
+                  <a className="home-task-action" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
       {remembered.length > 0 && (
-        <section className="home-section" aria-labelledby="home-remembered-title">
-          <div className="home-section-head"><h2 id="home-remembered-title">Recently remembered</h2></div>
-          <ul className="home-list">
-            {remembered.map(({ item, project }) => (
-              <li key={item.id} className="home-item home-memory">
-                <div>
-                  <span>{item.text}</span>
-                  <small>
-                    <a href={projectHref(project.id, "context")}>{project.name}</a>
-                    {" · "}{[item.kind === "decision" ? "Decision" : undefined, provenanceWords(item.provenance, item.sourceAgentName), relativeSeconds(item.updatedAt, now)].filter(Boolean).join(" · ")}
-                  </small>
-                </div>
-              </li>
-            ))}
-          </ul>
+        <section className="home-block" aria-labelledby="home-remembered-title">
+          <div className="home-block-head"><h2 id="home-remembered-title">Recently remembered</h2></div>
+          <ol className="home-trail">
+            {remembered.map(({ item, project }) => {
+              const { label, icon: Icon } = REMEMBERED_KINDS[item.kind];
+              const Source = PROVENANCE_ICONS[item.provenance];
+              return (
+                <li key={item.id} className="home-memo">
+                  <span className="home-memo-icon" aria-hidden="true"><Icon size={16} /></span>
+                  <div>
+                    <p className="home-memo-kind">
+                      <strong>{label}</strong><span aria-hidden="true"> · </span>
+                      <span className={`home-memo-source is-${item.provenance}`}><Source size={13} aria-hidden="true" />{provenanceWords(item.provenance, item.sourceAgentName)}</span>
+                    </p>
+                    <p className="home-memo-text">{item.text}</p>
+                    <small><a href={projectHref(project.id, "context")} title={project.name}>{project.name}</a><span>{relativeSeconds(item.updatedAt, now)}</span></small>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
         </section>
       )}
-    </>
+    </div>
   );
 }
 
@@ -626,17 +677,31 @@ function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onSt
   );
 }
 
-const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Remembered" };
-
 /** Why a search came back empty: an empty period, nothing to look for, or no match. */
+/** "Which app was I in before this?" checks app switches only; no other search across all work has this range. */
+export function isAppSwitchSearch(result: WorkSearchResult): boolean {
+  return !result.project && result.rangeLabel === "the last 24 hours";
+}
+
+/** What a search that found nothing looked through. Naming a time leaves out more, so the text says so. */
+export function searchedText(result?: WorkSearchResult): string {
+  if (result?.project) {
+    return "What Memoprism searches in a project depends on the question: a clock time covers only the project's activity then, and a day or week leaves out older sessions and memory. Try other words, or no time.";
+  }
+  return result && result.rangeLabel !== "the last 30 days"
+    ? `Memoprism looked only at window and page titles, files, searches and on-screen summaries from ${result.rangeLabel}. To include the facts, decisions and notes you gave it, search without naming a time.`
+    : "Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.";
+}
+
 export function emptySearchText(result: WorkSearchResult): string {
   if (result.wholePeriod) {
     return `Memoprism has nothing to show from ${result.rangeLabel}. Apps and sites you excluded, and times when capture was paused, don't appear here.`;
   }
+  if (isAppSwitchSearch(result)) return "Memoprism found no other app in front in the last 24 hours.";
   if (!result.terms.length && !result.project) {
     return "The words in that question are too short or too common to search for. Try naming a page, file or subject with a longer word.";
   }
-  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.`;
+  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. ${searchedText(result)}`;
 }
 
 /** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
@@ -662,15 +727,131 @@ function HitDetail({ text }: { text: string }) {
 function SeenAt({ at }: { at: string }) {
   const time = new Date(at);
   if (Number.isNaN(time.getTime())) return null;
-  return (
-    <small>
-      <a className="now-link" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>
-    </small>
-  );
+  return <a className="hit-when" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>;
 }
 
 function formatDateTime(time: Date): string {
   return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(time);
+}
+
+/** Why the user chose something and what they ruled out, as search words them; undefined when the words can't be told apart. */
+function parseChoice(text = ""): { reason?: string; ruledOut?: string } | undefined {
+  if (!text) return {};
+  if (/^ruled out: /i.test(text)) return { ruledOut: text.slice("ruled out: ".length) };
+  if (!/^reason: /i.test(text)) return undefined;
+  const parts = text.slice("reason: ".length).split("; ruled out: ");
+  return parts.length > 2 ? undefined : { reason: parts[0], ruledOut: parts[1] };
+}
+
+const MEMORY_NOUNS: Record<string, MemoryKind> = {
+  objective: "objective", decision: "decision", blocker: "blocker", "open question": "open_question", "completed item": "completed",
+  finding: "finding", constraint: "constraint", preference: "preference", fact: "fact",
+};
+/** Statuses that change how an item reads. The rest are what its kind already says. */
+const PAST_STATUS: Record<string, string> = { superseded: "Superseded", historical: "No longer current", resolved: "Resolved", stale: "Not seen recently" };
+const MEMORY_DETAIL = /^([a-z ]+) · ([a-z]+) · (confirmed|observed|inferred|reported by .+?)(?: · (because |(?=reason: |ruled out: ))([\s\S]+))?$/;
+
+interface MemoryDetail { kind: MemoryKind; past?: string; provenance: MemoryProvenance; who: string; words?: string; own: boolean }
+
+/** A project memory item's kind, state and source, which search sends as one line. Undefined for any other text. */
+function parseMemoryDetail(text?: string): MemoryDetail | undefined {
+  const [, noun, status, source, lead, words] = MEMORY_DETAIL.exec(text ?? "") ?? [];
+  const kind = MEMORY_NOUNS[noun];
+  if (!kind) return undefined;
+  const agent = source.startsWith("reported by ") ? source.slice("reported by ".length) : undefined;
+  const provenance: MemoryProvenance = agent ? "agent_reported" : source === "confirmed" ? "user_confirmed" : (source as MemoryProvenance);
+  const note = words === "you wrote it in a note";
+  return { kind, past: PAST_STATUS[status], provenance, who: note ? "You wrote this" : provenanceWords(provenance, agent), words: note ? undefined : words, own: lead === "" };
+}
+
+/** An attached resource's detail starts with what it is: "Link attached to Atlas · …". */
+const RESOURCE_ICONS: Record<string, LucideIcon> = { Note: StickyNote, Text: FileText, File: FileText, Folder, Link: Link2 };
+
+type HitForm = "session" | "seen" | "screen" | "resource" | "decision" | "fact" | "memory";
+
+function hitForm(hit: WorkSearchHit, memory?: MemoryDetail): HitForm {
+  if (hit.kind === "screen") return "screen";
+  if (hit.kind === "activity") return hit.source === "session" ? "session" : "seen";
+  // Attached resources come back as memory hits marked by their source.
+  if (hit.source === "resource") return "resource";
+  if (hit.source === "decision" || memory?.kind === "decision") return "decision";
+  return hit.source === "fact" ? "fact" : "memory";
+}
+
+/** One search hit. Each kind has its own form; the title leads, and where it is from and when stay quiet below it. */
+function SearchHit({ hit, now }: { hit: WorkSearchHit; now: Date }) {
+  const url = reopenableWebUrl(hit.url);
+  const memory = hit.kind === "memory" && hit.source !== "resource" ? parseMemoryDetail(hit.detail) : undefined;
+  const form = hitForm(hit, memory);
+  const choice = form === "decision" || memory?.own ? parseChoice(memory ? (memory.own ? memory.words : "") : hit.detail) : undefined;
+  // A decision whose words can't be taken apart is shown as one text, never guessed at.
+  const sides = form === "decision" && choice;
+  const kinds: Record<HitForm, { label: string; icon: LucideIcon }> = {
+    session: { label: "Work session", icon: History },
+    seen: { label: "Seen", icon: url ? Globe : AppWindow },
+    screen: { label: "On screen", icon: ScanText },
+    resource: { label: "Attached knowledge", icon: RESOURCE_ICONS[/^\w+/.exec(hit.detail ?? "")?.[0] ?? ""] ?? Paperclip },
+    decision: { label: memory ? "Decision" : "Your decision", icon: Signpost },
+    fact: { label: "About you", icon: UserCheck },
+    memory: memory ? REMEMBERED_KINDS[memory.kind] : { label: "Remembered", icon: hit.userConfirmed ? StickyNote : Lightbulb },
+  };
+  const { label, icon: Icon } = kinds[form];
+  const where = [
+    form === "resource" ? "You attached this" : form === "fact" || (form === "decision" && !memory) ? "You approved this" : memory ? memory.who
+      : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
+    memory?.past,
+    hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
+    hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
+  ].filter(Boolean).join(" · ");
+  const detail = memory ? (memory.own && choice ? undefined : memory.words) : sides ? undefined : hit.detail;
+  const open = url && <OpenButton url={url} label={hit.title} />;
+  const meta = (
+    <p className="hit-meta">
+      <span className="hit-kind">{label}</span>
+      {where && <small>{where}</small>}
+      {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
+    </p>
+  );
+  const why = choice?.reason ? <p className="hit-why"><small>Why: </small><q>{choice.reason}</q></p> : null;
+  // Only the user's own reason is quoted.
+  const reasoning = memory && detail && !memory.own ? <p className="hit-why"><small>Why: </small>{detail}</p> : null;
+  if (sides) {
+    const settled = !memory || memory.provenance === "user_confirmed";
+    const past = memory?.past;
+    return (
+      <li className={`hit is-decision${past ? " is-earlier" : ""}`}>
+        <div className={`decision-sides${sides.ruledOut ? " has-both" : ""}`}>
+          <div className={`decision-side is-chosen${settled ? "" : " is-unconfirmed"}`}>
+            <span className="decision-mark" aria-hidden="true">{past ? <History size={15} /> : settled ? <Check size={15} /> : <Signpost size={14} />}</span>
+            <div><small>{settled && past ? "Chosen before" : decisionLabel(memory?.provenance ?? "user_confirmed")} </small><strong className="decision-text">{hit.title}</strong></div>
+          </div>
+          {sides.ruledOut && (
+            <div className="decision-side is-ruled-out">
+              <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+              <div><small>Ruled out: </small><s className="decision-text">{sides.ruledOut}</s></div>
+            </div>
+          )}
+        </div>
+        {why ?? reasoning}
+        {meta}
+      </li>
+    );
+  }
+  return (
+    <li className={`hit is-${form}${hit.kind === "memory" && (memory ? memory.provenance === "inferred" : !hit.userConfirmed) ? " is-guess" : ""}`}>
+      <span className="hit-icon" aria-hidden="true"><Icon size={17} /></span>
+      <div className="hit-body">
+        <strong>{hit.title}</strong>
+        {form === "screen" && detail
+          ? <div className="hit-summary"><small>Summary written by the on-device model</small><HitDetail text={detail} /></div>
+          : reasoning ?? (detail && <HitDetail text={detail} />)}
+        {why}
+        {choice?.ruledOut && <p className="hit-why"><small>Ruled out: </small><s>{choice.ruledOut}</s></p>}
+        {meta}
+      </div>
+      {open}
+    </li>
+  );
 }
 
 /** Hits from one search; `title` replaces "Found in …" when Search groups them. `answered`: an answer is shown with them. */
@@ -684,42 +865,21 @@ export function SearchHits({ result, title, answered }: { result: WorkSearchResu
       <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${/^the\b/i.test(result.rangeLabel) ? "in " : ""}${result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
       {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
+        className="hits"
         items={result.hits}
         limit={HITS_LIMIT}
-        render={(hit, index) => {
-          const url = reopenableWebUrl(hit.url);
-          // Attached resources come back as memory hits marked by their source.
-          const attached = hit.kind === "memory" && hit.source === "resource";
-          const fact = hit.source === "fact" || hit.source === "decision";
-          const where = [
-            attached ? "You attached this" : fact ? "You approved this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
-            hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
-            hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
-          ].filter(Boolean).join(" · ");
-          return (
-            <li key={`${hit.kind}-${hit.title}-${index}`} className={`now-hit ${hit.kind}`}>
-              <span className="now-hit-kind">{attached ? "Attached knowledge" : hit.source === "decision" ? "Your decision" : fact ? "About you" : HIT_KIND[hit.kind]}</span>
-              <div>
-                <strong>{hit.title}</strong>
-                {hit.detail && <HitDetail text={hit.detail} />}
-                {where && <small>{where}</small>}
-                {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
-              </div>
-              {url && <OpenButton url={url} label={hit.title} />}
-            </li>
-          );
-        }}
+        render={(hit, index) => <SearchHit key={`${hit.kind}-${hit.title}-${index}`} hit={hit} now={now} />}
       />
     </div>
   );
 }
 
-function OpenButton({ url, label, children }: { url: string; label: string; children?: ReactNode }) {
+function OpenButton({ url, label }: { url: string; label: string }) {
   const [state, setState] = useState<"idle" | "error">("idle");
   return (
     <button
       type="button"
-      className="now-open"
+      className="hit-open"
       aria-label={`Open ${label} in your browser`}
       title={state === "error" ? "Couldn't open this link" : displayUrl(url)}
       onClick={() => {
@@ -727,7 +887,7 @@ function OpenButton({ url, label, children }: { url: string; label: string; chil
         void api.openResource(url).catch(() => setState("error"));
       }}
     >
-      {children}{state === "error" ? <span className="now-open-error">Couldn't open</span> : <ArrowUpRight size={15} aria-hidden="true" />}
+      {state === "error" ? <span className="now-open-error">Couldn't open</span> : <>Open<ArrowUpRight size={15} aria-hidden="true" /></>}
     </button>
   );
 }

@@ -75,6 +75,72 @@ describe("Search", () => {
     expect(within(remembered).getByText("You wrote this")).toBeInTheDocument();
   });
 
+  it("shows a decision's sides, and calls only what the user confirmed chosen", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({
+      hits: [
+        { kind: "memory", source: "decision", title: "Use Tauri", detail: "Reason: smaller download; ruled out: Electron", userConfirmed: true },
+        { kind: "memory", source: "memory", title: "Use capabilities", detail: "decision · current · reported by Claude Code · because the runtime enforces them", userConfirmed: false },
+        { kind: "memory", source: "memory", title: "Write a bridge", detail: "decision · superseded · confirmed", userConfirmed: true },
+        { kind: "memory", source: "decision", title: "Odd words", detail: "Reason: a; ruled out: b; ruled out: c", userConfirmed: true },
+      ],
+    }));
+    await renderAt("#/search?q=tauri", "Search");
+    const row = async (title: string) => (await screen.findByText(title)).closest("li")!;
+    const mine = await row("Use Tauri");
+    expect(mine).toHaveTextContent("Chosen Use Tauri");
+    expect(mine).toHaveTextContent("Ruled out: Electron");
+    expect(mine).toHaveTextContent("Why: smaller download");
+    const reported = await row("Use capabilities");
+    expect(reported).toHaveTextContent("Reported choice");
+    expect(reported).toHaveTextContent("Why: the runtime enforces them");
+    expect(reported).toHaveTextContent("Reported by Claude Code");
+    expect(reported).not.toHaveTextContent("Chosen");
+    expect(await row("Write a bridge")).toHaveTextContent("Chosen before");
+    // Words that can't be told apart are shown as they are.
+    expect(await row("Odd words")).toHaveTextContent("Reason: a; ruled out: b; ruled out: c");
+  });
+
+  it("says before a search what a project search covers and how far back", async () => {
+    await renderAt("#/search?project=prj_research_copilot", "Search");
+    const sources = await screen.findByRole("region", { name: "What Search looks through" });
+    expect(sources).toHaveTextContent("Project memory");
+    expect(sources).not.toHaveTextContent("About you");
+    expect(sources).toHaveTextContent("project memory has no time limit. Pages, files and on-screen summaries are kept for 30 days");
+    const examples = screen.getByRole("group", { name: "Example questions" });
+    fireEvent.click(within(examples).getByRole("button", { name: "This week’s work" }));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("What did I work on this week?", "prj_research_copilot"));
+  });
+
+  it("says a search that named a time left out facts and notes", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], rangeLabel: "yesterday" }));
+    await renderAt("#/search?q=tauri%20yesterday", "Search");
+    expect(await screen.findByText(/^Nothing in all your work matched/)).toHaveTextContent("on-screen summaries from yesterday. To include the facts, decisions and notes you gave it, search without naming a time.");
+  });
+
+  it("says what an empty search for the previous app checked", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], terms: [], rangeLabel: "the last 24 hours" }));
+    await renderAt("#/search?q=which%20app%20was%20I%20in%20before%20this", "Search");
+    expect(await screen.findByText("Memoprism found no other app in front in the last 24 hours.")).toBeInTheDocument();
+    expect(screen.queryByText(/without naming a time/)).not.toBeInTheDocument();
+  });
+
+  it("doesn't say an empty project search looked at facts about you", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], project: "Research Copilot", rangeLabel: "Research Copilot, yesterday, 15:00" }));
+    await renderAt("#/search?project=prj_research_copilot&q=tauri%20at%203pm", "Search");
+    const empty = await screen.findByText(/^Nothing in Research Copilot matched/);
+    expect(empty).toHaveTextContent("a clock time covers only the project's activity then");
+    expect(empty).not.toHaveTextContent("facts");
+  });
+
+  it("shows a long list of matches in full only when asked", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: Array.from({ length: 30 }, (_, index) => ({ kind: "activity" as const, title: `Tauri page ${index + 1}`, appName: "Google Chrome", lastSeenAt: new Date().toISOString() })) }));
+    await renderAt("#/search?q=tauri", "Search");
+    const list = await screen.findByRole("region", { name: "Work sessions and activity" });
+    expect(within(list).queryByText("Tauri page 30")).not.toBeInTheDocument();
+    fireEvent.click(within(list).getByRole("button", { name: /^Show \d+ more/ }));
+    expect(within(list).getByText("Tauri page 30")).toBeInTheDocument();
+  });
+
   it("runs the query it was opened with", async () => {
     await renderAt("#/search?q=tauri", "Search");
 

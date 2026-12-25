@@ -4,30 +4,40 @@ import {
   BarChart3,
   Check,
   ChevronRight,
+  CircleCheck,
+  CircleDot,
   Clock3,
-  Command,
+  CornerDownRight,
   Eye,
   FileCode2,
   FlaskConical,
   FolderOpen,
+  GitCommitHorizontal,
+  Globe2,
   Inbox,
+  Info,
   LayoutDashboard,
+  Lightbulb,
   LockKeyhole,
   Pause,
   ScanText,
   Search,
   Settings,
   Share2,
+  ShieldAlert,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
+  Telescope,
   Trash2,
   UserRound,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import "./pages/projects.css";
+import "./pages/activity.css";
+import "./pages/settings.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -45,7 +55,6 @@ import {
   errorMessage,
   Modal,
   PageHeader,
-  PanelHeader,
   RangePicker,
   ResourceState,
   Segmented,
@@ -219,7 +228,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
         {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Turn on Labs in Settings, under Advanced, to use this." /> : page}
       </main>
-      <McpApprovals />
+      <McpApprovals listed={path === "/agents"} />
       <UndoBar />
       <CloseNotice />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
@@ -579,7 +588,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       <div className="sidebar-spacer" />
 
       <button type="button" className="palette-hint" onClick={onOpenPalette}>
-        <Command size={14} aria-hidden="true" /> <span>Command menu</span> <Kbd keys={["mod", "K"]} />
+        <span>Command menu</span> <Kbd keys={["mod", "K"]} />
       </button>
 
       <SidebarCaptureCard />
@@ -625,32 +634,38 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
 
   if (visible.length === 0 && insights.length === 0) return null;
   return (
-    <section className="recommendation-section" aria-label="Suggestions">
-      <div className="section-title-row">
-        <div><div className="eyebrow">Suggestions</div><h2>From your recent activity</h2></div>
+    <section className="attention-suggestions" aria-label="Suggestions">
+      <div className="attention-block-head">
+        <h3>From your recent activity</h3>
         <small>Guesses, not conclusions · dismiss anything that doesn’t fit</small>
       </div>
-      <div className="recommendation-grid">
+      <div className="suggestion-cards">
         {visible.map((recommendation) => (
-          <article className={`recommendation-card ${recommendation.kind}`} key={recommendation.id}>
-            <div className="recommendation-top">
-              <span><Sparkles size={13} />Next step</span>
-              <button disabled={pendingId === recommendation.id} aria-label={`Dismiss ${recommendation.title}`} title="Dismiss" onClick={() => void dismiss(recommendation)}><X size={15} /></button>
+          <article className="suggestion-card" key={recommendation.id}>
+            <div className="suggestion-body">
+              <div className="suggestion-kind">
+                <span className="suggestion-icon" aria-hidden="true"><Lightbulb size={16} /></span>
+                <span>Next step</span>
+                <button type="button" className="suggestion-dismiss" disabled={pendingId === recommendation.id} aria-label={`Dismiss ${recommendation.title}`} title="Dismiss" onClick={() => void dismiss(recommendation)}><X size={15} aria-hidden="true" /></button>
+              </div>
+              <h4>{recommendation.title}</h4>
+              <p>{recommendation.body}</p>
+              <Button variant="ghost" size="sm" className="suggestion-feedback" disabled={pendingId === recommendation.id} onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</Button>
             </div>
-            <h3>{recommendation.title}</h3>
-            <p>{recommendation.body}</p>
-            <details><summary>Why Memoprism suggested this</summary><p>{recommendation.evidence}</p></details>
-            <button disabled={pendingId === recommendation.id} className="recommendation-feedback" onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</button>
+            <details className="suggestion-why"><summary><ChevronRight size={14} aria-hidden="true" />Why Memoprism suggested this</summary><p>{recommendation.evidence}</p></details>
           </article>
         ))}
         {insights.map((insight) => (
-          <article className="recommendation-card pattern" key={insight.id}>
-            <div className="recommendation-top">
-              <span><BarChart3 size={13} />Pattern · {insight.metric}</span>
+          <article className="suggestion-card is-pattern" key={insight.id}>
+            <div className="suggestion-body">
+              <div className="suggestion-kind">
+                <span className="suggestion-icon" aria-hidden="true"><BarChart3 size={16} /></span>
+                <span>Pattern · {insight.metric}</span>
+              </div>
+              <h4>{insight.title}</h4>
+              <p>{insight.description}</p>
             </div>
-            <h3>{insight.title}</h3>
-            <p>{insight.description}</p>
-            <details><summary>Why Memoprism noticed this</summary><p>{insight.evidence}</p></details>
+            <details className="suggestion-why"><summary><ChevronRight size={14} aria-hidden="true" />Why Memoprism noticed this</summary><p>{insight.evidence}</p></details>
           </article>
         ))}
       </div>
@@ -659,47 +674,35 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
   );
 }
 
-function UsageBars({ items }: { items: UsageSlice[] }) {
-  return (
-    <div className="usage-list">
-      {items.map((item) => (
-        <div className="usage-row" key={item.name}>
-          <div className="usage-meta">
-            <span>{item.name}</span>
-            <small>{item.detail}</small>
-          </div>
-          <div className="usage-track"><span style={{ width: `${item.percentage}%`, backgroundColor: item.color }} /></div>
-          <strong>{formatPercentage(item.percentage)}</strong>
-          <time>{formatDuration(item.seconds)}</time>
-        </div>
-      ))}
-    </div>
-  );
-}
+const USAGE_SHOWN = 8;
+/** The backend sends at most this many rows; shares are still of the whole total. */
+const USAGE_LIMIT = 25;
 
-function DonutSummary({ items }: { items: UsageSlice[] }) {
-  const gradient = items
-    .reduce<{ stop: number; segments: string[] }>(
-      (acc, item) => {
-        const start = acc.stop;
-        acc.stop += item.percentage;
-        acc.segments.push(`${item.color} ${start}% ${acc.stop}%`);
-        return acc;
-      },
-      { stop: 0, segments: [] },
-    )
-    .segments.join(", ");
+/** Time per app or site, longest first. One hue: the length and the numbers carry the meaning. */
+function UsageBars({ title, subtitle, items, kind }: { title: string; subtitle: string; items: UsageSlice[]; kind: "app" | "site" }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, USAGE_SHOWN);
   return (
-    <div className="donut-layout">
-      <div className="donut" style={{ background: `conic-gradient(${gradient})` }}>
-        <div><strong>{items.length - 1}</strong><span>top sites</span></div>
-      </div>
-      <div className="legend">
-        {items.map((item) => (
-          <div key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{formatPercentage(item.percentage)}</strong></div>
-        ))}
-      </div>
-    </div>
+    <section className={`usage-card is-${kind}`} aria-label={title}>
+      <h3>{title}</h3>
+      <p>{subtitle}</p>
+      {items.length ? (
+        <ul className="usage-bars">
+          {shown.map((item) => (
+            <li key={item.name}>
+              <span className="usage-name">{item.name}{item.detail && <small>{item.detail}</small>}</span>
+              <strong>{formatDuration(item.seconds)}</strong>
+              <span className="usage-share">{formatPercentage(item.percentage)}</span>
+              <span className="usage-bar" aria-hidden="true"><i style={{ width: `${item.percentage}%` }} /></span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="usage-none">No time recorded for these dates.</p>}
+      {items.length > USAGE_SHOWN && (
+        <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${items.length - USAGE_SHOWN} more`}</Button>
+      )}
+      {all && items.length >= USAGE_LIMIT && <p className="usage-limit">Only the {USAGE_LIMIT} with the most time are listed.</p>}
+    </section>
   );
 }
 
@@ -869,14 +872,14 @@ function ActivityPage({ at }: { at?: string }) {
   }, [focusAt, focusId, settled, tab]);
   const hasMore = shownRows < entries.length;
   return (
-    <div className="page">
+    <div className="page activity-page">
       <PageHeader
         eyebrow="What was recorded"
         title="Your local timeline"
         description="The apps, pages and file saves Memoprism recorded. Cards marked Screen context are summaries written on this Mac, so check them against the rows below."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
-      <div className="activity-tabs">
+      <div className="activity-views">
         <Segmented
           label="Activity view"
           value={tab}
@@ -888,14 +891,14 @@ function ActivityPage({ at }: { at?: string }) {
         <ScreenContextView />
       ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
-          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>{summary.data ? `Where your time went ${RANGE_WORDS[summary.data.range] ?? ""} · ` : ""}not a productivity score</small></div>
+          <div className="attention-title"><h2>Attention summary</h2><small>{summary.data ? `Where your time went ${RANGE_WORDS[summary.data.range] ?? ""} · ` : ""}not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
               <>
               <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
-              <div className="attention-grid">
-                <section className="panel"><PanelHeader title="Application attention" subtitle="Total time each app was in front, and its share of all app time" /><UsageBars items={data.appUsage} /></section>
-                <section className="panel"><PanelHeader title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" /><DonutSummary items={data.siteUsage} /></section>
+              <div className="usage-cards">
+                <UsageBars kind="app" title="Application attention" subtitle="Total time each app was in front, and its share of all app time" items={data.appUsage} />
+                <UsageBars kind="site" title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" items={data.siteUsage} />
               </div>
               </>
             )}
@@ -903,23 +906,23 @@ function ActivityPage({ at }: { at?: string }) {
         </section>
       ) : (
         <>
-          <div className="toolbar">
-            <TextField className="search-field" prefix={<Search size={16} aria-hidden="true" />} aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" />
-            <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
+          <div className="activity-tools">
+            <TextField className="activity-filter" prefix={<Search size={16} aria-hidden="true" />} aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" />
+            <span className="activity-kept"><LockKeyhole size={14} aria-hidden="true" /> Stored locally for 30 days</span>
           </div>
-          <section className="panel activity-panel">
-            <EditorChangeSummary events={filtered ?? []} />
+          <section className="activity-day">
+            <SavedFiles events={filtered ?? []} />
             <ResourceState data={events} error={resource.error} loading={resource.loading || !resource.error} reload={resource.reload}>
               {() => (
                 <>
                   {entries.some(({ event }) => event.source === "history") && (
-                    <p className="activity-note">Times on “history” rows come from your browser: how long a page stayed open, even in the background. Visits over 12 hours, or with no time from the browser, show “visited”.</p>
+                    <p className="history-note"><Info size={14} aria-hidden="true" /><span>Times on “history” rows come from your browser: how long a page stayed open, even in the background. Visits over 12 hours, or with no time from the browser, show “visited”.</span></p>
                   )}
                   {!events?.length && !items.length && !query
                     ? <EmptyState title="Nothing recorded on this day" detail="Memoprism keeps activity for 30 days, so older days are empty." />
                     : <ActivityList items={visibleItems} events={filtered ?? []} linkedId={focusId} />}
                   {hasMore && (
-                    <div className="activity-load-more">
+                    <div className="activity-more">
                       <span>Showing {shownRows} of {entries.length} rows</span>
                       <Button variant="secondary" size="sm" onClick={() => setVisibleCount(rowLimit + ACTIVITY_PAGE_SIZE)}>
                         Show more
@@ -936,47 +939,50 @@ function ActivityPage({ at }: { at?: string }) {
   );
 }
 
-/** A screen summary over the timeline rows that started inside its window. */
+/** A screen summary over the timeline rows that started inside its window. The model wrote it, so it says so. */
 function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   const from = formatTime(new Date(segment.startedAt * 1000).toISOString());
   const to = formatTime(new Date(segment.endedAt * 1000).toISOString());
   return (
-    <article className="screen-span-header" aria-label={`Screen context ${from}–${to}`}>
-      <div className="screen-span-body">
-        <header>
-          <ScanText size={14} aria-hidden="true" />
-          <strong>{segment.title}</strong>
-          <small>Screen context · {from}–{to}</small>
-        </header>
+    <article className="summary-row" aria-label={`Screen context ${from}–${to}`}>
+      <time>{to}</time>
+      <span className="moment-node is-summary" aria-hidden="true"><ScanText size={15} /></span>
+      <div className="summary-card">
+        <small className="summary-kind">Screen context · {from}–{to}</small>
+        <strong>{segment.title}</strong>
         <p>{segment.summary}</p>
         {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+        <small className="summary-author">Summary written by the model on this Mac</small>
       </div>
     </article>
   );
 }
 
-function ActivityRow({ entry, events, linked = false }: { entry: TimelineEntry; events: ActivityEvent[]; linked?: boolean }) {
+function ActivityRow({ entry, events, linked = false, hourStart = false }: { entry: TimelineEntry; events: ActivityEvent[]; linked?: boolean; hourStart?: boolean }) {
   const { event, count, durationSeconds, firstStartedAt } = entry;
   const appContext = codeActivityContext(event, events);
   const firstTime = formatTime(firstStartedAt);
   const lastTime = formatTime(event.startedAt);
+  const path = editorFilePath(event);
+  const form = event.source === "editor" ? " is-save" : event.source === "commit" ? " is-commit" : "";
   return (
-    <article className={`activity-row${linked ? " is-linked" : ""}`} aria-current={linked || undefined}>
+    <article className={`activity-row${form}${hourStart ? " is-hour" : ""}${linked ? " is-linked" : ""}`} aria-current={linked || undefined}>
       <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
-      <div className="timeline-marker" />
-      <ActivityLogo event={event} />
-      <div className="activity-copy">
-        <div>
-          <strong>{editorFilePath(event) || event.pageTitle || event.windowTitle || event.appName}</strong>
+      {event.source === "editor" || event.source === "commit"
+        ? <span className="moment-node" aria-hidden="true">{event.source === "editor" ? <FileCode2 size={15} /> : <GitCommitHorizontal size={15} />}</span>
+        : <ActivityLogo event={event} />}
+      <div className="moment-copy">
+        <strong>{path || event.pageTitle || event.windowTitle || event.appName}</strong>
+        <p>
           <span title={appContext?.title}>{event.appName}{appContext ? ` · ${appContext.label}` : ""}</span>
-        </div>
-        <p>{activitySubtitle(event)}</p>
+          <span>{activitySubtitle(event)}</span>
+        </p>
       </div>
-      <span className={`source-tag ${event.source}`}>
+      <span className="moment-source">
         {event.source === "editor" ? "file save" : event.source === "commit" ? "Commit" : event.source}
-        {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
+        {count > 1 && <span className="moment-repeat" aria-label={`${count} recorded events`}> ×{count}</span>}
       </span>
-      <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
+      <span className="moment-measure">{activityMeasure({ ...event, durationSeconds })}</span>
     </article>
   );
 }
@@ -997,17 +1003,31 @@ function groupTimelineItems(items: TimelineItem[]): ActivityGroup[] {
   return groups;
 }
 
-function ActivityList({ items, events, linkedId, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; linkedId?: string; compact?: boolean }) {
+/** The first row of each hour, whose time stands out as the marker for scanning. */
+function hourStarts(items: TimelineItem[]): Set<string> {
+  const starts = new Set<string>();
+  let last: string | undefined;
+  for (const item of items) {
+    if (item.kind !== "activity") continue;
+    const at = new Date(item.entry.event.startedAt);
+    const hour = `${dayKey(at)} ${at.getHours()}`;
+    if (hour !== last) starts.add(item.entry.event.id);
+    last = hour;
+  }
+  return starts;
+}
+
+function ActivityList({ items, events, linkedId }: { items: TimelineItem[]; events: ActivityEvent[]; linkedId?: string }) {
   if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
+  const hours = hourStarts(items);
+  const row = (entry: TimelineEntry) => <ActivityRow key={entry.event.id} entry={entry} events={events} linked={entry.event.id === linkedId} hourStart={hours.has(entry.event.id)} />;
   return (
-    <div className={`activity-list ${compact ? "compact" : ""}`}>
+    <div className="activity-rail">
       {groupTimelineItems(items).map((group) =>
-        group.kind === "row" ? (
-          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} linked={group.entry.event.id === linkedId} />
-        ) : (
-          <section className="screen-span" key={`screen-${group.segment.id}`}>
+        group.kind === "row" ? row(group.entry) : (
+          <section className="summary-span" key={`screen-${group.segment.id}`}>
             <ScreenSummaryRow segment={group.segment} />
-            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} linked={entry.event.id === linkedId} />)}
+            {group.entries.map(row)}
           </section>
         ),
       )}
@@ -1150,6 +1170,34 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
   );
 }
 
+/** The day's file saves in one line; the files themselves open below it. The timeline has a row for each save. */
+function SavedFiles({ events }: { events: ActivityEvent[] }) {
+  const files = summarizeEditorChanges(events);
+  if (!files.length) return null;
+  const saveCount = files.reduce((total, file) => total + file.saves, 0);
+  return (
+    <section className="saved-files" aria-label="Saved files">
+      <span className="saved-files-icon" aria-hidden="true"><FileCode2 size={17} /></span>
+      <div>
+        <p className="saved-files-line"><strong>Saved files</strong><span>{files.length} file{files.length === 1 ? "" : "s"} · {saveCount} save{saveCount === 1 ? "" : "s"}</span></p>
+        <p>File paths and save times only. Memoprism does not read code or compute line diffs.</p>
+        <details>
+          <summary><ChevronRight size={14} aria-hidden="true" />{files.length === 1 ? "Show the file" : "Show files"}</summary>
+          <ul>
+            {files.slice(0, 6).map((file) => (
+              <li key={file.path}>
+                <code>{file.path}</code>
+                <small>{file.saves} save{file.saves === 1 ? "" : "s"} · {formatTime(file.lastSavedAt)}</small>
+              </li>
+            ))}
+          </ul>
+          {files.length > 6 && <small>+{files.length - 6} more file{files.length - 6 === 1 ? "" : "s"}</small>}
+        </details>
+      </div>
+    </section>
+  );
+}
+
 function activityMeasure(event: ActivityEvent): string {
   if (event.source === "commit") return "committed";
   // The browser gave no usable time for this visit.
@@ -1167,6 +1215,54 @@ function threadMeasure(thread: WorkThread): string {
 function accessibilityUse(settings: SettingsData): string {
   if (!settings.screenContextEnabled) return "Used only to read window titles. If you turn on Screen context, it's also used to read the text in your windows.";
   return `Used to read window titles and, because Screen context is on, the text in the window you're using${settings.screenContextAllDisplays ? " and in the window each other display shows" : ""}.`;
+}
+
+const SETTINGS_GROUPS = [
+  { id: "recording", title: "Recording", icon: CircleDot },
+  { id: "privacy", title: "Privacy", icon: ShieldCheck },
+  { id: "advanced", title: "Advanced", icon: SlidersHorizontal },
+] as const;
+type SettingsGroupId = (typeof SETTINGS_GROUPS)[number]["id"];
+const settingsGroupId = (id: SettingsGroupId) => `settings-${id}`;
+
+/** Jumps within the page. Buttons, not #links: the hash is the app's route. */
+function SettingsJump() {
+  const [current, setCurrent] = useState<SettingsGroupId>("recording");
+  useEffect(() => {
+    const follow = () => {
+      const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      const passed = SETTINGS_GROUPS.filter(({ id }) => (document.getElementById(settingsGroupId(id))?.getBoundingClientRect().top ?? Infinity) < 160);
+      setCurrent(window.scrollY > 0 && atEnd ? "advanced" : passed[passed.length - 1]?.id ?? "recording");
+    };
+    window.addEventListener("scroll", follow, { passive: true });
+    return () => window.removeEventListener("scroll", follow);
+  }, []);
+  const jump = (id: SettingsGroupId) => {
+    const heading = document.getElementById(settingsGroupId(id));
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+    setCurrent(id);
+  };
+  return (
+    <nav className="settings-jump" aria-label="Settings sections">
+      {SETTINGS_GROUPS.map(({ id, title, icon: Icon }) => (
+        <button key={id} type="button" aria-current={current === id || undefined} onClick={() => jump(id)}><Icon size={15} aria-hidden="true" />{title}</button>
+      ))}
+    </nav>
+  );
+}
+
+function SettingsGroup({ id, children }: { id: SettingsGroupId; children: ReactNode }) {
+  const { title, icon: Icon } = SETTINGS_GROUPS.find((group) => group.id === id)!;
+  return (
+    <section className={`settings-part is-${id}`} aria-labelledby={settingsGroupId(id)}>
+      <div className="settings-part-head">
+        <span aria-hidden="true"><Icon size={20} /></span>
+        <h2 id={settingsGroupId(id)} tabIndex={-1}>{title}</h2>
+      </div>
+      {children}
+    </section>
+  );
 }
 
 function SettingsPage() {
@@ -1223,95 +1319,112 @@ function SettingsPage() {
   };
 
   return (
-    <div className="page">
+    <div className="page settings-page">
       <PageHeader eyebrow="Your choices" title="Settings" description="What Memoprism records, what stays private, and the rest." />
       <ResourceState {...resource}>
         {(settings) => (
           <div className="settings-grid">
-            <h2 className="settings-group">Recording</h2>
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<Eye />} title="What gets recorded" detail={`App names, window titles, times, and the browser history you choose.${settings.screenContextEnabled ? " Screen context also keeps summaries of the text in your windows." : ""} It all stays on this Mac.`} />
-              <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
-              <div className="permission-row capture-pause-row">
-                <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
-                <CapturePauseControls />
-              </div>
-              <Toggle label="Launch at login" detail="Start recording again after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
-              <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
-              <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
-              <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
-              <div className="permission-row">
-                <div><strong>Accessibility permission</strong><p>{accessibilityUse(settings)}</p></div>
-                <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
-                {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
-              </div>
-              {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
-              <p className="status-detail">While recording is on, Memoprism also notes which files you saved in VS Code, Cursor and Cortex Code, and which files changed in Git. It never opens the files themselves.</p>
-            </section>
-
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Choose which browsers Memoprism reads page visits from: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari." />
-              <ResourceState {...browsers}>
-                {(profiles) => (
-                  <>
-                    <BrowserProfileList
-                      profiles={profiles}
-                      savedIds={settings.selectedBrowserProfileIds}
-                      onSaved={(selectedBrowserProfileIds) => resource.setData({ ...settings, selectedBrowserProfileIds })}
-                    />
-                    <div className="inline-actions">
-                      <Button
-                        variant="secondary"
-                        disabled={historyImporting || settings.selectedBrowserProfileIds.length === 0}
-                        loading={historyImporting}
-                        icon={<Clock3 size={15} />}
-                        onClick={() => void reimportHistory()}
-                      >
-                        {historyImporting ? "Re-importing…" : "Re-import browser history"}
-                      </Button>
+            <SettingsJump />
+            <SettingsGroup id="recording">
+              <section className="settings-card">
+                <SettingsHeading icon={<Eye />} title="What gets recorded" detail={`App names, window titles, times, and the browser history you choose.${settings.screenContextEnabled ? " Screen context also keeps summaries of the text in your windows." : ""} It all stays on this Mac.`} />
+                <div className="settings-rows">
+                  <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
+                  <div className="settings-row">
+                    <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
+                    <CapturePauseControls />
+                  </div>
+                  <Toggle label="Launch at login" detail="Start recording again after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
+                  <div className="settings-linked">
+                    <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
+                    <div className="settings-follows">
+                      <CornerDownRight size={16} aria-hidden="true" />
+                      <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
                     </div>
-                    <p className="status-detail">Re-importing reads the last 30 days and updates what Memoprism knows about you. While recording is on, new visits are added about every 30 seconds.</p>
-                    {historyImportMessage && (
-                      <p className={historyImportError ? "error-message" : "success-message"}>
-                        {!historyImportError && <Check size={14} />}
-                        {historyImportMessage}
-                      </p>
-                    )}
-                  </>
-                )}
-              </ResourceState>
-            </section>
+                  </div>
+                  <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
+                  <div className={`settings-row settings-permission${settings.collectionStatus.accessibilityGranted ? " is-granted" : ""}`}>
+                    <div><strong>Accessibility permission</strong><p>{accessibilityUse(settings)}</p></div>
+                    <div className="settings-permission-state">
+                      <span>{settings.collectionStatus.accessibilityGranted ? <CircleCheck size={16} aria-hidden="true" /> : <ShieldAlert size={16} aria-hidden="true" />}{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
+                      {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
+                    </div>
+                    {settings.collectionStatus.degradedReasons.map((reason) => <p className="settings-permission-reason" key={reason}>{reason}</p>)}
+                  </div>
+                  <div className="settings-row settings-note">
+                    <FileCode2 size={17} aria-hidden="true" />
+                    <p>While recording is on, Memoprism also notes which files you saved in VS Code, Cursor and Cortex Code, and which files changed in Git. It never opens the files themselves.</p>
+                  </div>
+                </div>
+              </section>
 
-            <h2 className="settings-group">Privacy</h2>
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Apps, sites and times Memoprism never records. Checked before anything is saved." />
-              <ExclusionsSettings settings={settings} onSaved={resource.setData} />
-            </section>
+              <section className="settings-card">
+                <SettingsHeading icon={<Globe2 />} title="Browser profiles" detail="Choose which browsers Memoprism reads page visits from: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari." />
+                <ResourceState {...browsers}>
+                  {(profiles) => (
+                    <>
+                      <BrowserProfileList
+                        profiles={profiles}
+                        savedIds={settings.selectedBrowserProfileIds}
+                        onSaved={(selectedBrowserProfileIds) => resource.setData({ ...settings, selectedBrowserProfileIds })}
+                      />
+                      <div className="settings-row settings-reimport">
+                        <p>Re-importing reads the last 30 days and updates what Memoprism knows about you. While recording is on, new visits are added about every 30 seconds.</p>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={historyImporting || settings.selectedBrowserProfileIds.length === 0}
+                          loading={historyImporting}
+                          icon={<Clock3 size={15} />}
+                          onClick={() => void reimportHistory()}
+                        >
+                          {historyImporting ? "Re-importing…" : "Re-import browser history"}
+                        </Button>
+                      </div>
+                      {historyImportMessage && (
+                        <p className={historyImportError ? "error-message" : "success-message"} role={historyImportError ? "alert" : "status"}>
+                          {!historyImportError && <Check size={14} />}
+                          {historyImportMessage}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </ResourceState>
+              </section>
+            </SettingsGroup>
 
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<Inbox />} title="AI apps" detail="Choose what each connected app may read." />
-              <a className="ghost-button" href="#/agents">What AI apps can read, and what they asked for <ChevronRight size={14} /></a>
-            </section>
+            <SettingsGroup id="privacy">
+              <section className="settings-card">
+                <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Apps, sites and times Memoprism never records. Checked before anything is saved." />
+                <ExclusionsSettings tiles settings={settings} onSaved={resource.setData} />
+              </section>
 
-            <section className="panel settings-card full-width danger-card">
-              <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes everything Memoprism stored: your activity, profile, facts, decisions, notes, projects and settings, and any API keys earlier versions stored in Keychain." />
-              <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
-            </section>
+              <section className="settings-card">
+                <SettingsHeading icon={<Inbox />} title="AI apps" detail="Choose what each connected app may read." />
+                <a className="settings-row settings-link" href="#/agents">What AI apps can read, and what they asked for <ChevronRight size={16} aria-hidden="true" /></a>
+              </section>
 
-            <h2 className="settings-group">Advanced</h2>
-            <ModelStatusPanel />
-            <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
+              <section className="settings-card settings-danger">
+                <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes everything Memoprism stored: your activity, profile, facts, decisions, notes, projects and settings, and any API keys earlier versions stored in Keychain." />
+                <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
+              </section>
+            </SettingsGroup>
 
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<FlaskConical />} title="Experiments" detail="Unfinished features. They can change or disappear." />
-              <Toggle label="Labs" detail="Show unfinished features: Workflows, Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
-            </section>
+            <SettingsGroup id="advanced">
+              <ModelStatusPanel />
+              <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 
-            {settings.labsEnabled && <PredictionSettings
-              enabled={settings.predictionExperimentEnabled}
-              collectionEnabled={settings.collectionStatus.enabled}
-              onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
-            />}
+              <section className="settings-card">
+                <SettingsHeading icon={<FlaskConical />} title="Experiments" detail="Unfinished features. They can change or disappear." />
+                <Toggle label="Labs" detail="Show unfinished features: Workflows, Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
+              </section>
+
+              {settings.labsEnabled && <PredictionSettings
+                enabled={settings.predictionExperimentEnabled}
+                collectionEnabled={settings.collectionStatus.enabled}
+                onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
+              />}
+            </SettingsGroup>
             {settingsError && <p className="notice error full-width settings-error" role="alert">{settingsError}</p>}
           </div>
         )}
@@ -1361,8 +1474,8 @@ function PredictionSettings({
   };
 
   return (
-    <section className="panel settings-card full-width prediction-settings">
-      <SettingsHeading icon={<Sparkles />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
+    <section className="settings-card prediction-settings">
+      <SettingsHeading icon={<Telescope />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
       <Toggle
         label="Prediction experiment"
         detail="Creates predictions at a limited cadence while collection is active. Model-based candidates use the on-device model when it is ready. Memoprism never acts automatically."
@@ -1381,7 +1494,7 @@ function PredictionSettings({
         </div>
       ) : (
         <div className="inline-actions">
-          <Button variant="secondary" disabled={generating} loading={generating} icon={<Sparkles size={15} />} onClick={() => void generate()}>
+          <Button variant="secondary" disabled={generating} loading={generating} icon={<Telescope size={15} />} onClick={() => void generate()}>
             {generating ? "Generating…" : "Generate now"}
           </Button>
         </div>
@@ -1446,6 +1559,7 @@ function PredictionSettings({
               ))}
             </div>
           ) : <p className="status-detail">No prediction records yet.</p>}
+          {history.data.length > 8 && <p className="status-detail">Only the newest 8 are listed.</p>}
         </>
       ) : null}
     </section>

@@ -1,6 +1,7 @@
-import { FolderOpen, Pin, Plus } from "lucide-react";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
+import { Clipboard, Eye, FileText, Folder, FolderOpen, Library, Link2, Lock, Pencil, Pin, PinOff, Plus, RefreshCw, Share2, StickyNote, Trash2, TriangleAlert, type LucideIcon } from "lucide-react";
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
 import { Switch } from "@/components/ui/switch";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
@@ -10,8 +11,10 @@ import { useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
 import { displayUrl } from "../../lib/workRecap";
 import type { ProjectResourceInput, ProjectResourceRecord, ResourceKind } from "../../types";
+import "./project-tabs.css";
 
 const KIND_LABEL: Record<ResourceKind, string> = { note: "Note", text: "Text", file: "File", folder: "Folder", url: "Link" };
+const KIND_ICON: Record<ResourceKind, LucideIcon> = { note: StickyNote, text: Clipboard, file: FileText, folder: Folder, url: Link2 };
 const STATUS_LABEL: Record<ProjectResourceRecord["status"], string> = {
   ready: "Ready", missing: "Missing", unsupported: "Not imported", tooLarge: "Too large", error: "Error",
 };
@@ -261,6 +264,7 @@ function RemoveResourceDialog({ resource, onClose, onRemoved }: { resource: Proj
 function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourceRecord; onChanged: () => void; onOpen: (dialog: Dialog) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const stateId = useId();
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
     setError("");
@@ -277,36 +281,45 @@ function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourc
   const detail = resource.kind === "url"
     ? `${displayUrl(resource.location ?? "")} · saved as a reference, not fetched`
     : resource.location ?? resource.preview;
+  const Icon = KIND_ICON[resource.kind];
+  const shared = resource.sharedWithAgents;
   return (
-    <li className="project-knowledge-item">
-      <div className="project-knowledge-main">
-        <strong title={resource.label}>{resource.pinned && <Pin size={12} aria-label="Pinned" className="project-knowledge-pin" />}{resource.label}</strong>
-        <small>
-          {KIND_LABEL[resource.kind]}
-          {resource.mode === "imported" && resource.kind === "file" ? " · imported copy" : ""}
-          {" · "}
-          <span className={resource.status === "ready" ? undefined : "project-knowledge-status"}>{STATUS_LABEL[resource.status]}</span>
-        </small>
-        {detail && <p title={detail}>{detail}</p>}
-        {resource.error && <p className="project-knowledge-status">{resource.error}</p>}
-        {error && <p className="error-message" role="alert">{error}</p>}
+    <li className="resource-tile">
+      <div className="resource-tile-main">
+        <span className={`resource-tile-icon is-${resource.kind}`} aria-hidden="true"><Icon size={18} /></span>
+        <div>
+          <strong>{resource.pinned && <Pin size={13} aria-label="Pinned" />}{resource.label}</strong>
+          <small>
+            {KIND_LABEL[resource.kind]}
+            {resource.mode === "imported" && resource.kind === "file" ? " · imported copy" : ""}
+            {" · "}
+            <span className={resource.status === "ready" ? undefined : "resource-tile-problem"}>{STATUS_LABEL[resource.status]}</span>
+          </small>
+        </div>
       </div>
-      <Switch
-        size="sm"
-        placement="end"
-        label="Shared with AI apps"
-        checked={resource.sharedWithAgents}
-        disabled={busy}
-        onChange={(event) => { const shared = event.target.checked; void run(() => api.updateProjectResource(resource.id, { sharedWithAgents: shared })); }}
-      />
-      <div className="project-knowledge-actions">
-        {viewable && <Button variant="ghost" size="sm" onClick={() => onOpen({ type: "view", resource })} aria-label={`View ${resource.label}`}>View</Button>}
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => api.updateProjectResource(resource.id, { pinned: !resource.pinned }))} aria-label={`${resource.pinned ? "Unpin" : "Pin"} ${resource.label}`}>{resource.pinned ? "Unpin" : "Pin"}</Button>
+      {detail && <p className="resource-tile-detail">{detail}</p>}
+      {resource.error && <p className="resource-tile-problem"><TriangleAlert size={14} aria-hidden="true" /><span>{resource.error}</span></p>}
+      {error && <p className="error-message" role="alert">{error}</p>}
+      <div className="resource-tile-actions">
+        {viewable && <IconButton size="sm" icon={<Eye size={16} />} label={`View ${resource.label}`} title="View" onClick={() => onOpen({ type: "view", resource })} />}
+        <IconButton size="sm" icon={resource.pinned ? <PinOff size={16} /> : <Pin size={16} />} label={`${resource.pinned ? "Unpin" : "Pin"} ${resource.label}`} title={resource.pinned ? "Unpin" : "Pin"} disabled={busy} onClick={() => void run(() => api.updateProjectResource(resource.id, { pinned: !resource.pinned }))} />
         {(resource.kind === "file" || resource.kind === "folder") && (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => api.refreshProjectResource(resource.id))} aria-label={`Refresh ${resource.label}`}>Refresh</Button>
+          <IconButton size="sm" icon={<RefreshCw size={16} />} label={`Refresh ${resource.label}`} title="Refresh" disabled={busy} onClick={() => void run(() => api.refreshProjectResource(resource.id))} />
         )}
-        <Button variant="ghost" size="sm" onClick={() => onOpen({ type: "rename", resource })} aria-label={`Rename ${resource.label}`}>Rename</Button>
-        <Button variant="ghost" size="sm" onClick={() => onOpen({ type: "remove", resource })} aria-label={`Remove ${resource.label}`}>Remove</Button>
+        <IconButton size="sm" icon={<Pencil size={16} />} label={`Rename ${resource.label}`} title="Rename" onClick={() => onOpen({ type: "rename", resource })} />
+        <IconButton size="sm" icon={<Trash2 size={16} />} label={`Remove ${resource.label}`} title="Remove" onClick={() => onOpen({ type: "remove", resource })} />
+      </div>
+      <div className={`resource-share${shared ? " is-on" : ""}`}>
+        {shared ? <Share2 size={16} aria-hidden="true" /> : <Lock size={16} aria-hidden="true" />}
+        <Switch
+          placement="end"
+          label="Shared with AI apps"
+          aria-describedby={stateId}
+          checked={shared}
+          disabled={busy}
+          onChange={(event) => { const next = event.target.checked; void run(() => api.updateProjectResource(resource.id, { sharedWithAgents: next })); }}
+        />
+        <small id={stateId}>{shared ? <><b>On.</b> AI apps you let read this project can get its name and {resource.kind === "url" ? "address" : "short excerpts"}.</> : <><b>Off.</b> Private. AI apps don't get this attachment.</>}</small>
       </div>
     </li>
   );
@@ -319,8 +332,9 @@ export function ProjectResources({ projectId }: { projectId: string }) {
   const reload = () => void resources.reload();
   const list = resources.data ?? [];
   return (
-    <section className="project-context-section" aria-labelledby="project-resources-title">
-      <div className="project-context-head">
+    <section className="about-tab-part" aria-labelledby="project-resources-title">
+      <div className="about-tab-part-head">
+        <span className="about-part-icon is-waiting" aria-hidden="true"><Library size={20} /></span>
         <div>
           <h2 id="project-resources-title">Knowledge and resources</h2>
           <p>
@@ -336,8 +350,8 @@ export function ProjectResources({ projectId }: { projectId: string }) {
       )}
       {resources.loading && !resources.data && <p className="field-hint" role="status">Loading…</p>}
       {resources.data && (list.length
-        ? <ul className="project-knowledge-list" aria-label="Attached resources">{list.map((resource) => <ResourceRow key={resource.id} resource={resource} onChanged={reload} onOpen={setDialog} />)}</ul>
-        : <p className="projects-empty">Nothing attached yet. Add a note, paste a document, import a file, or save a link.</p>)}
+        ? <ul className="resource-tiles" aria-label="Attached resources">{list.map((resource) => <ResourceRow key={resource.id} resource={resource} onChanged={reload} onOpen={setDialog} />)}</ul>
+        : <p className="fact-empty">Nothing attached yet. Add a note, paste a document, import a file, or save a link.</p>)}
       {dialog?.type === "add" && <AddResourceDialog projectId={projectId} kind={dialog.kind} onClose={() => setDialog(null)} onAdded={reload} />}
       {dialog?.type === "view" && <ViewResourceDialog resource={dialog.resource} onClose={() => setDialog(null)} />}
       {dialog?.type === "rename" && <RenameResourceDialog resource={dialog.resource} onClose={() => setDialog(null)} onSaved={reload} />}

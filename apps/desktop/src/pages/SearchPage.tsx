@@ -1,11 +1,11 @@
-import { ArrowUpRight, Search, SquarePen } from "lucide-react";
+import { AppWindow, ChevronRight, Folder, History, Info, Paperclip, ScanText, Search, SquarePen, StickyNote, Target, UserCheck, type LucideIcon } from "lucide-react";
 import { FormEvent, useLayoutEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { Spinner } from "@/components/ui/spinner";
-import { TextField } from "@/components/ui/text-field";
 import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { MarkdownMessage } from "../components/MarkdownMessage";
+import { ProjectMark } from "../components/projects/ProjectMark";
 import { errorMessage, PageHeader } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { api, isDesktopRuntime } from "../lib/api";
@@ -14,8 +14,10 @@ import { projectHref } from "../lib/routes";
 import { ALL_WORK, getSearchSession, updateSearchSession, useSearchSession, type Searched, type Turn } from "../lib/searchSession";
 import { useAppStatus } from "../state/AppStatus";
 import type { ChatMessage, ProjectRecord, WorkSearchResult } from "../types";
-import { emptySearchText, modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
+import { emptySearchText, isAppSwitchSearch, searchedText, modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
 import "./projects.css";
+import "./home.css";
+import "./search.css";
 
 const INPUT_ID = "search-page-input";
 const MAX_SEARCH_CHARS = 500;
@@ -102,6 +104,57 @@ function shortQuery(query: string): string {
   return query.length > 120 ? `${query.slice(0, 120).trimEnd()}…` : query;
 }
 
+/** Questions Memoprism can always look up: they name a time and no topic. */
+const YESTERDAY = { icon: History, label: "Yesterday’s work", question: "What was I working on yesterday?" };
+const ALL_EXAMPLES = [YESTERDAY, { icon: Search, label: "This week’s research", question: "What have I been researching this week?" }];
+/** A project search looks for "researching" as a word, so its second example leaves that out. */
+const PROJECT_EXAMPLES = [YESTERDAY, { icon: Search, label: "This week’s work", question: "What did I work on this week?" }];
+
+interface Source { icon: LucideIcon; tone?: "mint" | "rose"; name: string; detail: string }
+const SCREEN_SOURCE: Source = { icon: ScanText, tone: "mint", name: "On-screen summaries", detail: "Written by the on-device model while Screen context is on." };
+/** What Search looks through. A project search leaves out what belongs to no project, and adds that project's own memory. */
+const ALL_SOURCES: Source[] = [
+  { icon: AppWindow, name: "Pages, windows and files", detail: "By title, file name or what you searched for." },
+  SCREEN_SOURCE,
+  { icon: UserCheck, tone: "rose", name: "About you", detail: "Facts and decisions you approved, with why and what you ruled out." },
+  { icon: StickyNote, name: "Your notes and Memoprism's guesses", detail: "A guess is always marked as one." },
+  { icon: Paperclip, name: "Attached resources", detail: "Notes, files and links you attached to projects." },
+  { icon: Folder, name: "Projects", detail: "By name, other names or description." },
+];
+const PROJECT_SOURCES: Source[] = [
+  { icon: History, name: "Work sessions, pages and files", detail: "What Memoprism matched to this project." },
+  SCREEN_SOURCE,
+  { icon: Target, name: "Project memory", detail: "Decisions, open items and notes, with who said so." },
+  { icon: Paperclip, name: "Attached resources", detail: "Notes, files and links you attached to this project." },
+];
+
+/** Before the first search: what the box covers, and two questions that need no name to look for. */
+function SearchIntro({ project, onExample }: { project: boolean; onExample: (question: string) => void }) {
+  return (
+    <>
+      <div className="now-examples" role="group" aria-label="Example questions">
+        {(project ? PROJECT_EXAMPLES : ALL_EXAMPLES).map(({ icon: Icon, label, question }) => (
+          <button type="button" key={label} title={question} onClick={() => onExample(question)}><Icon size={15} aria-hidden="true" />{label}</button>
+        ))}
+      </div>
+      <section className="search-sources" aria-labelledby="search-sources-title">
+        <h2 id="search-sources-title">What Search looks through</h2>
+        <ul>
+          {(project ? PROJECT_SOURCES : ALL_SOURCES).map(({ icon: Icon, tone, name, detail }) => (
+            <li key={name}>
+              <span className={`hit-icon${tone ? ` is-${tone}` : ""}`} aria-hidden="true"><Icon size={17} /></span>
+              <div><strong>{name}</strong><p>{detail}</p></div>
+            </li>
+          ))}
+        </ul>
+        <p>{project
+          ? "Work sessions go back up to 60 days, and project memory has no time limit. Pages, files and on-screen summaries are kept for 30 days, and usually only those from this project's recent sessions are searched."
+          : "Activity and on-screen summaries go back up to 30 days. If you name today, yesterday, this or last week, or a clock time, Search looks only at what was seen then, not at About you, notes or attached resources."}</p>
+      </section>
+    </>
+  );
+}
+
 /**
  * One box over past work, across everything or within one project: it lists
  * what matches and, when the local model is ready, answers in the same scope. The scope never widens on its own: a project
@@ -138,7 +191,10 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const text = draft.trim();
+    ask(draft.trim());
+  };
+
+  const ask = (text: string) => {
     // A double click asks once: this question is already being answered.
     const asked = getSearchSession().turns;
     if (!text || asked.some((turn) => turn.answeringSince !== undefined && turn.question === text)) return;
@@ -153,6 +209,13 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
     ] });
     void search.then((result) => { if (result) patchTurn(id, { search: result }); });
     void answerTurn(id, attempt.requestId, text, search);
+  };
+
+  const askExample = (question: string) => {
+    updateSearchSession({ draft: question });
+    // The button goes away; keep the keyboard on the page.
+    document.getElementById(INPUT_ID)?.focus();
+    ask(question);
   };
 
   const stop = (id: string) => {
@@ -189,21 +252,25 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
   return (
     <div className="page project-page search-page">
       <PageHeader eyebrow="Find past work" title="Search" description="Window and page titles, files, searches, on-screen summaries, and what Memoprism knows about you. Nothing leaves this Mac." />
-      <form className="search-page-form" role="search" onSubmit={submit}>
-        <TextField
-          id={INPUT_ID}
-          className="search-field"
-          aria-label="Search or ask about your work"
-          prefix={<Search size={16} aria-hidden="true" />}
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={4000}
-          value={draft}
-          onChange={(event) => updateSearchSession({ draft: event.target.value })}
-          placeholder="A page, a file, a decision, or a question…"
-        />
-        <Select className="search-scope" aria-label="Search in" options={options} value={scope} onChange={(value) => changeScope(value)} />
-        <Button type="submit" variant="primary" disabled={!draft.trim()}>Search</Button>
+      <form className="search-box" role="search" onSubmit={submit}>
+        <div className="search-box-input">
+          <Search size={20} aria-hidden="true" />
+          <input
+            id={INPUT_ID}
+            type="text"
+            aria-label="Search or ask about your work"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={4000}
+            value={draft}
+            onChange={(event) => updateSearchSession({ draft: event.target.value })}
+            placeholder="A page, a file, a decision, or a question…"
+          />
+        </div>
+        <div className="search-box-bar">
+          <Select className="search-scope" aria-label="Search in" options={options} value={scope} onChange={(value) => changeScope(value)} />
+          <Button type="submit" variant="primary" disabled={!draft.trim()}>Search</Button>
+        </div>
       </form>
       <p className="search-scope-line" role="status">
         {scope === ALL_WORK
@@ -211,26 +278,27 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           : <>Search covers only <strong>{scopeName}</strong>. Other projects are left out. <button type="button" className="now-link" onClick={() => changeScope(ALL_WORK)}>Search all work instead</button></>}
       </p>
       {!modelReady && !model.loading && (
-        <p className="now-muted">{modelUnavailable(model.status, model.error)} <a className="now-link" href="#/settings">Model status</a></p>
+        <p className="search-model-note"><Info size={16} aria-hidden="true" /><span>{modelUnavailable(model.status, model.error)} <a className="now-link" href="#/settings">Model status</a></span></p>
       )}
+      {!searched && !turns.length && <SearchIntro project={scope !== ALL_WORK} onExample={askExample} />}
 
       <p className="sr-only" role="status" aria-live="polite">{announcement(lastTurn)}</p>
       {turns.length > 0 && (
-        <section className="search-section search-conversation" aria-labelledby="search-answer-title">
-          <div className="search-section-head">
+        <section className="search-answer" aria-labelledby="search-answer-title">
+          <div className="search-answer-head">
             <h2 id="search-answer-title">Answer</h2>
             <button type="button" className="now-chat-new" onClick={() => updateSearchSession({ turns: [] })}><SquarePen size={14} aria-hidden="true" />New conversation</button>
           </div>
           {turns.map((turn) => (
-            <article key={turn.id} className="search-turn" aria-label={turn.question}>
-              <p className="project-ask-question">{turn.question}</p>
+            <article key={turn.id} className="search-exchange" aria-label={turn.question}>
+              <p className="search-question">{turn.question}</p>
               {turn.answeringSince !== undefined && <AnswerProgress since={turn.answeringSince} label={`Thinking about ${scopeName}…`} onStop={() => stop(turn.id)} />}
               <NoAnswerNote stopped={turn.stopped} skipped={turn.skipped} search={turn.search} onAnswer={() => answerAnyway(turn)} />
               {turn.answer && <div className="now-answer"><MarkdownMessage>{turn.answer.content}</MarkdownMessage></div>}
               {turn.answerError && <p className="now-error" role="alert">Couldn't answer: {turn.answerError}</p>}
               {/* The results listed below already belong to the newest question. */}
               {!(turn === lastTurn && turn.question === searched?.query) && Boolean(turn.search?.hits.length) && (
-                <details className="search-turn-sources">
+                <details className="search-found">
                   <summary>What Search found for this question</summary>
                   <SearchHits result={turn.search!} answered={Boolean(turn.answer)} />
                 </details>
@@ -240,47 +308,48 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
         </section>
       )}
 
-      {searched?.pending && !result && <p className="now-quiet search-section" role="status"><Spinner size={14} /> Searching {scopeName}…</p>}
+      {searched?.pending && !result && <p className="now-quiet search-pending" role="status"><Spinner size={14} /> Searching {scopeName}…</p>}
       {searched?.result && (
-        <p className="search-results-for" role="status">
+        <p className="search-for" role="status">
           Results for “{shortQuery(searched.query)}”{edited ? ". You changed the words since; press Search to update." : ""}
         </p>
       )}
       {answered && !nothing && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       {searched?.error && <p className="error-message" role="alert">Couldn't search: {searched.error}</p>}
       {searched && nothing && (
-        <p className="search-empty" role="status">
-          {result?.wholePeriod
+        <p className="search-nothing" role="status">
+          {result && (result.wholePeriod || isAppSwitchSearch(result))
             ? emptySearchText(result)
-            : <>Nothing in {scopeName} matched “{searched.query}”. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.</>}
+            : <>Nothing in {scopeName} matched “{searched.query}”. {searchedText(result)}</>}
         </p>
       )}
       {searched && !nothing && (projectHits.length > 0 || result) && (
         <div className="search-results">
           {projectHits.length > 0 && (
-            <section className="search-section" aria-labelledby="search-projects-title">
-              <div className="search-section-head"><h2 id="search-projects-title">Projects</h2></div>
-              <ul className="search-projects">
+            <section className="search-group" aria-labelledby="search-projects-title">
+              <h2 id="search-projects-title">Projects</h2>
+              <ul className="search-project-cards">
                 {projectHits.map((project) => (
                   <li key={project.id}>
-                    <a href={projectHref(project.id)}>
-                      <span>{project.name}</span>
+                    <ProjectMark project={project} provisional={project.status === "suggested"} />
+                    <div>
+                      <a className="card-link" href={projectHref(project.id)}>{project.name}</a>
                       {project.status !== "active" && <small>{project.status === "archived" ? "Archived" : "Suggested"}</small>}
-                      <ArrowUpRight size={14} aria-hidden="true" />
-                    </a>
-                    {project.description && <p>{project.description}</p>}
+                      {project.description && <p>{project.description}</p>}
+                    </div>
+                    <ChevronRight size={16} aria-hidden="true" />
                   </li>
                 ))}
               </ul>
             </section>
           )}
           {result && memoryHits.length > 0 && (
-            <section className="search-section" aria-label="Memory and project knowledge">
+            <section className="search-group" aria-label="Memory and project knowledge">
               <SearchHits result={{ ...result, hits: memoryHits }} title="Memory and project knowledge" />
             </section>
           )}
           {result && workHits.length > 0 && (
-            <section className="search-section" aria-label="Work sessions and activity">
+            <section className="search-group" aria-label="Work sessions and activity">
               <SearchHits result={{ ...result, hits: workHits }} title={`Work sessions and activity, ${result.rangeLabel}`} />
             </section>
           )}

@@ -7,8 +7,12 @@ import { previewProjectAgentAccess, resetPreviewAgentAccess } from "./lib/agentA
 async function renderAgentsTab(projectId = "prj_memoprism") {
   window.location.hash = `#/projects/${projectId}/agents`;
   render(<App />);
-  return screen.findByRole("table");
+  return screen.findByRole("list", { name: "AI apps" });
 }
+
+/** One app's card, and what it says under one of its labels. */
+const card = (list: HTMLElement, name: string) => within(list).getByRole("listitem", { name });
+const field = (item: HTMLElement, label: string) => within(item).getByText(label, { selector: "dt" }).nextElementSibling as HTMLElement;
 
 beforeEach(() => {
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
@@ -18,26 +22,29 @@ beforeEach(() => {
 describe("project AI apps tab", () => {
   it("lists each AI app's read, report and last request from get_project_agent_access", async () => {
     const access = vi.spyOn(api, "projectAgentAccess");
-    const table = await renderAgentsTab();
+    const list = await renderAgentsTab();
     expect(access).toHaveBeenCalledWith("prj_memoprism");
-    expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["AI app", "Read", "Report progress", "Last requested"]);
-    const claude = within(table).getByRole("row", { name: /Claude Code/ });
+    const claude = card(list, "Claude Code");
+    expect([...claude.querySelectorAll("dt")].map((term) => term.textContent)).toEqual(["Read", "Report progress", "Last requested"]);
+    expect(within(claude).getByText("Can read this project")).toBeInTheDocument();
     expect(within(claude).getByRole("switch", { name: "Let Claude Code read this project" })).toBeChecked();
-    expect(within(claude).getByRole("link", { name: "Set up under AI apps" })).toHaveAttribute("href", "#/agents");
-    const cursor = within(table).getByRole("row", { name: /Cursor/ });
+    expect(within(field(claude, "Report progress")).getByRole("link", { name: "Set up under AI apps" })).toHaveAttribute("href", "#/agents");
+    const cursor = card(list, "Cursor");
+    expect(within(cursor).getByText("Can't read this project unless you allow it")).toBeInTheDocument();
+    expect(within(field(cursor, "Read")).getByText("On, not active yet")).toBeInTheDocument();
     expect(within(cursor).getByRole("link", { name: "Needs permission under AI apps" })).toHaveAttribute("href", "#/agents");
-    expect(within(cursor).getByText("Never")).toBeInTheDocument();
+    expect(field(cursor, "Last requested")).toHaveTextContent("Never");
   });
 
   it("turns reading off through the AI app's project list, narrowing an all-projects AI app", async () => {
     const setRead = vi.spyOn(api, "setProjectAgentRead");
-    const table = await renderAgentsTab();
+    const list = await renderAgentsTab();
     expect(screen.getByText(/limits it to your other current projects/)).toBeInTheDocument();
-    const toggle = within(table).getByRole("switch", { name: "Let Claude Code read this project" });
+    const toggle = within(list).getByRole("switch", { name: "Let Claude Code read this project" });
     fireEvent.click(toggle);
 
     await waitFor(() => expect(setRead).toHaveBeenCalledWith("prj_memoprism", "preview-claude-code", false));
-    await waitFor(() => expect(within(screen.getByRole("table")).getByRole("switch", { name: "Let Claude Code read this project" })).not.toBeChecked());
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "AI apps" })).getByRole("switch", { name: "Let Claude Code read this project" })).not.toBeChecked());
     // Other current projects stay readable; nothing widened.
     const other = previewProjectAgentAccess("prj_portfolio").find((row) => row.clientId === "preview-claude-code");
     expect(other).toMatchObject({ allowlist: "listed", canRead: true });
@@ -52,7 +59,7 @@ describe("project AI apps tab", () => {
 
     await waitFor(() => expect(decide).toHaveBeenCalledWith("preview-request-1", "allow"));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Waiting for your approval" })).not.toBeInTheDocument());
-    const cursor = within(screen.getByRole("table")).getByRole("row", { name: /Cursor/ });
+    const cursor = card(screen.getByRole("list", { name: "AI apps" }), "Cursor");
     expect(within(cursor).queryByText("Needs permission under AI apps")).not.toBeInTheDocument();
   });
 
@@ -111,6 +118,6 @@ describe("project AI apps tab", () => {
     render(<App />);
     expect(await screen.findByText(/No AI apps are connected/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Connect an AI app" })).toHaveAttribute("href", "#/agents");
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "AI apps" })).not.toBeInTheDocument();
   });
 });

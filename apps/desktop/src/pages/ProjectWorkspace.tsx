@@ -1,4 +1,4 @@
-import { MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
+import { Archive, Lightbulb, MoreHorizontal, Pencil, Pin, PinOff } from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -8,6 +8,7 @@ import { MergeDialog } from "../components/projects/MergeDialog";
 import { ProjectContextTab } from "../components/projects/ProjectContextTab";
 import { ProjectHistoryTab } from "../components/projects/ProjectHistoryTab";
 import { ProjectAgentsTab, ProjectWorkflowsTab } from "../components/projects/ProjectLinkedTabs";
+import { ProjectMark } from "../components/projects/ProjectMark";
 import { ProjectOverview } from "../components/projects/ProjectOverview";
 import { PROJECT_NAME_LIMIT } from "../components/projects/projectShared";
 import { EmptyState, errorMessage, Modal } from "../components/ui";
@@ -17,6 +18,7 @@ import { PROJECT_TABS, projectHref, type ProjectTab } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import type { ProjectRecord } from "../types";
 import "./projects.css";
+import "../components/projects/overview.css";
 
 const TAB_LABELS: Record<ProjectTab, string> = {
   overview: "Overview",
@@ -115,78 +117,85 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
   );
 
   return (
-    <header className="project-header">
-      <div className="project-header-top">
-        <span className="project-eyebrow">
-          {project.status === "archived" ? "Archived project" : project.status === "suggested" ? "Suggested project" : "Project"}
-        </span>
-        <div className="project-header-actions">
-          {project.status === "active" && (
-            <IconButton
-              variant="ghost"
-              size="sm"
-              label={project.pinned ? "Unpin project" : "Pin project"}
-              title={project.pinned ? "Unpin" : "Pin to the sidebar"}
-              aria-pressed={project.pinned}
-              disabled={busy}
-              icon={project.pinned ? <PinOff size={16} /> : <Pin size={16} />}
-              onClick={togglePin}
-            />
-          )}
-          <ProjectMenu
-            items={[
-              { label: "Rename", run: () => setRenaming(true) },
-              ...(project.status === "active" ? [{ label: project.pinned ? "Unpin" : "Pin", run: togglePin }] : []),
-              ...(project.status === "archived" ? [{ label: "Restore", run: () => setArchived(false) }] : project.status === "active" ? [{ label: "Archive", run: () => setArchived(true) }] : []),
-              { label: "Merge into…", run: () => setDialog("merge") },
-              { label: "Delete…", run: () => setDialog("delete"), danger: true },
-            ]}
-          />
+    <header className={`project-header is-${project.status}`}>
+      <div className="project-identity">
+        <ProjectMark project={project} size="lg" provisional={project.status === "suggested"} />
+        <div className="project-identity-body">
+          <div className="project-header-top">
+            <span className="project-eyebrow">
+              {project.status === "archived" ? "Archived project" : project.status === "suggested" ? "Suggested project" : "Project"}
+            </span>
+            <div className="project-header-actions">
+              {project.status === "active" && (
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  label={project.pinned ? "Unpin project" : "Pin project"}
+                  title={project.pinned ? "Unpin" : "Pin to the sidebar"}
+                  aria-pressed={project.pinned}
+                  disabled={busy}
+                  icon={project.pinned ? <PinOff size={16} /> : <Pin size={16} />}
+                  onClick={togglePin}
+                />
+              )}
+              <ProjectMenu
+                items={[
+                  { label: "Rename", run: () => setRenaming(true) },
+                  ...(project.status === "active" ? [{ label: project.pinned ? "Unpin" : "Pin", run: togglePin }] : []),
+                  ...(project.status === "archived" ? [{ label: "Restore", run: () => setArchived(false) }] : project.status === "active" ? [{ label: "Archive", run: () => setArchived(true) }] : []),
+                  { label: "Merge into…", run: () => setDialog("merge") },
+                  { label: "Delete…", run: () => setDialog("delete"), danger: true },
+                ]}
+              />
+            </div>
+          </div>
+
+          {renaming
+            ? <InlineEdit
+                label="Project name"
+                initial={project.name}
+                maxLength={PROJECT_NAME_LIMIT}
+                required
+                onCancel={() => setRenaming(false)}
+                onSave={async (name) => { if (await run(() => api.updateProject(project.id, { name }))) setRenaming(false); }}
+              />
+            : (
+              <h1 className="project-title">
+                <button type="button" className="project-title-button" title="Rename" onClick={() => setRenaming(true)}>
+                  <span>{project.name}</span>
+                  <Pencil size={15} aria-hidden="true" className="project-title-pencil" />
+                </button>
+              </h1>
+            )}
+
+          {describing
+            ? <InlineEdit
+                label="Short description"
+                initial={project.description}
+                maxLength={DESCRIPTION_LIMIT}
+                onCancel={() => setDescribing(false)}
+                onSave={async (description) => { if (await run(() => api.updateProject(project.id, { description }))) setDescribing(false); }}
+              />
+            : (
+              <button type="button" className={`project-description${project.description ? "" : " is-empty"}`} onClick={() => setDescribing(true)} aria-label={project.description ? `Edit description: ${project.description}` : "Add a short description"}>
+                {project.description || <><Pencil size={14} aria-hidden="true" /> Add a short description</>}
+              </button>
+            )}
+
+          {project.aliases.length > 0 && <p className="project-aliases">Also called {project.aliases.join(", ")}</p>}
         </div>
       </div>
 
-      {renaming
-        ? <InlineEdit
-            label="Project name"
-            initial={project.name}
-            maxLength={PROJECT_NAME_LIMIT}
-            required
-            onCancel={() => setRenaming(false)}
-            onSave={async (name) => { if (await run(() => api.updateProject(project.id, { name }))) setRenaming(false); }}
-          />
-        : (
-          <h1 className="project-title">
-            <button type="button" className="project-title-button" title="Rename" onClick={() => setRenaming(true)}>
-              <span>{project.name}</span>
-              <Pencil size={15} aria-hidden="true" className="project-title-pencil" />
-            </button>
-          </h1>
-        )}
-
-      {describing
-        ? <InlineEdit
-            label="Short description"
-            initial={project.description}
-            maxLength={DESCRIPTION_LIMIT}
-            onCancel={() => setDescribing(false)}
-            onSave={async (description) => { if (await run(() => api.updateProject(project.id, { description }))) setDescribing(false); }}
-          />
-        : (
-          <button type="button" className={`project-description${project.description ? "" : " is-empty"}`} onClick={() => setDescribing(true)} aria-label={project.description ? `Edit description: ${project.description}` : "Add a short description"}>
-            {project.description || "Add a short description"}
-          </button>
-        )}
-
-      {project.aliases.length > 0 && <p className="project-aliases">Also called {project.aliases.join(", ")}</p>}
-
       {project.status === "archived" && (
-        <div className="project-banner" role="note">
+        <div className="project-banner is-archived" role="note">
+          <span className="project-banner-icon" aria-hidden="true"><Archive size={17} /></span>
           <span>Archived. Memoprism keeps its history. Until you restore it, AI apps can't read what Memoprism knows about this project or report on it. Apps you allow to read all your activity can still see activity from it.</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => setArchived(false)}>Restore</Button>
         </div>
       )}
       {project.status === "suggested" && (
-        <div className="project-banner" role="note">
+        <div className="project-banner is-suggested" role="note">
+          <span className="project-banner-icon" aria-hidden="true"><Lightbulb size={17} /></span>
           <span>{project.suggestionReason ?? "Memoprism noticed this work and suggests it as a project."} It isn't shared with AI apps until you add it.</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => { await api.ignoreProjectSuggestion(project.id); window.location.hash = "#/projects"; })}>Ignore</Button>

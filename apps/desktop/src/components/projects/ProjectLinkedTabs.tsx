@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Bot, Check, ChevronRight, Eye, EyeOff, KeyRound, ScanEye, Workflow as WorkflowIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { Switch } from "@/components/ui/switch";
@@ -12,6 +12,7 @@ import { api } from "../../lib/api";
 import { RANGE_LABELS, requestSentence } from "../../pages/AgentsPage";
 import { useAppStatus } from "../../state/AppStatus";
 import type { AgentContextPreview, McpRequest, ProjectAgentAccess, ProjectRecord, ProjectWorkflow, Workflow } from "../../types";
+import "./project-tabs.css";
 
 /* Agents -------------------------------------------------------------------- */
 
@@ -74,51 +75,15 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
         {(agents) => agents.length ? (
           <>
             {error && <p className="error-message" role="alert">{error}</p>}
-            <table className="project-agents-table">
-              <thead>
-                <tr><th scope="col">AI app</th><th scope="col">Read</th><th scope="col">Report progress</th><th scope="col">Last requested</th></tr>
-              </thead>
-              <tbody>
-                {agents.map((agent) => {
-                  const blocked = readBlockedText(agent);
-                  return (
-                    <tr key={agent.clientId}>
-                      <th scope="row">{agent.label}</th>
-                      <td>
-                        <Switch
-                          size="sm"
-                          aria-label={`Let ${agent.label} read this project`}
-                          label={agent.allowlist === "notListed" ? "Off" : agent.canRead ? "On" : "On, not active yet"}
-                          checked={agent.allowlist !== "notListed"}
-                          disabled={busy !== undefined || agent.status !== "approved" || project.status !== "active"}
-                          onChange={(event) => void toggleRead(agent, event.target.checked)}
-                        />
-                        {agent.readBlockedBy === "needsPermission"
-                          ? <small><a href="#/agents">Needs permission under AI apps</a></small>
-                          : blocked && agent.readBlockedBy !== "notListed" && <small>{blocked}</small>}
-                      </td>
-                      <td>
-                        {agent.canReport ? "Allowed"
-                          : agent.canRead ? <a href="#/agents">Set up under AI apps</a>
-                          : <span className="project-agents-muted">Not without read access</span>}
-                      </td>
-                      <td>{agent.lastRequestedAt ? relativeSeconds(agent.lastRequestedAt) : <span className="project-agents-muted">Never</span>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <p className="project-agents-note">
-              Turning reading off for an AI app that can read every project limits it to your other current projects. Projects you create later aren't shared with it until you add them under AI apps.
-            </p>
             {agents.some((agent) => agent.pendingRequests.length > 0) && (
-              <section className="project-agents-requests" aria-label="Waiting for your approval">
+              <section className="app-requests" aria-label="Waiting for your approval">
                 <h3>Waiting for your approval</h3>
-                <ul className="project-linked-list">
+                <ul>
                   {agents.flatMap((agent) => agent.pendingRequests.map((request) => (
-                    <li key={request.id} className="project-agents-request">
-                      <span><strong>{agent.label}</strong> {requestSentence(request)}</span>
-                      <span className="project-agents-actions">
+                    <li key={request.id}>
+                      <span className="app-request-icon" aria-hidden="true"><KeyRound size={17} /></span>
+                      <span className="app-request-what"><strong>{agent.label}</strong> {requestSentence(request)}</span>
+                      <span className="app-request-actions">
                         <Button size="sm" variant="primary" disabled={busy !== undefined} onClick={() => void decide(request, true)}>Approve</Button>
                         <Button size="sm" variant="secondary" disabled={busy !== undefined} onClick={() => void decide(request, false)}>Deny</Button>
                       </span>
@@ -127,14 +92,75 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
                 </ul>
               </section>
             )}
+            <ul className="app-cards" aria-label="AI apps">
+              {agents.map((agent) => (
+                <AppCard
+                  key={agent.clientId}
+                  agent={agent}
+                  disabled={busy !== undefined || agent.status !== "approved" || project.status !== "active"}
+                  onRead={(allowed) => void toggleRead(agent, allowed)}
+                />
+              ))}
+            </ul>
+            <p className="project-agents-note">
+              Turning reading off for an AI app that can read every project limits it to your other current projects. Projects you create later aren't shared with it until you add them under AI apps.
+            </p>
             <ContextPreviewPanel key={project.status} project={project} agents={agents} />
           </>
         ) : (
-          <p className="projects-empty">No AI apps are connected. <a className="now-link" href="#/agents">Connect an AI app</a></p>
+          <p className="fact-empty">No AI apps are connected. <a className="now-link" href="#/agents">Connect an AI app</a></p>
         )}
       </ResourceState>
       {Boolean(access.data?.length) && <a className="now-link project-linked-more" href="#/agents">Choose what AI apps can read <ChevronRight size={14} aria-hidden="true" /></a>}
     </div>
+  );
+}
+
+/** One AI app: whether it can read this project right now, may report on it, and when it last asked. */
+function AppCard({ agent, disabled, onRead }: { agent: ProjectAgentAccess; disabled: boolean; onRead: (allowed: boolean) => void }) {
+  const nameId = useId();
+  const on = agent.allowlist !== "notListed";
+  const blocked = readBlockedText(agent);
+  const state = agent.canRead ? "is-active" : on ? "is-waiting" : "is-off";
+  return (
+    <li className={`app-card ${state}`} aria-labelledby={nameId}>
+      <div className="app-card-head">
+        <span className="app-card-icon" aria-hidden="true"><Bot size={20} /></span>
+        <div>
+          <h3 id={nameId}>{agent.label}</h3>
+          <p className="app-card-state">{agent.canRead ? <Eye size={15} aria-hidden="true" /> : <EyeOff size={15} aria-hidden="true" />}{agent.canRead ? "Can read this project" : agent.readBlockedBy === "needsPermission" ? "Can't read this project unless you allow it" : "Can't read this project"}</p>
+        </div>
+      </div>
+      <dl>
+        <div className="app-card-read">
+          <dt>Read</dt>
+          <dd>
+            <Switch
+              aria-label={`Let ${agent.label} read this project`}
+              label={!on ? "Off" : agent.canRead ? "On" : "On, not active yet"}
+              checked={on}
+              disabled={disabled}
+              onChange={(event) => onRead(event.target.checked)}
+            />
+            {agent.readBlockedBy === "needsPermission"
+              ? <small><a className="now-link" href="#/agents">Needs permission under AI apps</a></small>
+              : blocked && agent.readBlockedBy !== "notListed" && <small>{blocked}</small>}
+          </dd>
+        </div>
+        <div>
+          <dt>Report progress</dt>
+          <dd>
+            {agent.canReport ? "Allowed"
+              : agent.canRead ? <a className="now-link" href="#/agents">Set up under AI apps</a>
+              : <span className="project-agents-muted">Not without read access</span>}
+          </dd>
+        </div>
+        <div>
+          <dt>Last requested</dt>
+          <dd>{agent.lastRequestedAt ? relativeSeconds(agent.lastRequestedAt) : <span className="project-agents-muted">Never</span>}</dd>
+        </div>
+      </dl>
+    </li>
   );
 }
 
@@ -158,8 +184,8 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
   };
 
   return (
-    <section className="project-agent-preview" aria-label="Preview what it would get">
-      <h3>Preview what it would get</h3>
+    <section className="app-preview" aria-label="Preview what it would get">
+      <h3><ScanEye size={18} aria-hidden="true" />Preview what it would get</h3>
       <div className="project-agent-preview-form">
         <Select size="sm" label="AI app" options={agents.map((agent) => ({ value: agent.clientId, label: agent.label }))} value={clientId} onChange={(value) => { setClientId(value); setPreview(undefined); }} />
         <TextField size="sm" label="Task" optional maxLength={500} placeholder="What the AI app is about to do" value={task} onChange={(event) => setTask(event.target.value)} />
@@ -173,8 +199,8 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
             <>
               <p className="project-agent-preview-scope">Covers the last {RANGE_LABELS[preview.range] ?? preview.range}</p>
               <div className="project-agent-preview-lists">
-                <div><h4>Included</h4><ul>{preview.included.map((item) => <li key={item}>{item}</li>)}</ul></div>
-                <div><h4>Not included</h4><ul>{preview.excluded.map((item) => <li key={item}>{item}</li>)}</ul></div>
+                <div className="is-included"><h4>Included</h4><ul>{preview.included.map((item) => <li key={item}><Check size={15} aria-hidden="true" /><span>{item}</span></li>)}</ul></div>
+                <div className="is-excluded"><h4>Not included</h4><ul>{preview.excluded.map((item) => <li key={item}><X size={15} aria-hidden="true" /><span>{item}</span></li>)}</ul></div>
               </div>
               <AgentPayload text={preview.text} rawLabel="Exact text the AI app would receive" />
             </>
@@ -192,7 +218,8 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
 /** One workflow row: its title, summary and whether the user confirmed it. */
 function WorkflowRow({ workflow, linked }: { workflow: Workflow; linked?: ProjectWorkflow }) {
   return (
-    <li>
+    <li className={linked ? "is-linked" : undefined}>
+      <span className="workflow-icon" aria-hidden="true"><WorkflowIcon size={17} /></span>
       <div>
         <strong>{workflow.title}</strong>
         {workflow.summary && <p>{workflow.summary}</p>}
@@ -220,10 +247,10 @@ export function ProjectWorkflowsTab({ project }: { project: ProjectRecord }) {
         <p className="project-linked-intro">Workflows whose recent runs mostly happened during work sessions Memoprism attributed to {project.name}.</p>
         <ResourceState {...linked}>
           {(data) => data.length ? (
-            <ul className="project-linked-list">
+            <ul className="workflow-tiles">
               {data.map((workflow) => <WorkflowRow key={workflow.id} workflow={workflow} linked={workflow} />)}
             </ul>
-          ) : <p className="projects-empty">No workflow has been seen mostly in this project's work yet.</p>}
+          ) : <p className="fact-empty">No workflow has been seen mostly in this project's work yet.</p>}
         </ResourceState>
       </section>
       <section aria-labelledby={`workflows-other-${project.id}`}>
@@ -233,10 +260,10 @@ export function ProjectWorkflowsTab({ project }: { project: ProjectRecord }) {
           {(data) => {
             const shown = data.filter((workflow) => workflow.status !== "dismissed" && !linkedIds.has(workflow.id));
             return shown.length ? (
-              <ul className="project-linked-list">
+              <ul className="workflow-tiles">
                 {shown.map((workflow) => <WorkflowRow key={workflow.id} workflow={workflow} />)}
               </ul>
-            ) : <p className="projects-empty">No other workflows noticed.</p>;
+            ) : <p className="fact-empty">No other workflows noticed.</p>;
           }}
         </ResourceState>
       </section>

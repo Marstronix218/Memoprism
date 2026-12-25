@@ -874,6 +874,23 @@ describe("settings privacy disclosures", () => {
     expect(row).toHaveTextContent(copy);
   });
 
+  it("jumps to a part of Settings and marks it as the current one", async () => {
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      await renderRoute("#/settings");
+      const jump = within(screen.getByRole("navigation", { name: "Settings sections" })).getByRole("button", { name: "Privacy" });
+      fireEvent.click(jump);
+      expect(scroll).toHaveBeenCalled();
+      expect(screen.getByRole("heading", { level: 2, name: "Privacy" })).toHaveFocus();
+      expect(jump).toHaveAttribute("aria-current", "true");
+      expect(window.location.hash).toBe("#/settings");
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it("groups settings into Recording, Privacy and Advanced, without folder paths, IDs or a required label", async () => {
     await renderRoute("#/settings");
 

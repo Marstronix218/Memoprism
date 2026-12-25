@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Eye, LockKeyhole, Pencil, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, CircleHelp, Eye, FolderClosed, Laptop, LockKeyhole, PenLine, Pencil, Plus, RefreshCw, Share2, Trash2, X } from "lucide-react";
 import { FormEvent, ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -7,6 +7,7 @@ import { TextField } from "@/components/ui/text-field";
 import { CopyProfile } from "../components/CopyProfile";
 import { ProfilePreviewButton } from "../components/ProfilePreview";
 import { EarlierDecisions, SharedFacts, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
+import { conflictOf } from "../components/ProjectMemory";
 import { errorMessage, Modal, PageHeader, ResourceState } from "../components/ui";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
@@ -23,12 +24,18 @@ const FACT_SECTIONS = new Set(["interests", "skills", "patterns"]);
 
 const PROVENANCE_WORDS: Record<ProfileItem["provenance"], string> = { user: "Added by you", inferred: "Memoprism's guess", observed: "Seen in your activity" };
 
-function ProvenanceBadge({ item }: { item: ProfileItem }) {
+/** Observed and guessed items look different and say which they are; the key above the list explains the icons. */
+const LEARNED_ICONS = { inferred: CircleHelp, observed: Eye };
+
+function PartHead({ id, title, icon, tone, children }: { id: string; title: string; icon: ReactNode; tone: "shared" | "local"; children: ReactNode }) {
   return (
-    <span className={`provenance ${item.provenance}`}>
-      {item.provenance === "user" ? <LockKeyhole size={13} /> : item.provenance === "observed" ? <Eye size={13} /> : <Sparkles size={13} />}
-      {PROVENANCE_WORDS[item.provenance]}
-    </span>
+    <div className="about-part-head">
+      <span className={`about-part-icon is-${tone}`} aria-hidden="true">{icon}</span>
+      <div>
+        <h2 id={id}>{title}</h2>
+        <p>{children}</p>
+      </div>
+    </div>
   );
 }
 
@@ -118,10 +125,10 @@ export function ProfilePage() {
         title="About you"
         description="What Memoprism knows about you, and who can see it."
         actions={(
-          <div className="inline-actions">
+          <>
             <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
             <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add a note about you</Button>
-          </div>
+          </>
         )}
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
@@ -138,80 +145,92 @@ export function ProfilePage() {
             <div className="memory-layout">
               <WaitingFacts facts={facts} />
 
-              <section className="memory-section" aria-labelledby="profile-shared-title">
-                <div className="memory-section-head">
-                  <h2 id="profile-shared-title">Shared with your AI apps</h2>
-                  <div className="inline-actions"><ProfilePreviewButton /><CopyProfile /></div>
-                </div>
-                <p className="memory-section-note">Apps you let read your profile get what fits their question from this list, never all of it at once. <a className="now-link" href="#/agents">See which apps</a></p>
+              <section className="about-part" aria-labelledby="profile-shared-title">
+                <PartHead id="profile-shared-title" title="Shared with your AI apps" icon={<Share2 size={20} />} tone="shared">
+                  Apps you let read your profile get what fits their question from this list, never all of it at once. <a className="now-link" href="#/agents">See which apps</a>
+                </PartHead>
+                <div className="about-part-actions"><ProfilePreviewButton /><CopyProfile /></div>
                 <SharedFacts facts={facts} />
-                <div className="memory-group">
-                  <div className="fact-group-head">
+                <div className="memory-group fact-group">
+                  <div className="fact-group-title">
                     <h3>Your notes</h3>
                     <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => openForm()}>Add note</Button>
                   </div>
                   {told.length ? (
-                    <div className="profile-items">
+                    <div className="note-cards">
                       {told.map((item) => (
-                        <article key={item.id}>
-                          <div>
-                            <strong>{item.label}</strong>
-                            {item.description && <p>{item.description}</p>}
-                          </div>
-                          <ProvenanceBadge item={item} />
-                          <div className="row-actions">
-                            <IconButton variant="secondary" size="sm" label={`Edit note: ${item.label}`} title="Edit" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
-                            <IconButton variant="secondary" size="sm" label={`Remove note: ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.id), `Removed “${item.label}”.`)} />
-                          </div>
+                        <article key={item.id} className="note-card">
+                          <strong>{item.label}</strong>
+                          {item.description && <p>{item.description}</p>}
+                          <footer>
+                            <small><PenLine size={14} aria-hidden="true" />{PROVENANCE_WORDS.user}</small>
+                            <div className="fact-tools">
+                              <IconButton variant="ghost" size="sm" label={`Edit note: ${item.label}`} title="Edit" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
+                              <IconButton variant="ghost" size="sm" label={`Remove note: ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.id), `Removed “${item.label}”.`)} />
+                            </div>
+                          </footer>
                         </article>
                       ))}
                     </div>
-                  ) : <p className="field-hint">Nothing yet. A note is something Memoprism should always treat as true.</p>}
+                  ) : <p className="fact-empty">Nothing yet. A note is something Memoprism should always treat as true.</p>}
                 </div>
               </section>
 
-              <section className="memory-section" aria-labelledby="profile-local-title">
-                <div className="memory-section-head">
-                  <h2 id="profile-local-title">Only on this Mac</h2>
-                </div>
-                <p className="memory-section-note">AI apps never get these. Memoprism uses them to answer you here.</p>
-                <div className="memory-group">
-                  <div className="fact-group-head">
+              <section className="about-part is-local" aria-labelledby="profile-local-title">
+                <PartHead id="profile-local-title" title="Only on this Mac" icon={<Laptop size={20} />} tone="local">
+                  AI apps never get these. Memoprism uses them to answer you here.
+                </PartHead>
+                <div className="memory-group about-summary">
+                  <div className="fact-group-title">
                     <h3>Summary</h3>
-                    <div className="inline-actions">
+                    <div className="fact-tools">
                       <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={() => { setSummaryDraft(profile.summary); setFormError(""); setShowSummaryForm(true); }}>Edit summary</Button>
                       {profile.summary && <Button variant="ghost" size="sm" onClick={() => remove(api.saveProfileSummary(""), "Cleared your summary.")}>Clear</Button>}
                     </div>
                   </div>
-                  <p className={`memory-summary${profile.summary ? "" : " is-quiet"}`}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
+                  <p className={profile.summary ? undefined : "is-quiet"}>{profile.summary || "No summary yet. Refresh understanding after some activity, or write one yourself."}</p>
                 </div>
                 <UnsharedFacts facts={facts} />
-                <div className="memory-group">
+                <div className="memory-group fact-group">
                   <h3>What Memoprism has learned</h3>
-                  <p className="memory-section-note">Guesses from your activity. Confirm what's right to add it to the facts you share. Hide what isn't.</p>
-                </div>
-                {learned.length ? learned.map((section) => (
-                  <div key={section.id} className="memory-group is-nested">
-                    <h4>{section.title}</h4>
-                    <div className="profile-items">
-                      {section.items.map((item) => (
-                        <article key={item.id}>
-                          <div>
-                            <strong>{item.label}</strong>
-                            {item.description && <p>{item.description}</p>}
-                          </div>
-                          <ProvenanceBadge item={item} />
-                          {item.provenance === "inferred" ? (
-                            <div className="row-actions">
-                              {FACT_SECTIONS.has(section.id) && <IconButton variant="secondary" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
-                              <IconButton variant="secondary" size="sm" label={`Hide ${item.label}`} title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
-                            </div>
-                          ) : <span />}
-                        </article>
-                      ))}
+                  <p className="fact-group-note">Confirm what's right to add it to the facts you share. Hide what isn't.</p>
+                  {learned.length > 0 && (
+                    <p className="learned-key" aria-hidden="true">
+                      {(["inferred", "observed"] as const).filter((kind) => learned.some((section) => section.items.some((item) => item.provenance === kind))).map((kind) => {
+                        const Icon = LEARNED_ICONS[kind];
+                        return <span key={kind}><Icon size={14} />{PROVENANCE_WORDS[kind]}</span>;
+                      })}
+                    </p>
+                  )}
+                  {learned.map((section) => (
+                    <div key={section.id} className="learned-group">
+                      <h4>{section.title}</h4>
+                      <ul className="learned-chips">
+                        {section.items.map((item) => {
+                          const guess = item.provenance === "inferred";
+                          const Icon = guess ? LEARNED_ICONS.inferred : LEARNED_ICONS.observed;
+                          return (
+                            <li key={item.id} className={guess ? "is-guess" : undefined}>
+                              <Icon size={15} aria-hidden="true" />
+                              <div>
+                                <strong>{item.label}</strong>
+                                <span className="facts-sr">{PROVENANCE_WORDS[item.provenance]}</span>
+                                {item.description && <p>{item.description}</p>}
+                              </div>
+                              {guess && (
+                                <div className="fact-tools">
+                                  {FACT_SECTIONS.has(section.id) && <IconButton variant="ghost" size="sm" label={`Confirm ${item.label}`} title="That's right" icon={<Check size={15} />} onClick={() => confirm(item)} />}
+                                  <IconButton variant="ghost" size="sm" label={`Hide ${item.label}`} title="Hide" icon={<X size={15} />} onClick={() => remove(api.dismissInference(item.id), `Hid “${item.label}”.`)} />
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
                     </div>
-                  </div>
-                )) : <p className="field-hint">Nothing yet. Refresh understanding once Memoprism has seen some of your work.</p>}
+                  ))}
+                  {!learned.length && <p className="fact-empty">Nothing yet. Refresh understanding once Memoprism has seen some of your work.</p>}
+                </div>
                 <EarlierDecisions facts={facts} />
               </section>
 
@@ -224,7 +243,7 @@ export function ProfilePage() {
                           <strong>{item.label}</strong>
                           <p>{item.description ?? "Project you named"}. Rename, archive or merge it in <a className="now-link" href="#/projects">Projects</a>.</p>
                         </div>
-                        <ProvenanceBadge item={item} />
+                        <span className="provenance user"><LockKeyhole size={13} />{PROVENANCE_WORDS.user}</span>
                         <div className="row-actions">
                           <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.correctionId!), `Removed “${item.label}”.`)} />
                         </div>
@@ -277,23 +296,22 @@ function ProjectMemoryLinks({ children }: { children?: ReactNode }) {
     const names = new Set([project.name, ...project.aliases].map((name) => name.trim().toLowerCase()));
     return (memory.data ?? [])
       .filter((entry) => [entry.project.name, ...entry.project.aliases].some((name) => names.has(name.trim().toLowerCase())))
-      .flatMap((entry) => entry.items)
-      .filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
+      .flatMap((entry) => entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status))).length;
   };
   const toReview = active.reduce((sum, project) => sum + conflicts(project), 0);
   return (
-    <details className="memory-section project-memory-links" open={toReview > 0 || undefined}>
-      <summary>Memory in your projects{toReview > 0 && <small className="project-memory-review"> {toReview} to review</small>}</summary>
-      <p className="memory-section-note">Each project keeps its own memory, and you choose per project which AI apps can read it. Open one to review what Memoprism learned there.</p>
+    <details className="about-projects" open={toReview > 0 || undefined}>
+      <summary><ChevronRight size={15} aria-hidden="true" />Memory in your projects{toReview > 0 && <small className="project-memory-review"> {toReview} to review</small>}</summary>
+      <p className="fact-group-note">Each project keeps its own memory, and you choose per project which AI apps can read it. Open one to review what Memoprism learned there.</p>
       {active.length ? (
-        <ul className="project-memory-link-list" aria-label="Your projects">
+        <ul className="about-project-links" aria-label="Your projects">
           {active.map((project) => {
             const review = conflicts(project);
             return (
               <li key={project.id}>
                 <a href={projectHref(project.id, "context")} title={project.name}>
+                  <FolderClosed size={15} aria-hidden="true" />
                   <span>{project.name}</span>
-                  <ChevronRight size={15} aria-hidden="true" />
                 </a>
                 {review > 0 && <small className="project-memory-review">{review} to review</small>}
               </li>

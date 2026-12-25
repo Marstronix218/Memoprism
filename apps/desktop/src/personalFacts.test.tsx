@@ -36,11 +36,37 @@ describe("facts on Now", () => {
   it("asks about stale plans first and says what Yes shares", async () => {
     const section = await openNow();
 
-    const rows = within(section).getAllByRole("listitem").filter((item) => item.classList.contains("fact-row"));
-    expect(rows.map((item) => item.querySelector(".fact-text")?.textContent)).toEqual([MARATHON, TOKYO, GUITAR]);
+    const rows = within(section).getAllByRole("listitem").filter((item) => item.classList.contains("fact-card"));
+    expect(rows.map((item) => item.querySelector(".fact-card-text")?.textContent)).toEqual([MARATHON, TOKYO, GUITAR]);
     expect(section).toHaveTextContent("Yes shares that fact with every app you let read your profile.");
     expect(rows[0]).toHaveTextContent("Still true?");
     expect(within(rows[0]).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it("shows the reason and ruled-out text a stale plan would share again", async () => {
+    const facts = previewFacts();
+    vi.spyOn(api, "personalFacts").mockResolvedValue({
+      ...facts, needsReview: facts.needsReview.map((fact) => ({ ...fact, reason: "To get outside more", ruledOut: "A full marathon" })),
+    });
+    const card = row(await openNow(), MARATHON);
+
+    expect(card).toHaveTextContent("Why: To get outside more");
+    expect(card).toHaveTextContent("Ruled out: A full marathon");
+  });
+
+  it("counts the days seen only when the evidence reaches back to the first one", async () => {
+    const facts = previewFacts();
+    const [tokyo, guitar] = facts.suggested;
+    vi.spyOn(api, "personalFacts").mockResolvedValue({
+      ...facts, suggested: [{ ...tokyo, firstSupportedAt: tokyo.firstSupportedAt - 10 * 86_400 }, guitar],
+    });
+    const section = await openNow();
+
+    expect(within(row(section, GUITAR)).getByRole("img", { name: /^Seen on / })).toBeInTheDocument();
+    expect(row(section, GUITAR)).toHaveTextContent("Seen on 2 days");
+    expect(within(row(section, TOKYO)).queryByRole("img", { name: /^Seen on / })).not.toBeInTheDocument();
+    expect(row(section, TOKYO)).toHaveTextContent(/Seen from .+ to /);
+    expect(row(section, TOKYO)).not.toHaveTextContent(/Seen on \d+ days/);
   });
 
   it("approves a suggestion with Yes", async () => {
@@ -207,11 +233,12 @@ describe("why you chose it", () => {
     press(row(section, TOKYO), "Yes");
 
     const question = await asked(section);
-    expect(question).toHaveTextContent(`“${TOKYO}”. Want to add why?`);
+    expect(question).toHaveTextContent(`“${TOKYO}”`);
     expect(field(question, "Why")).toHaveValue("");
-    expect(field(question, "Ruled out")).toHaveValue("");
+    expect(within(question).queryByRole("textbox", { name: /decide against/ })).not.toBeInTheDocument();
     expect(within(question).getByRole("button", { name: "Save" })).toBeDisabled();
     type(question, "Why", " Cherry blossoms ");
+    expect(field(question, "decide against")).toHaveValue("");
     press(question, "Save");
 
     await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "Cherry blossoms", ruledOut: "" }));
@@ -239,7 +266,7 @@ describe("why you chose it", () => {
     fireEvent.change(within(section).getByRole("textbox", { name: /Edit the wording/ }), { target: { value: "Going to Osaka" } });
     press(row(section, TOKYO), "Save and approve");
 
-    expect(await asked(section)).toHaveTextContent("“Going to Osaka”. Want to add why?");
+    expect(await asked(section)).toHaveTextContent("“Going to Osaka”");
   });
 
   it("isn't asked after a No, or for a fact that is no choice", async () => {
@@ -267,11 +294,12 @@ describe("why you chose it", () => {
     const question = await asked(section);
     vi.spyOn(api, "personalFactAction").mockRejectedValue(new Error("That text is empty or names an excluded site."));
 
-    type(question, "Ruled out", "Seoul");
+    type(question, "Why", "Cherry blossoms");
+    type(question, "decide against", "Seoul");
     press(question, "Save");
 
     expect(await within(question).findByRole("alert")).toHaveTextContent("names an excluded site");
-    expect(field(question, "Ruled out")).toHaveValue("Seoul");
+    expect(field(question, "decide against")).toHaveValue("Seoul");
   });
 });
 
@@ -296,7 +324,7 @@ describe("decisions on About you", () => {
     const section = await openMemory();
 
     press(section, "Add decision");
-    fill(section, { "What did you decide": "Bill by the project", Why: "Clients like a fixed price", "Ruled out": "Hourly billing" });
+    fill(section, { "What did you decide\\?": "Bill by the project", Why: "Clients like a fixed price", "Decided against": "Hourly billing" });
     press(section, "Save decision");
 
     await waitFor(() => expect(row(group(section, "Decisions"), "Bill by the project")).toHaveTextContent("Ruled out: Hourly billing"));
@@ -336,9 +364,11 @@ describe("decisions on About you", () => {
     await waitFor(() => expect(row(section, HOSTING)).not.toHaveTextContent("Why:"));
 
     press(row(section, GUITAR), "Yes");
-    press(await within(section).findByRole("form", { name: "Why you chose this" }), "Skip");
+    // Learning something is rarely a choice between options, so nothing is asked.
+    await within(section).findByRole("button", { name: `Edit fact: ${GUITAR}` });
+    expect(within(section).queryByRole("form", { name: "Why you chose this" })).not.toBeInTheDocument();
     press(section, `Edit fact: ${GUITAR}`);
-    fill(row(section, GUITAR), { "Ruled out": "Piano" });
+    fill(row(section, GUITAR), { "Decided against": "Piano" });
     press(row(section, GUITAR), "Save");
     await waitFor(() => expect(row(group(section, "Decisions"), GUITAR)).toHaveTextContent("Ruled out: Piano"));
   });

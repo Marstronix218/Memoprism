@@ -38,6 +38,36 @@ describe("Memory: projects", () => {
     expect(open).toHaveTextContent("Memoprism's guess");
   });
 
+  it("calls a decision chosen only when the user said so", async () => {
+    const memory = clone(mockProjectMemory);
+    const decision = memory[0].items.find((item) => item.kind === "decision")!;
+    memory[0].items = [
+      { ...decision, id: "d-user", text: "Mine", provenance: "user_confirmed" },
+      { ...decision, id: "d-app", text: "Theirs", provenance: "agent_reported" },
+      { ...decision, id: "d-guess", text: "Guessed", provenance: "inferred" },
+    ];
+    vi.mocked(api.projectMemory).mockResolvedValue(memory);
+    render(<ProjectMemorySection />);
+
+    const label = async (text: string) => (await screen.findByText(text)).closest("li")!;
+    expect(await label("Mine")).toHaveTextContent(/^Chosen Mine/);
+    expect(await label("Theirs")).toHaveTextContent(/^Reported choice Theirs/);
+    expect(await label("Guessed")).toHaveTextContent(/^Likely chosen Guessed/);
+  });
+
+  it("asks to resolve, not dispute, an open item that was reported done", async () => {
+    const memory = clone(mockProjectMemory);
+    const blocker = memory[0].items.find((item) => item.kind === "blocker")!;
+    const done = memory[0].items.find((item) => item.kind === "completed")!;
+    memory[0].items = [blocker, { ...done, conflictsWith: blocker.id }];
+    vi.mocked(api.projectMemory).mockResolvedValue(memory);
+    render(<ProjectMemorySection />);
+
+    const note = (await screen.findByText(/^Conflicts with/)).closest("p")!;
+    expect(note).toHaveTextContent(`Conflicts with “${blocker.text}”. If it's done, mark the other one resolved.`);
+    expect(note).not.toHaveTextContent("Keep the one that's right");
+  });
+
   it("keeps superseded and resolved items in a collapsed history", async () => {
     render(<ProjectMemorySection />);
 
@@ -102,7 +132,7 @@ describe("Memory: projects", () => {
     const form = screen.getByRole("form", { name: "Why you decided this" });
     // Memoprism's or an agent's reason is never put in the user's mouth.
     expect(within(form).getByRole("textbox", { name: /Why/ })).toHaveValue("");
-    fireEvent.change(within(form).getByRole("textbox", { name: /Ruled out/ }), { target: { value: " A custom bridge " } });
+    fireEvent.change(within(form).getByRole("textbox", { name: /Decided against/ }), { target: { value: " A custom bridge " } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-decision", "explain", undefined, { reason: "", ruledOut: "A custom bridge" }));

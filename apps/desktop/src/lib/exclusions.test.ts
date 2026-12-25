@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { describeWindow, isOvernight, minutesToTime, normalizeSiteInput, sameWindow, timeToMinutes } from "./exclusions";
 
 describe("site normalization feedback", () => {
@@ -18,6 +18,16 @@ describe("site normalization feedback", () => {
     expect(normalizeSiteInput("   ")).toBeNull();
     expect(normalizeSiteInput("ftp://example.com")).toBeNull();
     expect(normalizeSiteInput("exa mple.com")).toBeNull();
+    expect(normalizeSiteInput("not a site")).toBeNull();
+  });
+
+  it("rejects a host the browser escaped instead of refusing", () => {
+    try {
+      vi.stubGlobal("URL", function () { return { protocol: "https:", hostname: "not%20a%20site" }; });
+      expect(normalizeSiteInput("not a site")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

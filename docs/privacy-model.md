@@ -189,8 +189,8 @@ approve it.
   fact by its distinctive words, so the same idea in entirely different words
   can still be suggested.
 - **Only you say why.** Activity can show what you compared, never why you chose.
-  After you approve a plan, preference or skill, Memoprism asks once what made you
-  pick it and what you ruled out. You can skip it. Those two fields hold only
+  After you approve a plan or preference, Memoprism asks once why you chose it and,
+  if you answer, what you decided against. You can skip it. Those two fields hold only
   your words: the model never reads or writes them, and the database refuses them on a
   suggestion. The one exception to "never reads" is a question you ask yourself:
   Ask passes the matching decisions, with their reasons, to the on-device model to

@@ -1,4 +1,4 @@
-import { Check, Plus, X } from "lucide-react";
+import { AppWindow, Check, ChevronRight, Clock3, Globe2, HeartPulse, KeyRound, Landmark, Plus, ShieldCheck, X, type LucideIcon } from "lucide-react";
 import { FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -31,6 +31,8 @@ interface PendingPurge {
   counts: PurgeCounts;
 }
 
+const PRESET_ICONS: Record<string, LucideIcon> = { "password-managers": KeyRound, "password-sites": Globe2, banking: Landmark, health: HeartPulse };
+
 function itemCount(count: number): string {
   return `${count} ${count === 1 ? "item" : "items"}`;
 }
@@ -43,9 +45,12 @@ function itemCount(count: number): string {
 export function ExclusionsSettings({
   settings,
   onSaved,
+  tiles = false,
 }: {
   settings: SettingsData;
   onSaved: (settings: SettingsData) => void;
+  /** Settings shows the suggested groups as tiles; setup keeps its plain list. */
+  tiles?: boolean;
 }) {
   const recentApps = useResource(() => api.recentApps(), []);
   const [appInput, setAppInput] = useState("");
@@ -193,7 +198,7 @@ export function ExclusionsSettings({
 
   return (
     <div className="exclusions">
-      <p className="exclusions-promise">Excluded apps, sites and times are never recorded.</p>
+      <p className="exclusions-promise">{tiles && <ShieldCheck size={17} aria-hidden="true" />}Excluded apps, sites and times are never recorded.</p>
 
       <section className="exclusion-group" aria-labelledby="excluded-groups-heading">
         <h3 id="excluded-groups-heading">Suggested</h3>
@@ -201,26 +206,43 @@ export function ExclusionsSettings({
           {EXCLUSION_PRESETS.map((preset) => {
             const on = grouped.includes(preset);
             const items = [...preset.apps.map(appLabel), ...preset.sites];
-            return (
+            const Icon = PRESET_ICONS[preset.id] ?? AppWindow;
+            const covers = (
+              <details className={tiles ? "exclusion-tile-covers" : "fact-why"}>
+                <summary aria-label={`What ${preset.label} covers`}>{tiles && <ChevronRight size={14} aria-hidden="true" />}{items.length} {preset.sites.length ? "sites" : "apps"}</summary>
+                <p>{items.join(", ")}</p>
+              </details>
+            );
+            const action = (
+              <Button
+                size="sm"
+                variant={on ? "ghost" : "secondary"}
+                disabled={busy}
+                icon={on ? <Check size={14} /> : <Plus size={14} />}
+                aria-label={on ? `${preset.label} excluded. Press to record again` : `Exclude ${preset.label}`}
+                onClick={() => void (on ? removePreset(preset) : addPreset(preset))}
+              >
+                {on ? "Excluded" : "Exclude"}
+              </Button>
+            );
+            return tiles ? (
+              <li key={preset.id} className={on ? "is-on" : undefined}>
+                <div className="exclusion-tile">
+                  <span className="exclusion-tile-icon" aria-hidden="true"><Icon size={17} /></span>
+                  <strong>{preset.label}</strong>
+                  {action}
+                  <p>{preset.detail}</p>
+                </div>
+                {covers}
+              </li>
+            ) : (
               <li key={preset.id}>
                 <div>
                   <strong>{preset.label}</strong>
                   <p>{preset.detail}</p>
-                  <details className="fact-why">
-                    <summary aria-label={`What ${preset.label} covers`}>{items.length} {preset.sites.length ? "sites" : "apps"}</summary>
-                    <p>{items.join(", ")}</p>
-                  </details>
+                  {covers}
                 </div>
-                <Button
-                  size="sm"
-                  variant={on ? "ghost" : "secondary"}
-                  disabled={busy}
-                  icon={on ? <Check size={14} /> : <Plus size={14} />}
-                  aria-label={on ? `${preset.label} excluded. Press to record again` : `Exclude ${preset.label}`}
-                  onClick={() => void (on ? removePreset(preset) : addPreset(preset))}
-                >
-                  {on ? "Excluded" : "Exclude"}
-                </Button>
+                {action}
               </li>
             );
           })}
@@ -228,7 +250,7 @@ export function ExclusionsSettings({
       </section>
 
       <section className="exclusion-group" aria-labelledby="excluded-apps-heading">
-        <h3 id="excluded-apps-heading">Apps</h3>
+        <h3 id="excluded-apps-heading">{tiles && <AppWindow size={15} aria-hidden="true" />}Apps</h3>
         <ExclusionChips
           label="Excluded apps"
           items={apps.filter((app) => !inGroup("apps", app))}
@@ -253,7 +275,7 @@ export function ExclusionsSettings({
       </section>
 
       <section className="exclusion-group" aria-labelledby="excluded-sites-heading">
-        <h3 id="excluded-sites-heading">Sites</h3>
+        <h3 id="excluded-sites-heading">{tiles && <Globe2 size={15} aria-hidden="true" />}Sites</h3>
         <ExclusionChips
           label="Excluded sites"
           items={sites.filter((site) => !inGroup("sites", site))}
@@ -275,7 +297,7 @@ export function ExclusionsSettings({
       </section>
 
       <section className="exclusion-group" aria-labelledby="excluded-times-heading">
-        <h3 id="excluded-times-heading">Times</h3>
+        <h3 id="excluded-times-heading">{tiles && <Clock3 size={15} aria-hidden="true" />}Times</h3>
         {windows.length === 0 ? (
           <p className="status-detail">No times excluded.</p>
         ) : (

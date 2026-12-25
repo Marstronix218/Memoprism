@@ -283,6 +283,7 @@ describe("Now: continue working", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("textbox", { name: "Brief for your AI" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Prepare an AI brief for Research Copilot" })).toHaveFocus();
   });
 
   it("offers to create a project, or review suggestions, when there are no projects", async () => {
@@ -430,7 +431,7 @@ describe("Now without the on-device model", () => {
 
     const continuing = section("Continue working");
     const atlas = (await within(continuing).findByRole("link", { name: "Atlas" })).closest("li")!;
-    expect(atlas.querySelector(".home-project-main p")).toBeNull();
+    expect(atlas.querySelector("p")).toBeNull();
     expect(within(continuing).getByText("Reviewed the launch checklist.")).toBeInTheDocument();
     expect(await screen.findByText(/On-device answers aren't ready yet\./)).toBeInTheDocument();
 
