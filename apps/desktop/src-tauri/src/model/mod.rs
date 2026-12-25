@@ -6,6 +6,7 @@
 //! as a `llama-server` child process bound to loopback ([`llama`]). The only
 //! network request in the app is the one-time model download ([`download`]).
 
+pub mod cancel;
 pub mod download;
 pub mod llama;
 pub mod manifest;
@@ -108,13 +109,22 @@ pub struct Completion {
 /// Required to call [`ModelProvider::complete`]. Only this module can create
 /// one, so every model call outside it goes through [`tasks`], which enforces
 /// the locality and context-window rules first. Implementors receive it as a
-/// parameter and need not create it.
+/// parameter and need not create it. It carries the caller's way to stop the
+/// request.
 #[derive(Debug)]
-pub struct ModelAccess(());
+pub struct ModelAccess(cancel::CancelToken);
 
 impl ModelAccess {
     pub(in crate::model) fn new() -> Self {
-        Self(())
+        Self(cancel::CancelToken::default())
+    }
+
+    pub(in crate::model) fn cancellable(cancel: cancel::CancelToken) -> Self {
+        Self(cancel)
+    }
+
+    pub(in crate::model) fn cancel_token(&self) -> &cancel::CancelToken {
+        &self.0
     }
 }
 

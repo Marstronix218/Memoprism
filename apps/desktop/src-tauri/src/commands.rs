@@ -40,6 +40,7 @@ use crate::{
     legacy_keys,
     memory::safe_local_search,
     model::{
+        cancel::CHATS,
         ensure_ready, is_ready,
         llama::{LlamaServerModel, ModelInfo},
         tasks, ModelProvider, ModelStatus,
@@ -2041,8 +2042,10 @@ pub async fn chat(
     mode: Option<String>,
     thread_context: Option<ThreadContext>,
     project: Option<String>,
+    request_id: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
+    let running = CHATS.start(request_id);
     let last = messages
         .last()
         .ok_or_else(|| AppError::InvalidInput("A chat message is required.".into()))?;
@@ -2195,8 +2198,11 @@ pub async fn chat(
     let (system, question) = (optimized_context.clone(), last.content.clone());
     let model = state.model.clone();
     let started = Instant::now();
-    let completion =
-        blocking(move || tasks::chat(model.as_ref(), &system, &history, &question)).await?;
+    let cancel = running.token.clone();
+    let completion = blocking(move || {
+        tasks::chat_cancellable(model.as_ref(), &system, &history, &question, &cancel)
+    })
+    .await?;
     let latency_ms = started.elapsed().as_millis() as i64;
     let actual_input_tokens = completion.input_tokens.map(i64::from);
     let measurement = provider_scaled_measurement(
@@ -2231,6 +2237,9 @@ pub async fn chat(
         memory_provider: memory_provider.into(),
         measurement_method: measurement.measurement_method,
     };
+    if running.token.is_cancelled() {
+        return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+    }
     state.db.record_inference_run(&run)?;
     Ok(json!({
         "message":{
@@ -2241,6 +2250,38 @@ pub async fn chat(
         },
         "retrievedMemories":retrieved_memories
     }))
+}
+
+/// Stops the chat request the app started as `request_id`: the model stops
+/// working on it and nothing is recorded for it.
+#[tauri::command]
+pub fn cancel_chat(request_id: String) {
+    CHATS.cancel(&request_id);
+}
+
+/// When the newest activity the user may see was last observed (Unix
+/// seconds), in any project or none.
+#[tauri::command]
+pub async fn get_last_recorded_at(state: State<'_, AppState>) -> AppResult<Option<i64>> {
+    let db = state.db.clone();
+    blocking(move || last_recorded_at(&db, unix_now())).await
+}
+
+fn last_recorded_at(db: &Database, now: i64) -> AppResult<Option<i64>> {
+    let rules = Exclusions::from_settings(&db.settings()?);
+    let newest = db.history(&HistoryRequest {
+        start_at: 0,
+        end_at: now,
+        search: None,
+        source: None,
+        limit: Some(1000),
+        offset: None,
+    })?;
+    Ok(newest
+        .iter()
+        .filter(|event| !rules.matches_event(event))
+        .map(|event| exclusions::event_interval(event).1.min(now))
+        .max())
 }
 
 const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
@@ -4892,6 +4933,30 @@ mod tests {
             },
             id.to_string(),
         )
+    }
+
+    #[test]
+    fn last_recorded_is_the_newest_event_in_any_project_and_skips_excluded_ones() {
+        let db = Database::in_memory().unwrap();
+        let now = 1_800_000_000;
+        assert_eq!(last_recorded_at(&db, now).unwrap(), None);
+        for (id, at, app) in [
+            ("old", now - 9_000, "Code"),
+            ("newest", now - 1_800, "Preview"),
+            ("hidden", now - 900, "Secret App"),
+        ] {
+            let (event, fingerprint) = focus_event(id, at, app, "Untitled");
+            db.insert_event(&event, &fingerprint).unwrap();
+        }
+        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 300));
+
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Secret App".into()];
+            Ok(())
+        })
+        .unwrap();
+        // No project claims either event; the newest allowed one ended at +600.
+        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 1_200));
     }
 
     fn save_projects(db: &Database, projects: &[&str]) {
