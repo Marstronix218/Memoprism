@@ -22,7 +22,7 @@ use crate::{
 };
 
 const MAX_SESSIONS: usize = 6;
-const MAX_SCREENS: usize = 4;
+const MAX_SCREENS: usize = 6;
 const MAX_APPS: usize = 5;
 const MAX_PAGES: usize = 8;
 const TEXT_MAX_CHARS: usize = 280;
@@ -35,7 +35,8 @@ const MIN_APP_SECONDS: i64 = 60;
 const PHRASING: &str =
     "a all am an and any anything app apps are at been being busy by can d day did \
     didn do everything finish finished focus focused for get going got had happen happened has \
-    hey how i in is just list ll look looked looking m main mainly make me most mostly my of on \
+    give hey how i in is just lately latest list ll look looked looking m main mainly make me \
+    most mostly my of on \
     or our out over past read reading research researched researching s see seen so some something \
     stuff summarise summarize summary t task tasks the there things to up us use used ve was we \
     went were what whats work yesterdays todays";
@@ -43,10 +44,14 @@ const PHRASING: &str =
 /// Whether the question names a time and nothing else to look for. A word it
 /// does not know ("AWS yesterday") is a topic, however short.
 pub(crate) fn asks_about_period(query: &str) -> bool {
-    if !crate::commands::states_time(query) {
-        return false;
-    }
+    crate::commands::states_time(query) && has_no_topic(query)
+}
+
+/// Whether every word only phrases a question about a time or recent work.
+pub(crate) fn has_no_topic(query: &str) -> bool {
     let phrasing = PHRASING.split_whitespace().collect::<HashSet<_>>();
+    // "In chronological order" says how to list the work, not what to find.
+    let ordered = super::asked::wants_oldest_first(query);
     query
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -54,6 +59,7 @@ pub(crate) fn asks_about_period(query: &str) -> bool {
         .all(|word| {
             word.chars().all(|character| character.is_ascii_digit())
                 || phrasing.contains(word.as_str())
+                || (ordered && matches!(word.as_str(), "order" | "newest"))
                 || (is_activity_query_stopword(&word) && !SUBJECTS.contains(&word.as_str()))
         })
 }
@@ -102,7 +108,7 @@ impl PeriodSession {
 pub(crate) struct Period {
     /// Most observed work first.
     pub sessions: Vec<PeriodSession>,
-    /// Newest first.
+    /// Spread over the period, newest first.
     pub screens: Vec<Segment>,
     /// Foreground seconds per app, most first.
     pub apps: Vec<(String, i64)>,
@@ -173,7 +179,9 @@ pub(crate) fn load(
         (start..=end).contains(&segment.ended_at) && segment_allowed(segment, rules)
     });
     screens.sort_by_key(|segment| std::cmp::Reverse(segment.ended_at));
-    screens.truncate(MAX_SCREENS);
+    let mut titles = HashSet::new();
+    screens.retain(|segment| titles.insert(segment.title.to_lowercase()));
+    let screens = spread(screens, MAX_SCREENS);
 
     let seen = db.period_activity(start, end, rules, scope.map(|scope| scope.event_ids))?;
     let mut apps = app_seconds(seen.app_intervals);
@@ -181,7 +189,9 @@ pub(crate) fn load(
     apps.truncate(MAX_APPS);
     let mut pages = seen.items;
     pages.retain(|item| {
-        !is_sign_in(item)
+        // An app without a title is in the app times.
+        (item.title.is_some() || item.url.is_some())
+            && !is_sign_in(item)
             && item.title.as_deref().is_none_or(|title| {
                 !title.eq_ignore_ascii_case(&item.app_name) && !rules.mentions_excluded(title)
             })
@@ -199,6 +209,24 @@ pub(crate) fn load(
         apps,
         pages,
     })
+}
+
+/// `count` items evenly from first to last: the newest alone would show only
+/// the last hour of a week.
+fn spread<T>(items: Vec<T>, count: usize) -> Vec<T> {
+    let last = items.len().saturating_sub(1);
+    if items.len() <= count {
+        return items;
+    }
+    let kept = (0..count)
+        .map(|index| index * last / (count - 1))
+        .collect::<HashSet<_>>();
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| kept.contains(index))
+        .map(|(_, item)| item)
+        .collect()
 }
 
 /// Sign-in pages are passed through often and say nothing about the work.
@@ -288,6 +316,8 @@ mod tests {
             "What happened in the past 7 days?",
             "How long did I work yesterday?",
             "yesterday",
+            "Recap this week in chronological order",
+            "What did I do last week, oldest first?",
         ] {
             assert!(asks_about_period(question), "{question}");
         }
@@ -300,6 +330,7 @@ mod tests {
             "Go project yesterday",
             "What was I doing in the past 17 days?",
             "昨日 yesterday",
+            "my order yesterday",
         ] {
             assert!(!asks_about_period(question), "{question}");
         }
@@ -330,6 +361,12 @@ mod tests {
     }
 
     #[test]
+    fn screens_are_spread_over_the_period() {
+        assert_eq!(spread((0..3).collect(), 6), [0, 1, 2]);
+        assert_eq!(spread((0..51).collect(), 6), [0, 10, 20, 30, 40, 50]);
+    }
+
+    #[test]
     fn sign_in_pages_are_not_work() {
         let page = |title: &str, url: Option<&str>| RecentActivityItem {
             title: Some(title.into()),
@@ -338,6 +375,7 @@ mod tests {
             source: "chrome_history".into(),
             last_seen_at: 0,
             occurrences: 1,
+            event_id: None,
         };
         for (title, url) in [
             ("Sign in - Google Accounts", None),

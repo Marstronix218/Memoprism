@@ -634,12 +634,13 @@ export function mockSearchWork(query: string, project?: string): WorkSearchResul
       source: event.source,
       lastSeenAt: event.startedAt,
       occurrences: 1,
+      eventId: event.id,
     }));
   if (project) {
     const identity = mockProjectIdentity(project);
     return { query, rangeLabel: `${identity?.name ?? project}, the last 60 days`, terms, hits: identity ? hits : [], project: identity?.name };
   }
-  if (wholePeriod) return { query, rangeLabel: /yesterday/i.test(query) ? "yesterday" : "the last 7 days", terms: [], hits, wholePeriod };
+  if (wholePeriod) return { query, rangeLabel: /yesterday/i.test(query) ? "yesterday" : "this week", terms: [], hits, wholePeriod };
   return { query, rangeLabel: "the last 30 days", terms, hits };
 }
 

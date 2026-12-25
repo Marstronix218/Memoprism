@@ -6,6 +6,7 @@
 //! the scheduler tick without the model; [`reconcile`] removes derived rows
 //! whose evidence was deleted and runs after every purge.
 
+pub(crate) mod asked;
 pub(crate) mod evidence;
 pub(crate) mod memory_store;
 pub(crate) mod period;

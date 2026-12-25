@@ -762,6 +762,8 @@ export interface WorkSearchHit {
   occurrences?: number;
   /** Memory only: whether the user wrote or confirmed it. */
   userConfirmed?: boolean;
+  /** Activity only: the `ActivityEvent.id` this was last seen in. */
+  eventId?: string;
 }
 
 export interface WorkSearchResult {
