@@ -102,7 +102,7 @@ describe("Memory: projects", () => {
     const form = screen.getByRole("form", { name: "Why you decided this" });
     // Memoprism's or an agent's reason is never put in the user's mouth.
     expect(within(form).getByRole("textbox", { name: /Why/ })).toHaveValue("");
-    fireEvent.change(within(form).getByRole("textbox", { name: /Ruled out/ }), { target: { value: " A custom bridge " } });
+    fireEvent.change(within(form).getByRole("textbox", { name: /Decided against/ }), { target: { value: " A custom bridge " } });
     fireEvent.click(within(form).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-decision", "explain", undefined, { reason: "", ruledOut: "A custom bridge" }));

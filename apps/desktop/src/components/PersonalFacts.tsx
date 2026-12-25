@@ -24,7 +24,10 @@ const CATEGORY_WORDS: Record<PersonalFactCategory, string> = {
   interest: "Interest", preference: "Preference", plan: "Plan", skill: "Skill", routine: "Routine", decision: "Decision",
 };
 
-/** Kinds that can be a choice, so asking why makes sense. Interests and routines rarely are. */
+/** Kinds that are usually a choice, so a Yes is followed by asking why. */
+const ASKS_WHY = new Set<PersonalFactCategory>(["plan", "preference"]);
+
+/** Kinds that can be a choice, so editing one offers a reason. Interests and routines rarely are. */
 const CHOICES = new Set<PersonalFactCategory>(["plan", "preference", "skill", "decision"]);
 
 const isDecision = (fact: PersonalFact) => fact.category === "decision" || Boolean(fact.reason || fact.ruledOut);
@@ -135,12 +138,17 @@ function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
   return { busy, error, run };
 }
 
-/** The two things only the user can say about a choice. */
-export function DetailFields({ details, onChange, autoFocus = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean }) {
+/**
+ * The two things only the user can say about a choice. `asking` puts the first
+ * as a question and holds the second back until there is a reason.
+ */
+export function DetailFields({ details, onChange, autoFocus = false, asking = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean; asking?: boolean }) {
   return (
     <>
-      <TextField size="sm" label="Why (optional)" autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
-      <TextField size="sm" label="Ruled out (optional)" maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
+      <TextField size="sm" label={asking ? "Why did you choose this? (optional)" : "Why (optional)"} autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
+      {(!asking || details.reason.trim() || details.ruledOut) && (
+        <TextField size="sm" label={asking ? "What did you decide against? (optional)" : "Decided against (optional)"} hint="For example, another tool or place you considered." maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
+      )}
     </>
   );
 }
@@ -342,15 +350,15 @@ function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: 
   };
   return (
     <form className="fact-ask" aria-label="Why you chose this" onSubmit={submit}>
-      <p className="fact-text">“{fact.text}”. Want to add why?</p>
+      <p className="fact-text">“{fact.text}”</p>
       <div className="fact-edit has-details">
-        <DetailFields details={details} onChange={setDetails} />
+        <DetailFields asking details={details} onChange={setDetails} />
         <div className="fact-form-actions">
           <Button type="submit" size="sm" variant="primary" disabled={busy || empty}>Save</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={onSkip}>Skip</Button>
         </div>
       </div>
-      <p className="memory-section-note">Only you know this, so Memoprism never fills it in. What you save is shared together with the fact.</p>
+      <p className="memory-section-note">AI apps you let read your profile get your answer with this fact, so their suggestions can fit it. Memoprism never guesses it.</p>
       {error && <p className="now-error" role="alert">{error}</p>}
     </form>
   );
@@ -392,7 +400,7 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
     decisionAnswered.current = isDecision(fact);
     // An edited fact stays in place, and so does its focus.
     if (action !== "edit") setAnswers((value) => value + 1);
-    if (action === "approve") setAskingId(CHOICES.has(fact.category) ? fact.id : undefined);
+    if (action === "approve") setAskingId(ASKS_WHY.has(fact.category) ? fact.id : undefined);
   };
   const stopAsking = () => {
     setAskingId(undefined);

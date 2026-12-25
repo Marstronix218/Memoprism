@@ -75,8 +75,8 @@ start with your Mac, turn on **Settings → Launch at login**.
   too personal. **Settings → Advanced → Feedback report** counts what
   you approved and rejected, and the suggestions Memoprism dropped before you saw
   them. Those numbers stay on your Mac, so include them in your feedback if you're happy to.
-- **Decisions:** after some Yes answers, Memoprism asks what made you pick it and
-  what you ruled out. Skip it whenever you like. In **About you** you can also add a
+- **Decisions:** after some Yes answers, Memoprism asks why you chose it and
+  what you decided against. Skip it whenever you like. In **About you** you can also add a
   decision yourself, or say **Changed my mind**. If an AI app you connected
   suggests something you ruled out, or brings up a fact that has nothing to do
   with your question, tell us what you had asked.

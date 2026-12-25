@@ -207,11 +207,12 @@ describe("why you chose it", () => {
     press(row(section, TOKYO), "Yes");
 
     const question = await asked(section);
-    expect(question).toHaveTextContent(`“${TOKYO}”. Want to add why?`);
+    expect(question).toHaveTextContent(`“${TOKYO}”`);
     expect(field(question, "Why")).toHaveValue("");
-    expect(field(question, "Ruled out")).toHaveValue("");
+    expect(within(question).queryByRole("textbox", { name: /decide against/ })).not.toBeInTheDocument();
     expect(within(question).getByRole("button", { name: "Save" })).toBeDisabled();
     type(question, "Why", " Cherry blossoms ");
+    expect(field(question, "decide against")).toHaveValue("");
     press(question, "Save");
 
     await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "Cherry blossoms", ruledOut: "" }));
@@ -239,7 +240,7 @@ describe("why you chose it", () => {
     fireEvent.change(within(section).getByRole("textbox", { name: /Edit the wording/ }), { target: { value: "Going to Osaka" } });
     press(row(section, TOKYO), "Save and approve");
 
-    expect(await asked(section)).toHaveTextContent("“Going to Osaka”. Want to add why?");
+    expect(await asked(section)).toHaveTextContent("“Going to Osaka”");
   });
 
   it("isn't asked after a No, or for a fact that is no choice", async () => {
@@ -267,11 +268,12 @@ describe("why you chose it", () => {
     const question = await asked(section);
     vi.spyOn(api, "personalFactAction").mockRejectedValue(new Error("That text is empty or names an excluded site."));
 
-    type(question, "Ruled out", "Seoul");
+    type(question, "Why", "Cherry blossoms");
+    type(question, "decide against", "Seoul");
     press(question, "Save");
 
     expect(await within(question).findByRole("alert")).toHaveTextContent("names an excluded site");
-    expect(field(question, "Ruled out")).toHaveValue("Seoul");
+    expect(field(question, "decide against")).toHaveValue("Seoul");
   });
 });
 
@@ -296,7 +298,7 @@ describe("decisions on About you", () => {
     const section = await openMemory();
 
     press(section, "Add decision");
-    fill(section, { "What did you decide": "Bill by the project", Why: "Clients like a fixed price", "Ruled out": "Hourly billing" });
+    fill(section, { "What did you decide\\?": "Bill by the project", Why: "Clients like a fixed price", "Decided against": "Hourly billing" });
     press(section, "Save decision");
 
     await waitFor(() => expect(row(group(section, "Decisions"), "Bill by the project")).toHaveTextContent("Ruled out: Hourly billing"));
@@ -336,9 +338,11 @@ describe("decisions on About you", () => {
     await waitFor(() => expect(row(section, HOSTING)).not.toHaveTextContent("Why:"));
 
     press(row(section, GUITAR), "Yes");
-    press(await within(section).findByRole("form", { name: "Why you chose this" }), "Skip");
+    // Learning something is rarely a choice between options, so nothing is asked.
+    await within(section).findByRole("button", { name: `Edit fact: ${GUITAR}` });
+    expect(within(section).queryByRole("form", { name: "Why you chose this" })).not.toBeInTheDocument();
     press(section, `Edit fact: ${GUITAR}`);
-    fill(row(section, GUITAR), { "Ruled out": "Piano" });
+    fill(row(section, GUITAR), { "Decided against": "Piano" });
     press(row(section, GUITAR), "Save");
     await waitFor(() => expect(row(group(section, "Decisions"), GUITAR)).toHaveTextContent("Ruled out: Piano"));
   });
