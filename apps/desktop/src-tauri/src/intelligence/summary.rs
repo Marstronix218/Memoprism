@@ -626,6 +626,9 @@ const GROUNDING_MIN_SHARE: f64 = 0.25;
 /// and generic work words.
 const CLAIM_STOP_WORDS: &[&str] = &[
     "the",
+    "how",
+    "you",
+    "causes",
     "and",
     "for",
     "with",
@@ -1330,6 +1333,45 @@ fn ids_of(lines: &[&EvidenceLine]) -> (Vec<i64>, Vec<i64>) {
     (events, segments)
 }
 
+/// First words that make a sentence a question on their own ("Is the cache stale").
+const QUESTION_VERBS: &[&str] = &[
+    "is", "are", "was", "were", "do", "does", "did", "can", "could", "should", "will", "would",
+    "has", "have",
+];
+
+/// An open question as a complete question. The model often answers with the
+/// words of a search ("How to parse dates") or names a failure ("Login error");
+/// both are put into a question, and any other statement is not one (`None`).
+fn question_text(text: &str) -> Option<String> {
+    let body = text.trim_end_matches(['.', '?', ' ']);
+    // Only English is rewritten.
+    if !body.is_ascii() {
+        return Some(text.to_string());
+    }
+    let lower = body.to_lowercase();
+    if let Some(rest) = lower.strip_prefix("how to ") {
+        return Some(format!("How do you {}?", &body[body.len() - rest.len()..]));
+    }
+    let words = lower.split(' ').collect::<Vec<_>>();
+    let verb = |index: usize| {
+        words
+            .get(index)
+            .is_some_and(|word| QUESTION_VERBS.contains(word))
+    };
+    let asks = match words[0] {
+        "what" | "which" | "who" => true,
+        "why" | "when" | "where" => verb(1),
+        // "How many tests fail"
+        "how" => verb(1) || matches!(words.get(1), Some(&("many" | "much"))),
+        _ => verb(0),
+    };
+    if asks || text.ends_with('?') {
+        return Some(format!("{body}?"));
+    }
+    has_marker(body, FAILURE_MARKERS)
+        .then(|| format!("What causes \"{}\"?", body.replace('"', "'")))
+}
+
 fn validate_claim(
     claim: &GeneratedClaim,
     lines: &[EvidenceLine],
@@ -1397,6 +1439,11 @@ fn validate_claim(
         }
         ClaimKind::Finding | ClaimKind::OpenQuestion => {}
     }
+    let text = if kind == ClaimKind::OpenQuestion {
+        question_text(&text)?
+    } else {
+        text
+    };
     let (event_ids, segment_ids) =
         ids_of(&observed.iter().chain(&screen).copied().collect::<Vec<_>>());
     let evidence = observed
@@ -1965,6 +2012,37 @@ mod tests {
     }
 
     #[test]
+    fn open_questions_are_complete_questions() {
+        for (given, expected) in [
+            ("How to parse dates", Some("How do you parse dates?")),
+            ("how to parse dates?", Some("How do you parse dates?")),
+            ("How do I parse dates.", Some("How do I parse dates?")),
+            ("How many tests fail", Some("How many tests fail?")),
+            ("Is the cache stale", Some("Is the cache stale?")),
+            (
+                "Login redirect error",
+                Some("What causes \"Login redirect error\"?"),
+            ),
+            ("ログインはなぜ失敗する", Some("ログインはなぜ失敗する")),
+            ("Login redirect docs", None),
+        ] {
+            assert_eq!(question_text(given).as_deref(), expected, "{given}");
+        }
+        let summary = validate(
+            &generated(vec![
+                claim("open_question", "How to fix login redirect", &["E3"]),
+                claim("open_question", "Login redirect docs", &["E4"]),
+            ]),
+            &auth_lines(),
+        );
+        let texts = summary.claims.iter().map(|claim| claim.text.as_str());
+        assert_eq!(
+            texts.collect::<Vec<_>>(),
+            ["How do you fix login redirect?"]
+        );
+    }
+
+    #[test]
     fn an_error_seen_only_in_searches_is_a_low_certainty_question() {
         let mut lines = auth_lines();
         let summary = validate(
@@ -1977,6 +2055,10 @@ mod tests {
         );
         assert_eq!(summary.claims.len(), 1);
         assert_eq!(summary.claims[0].kind, ClaimKind::OpenQuestion);
+        assert_eq!(
+            summary.claims[0].text,
+            "What causes \"Login redirect loop error\"?"
+        );
         assert_eq!(summary.claims[0].certainty, Certainty::Low);
         assert!(summary.claims[0].reasoning.is_some());
 
