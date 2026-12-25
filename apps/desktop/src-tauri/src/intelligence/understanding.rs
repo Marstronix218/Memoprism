@@ -340,7 +340,7 @@ pub(crate) fn identity(project: &Project, rules: &Exclusions) -> ProjectIdentity
 
 /// Display text without secrets, absolute paths or URL queries, or `None`
 /// when nothing is left or it names an excluded app or site.
-fn clean(rules: &Exclusions, value: &str, max_chars: usize) -> Option<String> {
+pub(crate) fn clean(rules: &Exclusions, value: &str, max_chars: usize) -> Option<String> {
     if rules.mentions_excluded(value) {
         return None;
     }
@@ -665,7 +665,7 @@ fn validated_summary(session: &StoredSession) -> Option<ValidatedSummary> {
     serde_json::from_str(session.summary_json.as_deref()?).ok()
 }
 
-fn session_narrative(rules: &Exclusions, session: &StoredSession) -> Option<String> {
+pub(crate) fn session_narrative(rules: &Exclusions, session: &StoredSession) -> Option<String> {
     let summary = validated_summary(session)?;
     clean(rules, &summary.narrative?.text, TEXT_MAX_CHARS)
 }
@@ -1798,16 +1798,10 @@ fn intents(query: &str) -> Vec<Intent> {
 /// the activity range parser; `None` when it states none.
 fn query_time_range(query: &str, today_start: i64, now: i64) -> Option<(i64, i64)> {
     let lower = query.to_lowercase();
-    let states = [
-        "yesterday",
-        "today",
-        "this week",
-        "past week",
-        "last week",
-        "7 days",
-    ]
-    .iter()
-    .any(|phrase| lower.contains(phrase));
+    let states = ["yesterday", "today", "this week", "past week", "last week"]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+        || crate::commands::names_seven_days(&lower);
     if !states {
         return None;
     }

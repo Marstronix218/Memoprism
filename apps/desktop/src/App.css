@@ -142,10 +142,10 @@ p, li, dd, blockquote { text-wrap: pretty; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--line-field); }
 ::-webkit-scrollbar-corner { background: transparent; }
 
-/* Focus: one ring everywhere. Text fields get the same ring as buttons
-   (several field rules below reset outline for their resting state). */
+/* Focus: buttons, links and native checks get a ring. Text fields don't: their
+   frame lights up instead (each field's own :focus-within / :focus rule). */
 :where(button, a, summary, [tabindex]):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-:where(input, textarea, select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+:where(input[type="checkbox"], input[type="radio"], select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 :where(input, textarea, select):focus { border-color: var(--line-field); }
 
 /* Icons: fixed optical size inside controls; never squish. */

@@ -761,6 +761,8 @@ export interface WorkSearchResult {
   rangeLabel: string;
   terms: string[];
   hits: WorkSearchHit[];
+  /** The question named a time and no topic: the hits are what that time held. */
+  wholePeriod?: boolean;
   /** Set when the search was limited to one project (its current name). */
   project?: string;
 }

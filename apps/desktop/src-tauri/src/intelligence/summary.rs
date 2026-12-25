@@ -564,7 +564,7 @@ fn join_and(values: &[String]) -> String {
     }
 }
 
-fn duration(seconds: i64) -> String {
+pub(crate) fn duration(seconds: i64) -> String {
     let minutes = (seconds + 30) / 60;
     if minutes < 60 {
         format!("{minutes} min")
