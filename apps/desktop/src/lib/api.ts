@@ -64,6 +64,7 @@ import type {
 } from "../types";
 import {
   previewActivity,
+  mockActivity,
   mockContextOverview,
   mockWorkflows,
   mockBrowsers,

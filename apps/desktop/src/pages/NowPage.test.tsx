@@ -771,6 +771,30 @@ describe("asking from Now", () => {
     await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
   });
 
+  it("stops the model when the period asked about is empty, and keeps its answer out", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What was I working on yesterday?");
+
+    expect(await screen.findByText(/No answer was written/)).toBeInTheDocument();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(api.chat).mock.calls[0][4]);
+    await act(async () => { resolve(chatResult("Nothing found.")); });
+    expect(screen.queryByText("Nothing found.")).not.toBeInTheDocument();
+  });
+
+  it.each([["this week", "What Memoprism saw this week"], ["the last 7 days", "What Memoprism saw in the last 7 days"]])("titles a whole period of %s", async (rangeLabel, title) => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel, terms: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What have I been researching this week?");
+
+    expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
+  });
+
   it("shows when something was seen, linked to that place in Activity, and says search hits may not be what the answer used", async () => {
     const at = "2026-12-20T09:30:00+00:00";
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [

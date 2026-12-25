@@ -465,7 +465,8 @@ function AskPanel() {
     return requestAnswer({
       id,
       messages: [...history, message],
-      lookup: !history.length && isLookup(text) ? search : undefined,
+      search: history.length ? undefined : search,
+      lookup: isLookup(text),
       waiting: () => getConversation().some((exchange) => exchange.id === id && exchange.answeringSince !== undefined),
       patch: (state) => update(id, state),
     });

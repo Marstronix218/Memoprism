@@ -33,32 +33,37 @@ export function isLookup(question: string, keywords = false): boolean {
   return RECALL.test(text) || (keywords && text.split(/\s+/).length <= MAX_KEYWORDS && !NOT_KEYWORDS.test(text));
 }
 
-/** The search had words to look for and matched nothing. */
-function foundNothing(result: WorkSearchResult): boolean {
-  return result.hits.length === 0 && result.terms.length > 0;
-}
-
 /**
- * Gets one answer. With `lookup`, the search is awaited first and the model is
- * skipped when it found nothing. `waiting` says whether the answer is still
+ * Gets one answer. `search`, for a first question about all work, lets the
+ * model be skipped when there is nothing to answer from: a `lookup` waits for
+ * it and needs a match; any other question is asked at once, and stopped only
+ * if it was about a whole period that turns out empty (the answer would be
+ * built from that same period). `waiting` says whether the answer is still
  * wanted: one that was stopped or dropped is never asked for or shown.
  */
-export async function requestAnswer({ id, messages, project, lookup, waiting, patch }: {
+export async function requestAnswer({ id, messages, project, search, lookup = false, waiting, patch }: {
   id: string;
   messages: ChatMessage[];
   project?: string;
-  /** The search behind a lookup; undefined when it failed. */
-  lookup?: Promise<WorkSearchResult | undefined>;
+  /** Resolves to undefined when the search failed. */
+  search?: Promise<WorkSearchResult | undefined>;
+  lookup?: boolean;
   waiting: () => boolean;
   patch: (state: AnswerState) => void;
 }): Promise<void> {
-  if (lookup) {
-    const found = await lookup;
+  const skip = () => patch({ answeringSince: undefined, skipped: true });
+  const emptyPeriod = (found?: WorkSearchResult) => Boolean(found?.wholePeriod && !found.hits.length);
+  if (search && lookup) {
+    const found = await search;
     if (!waiting()) return;
-    if (found && foundNothing(found)) {
-      patch({ answeringSince: undefined, skipped: true });
-      return;
-    }
+    // Without words to look for, finding nothing says nothing.
+    if (emptyPeriod(found) || (found && !found.hits.length && found.terms.length)) return skip();
+  } else if (search) {
+    void search.then((found) => {
+      if (!emptyPeriod(found) || !waiting()) return;
+      cancelAnswer(id);
+      skip();
+    });
   }
   try {
     const { message } = await api.chat(messages, "optimized", undefined, project, id);

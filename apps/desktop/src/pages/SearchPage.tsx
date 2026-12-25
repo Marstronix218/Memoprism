@@ -70,8 +70,9 @@ function answerTurn(id: string, text: string, search?: Promise<WorkSearchResult 
     id,
     messages: [...history, message],
     project: scope === ALL_WORK ? undefined : scope,
-    // A project's own context can answer what search doesn't find, so only a lookup across all work is skipped.
-    lookup: scope === ALL_WORK && !history.length && isLookup(text, true) ? search : undefined,
+    // A project's own context can answer what search doesn't find, so only a question across all work is skipped.
+    search: scope === ALL_WORK && !history.length ? search : undefined,
+    lookup: isLookup(text, true),
     waiting: () => getSearchSession().turns.some((turn) => turn.id === id && turn.answeringSince !== undefined),
     patch: (state) => patchTurn(id, state),
   });
