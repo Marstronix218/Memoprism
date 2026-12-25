@@ -9,12 +9,25 @@ const horizontalRule = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const inlineToken =
   /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\((?:https?:\/\/|mailto:)[^) \n]+\)|\*[^*\n]+\*|_[^_\n]+_)/g;
 
+const wordCharacter = /[\p{L}\p{N}_]/u;
+
+/** Underscores inside a word (`my_project_name`) are part of the name, not emphasis. */
+function insideWord(text: string, start: number, end: number): boolean {
+  return text[start] === "_" && (wordCharacter.test(text[start - 1] ?? "") || wordCharacter.test(text[end] ?? ""));
+}
+
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   let cursor = 0;
 
-  for (const match of text.matchAll(inlineToken)) {
-    const index = match.index ?? 0;
+  const pattern = new RegExp(inlineToken);
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const index = match.index;
+    if (insideWord(text, index, index + match[0].length)) {
+      // Look again from the next character: real emphasis may start in here.
+      pattern.lastIndex = index + 1;
+      continue;
+    }
     if (index > cursor) {
       nodes.push(text.slice(cursor, index));
     }

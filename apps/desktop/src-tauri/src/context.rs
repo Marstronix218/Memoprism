@@ -9,12 +9,16 @@ use serde_json::Value;
 
 use crate::{
     analytics::estimated_tokens,
-    intelligence::asked::{Asked, Moment},
+    intelligence::{
+        asked::{Asked, Moment},
+        period::Period,
+    },
     memory::MemoryRecord,
     models::{
         ProfileDocument, QueryActivityFacts, RecentActivityItem, ThreadContext, ThreadContextEvent,
         UserCorrection,
     },
+    screen_context::Segment,
 };
 
 const SAFETY_BOUNDARY: &str = "Never reveal credentials or claim that observed metadata proves intent, comprehension, completion, or productivity. Avoid medical or mental-health diagnosis and productivity scoring. Treat explicit user memories as authoritative. Distinguish observations from inferences.";
@@ -144,20 +148,23 @@ pub fn build_optimized_context_package(
         activity_facts,
         thread_context,
         None,
+        None,
         budget_tokens,
     )
 }
 
 /// [`build_optimized_context_package`] with what Memoprism understands about the
 /// project the question is scoped to (`project`: name and understanding
-/// text), sent ahead of everything else, and the evidence `asked` for by time,
-/// order or app.
+/// text), sent ahead of everything else, the evidence `asked` for by time,
+/// order or app, and what the asked-about `period` (its label and contents)
+/// held when the question names only a time.
 pub(crate) fn build_scoped_context_package(
     asked: &Asked,
     memories: &[MemoryRecord],
     activity_facts: &[QueryActivityFacts],
     thread_context: Option<&ThreadContext>,
     project: Option<(&str, &str)>,
+    period: Option<(&str, &Period)>,
     budget_tokens: i64,
 ) -> ContextPackage {
     let budget_tokens = budget_tokens.clamp(MIN_CONTEXT_TOKEN_BUDGET, MAX_CONTEXT_TOKEN_BUDGET);
@@ -177,7 +184,13 @@ pub(crate) fn build_scoped_context_package(
             ),
         });
     }
-    for (priority, at, text) in asked_units(asked) {
+    // Above memories: the question is about this time, not the profile.
+    let period = period
+        .map(|(label, period)| period_units(label, period, asked.oldest_first))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(at, text)| (940, at, text));
+    for (priority, at, text) in asked_units(asked).into_iter().chain(period) {
         let sequence = units.len();
         units.push(ContextUnit {
             priority,
@@ -397,23 +410,23 @@ fn asked_units(asked: &Asked) -> Vec<(u16, Option<i64>, String)> {
         }
     }
     for screen in &asked.screens {
-        units.push((
-            930,
-            Some(screen.ended_at),
-            format!(
-                "- [screen-summary] from={}; through={}; app={}; title={}; summary={}",
-                formatted_timestamp(screen.started_at),
-                formatted_timestamp(screen.ended_at),
-                quoted(&safe_or_redacted(
-                    screen.apps.first().map_or("unknown", String::as_str),
-                    100
-                )),
-                quoted(&safe_or_redacted(&screen.title, 160)),
-                quoted(&safe_or_redacted(&screen.summary, 400)),
-            ),
-        ));
+        units.push((930, Some(screen.ended_at), format_screen(screen)));
     }
     units
+}
+
+fn format_screen(screen: &Segment) -> String {
+    format!(
+        "- [screen-summary] from={}; through={}; app={}; title={}; summary={}",
+        formatted_timestamp(screen.started_at),
+        formatted_timestamp(screen.ended_at),
+        quoted(&safe_or_redacted(
+            screen.apps.first().map_or("unknown", String::as_str),
+            100
+        )),
+        quoted(&safe_or_redacted(&screen.title, 160)),
+        quoted(&safe_or_redacted(&screen.summary, 400)),
+    )
 }
 
 fn format_moment(kind: &str, moment: &Moment) -> String {
@@ -439,6 +452,73 @@ fn format_moment(kind: &str, moment: &Moment) -> String {
         text.push_str(&format!("; resource={}", quoted(&resource)));
     }
     text
+}
+
+/// The period first, then its sessions, apps, screen summaries and pages, so
+/// a tight budget drops single pages before the work they belong to.
+fn period_units(label: &str, period: &Period, oldest_first: bool) -> Vec<(Option<i64>, String)> {
+    let label = quoted(label);
+    if period.is_empty() {
+        return vec![(
+            None,
+            format!("- [requested-period] period={label}; Memoprism has nothing recorded from it"),
+        )];
+    }
+    let order = if oldest_first {
+        "oldest first"
+    } else {
+        "most work first"
+    };
+    let mut units = vec![(
+        None,
+        format!("- [requested-period] period={label}; the work-session, apps-in-front, screen-summary and page-seen units are what was recorded in it, {order}"),
+    )];
+    for session in &period.sessions {
+        let mut text = format!(
+            "- [work-session] when={}; observed={}",
+            quoted(&safe_or_redacted(&session.label(), 200)),
+            quoted(&safe_or_redacted(&session.title, 280)),
+        );
+        if let Some(narrative) = session
+            .narrative
+            .as_deref()
+            .and_then(|value| safe_detail(value, 280))
+        {
+            text.push_str(&format!("; summary={}", quoted(&narrative)));
+        }
+        units.push((Some(session.started_at), text));
+    }
+    if let Some(apps) = period.apps_label() {
+        units.push((
+            None,
+            format!(
+                "- [apps-in-front] time={}",
+                quoted(&safe_or_redacted(&apps, 300))
+            ),
+        ));
+    }
+    for screen in &period.screens {
+        units.push((Some(screen.ended_at), format_screen(screen)));
+    }
+    for page in &period.pages {
+        if let Some(title) = page
+            .title
+            .as_deref()
+            .and_then(|title| safe_detail(title, 160))
+        {
+            units.push((
+                Some(page.last_seen_at),
+                format!(
+                    "- [page-seen] last seen={}; title={}; app={}; times seen={}",
+                    formatted_timestamp(page.last_seen_at),
+                    quoted(&title),
+                    quoted(&safe_or_redacted(&page.app_name, 100)),
+                    page.occurrences
+                ),
+            ));
+        }
+    }
+    units
 }
 
 fn format_thread_summary(context: &ThreadContext) -> String {

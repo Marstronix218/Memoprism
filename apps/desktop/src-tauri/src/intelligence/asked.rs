@@ -7,7 +7,10 @@ use std::collections::HashSet;
 use chrono::{Duration, Local, NaiveDate, TimeZone};
 use rusqlite::params;
 
-use super::evidence::segment_allowed;
+use super::{
+    evidence::segment_allowed,
+    period::{asks_about_period, has_no_topic},
+};
 use crate::{
     db::{map_activity, metadata_contains_query_term, query_relevance, Database},
     error::AppResult,
@@ -37,20 +40,27 @@ pub(crate) struct Span {
     pub stated: bool,
     /// The question names a clock time.
     pub clock: bool,
+    /// The question names this time and no topic: the answer is all it held.
+    pub whole_period: bool,
 }
 
 pub(crate) fn span(question: &str, today_start: i64, now: i64) -> Span {
-    clock_span(question, now).unwrap_or_else(|| {
-        let (start, end) = crate::commands::query_activity_range(question, today_start, now);
-        Span {
-            start,
-            end,
-            label: crate::commands::query_range_label(question).into(),
-            stated: crate::commands::query_range_label(question)
-                != crate::commands::DEFAULT_QUERY_RANGE_LABEL,
-            clock: false,
-        }
-    })
+    if let Some(span) = clock_span(question, now) {
+        return span;
+    }
+    let stated = crate::commands::states_time(question);
+    // "Recap my recent work" states no time; a week is recent.
+    let recent = !stated && asks_recent_work(question);
+    let range = if recent { "past week" } else { question };
+    let (start, end) = crate::commands::query_activity_range(range, today_start, now);
+    Span {
+        start,
+        end,
+        label: crate::commands::query_range_label(range).into(),
+        stated,
+        clock: false,
+        whole_period: recent || asks_about_period(question),
+    }
 }
 
 /// One stretch in front (or one page visit, save or commit).
@@ -116,8 +126,7 @@ pub(crate) fn load(
     if scope.is_none() {
         let segments = segments_between(db, span.start, span.end)?;
         asked.screens = matching_screens(&segments, terms, rules);
-        let any = span.clock || (!span.stated && asks_recent_work(question, terms));
-        if asked.screens.is_empty() && any {
+        if asked.screens.is_empty() && span.clock {
             asked.screens = segments
                 .into_iter()
                 .filter(|segment| segment_allowed(segment, rules))
@@ -323,30 +332,16 @@ pub(crate) fn wants_oldest_first(question: &str) -> bool {
     ) && !names_any(&text, &["reverse chronological", "newest first"])
 }
 
-/// "Recap my recent work": nothing to look up but the latest work itself.
-fn asks_recent_work(question: &str, terms: &[String]) -> bool {
-    terms.iter().all(|term| {
-        matches!(
-            term.as_str(),
-            "lately" | "latest" | "summary" | "summarize" | "summarise" | "order"
+/// "Recap my recent work": no topic and no stated time, only the latest work.
+fn asks_recent_work(question: &str) -> bool {
+    has_no_topic(question)
+        && !crate::db::activity_metric_intent(question)
+        && names_any(
+            &normalized(question),
+            &[
+                "recap", "recent", "recently", "lately", "latest", "worked", "working", "doing",
+            ],
         )
-    }) && names_any(
-        &normalized(question),
-        &[
-            "recap",
-            "summary",
-            "summarize",
-            "summarise",
-            "recent",
-            "recently",
-            "lately",
-            "latest",
-            "work",
-            "worked",
-            "working",
-            "doing",
-        ],
-    )
 }
 
 // ------------------------------------------------------------ clock times
@@ -561,6 +556,7 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
         ),
         stated: true,
         clock: true,
+        whole_period: false,
     })
 }
 
@@ -699,6 +695,29 @@ mod tests {
         ] {
             assert!(!asks_previous_app(question), "{question}");
         }
+    }
+
+    #[test]
+    fn recent_work_without_a_time_is_the_last_7_days() {
+        let now = evening();
+        for question in [
+            "Recap my recent work",
+            "What have I been working on lately?",
+            "What was I working on?",
+        ] {
+            let span = span(question, 0, now);
+            assert!(span.whole_period && !span.stated, "{question}");
+            assert_eq!(span.label, "the last 7 days");
+            assert_eq!(span.start, now - 7 * 86_400);
+        }
+        for question in [
+            "What was I working on in Figma recently?",
+            "How long have I been working?",
+            "What next?",
+        ] {
+            assert!(!span(question, 0, now).whole_period, "{question}");
+        }
+        assert!(!span("What was I doing yesterday at 3pm?", 0, now).whole_period);
     }
 
     #[test]

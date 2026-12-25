@@ -1697,7 +1697,8 @@ impl Database {
         scope: Option<&HashSet<i64>>,
     ) -> AppResult<Vec<QueryActivityFacts>> {
         let terms = meaningful_query_terms(query);
-        let searches = if terms.is_empty() && activity_metric_intent(query) {
+        let whole_period = crate::intelligence::period::asks_about_period(query);
+        let searches = if whole_period || (terms.is_empty() && activity_metric_intent(query)) {
             vec![None]
         } else {
             terms.iter().cloned().map(Some).collect::<Vec<_>>()
@@ -1709,23 +1710,7 @@ impl Database {
         let conn = self.conn();
         let mut facts = Vec::new();
         for term in searches {
-            let mut sql = String::from(
-                "SELECT occurred_at,ended_at,duration_seconds,source,
-                        lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
-                              COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
-                              COALESCE(search_query,'')),
-                        COALESCE(app_name,''),window_title,page_title,url,search_query,id
-                 FROM activity_events
-                 WHERE (
-                   (source IN ('app_focus','chrome_extension')
-                    AND occurred_at<=?2
-                    AND MAX(COALESCE(ended_at,occurred_at),
-                            occurred_at + MAX(duration_seconds,0))>=?1)
-                   OR
-                   (source NOT IN ('app_focus','chrome_extension')
-                    AND occurred_at BETWEEN ?1 AND ?2)
-                 )",
-            );
+            let mut sql = String::from(FACT_EVENTS_SQL);
             if term.is_some() {
                 sql.push_str(
                     " AND lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
@@ -1769,6 +1754,11 @@ impl Database {
                 {
                     continue;
                 }
+                let excluded = exclusions.matches_event(&event.to_activity_event());
+                // Totals for everything leave out what is excluded.
+                if term.is_none() && excluded {
+                    continue;
+                }
                 matched_events += 1;
                 // A general time question needs totals, not a page list.
                 let list_item = term.is_some();
@@ -1793,7 +1783,7 @@ impl Database {
                 last_seen_at = last_seen_at.max(reliable_end);
                 // Listed titles obey today's exclusions event by event, by the
                 // same rule as every other read path.
-                if list_item && !exclusions.matches_event(&event.to_activity_event()) {
+                if list_item && !excluded {
                     collect_recent_item(&mut recent_items, &event, reliable_end);
                 }
 
@@ -1857,6 +1847,58 @@ impl Database {
         rank_recent_items(&mut facts, &terms);
         facts.truncate(3);
         Ok(facts)
+    }
+
+    /// Everything seen in `[start_at, end_at]` that the exclusions allow:
+    /// distinct pages and windows, and when each app was in front.
+    pub(crate) fn period_activity(
+        &self,
+        start_at: i64,
+        end_at: i64,
+        exclusions: &Exclusions,
+        scope: Option<&HashSet<i64>>,
+    ) -> AppResult<PeriodActivity> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(FACT_EVENTS_SQL)?;
+        let rows = statement.query_map(params![start_at, end_at], map_fact_event)?;
+        let mut items = HashMap::new();
+        let mut app_intervals = HashMap::<String, Vec<(i64, i64)>>::new();
+        for row in rows {
+            let event = row?;
+            if scope.is_some_and(|scope| !scope.contains(&event.id))
+                || exclusions.matches_event(&event.to_activity_event())
+            {
+                continue;
+            }
+            let ended_at = event
+                .ended_at
+                .unwrap_or(event.occurred_at)
+                .max(
+                    event
+                        .occurred_at
+                        .saturating_add(event.duration_seconds.max(0)),
+                )
+                .min(end_at);
+            let live = matches!(
+                event.source,
+                ActivitySource::AppFocus | ActivitySource::ChromeExtension
+            );
+            let seen_at = if live { ended_at } else { event.occurred_at };
+            // An inbox or a calendar view names no work; its app time counts.
+            if !crate::work_threads::is_navigation_event(&event.to_activity_event()) {
+                collect_recent_item(&mut items, &event, seen_at);
+            }
+            if event.source == ActivitySource::AppFocus {
+                app_intervals
+                    .entry(event.app_name)
+                    .or_default()
+                    .push((event.occurred_at.max(start_at), ended_at));
+            }
+        }
+        Ok(PeriodActivity {
+            items: items.into_values().collect(),
+            app_intervals,
+        })
     }
 
     pub fn record_inference_run(&self, run: &InferenceRun) -> AppResult<()> {
@@ -2289,6 +2331,29 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
     })
 }
 
+/// See [`Database::period_activity`].
+pub(crate) struct PeriodActivity {
+    pub items: Vec<RecentActivityItem>,
+    pub app_intervals: HashMap<String, Vec<(i64, i64)>>,
+}
+
+/// Events overlapping `[?1, ?2]`, in [`map_fact_event`]'s column order.
+const FACT_EVENTS_SQL: &str = "SELECT occurred_at,ended_at,duration_seconds,source,
+            lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
+                  COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
+                  COALESCE(search_query,'')),
+            COALESCE(app_name,''),window_title,page_title,url,search_query,id
+     FROM activity_events
+     WHERE (
+       (source IN ('app_focus','chrome_extension')
+        AND occurred_at<=?2
+        AND MAX(COALESCE(ended_at,occurred_at),
+                occurred_at + MAX(duration_seconds,0))>=?1)
+       OR
+       (source NOT IN ('app_focus','chrome_extension')
+        AND occurred_at BETWEEN ?1 AND ?2)
+     )";
+
 struct FactEvent {
     id: i64,
     occurred_at: i64,
@@ -2526,7 +2591,7 @@ pub(crate) fn has_meaningful_activity_subject(query: &str) -> bool {
     !meaningful_query_terms(query).is_empty()
 }
 
-fn is_activity_query_stopword(value: &str) -> bool {
+pub(crate) fn is_activity_query_stopword(value: &str) -> bool {
     matches!(
         value,
         "about"
