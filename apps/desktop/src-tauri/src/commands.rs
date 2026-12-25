@@ -1553,6 +1553,11 @@ pub fn get_diagnostic_report(
 pub fn clear_crash_reports(state: State<'_, AppState>) -> AppResult<()> {
     crate::diagnostics::clear(&crate::diagnostics::directory(&state.db))
 }
+/// Where feedback goes, or `None` when this build has no address.
+#[tauri::command]
+pub fn get_feedback_address() -> Option<&'static str> {
+    crate::diagnostics::recipient()
+}
 #[tauri::command]
 pub fn open_feedback(
     report: Option<crate::diagnostics::DiagnosticReport>,

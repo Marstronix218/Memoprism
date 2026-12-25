@@ -246,6 +246,7 @@ pub fn run() {
             commands::record_product_event,
             commands::get_diagnostic_report,
             commands::open_feedback,
+            commands::get_feedback_address,
             commands::clear_crash_reports,
             commands::get_predictions_dashboard,
             commands::get_prediction_history,
