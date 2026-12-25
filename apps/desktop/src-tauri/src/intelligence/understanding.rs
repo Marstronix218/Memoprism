@@ -3398,8 +3398,11 @@ pub(crate) fn agent_context(
 /// projects: one outside it does not exist for this call, so naming it
 /// fails like an unknown name, and neither the default project nor
 /// `otherRecentProjects` can be one.
+///
+/// Also returns the name and registry id of each project the package may
+/// name, for the audit log; they are not part of the package.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn agent_context_for(
+pub(crate) fn agent_context_naming(
     db: &Database,
     rules: &Exclusions,
     allowlist: Option<&[String]>,
@@ -3409,7 +3412,7 @@ pub(crate) fn agent_context_for(
     search_queries: bool,
     now: i64,
     max_bytes: usize,
-) -> AppResult<Value> {
+) -> AppResult<(Value, Vec<(String, String)>)> {
     let bounds = Bounds {
         since: Some(since),
         search_queries,
@@ -3442,18 +3445,25 @@ pub(crate) fn agent_context_for(
     let others = ranked
         .iter()
         .filter(|(index, at)| Some(*index) != chosen && *at >= now - RECENT_PROJECT_SECONDS)
-        .filter_map(|(index, _)| clean(rules, &projects[*index].name, LABEL_MAX_CHARS))
+        .filter_map(|(index, _)| {
+            let project = &projects[*index];
+            Some((
+                clean(rules, &project.name, LABEL_MAX_CHARS)?,
+                project.id.clone(),
+            ))
+        })
         .take(5)
         .collect::<Vec<_>>();
     let Some(chosen) = chosen else {
-        return Ok(fit(
+        let package = fit(
             json!({
                 "project": Value::Null,
                 "note": "Memoprism has no projects yet.",
                 "generatedAt": iso(now),
             }),
             max_bytes,
-        ));
+        );
+        return Ok((package, Vec::new()));
     };
     let project = &projects[chosen];
     let data = load_data(db, rules, project, now, bounds)?;
@@ -3528,7 +3538,7 @@ pub(crate) fn agent_context_for(
             "resolved": changes.resolved.iter().map(item_json).collect::<Vec<_>>(),
             "superseded": changes.superseded.iter().map(item_json).collect::<Vec<_>>(),
         },
-        "otherRecentProjects": others,
+        "otherRecentProjects": others.iter().map(|(name, _)| name).collect::<Vec<_>>(),
     });
     if let Some(last) = last_session {
         package["lastSession"] = last;
@@ -3590,7 +3600,39 @@ pub(crate) fn agent_context_for(
             })
             .collect::<Vec<_>>());
     }
-    Ok(fit(package, max_bytes))
+    #[cfg(test)]
+    crate::mcp::audit::assert_known(&json!({ "data": package }));
+    let mut named = vec![(u.project.name.clone(), u.project.project_id.clone())];
+    named.extend(others);
+    Ok((fit(package, max_bytes), named))
+}
+
+/// The package of [`agent_context_naming`] alone.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn agent_context_for(
+    db: &Database,
+    rules: &Exclusions,
+    allowlist: Option<&[String]>,
+    project: Option<&str>,
+    query: Option<&str>,
+    since: i64,
+    search_queries: bool,
+    now: i64,
+    max_bytes: usize,
+) -> AppResult<Value> {
+    agent_context_naming(
+        db,
+        rules,
+        allowlist,
+        project,
+        query,
+        since,
+        search_queries,
+        now,
+        max_bytes,
+    )
+    .map(|(package, _)| package)
 }
 
 /// Most characters of each user-written field (about, instructions) sent to
@@ -4636,6 +4678,13 @@ mod tests {
         let all = context(None, None).unwrap();
         assert_eq!(all["project"]["name"], "Billing Portal");
         assert_eq!(all["otherRecentProjects"], json!(["Ledger API"]));
+        // The audit log gets the ids of both, outside the package.
+        let (_, named) =
+            agent_context_naming(&db, &rules, None, None, None, NOW - DAY, true, NOW, 1 << 20)
+                .unwrap();
+        assert_eq!(named.len(), 2);
+        assert_eq!(named[0].0, "Billing Portal");
+        assert_eq!(named[1], ("Ledger API".to_string(), ledger[0].clone()));
     }
 
     #[test]
