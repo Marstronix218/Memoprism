@@ -92,6 +92,7 @@ pub fn run() {
         isolate_webview_storage(&mut context.config_mut().app.windows, &directory);
     }
     let app = tauri::Builder::default()
+        .menu(app_menu)
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -245,8 +246,8 @@ pub fn run() {
             commands::dismiss_recommendation,
             commands::record_product_event,
             commands::get_diagnostic_report,
-            commands::open_feedback,
             commands::get_feedback_address,
+            commands::open_feedback,
             commands::clear_crash_reports,
             commands::get_predictions_dashboard,
             commands::get_prediction_history,
@@ -327,6 +328,29 @@ pub fn run() {
     });
 }
 
+/// Tauri's standard menu, with the app's own icon in the About box. Without
+/// one, macOS shows a generic icon whenever the app runs outside its bundle.
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem};
+    let menu = Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        let about = about_metadata(app.package_info());
+        first.remove_at(0)?;
+        first.insert(&PredefinedMenuItem::about(app, None, Some(about))?, 0)?;
+    }
+    Ok(menu)
+}
+
+fn about_metadata(package: &tauri::PackageInfo) -> tauri::menu::AboutMetadata<'static> {
+    tauri::menu::AboutMetadata {
+        name: Some(package.name.clone()),
+        version: Some(package.version.to_string()),
+        icon: Some(tauri::include_image!("icons/128x128@2x.png")),
+        ..Default::default()
+    }
+}
+
 /// Asks the interface to explain what closing the window does.
 const CLOSE_NOTICE_EVENT: &str = "close-notice";
 
@@ -391,6 +415,23 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
 mod tests {
     use super::*;
     use tauri::utils::config::WindowConfig;
+
+    #[test]
+    fn the_about_box_shows_the_product_name_and_icon() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // Tauri names the package after `productName`.
+        assert_eq!(config["productName"], "Memoprism");
+        let about = about_metadata(&tauri::PackageInfo {
+            name: config["productName"].as_str().unwrap().into(),
+            version: config["version"].as_str().unwrap().parse().unwrap(),
+            authors: env!("CARGO_PKG_AUTHORS"),
+            description: env!("CARGO_PKG_DESCRIPTION"),
+            crate_name: env!("CARGO_PKG_NAME"),
+        });
+        assert_eq!(about.name.as_deref(), Some("Memoprism"));
+        assert_eq!(about.icon.map(|icon| icon.width()), Some(256));
+    }
 
     #[test]
     fn an_isolated_data_dir_gets_its_own_webview_data_store() {
