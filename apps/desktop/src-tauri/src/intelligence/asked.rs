@@ -527,6 +527,11 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     let today = Local.timestamp_opt(now, 0).single()?.date_naive();
     let yesterday = words.contains(&"yesterday");
     let before = index.checked_sub(1).map(|index| words[index]);
+    // "Yesterday from 9am" is the rest of yesterday.
+    let before = match before {
+        Some("from") if yesterday => Some("after"),
+        other => other,
+    };
     // "Since 5pm", "from 9am" and "2pm to now" run up to now.
     let to_now = second.is_none() && (to_now || matches!(before, Some("since" | "from")));
     let mut day = if yesterday { today.pred_opt()? } else { today };
@@ -693,6 +698,10 @@ mod tests {
             ("What did I do from 2pm until now?", "today, 14:00–20:55"),
             ("What did I do between 2pm and now?", "today, 14:00–20:55"),
             ("What did I do from 9am?", "today, 09:00–20:55"),
+            (
+                "What did I do yesterday from 9am?",
+                "yesterday, 09:00–23:59",
+            ),
             ("What did I do from 9:00 to 5:00?", "today, 09:00–17:00"),
             (
                 "What did I do yesterday from 22:00 to 6:00?",
