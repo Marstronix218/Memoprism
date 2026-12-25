@@ -8,6 +8,7 @@ import { DetailFields, FactForm } from "./PersonalFacts";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
+import { activityHref } from "../lib/routes";
 import type {
   AgentProjectReport,
   DecisionDetails,
@@ -80,16 +81,11 @@ export function EvidenceLinks({ sources = [] }: { sources?: EvidenceSource[] }) 
       {sources.map((source, index) => (
         <span key={`${source.at}-${source.label}`}>
           {index > 0 && ", "}
-          <a className="now-link" href={activityAtHref(source.at)} title="See in Activity">{source.label}</a>
+          <a className="now-link" href={activityHref(new Date(source.at * 1000).toISOString())} title="See in Activity">{source.label}</a>
         </span>
       ))}
     </small>
   );
-}
-
-/** Activity, opened at a moment (Unix seconds). */
-export function activityAtHref(seconds: number): string {
-  return `#/activity?at=${encodeURIComponent(new Date(seconds * 1000).toISOString())}`;
 }
 
 /**
@@ -102,7 +98,8 @@ function focusAfterCorrection(root: HTMLElement | null): () => void {
   const rows = [row, row?.nextElementSibling, row?.previousElementSibling];
   return () => {
     if (document.activeElement && document.activeElement !== document.body) return;
-    const near = rows.find((item) => item?.isConnected)?.querySelector<HTMLElement>(".memory-more, a, button");
+    const nearRow = rows.find((item) => item?.isConnected);
+    const near = nearRow?.querySelector<HTMLElement>(".memory-more") ?? nearRow?.querySelector<HTMLElement>("a, button");
     const heading = section?.querySelector<HTMLElement>("h2");
     if (!near && heading) heading.tabIndex = -1;
     (near ?? heading)?.focus({ preventScroll: true });

@@ -4,7 +4,7 @@ import { AlertDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextField } from "@/components/ui/text-field";
-import { activityAtHref } from "./ProjectMemory";
+import { activityHref } from "../lib/routes";
 import { errorMessage } from "./ui";
 import { useResource } from "../hooks/useResource";
 import { api, isDesktopRuntime } from "../lib/api";
@@ -92,7 +92,7 @@ function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
       <span>{item.title || item.site || item.app}</span>
       <small>
         {[item.app, item.title ? item.site : null, SOURCE_WORDS[item.source]].filter(Boolean).join(" · ")}
-        {" · "}<a className="now-link" href={activityAtHref(item.at)} title="See in Activity"><time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time></a>
+        {" · "}<a className="now-link" href={activityHref(new Date(item.at * 1000).toISOString())} title="See in Activity"><time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time></a>
       </small>
     </li>
   );
