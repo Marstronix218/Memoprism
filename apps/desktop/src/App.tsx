@@ -62,6 +62,8 @@ import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./l
 import {
   collapseRepeatedEvents,
   mergeScreenSegments,
+  linkedMoment,
+  nearestEntryIndex,
   rangeStartSeconds,
   dayKey,
   segmentMatches,
@@ -85,7 +87,7 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectWorkspace } from "./pages/ProjectWorkspace";
 import { SearchPage } from "./pages/SearchPage";
-import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
+import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseActivityRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
@@ -194,7 +196,8 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
 
   const projectRoute = parseProjectRoute(route);
   const searchRoute = parseSearchRoute(route);
-  const path = searchRoute ? "/search" : route;
+  const activityRoute = parseActivityRoute(route);
+  const path = searchRoute ? "/search" : activityRoute ? "/activity" : route;
   useScrollToTop(path);
   const page = projectRoute ? <ProjectWorkspace key={projectRoute.projectId} projectId={projectRoute.projectId} tab={projectRoute.tab} /> : {
     "/dashboard": <NowPage />,
@@ -204,7 +207,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
     "/knowledge": <KnowledgePage />,
     "/agents": <AgentsPage />,
-    "/activity": <ActivityPage />,
+    "/activity": <ActivityPage at={activityRoute?.at} />,
     "/profile": <ProfilePage />,
     "/settings": <SettingsPage />,
   }[path];
@@ -318,6 +321,8 @@ function routeFromHash(): string {
   if (REDIRECTS[candidate]) return REDIRECTS[candidate];
   // Search keeps its query and project scope (#/search?q=…&project=…).
   if (parseSearchRoute(candidate)) return candidate;
+  // Activity keeps the moment a link points at (#/activity?at=…).
+  if (parseActivityRoute(candidate)) return candidate;
   return validRoutes.has(candidate) || isProjectRoute(candidate) ? candidate : "/dashboard";
 }
 
@@ -742,15 +747,20 @@ function UnassignedWork() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
-  const threads = (resource.data ? deriveThreads(resource.data) : []).filter((thread) => thread.origin === "topic");
+  const allThreads = resource.data ? deriveThreads(resource.data) : [];
+  const threads = allThreads.filter((thread) => thread.origin === "topic");
+  // Topics are only built while there is no active project (work_threads.rs), so
+  // an empty list never means that everything belongs to a project.
+  const hasProjects = allThreads.some((thread) => thread.origin === "project");
   return (
     <section className="projects-section unassigned-work" aria-labelledby="unassigned-title">
       <div className="projects-section-head">
         <div>
           <h2 id="unassigned-title">Unassigned work</h2>
-          <p>Activity Memoprism grouped by topic but couldn't place in a project. Review the evidence before treating it as intent.</p>
+          <p>Activity Memoprism grouped by topic, outside any project. These are guesses: check what's behind one before relying on it.</p>
         </div>
-        <RangePicker value={range} onChange={setRange} />
+        {/* Topics always look back at least 7 days, so there is no "Today" here. */}
+        <Segmented label="Date range" value={range} onChange={setRange} options={[{ value: "7d", label: "7 days" }, { value: "30d", label: "30 days" }]} />
       </div>
       <ResourceState {...resource}>
         {() => threads.length ? (
@@ -778,29 +788,58 @@ function UnassignedWork() {
               );
             })}
           </ul>
-        ) : <p className="projects-empty">Everything Memoprism saw in this range belongs to a project.</p>}
+        ) : (
+          <p className="projects-empty">
+            {hasProjects
+              ? "Memoprism only lists topics here while you have no active projects. Some activity may still not belong to one. "
+              : `No topic had enough activity in the last ${range === "7d" ? 7 : 30} days to list here. `}
+            <a className="now-link" href="#/activity">See everything recorded</a>
+          </p>
+        )}
       </ResourceState>
     </section>
   );
 }
 
-function ActivityPage() {
+const RANGE_WORDS: Partial<Record<ActivityRange, string>> = { today: "since midnight today", "7d": "in the last 7 days", "30d": "in the last 30 days" };
+
+/** `at`: an ISO timestamp from a link; its local day opens at the nearest row. */
+function ActivityPage({ at }: { at?: string }) {
+  const linked = useMemo(() => linkedMoment(at), [at]);
   // The timeline shows one local day at a time; only Attention sums over longer spans.
-  const [range, setRange] = useState<ActivityRange>("today");
-  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const todayKey = dayKey(new Date());
+  const dayRange = (day: string): ActivityRange => (day === todayKey ? "today" : `day:${day}`);
+  const [range, setRange] = useState<ActivityRange>(() => (linked === undefined ? "today" : dayRange(dayKey(new Date(linked)))));
+  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const selectedDay = range === "today" ? todayKey : range.slice(4);
-  const pickDay = (day: string) => setRange(day === todayKey ? "today" : `day:${day}`);
+  /** The linked moment still to show; picking another day drops it. */
+  const [focusAt, setFocusAt] = useState<number>();
+  const pickDay = (day: string) => {
+    setFocusAt(undefined);
+    setRange(dayRange(day));
+  };
   const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
-  const resource = useResource(() => api.activity(range), [range]);
+  useLayoutEffect(() => {
+    setFocusAt(linked);
+    if (linked === undefined) return;
+    setTab("timeline");
+    setQuery("");
+    setRange(dayRange(dayKey(new Date(linked))));
+    // A new link applies once; later day changes are the user's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked]);
+  // Results carry the day they were asked for, so one day's rows never show under another's date.
+  const resource = useResource(async () => ({ day: selectedDay, events: await api.activity(range) }), [range, selectedDay]);
+  const events = resource.data?.day === selectedDay ? resource.data.events : undefined;
   const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
-    () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
-    [resource.data, query],
+    () => events?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
+    [events, query],
   );
-  const screen = useResource(() => api.screenContext(range), [range]);
+  const screen = useResource(async () => ({ day: selectedDay, segments: (await api.screenContext(range)).segments }), [range, selectedDay]);
+  const daySegments = screen.data?.day === selectedDay ? screen.data.segments : undefined;
   // The collectors keep writing in the background; keep the open timeline current.
   useAutoRefresh(() => {
     void resource.reload();
@@ -809,19 +848,32 @@ function ActivityPage() {
   const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
   const items = useMemo(() => {
     const since = rangeStartSeconds(range);
-    const segments = (screen.data?.segments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
+    const segments = (daySegments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
     return mergeScreenSegments(entries, segments);
-  }, [entries, screen.data, range, query]);
+  }, [entries, daySegments, range, query]);
   useEffect(() => setVisibleCount(ACTIVITY_PAGE_SIZE), [range, query]);
-  const visibleItems = takeActivityRows(items, visibleCount);
-  const shownRows = Math.min(visibleCount, entries.length);
+  const focusIndex = focusAt !== undefined && !query && dayKey(new Date(focusAt)) === selectedDay ? nearestEntryIndex(entries, focusAt) : -1;
+  const focusId = entries[focusIndex]?.event.id;
+  // Enough pages to include the linked row.
+  const rowLimit = Math.max(visibleCount, Math.ceil((focusIndex + 1) / ACTIVITY_PAGE_SIZE) * ACTIVITY_PAGE_SIZE);
+  const visibleItems = takeActivityRows(items, rowLimit);
+  const shownRows = Math.min(rowLimit, entries.length);
+  const scrolledTo = useRef<number>(undefined);
+  // Summaries load on their own and push rows down, so scroll once they are in.
+  const settled = daySegments !== undefined || (screen.error !== undefined && !screen.loading);
+  useEffect(() => {
+    if (focusAt === undefined) scrolledTo.current = undefined;
+    if (focusAt === undefined || focusId === undefined || !settled || tab !== "timeline" || scrolledTo.current === focusAt) return;
+    scrolledTo.current = focusAt;
+    document.querySelector(".activity-row.is-linked")?.scrollIntoView({ block: "center" });
+  }, [focusAt, focusId, settled, tab]);
   const hasMore = shownRows < entries.length;
   return (
     <div className="page">
       <PageHeader
         eyebrow="What was recorded"
         title="Your local timeline"
-        description="Exactly what Memoprism recorded—no hidden content, no reconstructed stories."
+        description="The apps, pages and file saves Memoprism recorded. Cards marked Screen context are summaries written on this Mac, so check them against the rows below."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
       <div className="activity-tabs">
@@ -836,14 +888,14 @@ function ActivityPage() {
         <ScreenContextView />
       ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
-          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where your time went · not a productivity score</small></div>
+          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>{summary.data ? `Where your time went ${RANGE_WORDS[summary.data.range] ?? ""} · ` : ""}not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
               <>
               <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="attention-grid">
-                <section className="panel"><PanelHeader title="Application attention" subtitle="Time in front of you" /><UsageBars items={data.appUsage} /></section>
-                <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
+                <section className="panel"><PanelHeader title="Application attention" subtitle="Total time each app was in front, and its share of all app time" /><UsageBars items={data.appUsage} /></section>
+                <section className="panel"><PanelHeader title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" /><DonutSummary items={data.siteUsage} /></section>
               </div>
               </>
             )}
@@ -857,14 +909,19 @@ function ActivityPage() {
           </div>
           <section className="panel activity-panel">
             <EditorChangeSummary events={filtered ?? []} />
-            <ResourceState {...resource}>
+            <ResourceState data={events} error={resource.error} loading={resource.loading || !resource.error} reload={resource.reload}>
               {() => (
                 <>
-                  <ActivityList items={visibleItems} events={filtered ?? []} />
+                  {entries.some(({ event }) => event.source === "history") && (
+                    <p className="activity-note">Times on “history” rows come from your browser: how long a page stayed open, even in the background. Visits over 12 hours, or with no time from the browser, show “visited”.</p>
+                  )}
+                  {!events?.length && !items.length && !query
+                    ? <EmptyState title="Nothing recorded on this day" detail="Memoprism keeps activity for 30 days, so older days are empty." />
+                    : <ActivityList items={visibleItems} events={filtered ?? []} linkedId={focusId} />}
                   {hasMore && (
                     <div className="activity-load-more">
                       <span>Showing {shownRows} of {entries.length} rows</span>
-                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount(rowLimit + ACTIVITY_PAGE_SIZE)}>
                         Show more
                       </Button>
                     </div>
@@ -898,13 +955,13 @@ function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   );
 }
 
-function ActivityRow({ entry, events }: { entry: TimelineEntry; events: ActivityEvent[] }) {
+function ActivityRow({ entry, events, linked = false }: { entry: TimelineEntry; events: ActivityEvent[]; linked?: boolean }) {
   const { event, count, durationSeconds, firstStartedAt } = entry;
   const appContext = codeActivityContext(event, events);
   const firstTime = formatTime(firstStartedAt);
   const lastTime = formatTime(event.startedAt);
   return (
-    <article className="activity-row">
+    <article className={`activity-row${linked ? " is-linked" : ""}`} aria-current={linked || undefined}>
       <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
       <div className="timeline-marker" />
       <ActivityLogo event={event} />
@@ -940,17 +997,17 @@ function groupTimelineItems(items: TimelineItem[]): ActivityGroup[] {
   return groups;
 }
 
-function ActivityList({ items, events, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; compact?: boolean }) {
+function ActivityList({ items, events, linkedId, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; linkedId?: string; compact?: boolean }) {
   if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
   return (
     <div className={`activity-list ${compact ? "compact" : ""}`}>
       {groupTimelineItems(items).map((group) =>
         group.kind === "row" ? (
-          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} />
+          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} linked={group.entry.event.id === linkedId} />
         ) : (
           <section className="screen-span" key={`screen-${group.segment.id}`}>
             <ScreenSummaryRow segment={group.segment} />
-            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} />)}
+            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} linked={entry.event.id === linkedId} />)}
           </section>
         ),
       )}
@@ -1095,6 +1152,8 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
 
 function activityMeasure(event: ActivityEvent): string {
   if (event.source === "commit") return "committed";
+  // The browser gave no usable time for this visit.
+  if (event.source === "history" && event.durationSeconds === 0) return "visited";
   return event.source === "editor" ? "saved" : formatDuration(event.durationSeconds);
 }
 

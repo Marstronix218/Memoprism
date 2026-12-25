@@ -71,7 +71,11 @@ export function DayPicker({
     onChange(key);
     setOpen(false);
   };
-  const step = (days: number) => pick(dayKey(addDays(selected ?? today, days)));
+  const step = (days: number) => {
+    const key = dayKey(addDays(selected ?? today, days));
+    // A link can open a day older than the oldest one kept; step back into range.
+    pick(key < oldestKey ? oldestKey : key);
+  };
 
   const label = selected
     ? value === todayKey

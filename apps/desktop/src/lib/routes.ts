@@ -58,6 +58,20 @@ export function parseSearchRoute(route: string): SearchRoute | undefined {
   return { query: params.get("q") ?? "", projectId: params.get("project") || undefined };
 }
 
+/* Activity: #/activity?at=<ISO timestamp> ---------------------------------- */
+
+/** `#/activity`, opened on the local day of an ISO timestamp and scrolled to the nearest row. */
+export function activityHref(at: string): string {
+  return `#/activity?at=${encodeURIComponent(at)}`;
+}
+
+/** The moment an activity route names, if any; undefined for any other route. */
+export function parseActivityRoute(route: string): { at?: string } | undefined {
+  const [path, search = ""] = route.split("?", 2);
+  if (path !== "/activity") return undefined;
+  return { at: new URLSearchParams(search).get("at") ?? undefined };
+}
+
 /* Unsaved-change guard ----------------------------------------------------- */
 
 export interface NavigationGuard {
