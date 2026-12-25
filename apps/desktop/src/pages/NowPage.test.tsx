@@ -530,6 +530,34 @@ describe("asking from Now", () => {
     expect(screen.queryByRole("heading", { name: /^Found in/ })).not.toBeInTheDocument();
   });
 
+  it("says a period was empty instead of suggesting other words", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What was I working on yesterday?");
+
+    expect(await screen.findByText(/Memoprism has nothing to show from yesterday/)).toBeInTheDocument();
+    expect(screen.queryByText(/try other words/)).not.toBeInTheDocument();
+  });
+
+  it("says when every word was too short or common to search for", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [] }));
+    await renderNow();
+
+    await ask("AWS yesterday");
+
+    expect(await screen.findByText(/too short or too common to search for/)).toBeInTheDocument();
+  });
+
+  it("titles a whole period by its time", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What was I working on yesterday?");
+
+    expect(await screen.findByRole("heading", { name: "What Memoprism saw yesterday" })).toBeInTheDocument();
+  });
+
   it("reports a failed search and still shows the model's answer", async () => {
     vi.mocked(api.searchWork).mockRejectedValue(new Error("index locked"));
     await renderNow();

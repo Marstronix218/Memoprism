@@ -599,9 +599,12 @@ export const mockContextOverview: ContextOverview = {
 /** Browser-preview stand-in for `search_work`: the same word matching over the sample activity. */
 export function mockSearchWork(query: string, project?: string): WorkSearchResult {
   const terms = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 4))];
+  // Sample activity is all recent, so a question about a time and no topic shows all of it.
+  const wholePeriod = !project && /^what (was i working on yesterday|have i been researching this week)\W*$/i.test(query.trim());
   const seen = new Set<string>();
   const hits = mockDashboard.recentActivity
     .filter((event) => {
+      if (wholePeriod) return true;
       const haystack = [event.appName, event.windowTitle, event.pageTitle, event.url, event.searchQuery].join(" ").toLowerCase();
       return terms.some((term) => haystack.includes(term));
     })
@@ -625,6 +628,7 @@ export function mockSearchWork(query: string, project?: string): WorkSearchResul
     const identity = mockProjectIdentity(project);
     return { query, rangeLabel: `${identity?.name ?? project}, the last 60 days`, terms, hits: identity ? hits : [], project: identity?.name };
   }
+  if (wholePeriod) return { query, rangeLabel: /yesterday/i.test(query) ? "yesterday" : "the last 7 days", terms: [], hits, wholePeriod };
   return { query, rangeLabel: "the last 30 days", terms, hits };
 }
 

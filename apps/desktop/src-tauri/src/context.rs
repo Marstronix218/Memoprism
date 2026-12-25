@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::{
     analytics::estimated_tokens,
+    intelligence::period::Period,
     memory::MemoryRecord,
     models::{
         ProfileDocument, QueryActivityFacts, RecentActivityItem, ThreadContext, ThreadContextEvent,
@@ -138,18 +139,21 @@ pub fn build_optimized_context_package(
         activity_facts,
         thread_context,
         None,
+        None,
         budget_tokens,
     )
 }
 
 /// [`build_optimized_context_package`] with what Memoprism understands about the
 /// project the question is scoped to (`project`: name and understanding
-/// text), sent ahead of everything else.
+/// text), sent ahead of everything else, and what the asked-about `period`
+/// (its label and contents) held when the question names only a time.
 pub fn build_scoped_context_package(
     memories: &[MemoryRecord],
     activity_facts: &[QueryActivityFacts],
     thread_context: Option<&ThreadContext>,
     project: Option<(&str, &str)>,
+    period: Option<(&str, &Period)>,
     budget_tokens: i64,
 ) -> ContextPackage {
     let budget_tokens = budget_tokens.clamp(MIN_CONTEXT_TOKEN_BUDGET, MAX_CONTEXT_TOKEN_BUDGET);
@@ -166,6 +170,20 @@ pub fn build_scoped_context_package(
                 quoted(&safe_or_redacted(name, 160)),
                 quoted(&strip_absolute_local_paths(&strip_embedded_url_queries(text))),
             ),
+        });
+    }
+    for (detail, text) in period
+        .map(|(label, period)| period_units(label, period))
+        .unwrap_or_default()
+    {
+        let sequence = units.len();
+        units.push(ContextUnit {
+            // Above memories: the question is about this time, not the profile.
+            priority: 940,
+            sequence,
+            detail,
+            recent_item: false,
+            text,
         });
     }
     units.sort_by(|left, right| {
@@ -293,6 +311,74 @@ fn context_units(
             if let Some(text) = format_thread_event(&group) {
                 push(if index < 8 { 820 } else { 760 }, true, false, text);
             }
+        }
+    }
+    units
+}
+
+/// The period first, then its sessions, apps, screen summaries and pages, so
+/// a tight budget drops single pages before the work they belong to.
+fn period_units(label: &str, period: &Period) -> Vec<(bool, String)> {
+    let label = quoted(label);
+    if period.is_empty() {
+        return vec![(
+            false,
+            format!("- [requested-period] period={label}; Memoprism has nothing recorded from it"),
+        )];
+    }
+    let mut units = vec![(
+        false,
+        format!("- [requested-period] period={label}; the work-session, apps-in-front, screen-summary and page-seen units are what was recorded in it, most work first"),
+    )];
+    for session in &period.sessions {
+        let mut text = format!(
+            "- [work-session] when={}; observed={}",
+            quoted(&safe_or_redacted(&session.label(), 200)),
+            quoted(&safe_or_redacted(&session.title, 280)),
+        );
+        if let Some(narrative) = session
+            .narrative
+            .as_deref()
+            .and_then(|value| safe_detail(value, 280))
+        {
+            text.push_str(&format!("; summary={}", quoted(&narrative)));
+        }
+        units.push((true, text));
+    }
+    if let Some(apps) = period.apps_label() {
+        units.push((
+            false,
+            format!(
+                "- [apps-in-front] time={}",
+                quoted(&safe_or_redacted(&apps, 300))
+            ),
+        ));
+    }
+    for screen in &period.screens {
+        units.push((
+            true,
+            format!(
+                "- [screen-summary] title={}; summary={}",
+                quoted(&safe_or_redacted(&screen.title, 160)),
+                quoted(&safe_or_redacted(&screen.summary, 280)),
+            ),
+        ));
+    }
+    for page in &period.pages {
+        if let Some(title) = page
+            .title
+            .as_deref()
+            .and_then(|title| safe_detail(title, 160))
+        {
+            units.push((
+                true,
+                format!(
+                    "- [page-seen] title={}; app={}; times seen={}",
+                    quoted(&title),
+                    quoted(&safe_or_redacted(&page.app_name, 100)),
+                    page.occurrences
+                ),
+            ));
         }
     }
     units
