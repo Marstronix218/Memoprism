@@ -347,6 +347,7 @@ describe("decisions on About you", () => {
     const act = vi.spyOn(api, "personalFactAction");
     const section = await openMemory();
 
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
     for (const [button, text, id] of [[`Delete earlier decision: ${EARLIER}`, EARLIER, "fact-shared-hosting"], [`Delete decision: ${HOSTING}`, HOSTING, "fact-hosting"]]) {
       act.mockClear();
       fireEvent.click(within(section).getByRole("button", { name: button, hidden: true }));
@@ -356,6 +357,9 @@ describe("decisions on About you", () => {
       await waitFor(() => expect(within(section).queryByText(text)).not.toBeInTheDocument());
     }
     expect(within(section).getByText(/^No decisions yet\./)).toBeInTheDocument();
+    // Focus stays by the decisions, without scrolling the page.
+    await waitFor(() => expect(within(section).getByRole("heading", { level: 3, name: "Decisions" })).toHaveFocus());
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     expect(within(section).queryByText(/Earlier decisions/)).not.toBeInTheDocument();
   });
 });
