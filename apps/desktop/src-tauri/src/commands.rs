@@ -185,6 +185,12 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
         .into_iter()
         // Break and focus suggestions stored by earlier versions are no longer shown.
         .filter(|item| item.kind != "behavioral")
+        .map(|mut item| {
+            for text in [&mut item.title, &mut item.text, &mut item.evidence] {
+                *text = plain_measures(text);
+            }
+            item
+        })
         .collect::<Vec<_>>();
     let threads = dashboard_threads(
         db,
@@ -207,48 +213,56 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
             })
         })
         .collect::<Vec<_>>();
+    let covered = match range.as_str() {
+        "today" => "since midnight today",
+        "7d" => "in the last 7 days",
+        "30d" => "in the last 30 days",
+        _ => "on this day",
+    };
     let mut insights = Vec::new();
     if let Some(top) = dashboard.applications.first() {
         insights.push(json!({
             "id":"top-application",
-            "title":"Most active application",
-            "description":format!("{} accounted for {:.1}% of recorded foreground time.",top.key,top.percentage),
-            "metric":format_duration(top.seconds),
-            "evidence":"Observed foreground-session duration in the selected range."
+            "title":"Most used app",
+            "description":format!("{} was in front for {:.1}% of the recorded app time {covered}.",top.key,top.percentage),
+            "metric":format!("{} total",format_duration(top.seconds)),
+            "evidence":"Adds up every time the app was in front in this range."
         }));
     }
-    if let Some(longest) = history.iter().max_by_key(|event| event.duration_seconds) {
+    if let Some((app, seconds)) = &dashboard.longest_session {
         insights.push(json!({
             "id":"longest-focus",
-            "title":"Longest focused session",
-            "description":format!("A {} foreground session was the longest observed session.",longest.app_name),
-            "metric":format_duration(longest.duration_seconds),
-            "evidence":"Observed active-window duration; this does not imply productivity or comprehension."
+            "title":"Longest time in one window",
+            "description":format!("The longest single stretch in one window {covered}, without switching, was in {app}."),
+            "metric":format!("{} in a row",format_duration(*seconds)),
+            "evidence":"One uninterrupted stretch, not a total. It doesn't say how focused or productive you were."
         }));
     }
-    let distinct_pages = history
-        .iter()
-        .filter_map(|event| event.url.as_deref())
-        .collect::<std::collections::HashSet<_>>()
-        .len();
+    let distinct_pages = dashboard.distinct_pages;
     if distinct_pages > 0 {
         insights.push(json!({
             "id":"active-pages",
-            "title":"Active web resources",
-            "description":"Distinct web pages were active in recorded browser sessions.",
-            "metric":format!("{distinct_pages} pages"),
-            "evidence":"Observed distinct URLs only; Memoprism does not claim they were read, watched, or completed."
+            "title":"Web pages opened",
+            "description":format!("Different web pages recorded {covered}, including imported browser history."),
+            "metric":format!("{distinct_pages} page{}",if distinct_pages == 1 { "" } else { "s" }),
+            "evidence":"Counts each address once. Memoprism doesn't know whether a page was read, watched or finished."
         }));
     }
     let topics = ranked_topics(&history, &semantic_topics);
     let recent = select_dashboard_activity(&history, &semantic_topics, &topics);
+    // Topics are counted over the newest events only, up to one history page.
+    let topic_scope = if history.len() >= HISTORY_PAGE_SIZE {
+        format!("among the newest {HISTORY_PAGE_SIZE} items {covered}")
+    } else {
+        covered.to_string()
+    };
     for (topic, count) in topics.iter().take(3) {
         insights.push(json!({
             "id":format!("topic-{}",topic.replace(' ',"-")),
             "title":format!("Likely topic: {topic}"),
-            "description":format!("{count} recorded sessions or pages matched local title/domain signals for this topic."),
+            "description":format!("{count} recorded windows or pages looked related to this topic {topic_scope}."),
             "metric":format!("{count} items"),
-            "evidence":"Cautious local categorization from app names, page titles, and domains; it does not imply reading, watching, completion, or expertise."
+            "evidence":"A guess from app names, page titles and sites. It doesn't mean anything was read, watched or finished."
         }));
     }
     Ok(json!({
@@ -586,14 +600,19 @@ fn activity_history_to_ui(
     query: Option<String>,
 ) -> AppResult<Vec<Value>> {
     let (start_at, end_at) = range_bounds(&range)?;
-    let history = db.history(&HistoryRequest {
-        start_at,
-        end_at,
-        search: query,
-        source: None,
-        limit: Some(1000),
-        offset: None,
-    })?;
+    let history = match query.filter(|query| !query.is_empty()) {
+        // A busy day holds more than one page of events; a link into its
+        // morning must still find them.
+        None => paged_history(db, start_at, end_at, THREAD_HISTORY_CEILING)?,
+        search => db.history(&HistoryRequest {
+            start_at,
+            end_at,
+            search,
+            source: None,
+            limit: Some(1000),
+            offset: None,
+        })?,
+    };
     let semantic_topics = semantic_topics(&history);
     let editor_workspace_changes = editor_workspace_changes_by_app(db, &history, start_at);
     Ok(history
@@ -4065,12 +4084,50 @@ fn raw_string_array(values: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn format_duration(seconds: i64) -> String {
-    if seconds >= 3600 {
-        format!("{:.1} hours", seconds as f64 / 3600.0)
-    } else {
-        format!("{} minutes", (seconds / 60).max(1))
+/// Same wording as the UI's `formatDuration`.
+pub(crate) fn format_duration(seconds: i64) -> String {
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
+    match (hours, minutes) {
+        (0, 0) if seconds > 0 => "<1m".into(),
+        (0, _) => format!("{minutes}m"),
+        _ => format!("{hours}h {minutes:02}m"),
     }
+}
+
+/// Rewrites raw measures a model copied from its input, such as "5,230 seconds"
+/// or "12 spent occurrences", as "1h 27m" and "12 visits".
+fn plain_measures(text: &str) -> String {
+    let mut words = Vec::<String>::new();
+    for word in text.split(' ') {
+        let unit = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let unit_lower = unit.to_lowercase();
+        let visits = match unit_lower.as_str() {
+            "occurrence" => Some("visit"),
+            "occurrences" => Some("visits"),
+            _ => None,
+        };
+        let is_seconds = matches!(unit_lower.as_str(), "seconds" | "secs");
+        // The number before the unit, past a stray "spent".
+        let spent = usize::from(words.last().is_some_and(|last| last == "spent"));
+        let number = words.len().checked_sub(1 + spent).and_then(|at| {
+            let digits = words[at].trim_start_matches(|c: char| !c.is_alphanumeric());
+            let value = digits.replace(',', "").parse::<i64>().ok()?;
+            let prefix = words[at].len() - digits.len();
+            Some((at, words[at][..prefix].to_string(), value))
+        });
+        if let Some(visits) = visits {
+            words.truncate(words.len() - spent);
+            words.push(word.replace(unit, visits));
+        } else if let Some((at, prefix, value)) =
+            number.filter(|(_, _, value)| is_seconds && *value >= 60)
+        {
+            words.truncate(at);
+            words.push(prefix + &word.replace(unit, &format_duration(value)));
+        } else {
+            words.push(word.to_string());
+        }
+    }
+    words.join(" ")
 }
 
 // ------------------------------------------------------------ project registry
@@ -5224,6 +5281,80 @@ mod tests {
             thread_summary(&ui),
             owned(&[("memoprism", "cooling", 1), ("atlas", "discovered", 1)])
         );
+    }
+
+    #[test]
+    fn suggestions_use_plain_words_for_measures() {
+        assert_eq!(
+            plain_measures("Spent 5,230 seconds in Xcode (12 spent occurrences)."),
+            "Spent 1h 27m in Xcode (12 visits)."
+        );
+        assert_eq!(
+            plain_measures("Terminal had (600 spent seconds), 1 occurrence."),
+            "Terminal had (10m), 1 visit."
+        );
+        // Ordinary text is left alone.
+        for text in ["Fix the 30 seconds timeout", "1980s  design", ""] {
+            assert_eq!(plain_measures(text), text);
+        }
+        assert_eq!(
+            [0, 20, 600, 3_900].map(format_duration),
+            ["0m", "<1m", "10m", "1h 05m"]
+        );
+    }
+
+    #[test]
+    fn attention_numbers_cover_the_whole_range_and_say_so() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let mut events = (0..1_100)
+            .map(|index| {
+                let mut row = focus_event(
+                    &format!("f{index}"),
+                    now - 60 - index * 10,
+                    "Finder",
+                    "Downloads",
+                );
+                row.0.duration_seconds = 5;
+                row.0.ended_at = Some(row.0.occurred_at + 5);
+                row
+            })
+            .collect::<Vec<_>>();
+        // Older than the newest 1,000 events, and still the longest stretch.
+        let mut longest = focus_event("long", now - 2 * 86_400, "Notes", "Draft");
+        longest.0.duration_seconds = 1_500;
+        longest.0.ended_at = Some(longest.0.occurred_at + 1_500);
+        // A background tab's visit time is not time in front.
+        let mut visit = focus_event("tab", now - 3 * 86_400, "Google Chrome", "Left open");
+        visit.0.source = crate::models::ActivitySource::ChromeHistory;
+        visit.0.url = Some("https://example.com/".into());
+        visit.0.duration_seconds = 30_000;
+        visit.0.ended_at = Some(visit.0.occurred_at + 30_000);
+        events.extend([longest, visit]);
+        db.insert_events(&events).unwrap();
+
+        let ui = dashboard_to_ui(&db, "7d".into()).unwrap();
+        let insight = |id: &str| {
+            ui["insights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let session = insight("longest-focus");
+        assert_eq!(session["metric"], "25m in a row");
+        let text = session["description"].as_str().unwrap();
+        assert!(text.contains("Notes") && text.contains("in the last 7 days"));
+        assert!(insight("top-application")["metric"]
+            .as_str()
+            .unwrap()
+            .ends_with(" total"));
+        assert_eq!(insight("active-pages")["metric"], "1 page");
+        // The timeline reads past one page of events too.
+        let rows = activity_history_to_ui(&db, "7d".into(), Some(String::new())).unwrap();
+        assert_eq!(rows.len(), 1_102);
     }
 
     #[test]

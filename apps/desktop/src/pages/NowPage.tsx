@@ -29,7 +29,7 @@ import {
   type WorkRecap,
 } from "../lib/workRecap";
 import { getConversation, setConversation, useConversation, type Exchange } from "../lib/nowConversation";
-import { projectHref, searchHref } from "../lib/routes";
+import { activityHref, projectHref, searchHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import { clientDisplayLabel } from "./AgentsPage";
 import type {
@@ -655,7 +655,7 @@ function SeenAt({ at }: { at: string }) {
   if (Number.isNaN(time.getTime())) return null;
   return (
     <small>
-      <a className="now-link" href={`#/activity?at=${encodeURIComponent(at)}`} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>
+      <a className="now-link" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>
     </small>
   );
 }

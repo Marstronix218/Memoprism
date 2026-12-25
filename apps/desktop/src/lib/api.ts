@@ -63,7 +63,7 @@ import type {
   AgentProfilePreview,
 } from "../types";
 import {
-  mockActivity,
+  previewActivity,
   mockContextOverview,
   mockWorkflows,
   mockBrowsers,
@@ -237,7 +237,7 @@ export const api = {
   dashboard: (range: ActivityRange) =>
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
   activity: (range: ActivityRange, query = "") =>
-    call<ActivityEvent[]>("get_activity_history", { range, query }, mockActivity),
+    call<ActivityEvent[]>("get_activity_history", { range, query }, previewActivity(range)),
   /** Unix seconds of the newest activity recorded, in any project or none. */
   lastRecordedAt: () => call<number | null>("get_last_recorded_at", undefined, Math.floor(Date.parse(mockActivity[0].startedAt) / 1000)),
   profile: () => call<ProfileData>("get_profile", undefined, previewProfile()),

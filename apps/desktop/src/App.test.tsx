@@ -312,6 +312,91 @@ describe("dashboard", () => {
 
 });
 
+describe("activity days and links", () => {
+  beforeEach(stubApi);
+
+  const daysAgo = (days: number, hour = 12, minute = 0) => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, hour, minute);
+  };
+  const row = (id: string, at: Date, extra: Partial<ActivityEvent> = {}): ActivityEvent => ({
+    id, appName: "Terminal", windowTitle: `Window ${id}`, startedAt: at.toISOString(), durationSeconds: 5, source: "collector", ...extra,
+  });
+  const range = (date: Date) => `day:${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+  it("never shows one day's rows under another day, even when answers arrive out of order", async () => {
+    const answers = new Map<string, (events: ActivityEvent[]) => void>();
+    vi.mocked(api.activity).mockImplementation((wanted) => wanted === "today"
+      ? Promise.resolve([row("today", new Date())])
+      : new Promise((resolve) => answers.set(wanted, resolve)));
+    await renderRoute("#/activity");
+    expect(await screen.findByText("Window today")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(screen.queryByText("Window today")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await waitFor(() => expect(answers.size).toBe(2));
+
+    await act(async () => answers.get(range(daysAgo(2)))!([row("two", daysAgo(2))]));
+    expect(await screen.findByText("Window two")).toBeInTheDocument();
+    await act(async () => answers.get(range(daysAgo(1)))!([row("one", daysAgo(1))]));
+    expect(screen.getByText("Window two")).toBeInTheDocument();
+    expect(screen.queryByText("Window one")).not.toBeInTheDocument();
+  });
+
+  it("opens a link on its local day at the nearest row, past the first page, and follows a new link", async () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    const first = daysAgo(3, 23, 0);
+    vi.mocked(api.activity).mockImplementation(async (wanted) => wanted === range(first)
+      ? Array.from({ length: 250 }, (_, index) => row(`r${index}`, new Date(first.getTime() - index * 60_000)))
+      : wanted === range(daysAgo(5)) ? [row("other", daysAgo(5))] : []);
+    const at = new Date(first.getTime() - 149 * 60_000 + 1_000);
+    await renderRoute(`#/activity?at=${encodeURIComponent(at.toISOString())}`);
+
+    const linked = (await screen.findByText("Window r149")).closest("article")!;
+    expect(linked).toHaveAttribute("aria-current", "true");
+    expect(screen.getByText("Showing 200 of 250 rows")).toBeInTheDocument();
+    await waitFor(() => expect(scroll.mock.contexts).toContain(linked));
+
+    act(() => { window.location.hash = `#/activity?at=${encodeURIComponent(daysAgo(5, 9).toISOString())}`; });
+    const next = (await screen.findByText("Window other")).closest("article")!;
+    expect(next).toHaveAttribute("aria-current", "true");
+    await waitFor(() => expect(scroll.mock.contexts).toContain(next));
+    scroll.mockRestore();
+  });
+
+  it("opens today, without a highlight, for a link that names no moment", async () => {
+    await renderRoute("#/activity?at=not-a-time");
+    await waitFor(() => expect(document.querySelector(".activity-row")).toBeInTheDocument());
+    expect(api.activity).toHaveBeenLastCalledWith("today");
+    expect(document.querySelector("[aria-current='true'].activity-row")).not.toBeInTheDocument();
+  });
+
+  it("says what each duration is and never shows seconds as 0m", async () => {
+    vi.mocked(api.activity).mockResolvedValue([
+      row("short", new Date()),
+      row("visit", new Date(Date.now() - 1_000), { source: "history", durationSeconds: 0 }),
+    ]);
+    await renderRoute("#/activity");
+    expect(await screen.findByText("<1m")).toBeInTheDocument();
+    expect(screen.getByText("visited")).toBeInTheDocument();
+    expect(screen.getByText(/how long a page stayed open, even in the background/)).toBeInTheDocument();
+    expect(screen.getByText(/Cards marked Screen context are summaries/)).toBeInTheDocument();
+    expect(screen.queryByText(/no reconstructed stories/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Attention" }));
+    expect(await screen.findByText(/Where your time went since midnight today/)).toBeInTheDocument();
+  });
+
+  it("doesn't claim everything belongs to a project when no topic is listed", async () => {
+    vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [mockThread("Atlas", [], { origin: "project" })] });
+    await renderRoute("#/projects");
+    expect(await screen.findByText(/only lists topics here while you have no active projects/)).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Unassigned work" })).queryByRole("radio", { name: "Today" })).not.toBeInTheDocument();
+  });
+});
+
 describe("suggestions in Activity", () => {
   beforeEach(stubApi);
 
