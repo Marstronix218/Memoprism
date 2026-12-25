@@ -6,6 +6,13 @@ describe("formatDuration", () => {
     expect(formatDuration(3_599)).toBe("59m");
   });
 
+  it("never shows a few recorded seconds as no time", () => {
+    expect(formatDuration(5)).toBe("<1m");
+    expect(formatDuration(59)).toBe("<1m");
+    expect(formatDuration(60)).toBe("1m");
+    expect(formatDuration(0)).toBe("0m");
+  });
+
   it("formats durations over one hour with zero-padded minutes", () => {
     expect(formatDuration(3_900)).toBe("1h 05m");
   });

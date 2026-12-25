@@ -1,5 +1,6 @@
 import type {
   ActivityEvent,
+  ActivityRange,
   ContextOverview,
   BrowserProfile,
   DashboardData,
@@ -28,6 +29,7 @@ import type {
   ProjectResourcePatch,
   ProjectResourceRecord,
 } from "../types";
+import { dayKey } from "./timeline";
 
 const now = Date.now();
 const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
@@ -101,6 +103,13 @@ export const mockActivity: ActivityEvent[] = [
   },
 ];
 
+/** The sample rows that fall on a range's day, like the native timeline. */
+export function previewActivity(range: ActivityRange): ActivityEvent[] {
+  if (range === "7d" || range === "30d") return mockActivity;
+  const day = range === "today" ? dayKey(new Date()) : range.slice(4);
+  return mockActivity.filter((event) => dayKey(new Date(event.startedAt)) === day);
+}
+
 /** Mirrors the native thread payload for a group of evidence events (newest first). */
 export function mockThread(title: string, events: ActivityEvent[], overrides: Partial<WorkThread> = {}): WorkThread {
   const sorted = [...events].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
@@ -168,10 +177,10 @@ export const mockDashboard: DashboardData = {
     },
     {
       id: "insight-2",
-      title: "Focused implementation block",
-      description: "Your longest uninterrupted focused session today was in VS Code.",
-      metric: "1h 34m",
-      evidence: "Foreground-app focus excluding idle and locked time.",
+      title: "Longest time in one window",
+      description: "The longest single stretch in one window since midnight today, without switching, was in VS Code.",
+      metric: "1h 34m in a row",
+      evidence: "One uninterrupted stretch, not a total. It doesn't say how focused or productive you were.",
     },
     {
       id: "insight-3",
