@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "../ui";
 import { api } from "../../lib/api";
 import { formatTime } from "../../lib/format";
+import { activityHref } from "../../lib/routes";
 import type { ProjectHistoryEntry, ProjectHistoryKind, ProjectRecord } from "../../types";
 
 export const HISTORY_PAGE_SIZE = 40;
@@ -84,7 +85,7 @@ export function ProjectHistoryTab({ project }: { project: ProjectRecord }) {
                   {(entry.detail || entry.provenance || entry.sessionId) && (
                     <small>
                       {[entry.detail, entry.provenance].filter(Boolean).join(" · ")}
-                      {entry.sessionId && <>{entry.detail || entry.provenance ? " · " : ""}<a className="now-link" href="#/activity">See in Activity</a></>}
+                      {entry.sessionId && <>{entry.detail || entry.provenance ? " · " : ""}<a className="now-link" href={activityHref(new Date(entry.at * 1000).toISOString())}>See in Activity</a></>}
                     </small>
                   )}
                 </div>

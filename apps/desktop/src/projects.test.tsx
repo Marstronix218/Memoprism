@@ -373,6 +373,13 @@ describe("project context editor", () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it("links a work session to its moment in Activity", async () => {
+    const at = 1_766_200_000;
+    vi.spyOn(api, "projectHistory").mockResolvedValue([{ id: "session:1", at, kind: "session", title: "Worked on Atlas.", sessionId: "1" }]);
+    await renderRoute("#/projects/prj_memoprism/history");
+    expect(await screen.findByRole("link", { name: "See in Activity" })).toHaveAttribute("href", `#/activity?at=${encodeURIComponent(new Date(at * 1000).toISOString())}`);
+  });
+
   it("asks before leaving with unsaved changes, and stays on Keep editing", async () => {
     await renderRoute("#/projects/prj_memoprism/context");
     fireEvent.click(await screen.findByRole("button", { name: "Edit about this project" }));

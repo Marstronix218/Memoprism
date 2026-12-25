@@ -399,12 +399,13 @@ impl Cluster {
     fn add_context(&mut self, item: &EvidenceItem, words: &[String]) {
         self.vocabulary.extend(words.iter().cloned());
         if let Some(domain) = &item.domain {
-            // A search engine's name says nothing about the work.
+            // A search engine says nothing about the work: neither its name
+            // nor another search on it.
             if item.kind != EvidenceKind::Search {
                 self.sites
                     .extend(site_label(domain).map(|label| stem(&label)));
+                self.domains.insert(domain.clone());
             }
-            self.domains.insert(domain.clone());
         }
     }
 
@@ -438,10 +439,11 @@ impl Cluster {
                     && (self.vocabulary.contains(*word) || self.sites.contains(*word))
             })
             .count();
-        let same_site = item
-            .domain
-            .as_ref()
-            .is_some_and(|domain| self.domains.contains(domain));
+        let same_site = item.kind != EvidenceKind::Search
+            && item
+                .domain
+                .as_ref()
+                .is_some_and(|domain| self.domains.contains(domain));
         if near && (overlap > 0 || same_site) {
             return Some((Attribution::Contextual, overlap));
         }
@@ -589,8 +591,13 @@ fn slug_owner_words(text: &str) -> Vec<String> {
 fn item_words(item: &EvidenceItem) -> Vec<String> {
     let mut words = Vec::new();
     let mut owners = Vec::new();
+    // A results page is titled "<query> - Google Search": only the query is about the work.
+    let title = item
+        .title
+        .as_deref()
+        .filter(|_| item.kind != EvidenceKind::Search);
     for text in [
-        item.title.as_deref(),
+        title,
         item.search_query.as_deref(),
         item.relative_path.as_deref(),
         item.workspace.as_deref(),
@@ -1735,6 +1742,42 @@ mod tests {
         assert!(sessions.iter().any(
             |session| session.project_key.is_none() && ids(session, Attribution::Direct) == [3]
         ));
+    }
+
+    #[test]
+    fn an_unrelated_search_on_the_same_engine_does_not_join() {
+        let search = |id, at, title: &str, query: &str| {
+            visit(
+                id,
+                at,
+                title,
+                &format!(
+                    "https://www.google.com/search?q={}",
+                    query.replace(' ', "+")
+                ),
+                Some(query),
+            )
+        };
+        let events = vec![
+            focus(1, T, 10 * MIN, "Code", "retry.rs — orbit"),
+            search(
+                2,
+                T + 11 * MIN,
+                "orbit retry crate - Google Search",
+                "orbit retry crate",
+            ),
+            search(
+                3,
+                T + 12 * MIN,
+                "pizza near station - Google Search",
+                "pizza near station",
+            ),
+            focus(4, T + 14 * MIN, 10 * MIN, "Code", "retry.rs — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2, 4]);
+        assert_eq!(ids(&sessions[0], Attribution::Contextual), [0_i64; 0]);
+        assert_eq!(ids(&sessions[0], Attribution::Interruption), [3]);
     }
 
     #[test]

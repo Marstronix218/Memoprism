@@ -765,6 +765,7 @@ pub fn refresh_profile(
         kind is always \"continuity\": a next step that resumes or advances work. Never suggest breaks, rest or focus habits. \
         title is a specific headline of at most eight words naming the concrete action or project, never a generic label. \
         evidence must clearly distinguish observation from inference. \
+        Write in plain words: give times as they appear in the digest (\"1h 05m\") and counts as \"12 visits\"; never write raw seconds or \"occurrences\". \
         activeProjects are short names (1-4 words) of concrete projects the user works on, as they appear in titles, files or repos \
         (a product, repo, course, client or paper); never descriptions of activities (\"Engaging with...\", \"Reviewing...\"); \
         never just the school, employer, organization or email account the user belongs to; omit any you are unsure of.";
