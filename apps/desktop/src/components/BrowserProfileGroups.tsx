@@ -24,6 +24,14 @@ export function groupProfilesByBrowser(profiles: BrowserProfile[]): BrowserGroup
   return [...groups.values()];
 }
 
+/** What tells a profile apart from the others: its account, or its folder when that isn't enough. */
+function profileDetail(profile: BrowserProfile, group: BrowserGroup): string | undefined {
+  if (group.profiles.length < 2) return profile.account ?? undefined;
+  const twin = group.profiles.some((other) => other.id !== profile.id && other.name === profile.name && other.account === profile.account);
+  const folder = profile.account && !twin ? undefined : profile.path.split("/").filter(Boolean).pop();
+  return [profile.account, folder !== profile.name && folder].filter(Boolean).join(" · ") || undefined;
+}
+
 /** The browser's own app icon, or its first letter when the app can't be found. */
 function BrowserLogo({ appName }: { appName: string }) {
   const icon = useAppIcon(appName);
@@ -68,6 +76,17 @@ export function BrowserProfileGroups({
     else next.add(browser);
     return next;
   });
+
+  const describe = (profile: BrowserProfile, group: BrowserGroup) => {
+    const detail = profileDetail(profile, group);
+    const more = renderDescription?.(profile);
+    if (!detail && !more && !profile.note) return undefined;
+    return <>
+      {detail && <span className="profile-detail">{detail}</span>}
+      {more}
+      {profile.note && <span className="profile-note">{profile.note}</span>}
+    </>;
+  };
 
   return (
     <div className="browser-groups">
@@ -115,9 +134,7 @@ export function BrowserProfileGroups({
                   key={profile.id}
                   variant="card"
                   label={renderLabel(profile)}
-                  description={profile.note
-                    ? <>{renderDescription?.(profile)}<span className="profile-note">{profile.note}</span></>
-                    : renderDescription?.(profile)}
+                  description={describe(profile, group)}
                   checked={selected.includes(profile.id)}
                   // An unavailable profile can still be cleared if it was selected.
                   disabled={disabled || (profile.support === "unavailable" && !selected.includes(profile.id))}

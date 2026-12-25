@@ -238,6 +238,8 @@ export interface BrowserProfile {
   note?: string | null;
   /** Google account photo as a data: URL, when Chrome has one */
   avatarUrl?: string | null;
+  /** The signed-in account's email, when the browser lists one */
+  account?: string | null;
   /** Chrome's profile colour (#rrggbb), used behind the initial fallback */
   color?: string | null;
 }

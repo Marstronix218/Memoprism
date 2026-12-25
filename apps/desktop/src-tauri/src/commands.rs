@@ -832,7 +832,8 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
                 "support":if profile.support_level == "unavailable" { "unavailable" } else { "required" },
                 "note":profile.note,
                 "avatarUrl":profile.avatar_url,
-                "color":profile.color
+                "color":profile.color,
+                "account":profile.account
             })
         })
         .collect())
