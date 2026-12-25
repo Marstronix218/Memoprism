@@ -15,7 +15,7 @@ import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
-import { cancelAnswer, isLookup, requestAnswer, STOPPED, type AnswerState } from "../lib/askModel";
+import { cancelAnswer, isLookup, newAttempt, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
 import { domainFromUrl, formatRelativeTime } from "../lib/format";
 import {
   DEFAULT_BRIEF_SECTIONS,
@@ -434,24 +434,30 @@ function AskPanel() {
       if (inputRef.current) inputRef.current.style.height = "auto";
     }
     const id = crypto.randomUUID();
+    const attempt = modelReady ? newAttempt() : undefined;
     setExchanges((current) => [...current, {
       id,
       question: text,
       kind: "ask",
       modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error),
       pending: true,
-      answeringSince: modelReady ? Date.now() : undefined,
+      ...attempt,
     }]);
 
     const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
       .then((result) => { update(id, { search: result }); return result; })
       .catch((cause) => { update(id, { searchError: errorMessage(cause) }); return undefined; });
-    await Promise.all([search, modelReady ? answer(id, text, search) : undefined]);
-    update(id, { pending: false });
+    await Promise.all([search, attempt && answer(id, attempt.requestId, text, search)]);
+    finish(id, attempt?.requestId);
+  };
+
+  /** Ends an attempt, unless a newer one has started. */
+  const finish = (id: string, requestId?: string) => {
+    if (getConversation().find((exchange) => exchange.id === id)?.requestId === requestId) update(id, { pending: false });
   };
 
   /** Answers one exchange, with the answered ones before it as history. `search` lets a lookup that found nothing skip the model. */
-  const answer = (id: string, text: string, search?: Promise<WorkSearchResult | undefined>) => {
+  const answer = (id: string, requestId: string, text: string, search?: Promise<WorkSearchResult | undefined>) => {
     const current = getConversation();
     const history: ChatMessage[] = current
       .slice(0, current.findIndex((exchange) => exchange.id === id))
@@ -463,12 +469,13 @@ function AskPanel() {
       ]);
     const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
     return requestAnswer({
-      id,
+      requestId,
       messages: [...history, message],
       search: history.length ? undefined : search,
       lookup: isLookup(text),
-      waiting: () => getConversation().some((exchange) => exchange.id === id && exchange.answeringSince !== undefined),
-      patch: (state) => update(id, state),
+      waiting: () => waitsFor(getConversation().find((exchange) => exchange.id === id), requestId),
+      // A skipped answer has nothing left to wait for, even if the stopped request never reports back.
+      patch: (state) => update(id, state.skipped ? { ...state, pending: false } : state),
     });
   };
 
@@ -480,9 +487,10 @@ function AskPanel() {
   const answerAnyway = async (exchange: Exchange) => {
     if (busy) return;
     inputRef.current?.focus();
-    update(exchange.id, { skipped: false, pending: true, answeringSince: Date.now() });
-    await answer(exchange.id, exchange.question);
-    update(exchange.id, { pending: false });
+    const attempt = newAttempt();
+    update(exchange.id, { ...attempt, pending: true });
+    await answer(exchange.id, attempt.requestId, exchange.question);
+    finish(exchange.id, attempt.requestId);
   };
 
   const submit = (event: FormEvent) => {
@@ -586,7 +594,7 @@ function announcement(exchange?: Exchange): string {
   if (!exchange) return "";
   if (exchange.pending) return "Looking through your activity…";
   const found = exchange.search ? `${exchange.search.hits.length} result${exchange.search.hits.length === 1 ? "" : "s"} found.` : "";
-  return [exchange.answer ? "Answer ready." : exchange.stopped ? "Answer stopped." : "", found].filter(Boolean).join(" ");
+  return [exchange.answer ? "Answer ready." : exchange.stopped ? "Answer stopped." : exchange.skipped ? "No answer written." : "", found].filter(Boolean).join(" ");
 }
 
 /** Shown when Enter is pressed too early: the text stays in the box. */
@@ -607,7 +615,7 @@ function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onSt
         {exchange.answeringSince !== undefined
           ? <AnswerProgress since={exchange.answeringSince} label={exchange.search ? "Writing an answer…" : "Looking through your activity…"} onStop={onStop} />
           : exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
-        <NoAnswerNote stopped={exchange.stopped} skipped={exchange.skipped} onAnswer={onAnswer} />
+        <NoAnswerNote stopped={exchange.stopped} skipped={exchange.skipped} search={exchange.search} onAnswer={onAnswer} />
         {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
         {exchange.search && <SearchHits result={exchange.search} answered={Boolean(exchange.answer)} />}
         {!exchange.pending && (
@@ -1079,7 +1087,7 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
     // What Memoprism knows about the project can answer a question that search finds nothing for, so the model is always asked.
     const answer = modelReady
       ? requestAnswer({
-        id,
+        requestId: id,
         messages: [message],
         project: projectId,
         waiting: () => answering.current === id,

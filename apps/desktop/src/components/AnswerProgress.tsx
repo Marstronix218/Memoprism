@@ -1,5 +1,6 @@
 import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "../lib/activityDetails";
+import type { WorkSearchResult } from "../types";
 
 function elapsed(seconds: number): string {
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
@@ -21,12 +22,14 @@ export function AnswerProgress({ since, label, onStop }: { since: number; label:
 }
 
 /** Why there is no answer: the user stopped it, or nothing matched and the model wasn't asked. */
-export function NoAnswerNote({ stopped, skipped, onAnswer }: { stopped?: boolean; skipped?: boolean; onAnswer: () => void }) {
+export function NoAnswerNote({ stopped, skipped, search, onAnswer }: { stopped?: boolean; skipped?: boolean; search?: WorkSearchResult; onAnswer: () => void }) {
   if (stopped) return <p className="now-muted">You stopped this answer.</p>;
   if (!skipped) return null;
   return (
     <p className="now-muted">
-      No answer was written, because nothing in your activity or memory matched.{" "}
+      {search?.wholePeriod
+        ? `No answer was written, because Memoprism has no activity to show from ${search.rangeLabel}. What it remembers about you wasn't checked.`
+        : "No answer was written, because nothing in your activity or memory matched."}{" "}
       <button type="button" className="now-link" onClick={onAnswer}>Answer anyway</button>
     </p>
   );

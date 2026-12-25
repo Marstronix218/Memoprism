@@ -9,7 +9,7 @@ import { MarkdownMessage } from "../components/MarkdownMessage";
 import { errorMessage, PageHeader } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { api, isDesktopRuntime } from "../lib/api";
-import { isLookup, requestAnswer, STOPPED } from "../lib/askModel";
+import { isLookup, newAttempt, requestAnswer, STOPPED, waitsFor } from "../lib/askModel";
 import { projectHref } from "../lib/routes";
 import { ALL_WORK, getSearchSession, updateSearchSession, useSearchSession, type Searched, type Turn } from "../lib/searchSession";
 import { useAppStatus } from "../state/AppStatus";
@@ -58,7 +58,7 @@ function patchTurn(id: string, patch: Partial<Turn>) {
 }
 
 /** Answers one turn, with the answered ones before it as history. `search` lets a lookup that found nothing skip the model. */
-function answerTurn(id: string, text: string, search?: Promise<WorkSearchResult | undefined>) {
+function answerTurn(id: string, requestId: string, text: string, search?: Promise<WorkSearchResult | undefined>) {
   const { turns, scope } = getSearchSession();
   const history: ChatMessage[] = turns
     .slice(0, turns.findIndex((turn) => turn.id === id))
@@ -67,15 +67,34 @@ function answerTurn(id: string, text: string, search?: Promise<WorkSearchResult 
     .flatMap((turn) => [{ id: `${turn.id}-q`, role: "user" as const, content: turn.question, createdAt: turn.answer!.createdAt }, turn.answer!]);
   const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
   return requestAnswer({
-    id,
+    requestId,
     messages: [...history, message],
     project: scope === ALL_WORK ? undefined : scope,
     // A project's own context can answer what search doesn't find, so only a question across all work is skipped.
     search: scope === ALL_WORK && !history.length ? search : undefined,
     lookup: isLookup(text, true),
-    waiting: () => getSearchSession().turns.some((turn) => turn.id === id && turn.answeringSince !== undefined),
+    waiting: () => waitsFor(getSearchSession().turns.find((turn) => turn.id === id), requestId),
     patch: (state) => patchTurn(id, state),
   });
+}
+
+/** Marks history entries whose link was opened; new on every load, when the session is gone too. */
+const OPENED = crypto.randomUUID();
+
+/** Whether this history entry's link still has to be opened. Going back to one that was keeps what Search shows now. */
+function openLinkOnce(): boolean {
+  if (window.history.state?.searchOpened === OPENED) return false;
+  window.history.replaceState({ searchOpened: OPENED }, "");
+  return true;
+}
+
+/** A short screen-reader summary of the newest answer, instead of reading it aloud. */
+function announcement(turn?: Turn): string {
+  if (!turn) return "";
+  if (turn.answeringSince !== undefined) return "Writing an answer…";
+  if (turn.answer) return "Answer ready.";
+  if (turn.stopped) return "Answer stopped.";
+  return turn.skipped ? "No answer written." : "";
 }
 
 /** A query as a label: long questions are cut. */
@@ -103,7 +122,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
   // A link to another query or project starts over there; plain Search, or a link to what is already shown, keeps it.
   useLayoutEffect(() => {
     const query = routeQuery.trim();
-    if (!query && !routeProject) return;
+    if ((!query && !routeProject) || !openLinkOnce()) return;
     const next = routeProject ?? ALL_WORK;
     const shown = getSearchSession();
     if (shown.scope === next && (!query || shown.searched?.query === query)) return;
@@ -120,17 +139,20 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const text = draft.trim();
-    if (!text) return;
+    // A double click asks once: this question is already being answered.
+    const asked = getSearchSession().turns;
+    if (!text || asked.some((turn) => turn.answeringSince !== undefined && turn.question === text)) return;
     const search = runSearch(text);
     if (!modelReady) return;
     const id = crypto.randomUUID();
+    const attempt = newAttempt();
     // A new question stops one still waiting for its answer.
     updateSearchSession({ turns: [
-      ...turns.map((turn) => (turn.answeringSince === undefined ? turn : { ...turn, ...STOPPED })),
-      { id, question: text, answeringSince: Date.now() },
+      ...asked.map((turn) => (turn.answeringSince === undefined ? turn : { ...turn, ...STOPPED })),
+      { id, question: text, ...attempt },
     ] });
     void search.then((result) => { if (result) patchTurn(id, { search: result }); });
-    void answerTurn(id, text, search);
+    void answerTurn(id, attempt.requestId, text, search);
   };
 
   const stop = (id: string) => {
@@ -139,11 +161,14 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
   };
 
   const answerAnyway = (turn: Turn) => {
+    const attempt = newAttempt();
     updateSearchSession({ turns: turns.map((other) => {
-      if (other.id === turn.id) return { ...other, skipped: false, answeringSince: Date.now() };
+      if (other.id === turn.id) return { ...other, ...attempt };
       return other.answeringSince === undefined ? other : { ...other, ...STOPPED };
     }) });
-    void answerTurn(turn.id, turn.question);
+    void answerTurn(turn.id, attempt.requestId, turn.question);
+    // The button goes away; keep the keyboard on the page.
+    document.getElementById(INPUT_ID)?.focus();
   };
 
   const options = [
@@ -189,6 +214,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
         <p className="now-muted">{modelUnavailable(model.status, model.error)} <a className="now-link" href="#/settings">Model status</a></p>
       )}
 
+      <p className="sr-only" role="status" aria-live="polite">{announcement(lastTurn)}</p>
       {turns.length > 0 && (
         <section className="search-section search-conversation" aria-labelledby="search-answer-title">
           <div className="search-section-head">
@@ -199,7 +225,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
             <article key={turn.id} className="search-turn" aria-label={turn.question}>
               <p className="project-ask-question">{turn.question}</p>
               {turn.answeringSince !== undefined && <AnswerProgress since={turn.answeringSince} label={`Thinking about ${scopeName}…`} onStop={() => stop(turn.id)} />}
-              <NoAnswerNote stopped={turn.stopped} skipped={turn.skipped} onAnswer={() => answerAnyway(turn)} />
+              <NoAnswerNote stopped={turn.stopped} skipped={turn.skipped} search={turn.search} onAnswer={() => answerAnyway(turn)} />
               {turn.answer && <div className="now-answer"><MarkdownMessage>{turn.answer.content}</MarkdownMessage></div>}
               {turn.answerError && <p className="now-error" role="alert">Couldn't answer: {turn.answerError}</p>}
               {/* The results listed below already belong to the newest question. */}

@@ -169,7 +169,7 @@ describe("Search", () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("what did I decide?");
   });
 
-  it.each(["delete_all_data", "save_settings", "purge_excluded_data", "forget_personal_fact"])("forgets everything after %s, and stops an answer on its way", async (command) => {
+  it.each(["delete_all_data", "save_settings", "purge_excluded_data", "forget_personal_fact", "forget_project_memory", "delete_project", "ignore_project_suggestion", "remove_project_resource", "refresh_project_resource", "undo_change"])("forgets everything after %s, and stops an answer on its way", async (command) => {
     const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
     let resolve!: (value: ChatRunResult) => void;
     vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
@@ -196,6 +196,82 @@ describe("Search", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Answer anyway" }));
     expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+  });
+
+  it("forgets what it shows when a project or its text is deleted through the API", async () => {
+    const note = await api.addProjectResource("prj_research_copilot", { kind: "note", label: "Plan", content: "Old text" });
+    const steps: (() => Promise<unknown>)[] = [
+      () => api.updateProjectResource(note.id, { content: "New text" }),
+      () => api.removeProjectResource(note.id),
+      () => api.deleteProject("prj_research_copilot", true),
+    ];
+    await renderAt("#/search", "Search");
+    for (const step of steps) {
+      submit("tauri");
+      await screen.findByText("Tauri permissions guide");
+      await act(async () => { await step(); });
+      expect(screen.queryByText("Tauri permissions guide")).not.toBeInTheDocument();
+    }
+  });
+
+  it("answers anyway right after an empty period was skipped, as a new request with the keyboard kept", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let late!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { late = done; }));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderAt("#/search", "Search");
+    submit("What was I working on yesterday?");
+    expect(await screen.findByText(/no activity to show from yesterday\. What it remembers about you wasn't checked/)).toBeInTheDocument();
+    expect(screen.getByText("No answer written.")).toHaveClass("sr-only");
+
+    fireEvent.click(screen.getByRole("button", { name: "Answer anyway" }));
+    await act(async () => { late(chatResult("From the stopped request.")); });
+
+    expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+    expect(screen.queryByText("From the stopped request.")).not.toBeInTheDocument();
+    const [first, second] = vi.mocked(api.chat).mock.calls.map((call) => call[4]);
+    expect(second).not.toBe(first);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(first);
+    expect(screen.getByRole("textbox", { name: "Search or ask about your work" })).toHaveFocus();
+  });
+
+  it("keeps newer results when going back to an older search link", async () => {
+    await renderAt("#/search?q=tauri", "Search");
+    await screen.findByText(/^Results for “tauri”/);
+    act(() => { window.location.hash = "#/activity"; });
+    await waitFor(() => expect(screen.queryByRole("heading", { level: 1, name: "Search" })).not.toBeInTheDocument());
+    act(() => { window.location.hash = "#/search"; });
+    await screen.findByRole("heading", { level: 1, name: "Search" });
+    submit("rust");
+    await screen.findByText(/^Results for “rust”/);
+
+    act(() => window.history.go(-2));
+    await waitFor(() => expect(window.location.hash).toBe("#/search?q=tauri"));
+    await act(async () => undefined);
+
+    expect(screen.getByText(/^Results for “rust”/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search or ask about your work" })).toHaveValue("rust");
+    expect(api.searchWork).toHaveBeenCalledTimes(2);
+
+    // A new link still starts over.
+    act(() => { window.location.hash = "#/search?q=icons"; });
+    expect(await screen.findByText(/^Results for “icons”/)).toBeInTheDocument();
+  });
+
+  it("asks once on a double click, and announces the answer", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderAt("#/search", "Search");
+    submit("what is tauri?");
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    expect(screen.getAllByRole("article", { name: "what is tauri?" })).toHaveLength(1);
+    expect(screen.getByText("Writing an answer…")).toHaveAttribute("aria-live", "polite");
+    await act(async () => { resolve(chatResult("A framework.")); });
+    expect(await screen.findByText("Answer ready.")).toHaveClass("sr-only");
+    expect(api.chat).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it("still asks within a project when search finds nothing", async () => {
