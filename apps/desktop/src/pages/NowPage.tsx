@@ -3,6 +3,7 @@ import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, u
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
+import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
@@ -14,6 +15,7 @@ import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
+import { cancelAnswer, isLookup, newAttempt, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
 import { domainFromUrl, formatRelativeTime } from "../lib/format";
 import {
   DEFAULT_BRIEF_SECTIONS,
@@ -26,8 +28,8 @@ import {
   type BriefSections,
   type WorkRecap,
 } from "../lib/workRecap";
-import { setConversation, useConversation, type Exchange } from "../lib/nowConversation";
-import { projectHref, searchHref } from "../lib/routes";
+import { getConversation, setConversation, useConversation, type Exchange } from "../lib/nowConversation";
+import { activityHref, projectHref, searchHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import { clientDisplayLabel } from "./AgentsPage";
 import type {
@@ -329,9 +331,11 @@ function HomeMemory() {
 
 function TrustLine() {
   const capture = useCaptureSummary();
-  const { mcp, projects, setCapturePause } = useAppStatus();
+  const { mcp, setCapturePause } = useAppStatus();
   const now = useNow(60_000);
-  const latest = Math.max(0, ...(projects.data ?? []).map((project) => project.lastActiveAt ?? 0));
+  // The newest event itself: projects only know their finished sessions, and not all work is in a project.
+  const lastRecorded = useResource(() => api.lastRecordedAt(), [now]);
+  const latest = lastRecorded.data ?? 0;
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved");
   const names = agents.map(clientDisplayLabel);
 
@@ -382,6 +386,8 @@ function resizeComposer(element: HTMLTextAreaElement | null) {
 /** Ask or search across all work; a project's own ask lives on its Overview. */
 function AskPanel() {
   const [draft, setDraft] = useState("");
+  /** The user pressed Enter while an answer was on its way. */
+  const [heldBack, setHeldBack] = useState(false);
   const exchanges = useConversation();
   const setExchanges = setConversation;
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -409,18 +415,52 @@ function AskPanel() {
     if (transcript && newest) transcript.scrollTop = Math.max(0, newest.offsetTop - 12);
   }, [exchanges.length, last?.pending]);
 
+  useEffect(() => {
+    if (!busy) setHeldBack(false);
+  }, [busy]);
+
   const update = (id: string, patch: Partial<Exchange>) =>
     setExchanges((current) => current.map((exchange) => (exchange.id === id ? { ...exchange, ...patch } : exchange)));
 
   const ask = async (question: string, fromDraft = false) => {
     const text = question.trim();
-    if (!text || busy) return;
+    if (!text) return;
+    if (busy) {
+      setHeldBack(true);
+      return;
+    }
     if (fromDraft) {
       setDraft("");
       if (inputRef.current) inputRef.current.style.height = "auto";
     }
     const id = crypto.randomUUID();
-    const history: ChatMessage[] = exchanges
+    const attempt = modelReady ? newAttempt() : undefined;
+    setExchanges((current) => [...current, {
+      id,
+      question: text,
+      kind: "ask",
+      modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error),
+      pending: true,
+      ...attempt,
+    }]);
+
+    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
+      .then((result) => { update(id, { search: result }); return result; })
+      .catch((cause) => { update(id, { searchError: errorMessage(cause) }); return undefined; });
+    await Promise.all([search, attempt && answer(id, attempt.requestId, text, search)]);
+    finish(id, attempt?.requestId);
+  };
+
+  /** Ends an attempt, unless a newer one has started. */
+  const finish = (id: string, requestId?: string) => {
+    if (getConversation().find((exchange) => exchange.id === id)?.requestId === requestId) update(id, { pending: false });
+  };
+
+  /** Answers one exchange, with the answered ones before it as history. `search` lets a lookup that found nothing skip the model. */
+  const answer = (id: string, requestId: string, text: string, search?: Promise<WorkSearchResult | undefined>) => {
+    const current = getConversation();
+    const history: ChatMessage[] = current
+      .slice(0, current.findIndex((exchange) => exchange.id === id))
       .filter((exchange) => exchange.kind === "ask" && exchange.answer)
       .slice(-3)
       .flatMap((exchange) => [
@@ -428,24 +468,29 @@ function AskPanel() {
         exchange.answer!,
       ]);
     const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
-    setExchanges((current) => [...current, {
-      id,
-      question: text,
-      kind: "ask",
-      modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error),
-      pending: true,
-    }]);
+    return requestAnswer({
+      requestId,
+      messages: [...history, message],
+      search: history.length ? undefined : search,
+      lookup: isLookup(text),
+      waiting: () => waitsFor(getConversation().find((exchange) => exchange.id === id), requestId),
+      // A skipped answer has nothing left to wait for, even if the stopped request never reports back.
+      patch: (state) => update(id, state.skipped ? { ...state, pending: false } : state),
+    });
+  };
 
-    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
-      .then((result) => update(id, { search: result }))
-      .catch((cause) => update(id, { searchError: errorMessage(cause) }));
-    const answer = modelReady
-      ? api.chat([...history, message], "optimized")
-        .then((result) => update(id, { answer: result.message }))
-        .catch((cause) => update(id, { answerError: errorMessage(cause) }))
-      : Promise.resolve();
-    await Promise.all([search, answer]);
-    update(id, { pending: false });
+  const stop = (id: string) => {
+    update(id, { ...STOPPED, pending: false });
+    inputRef.current?.focus();
+  };
+
+  const answerAnyway = async (exchange: Exchange) => {
+    if (busy) return;
+    inputRef.current?.focus();
+    const attempt = newAttempt();
+    update(exchange.id, { ...attempt, pending: true });
+    await answer(exchange.id, attempt.requestId, exchange.question);
+    finish(exchange.id, attempt.requestId);
   };
 
   const submit = (event: FormEvent) => {
@@ -475,7 +520,7 @@ function AskPanel() {
       )}
       {chatting && (
         <div ref={transcriptRef} className="now-transcript" role="region" aria-label="Conversation" tabIndex={0} data-now-chat="">
-          {exchanges.map((exchange) => <ExchangeView key={exchange.id} exchange={exchange} />)}
+          {exchanges.map((exchange) => <ExchangeView key={exchange.id} exchange={exchange} onStop={() => stop(exchange.id)} onAnswer={() => void answerAnyway(exchange)} />)}
         </div>
       )}
       <form className="now-ask-form" onSubmit={submit}>
@@ -514,6 +559,7 @@ function AskPanel() {
           </button>
         </div>
       </form>
+      {heldBack && busy && <HeldBackNote />}
       {!modelReady && !model.loading && (
         <p className="now-ask-note" role="status">
           {model.status?.state === "downloading" ? `On-device answers are downloading (${Math.floor(model.status.detail.progress * 100)}%).` : "On-device answers aren't ready yet."}
@@ -548,10 +594,15 @@ function announcement(exchange?: Exchange): string {
   if (!exchange) return "";
   if (exchange.pending) return "Looking through your activity…";
   const found = exchange.search ? `${exchange.search.hits.length} result${exchange.search.hits.length === 1 ? "" : "s"} found.` : "";
-  return [exchange.answer ? "Answer ready." : "", found].filter(Boolean).join(" ");
+  return [exchange.answer ? "Answer ready." : exchange.stopped ? "Answer stopped." : exchange.skipped ? "No answer written." : "", found].filter(Boolean).join(" ");
 }
 
-function ExchangeView({ exchange }: { exchange: Exchange }) {
+/** Shown when Enter is pressed too early: the text stays in the box. */
+function HeldBackNote() {
+  return <p className="now-ask-note" role="status">Not sent yet: Memoprism is still answering. Your question stays here. Send it once the answer is done, or stop the answer.</p>;
+}
+
+function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onStop: () => void; onAnswer: () => void }) {
   return (
     <article className="now-exchange" aria-label={exchange.question}>
       <div className="now-msg user">
@@ -561,9 +612,12 @@ function ExchangeView({ exchange }: { exchange: Exchange }) {
         {exchange.answer && <div className="now-answer"><MarkdownMessage>{exchange.answer.content}</MarkdownMessage></div>}
         {exchange.answerError && <p className="now-error" role="alert">Couldn't answer: {exchange.answerError}</p>}
         {exchange.modelNote && <p className="now-muted">{exchange.modelNote}</p>}
-        {exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
+        {exchange.answeringSince !== undefined
+          ? <AnswerProgress since={exchange.answeringSince} label={exchange.search ? "Writing an answer…" : "Looking through your activity…"} onStop={onStop} />
+          : exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
+        <NoAnswerNote stopped={exchange.stopped} skipped={exchange.skipped} search={exchange.search} onAnswer={onAnswer} />
         {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
-        {exchange.search && <SearchHits result={exchange.search} />}
+        {exchange.search && <SearchHits result={exchange.search} answered={Boolean(exchange.answer)} />}
         {!exchange.pending && (
           <p className="now-muted"><a className="now-link" href={searchHref({ query: exchange.question.slice(0, MAX_SEARCH_CHARS) })}>See all results in Search</a></p>
         )}
@@ -585,15 +639,50 @@ export function emptySearchText(result: WorkSearchResult): string {
   return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.`;
 }
 
-/** Hits from one search; `title` replaces "Found in …" when Search groups them. */
-export function SearchHits({ result, title }: { result: WorkSearchResult; title?: string }) {
+/** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
+export const SOURCES_NOTE = "Check the answer against these. Memoprism found them with a separate search, so the answer may not have used all of them.";
+
+/** A longer detail starts folded. */
+const DETAIL_PREVIEW_CHARS = 220;
+
+function HitDetail({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= DETAIL_PREVIEW_CHARS) return <p>{text}</p>;
+  const cut = text.slice(0, DETAIL_PREVIEW_CHARS + 1);
+  const space = cut.search(/\s\S*$/);
+  return (
+    <p>
+      {expanded ? text : `${cut.slice(0, space > 0 ? space : DETAIL_PREVIEW_CHARS)}…`}{" "}
+      <button type="button" className="now-link" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>{expanded ? "Show less" : "Show all"}</button>
+    </p>
+  );
+}
+
+/** When something was seen, in local time, linked to that place in Activity. */
+function SeenAt({ at }: { at: string }) {
+  const time = new Date(at);
+  if (Number.isNaN(time.getTime())) return null;
+  return (
+    <small>
+      <a className="now-link" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>
+    </small>
+  );
+}
+
+function formatDateTime(time: Date): string {
+  return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(time);
+}
+
+/** Hits from one search; `title` replaces "Found in …" when Search groups them. `answered`: an answer is shown with them. */
+export function SearchHits({ result, title, answered }: { result: WorkSearchResult; title?: string; answered?: boolean }) {
   const now = new Date();
   if (!result.hits.length) {
     return <p className="now-muted">{emptySearchText(result)}</p>;
   }
   return (
     <div className="now-hits">
-      <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${result.rangeLabel === "the last 7 days" ? "in the last 7 days" : result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
+      <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${/^the\b/i.test(result.rangeLabel) ? "in " : ""}${result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
+      {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
         items={result.hits}
         limit={HITS_LIMIT}
@@ -612,8 +701,9 @@ export function SearchHits({ result, title }: { result: WorkSearchResult; title?
               <span className="now-hit-kind">{attached ? "Attached knowledge" : hit.source === "decision" ? "Your decision" : fact ? "About you" : HIT_KIND[hit.kind]}</span>
               <div>
                 <strong>{hit.title}</strong>
-                {hit.detail && <p>{hit.detail}</p>}
+                {hit.detail && <HitDetail text={hit.detail} />}
                 {where && <small>{where}</small>}
+                {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
               </div>
               {url && <OpenButton url={url} label={hit.title} />}
             </li>
@@ -753,7 +843,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   onFocused?: () => void;
   onClose?: () => void;
 }) {
-  const { mcp } = useAppStatus();
+  const { mcp, projects } = useAppStatus();
   const { goal, unresolved, profile, included } = useBriefInputs(recap);
   const [sections, setSections] = useState<BriefSections>(DEFAULT_BRIEF_SECTIONS);
   const [picked, setPicked] = useState<BriefSectionId[] | undefined>();
@@ -761,6 +851,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   const [resourceIds, setResourceIds] = useState<string[] | undefined>();
   const [edited, setEdited] = useState<string | undefined>();
   const projectId = recap.thread.origin === "project" ? recap.thread.id : undefined;
+  const projectStatus = projects.data?.find((project) => project.id === projectId)?.status;
   const remote = useProjectBrief(recap.thread, picked, detail, resourceIds, revision);
   const attached = useResource(
     () => (projectId ? api.listProjectResources(projectId) : Promise.resolve([])),
@@ -777,6 +868,8 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   );
   const text = edited ?? generated;
   const preparing = !remote.data && !local;
+  // Until the new choice arrives, the text still holds what was just unticked.
+  const updating = remote.loading && Boolean(projectId) && edited === undefined;
   const remoteSections = remote.data ? optionalSections(remote.data) : [];
   const togglePicked = (id: BriefSectionId, checked: boolean) => {
     const current = picked ?? remoteSections.map((section) => section.id);
@@ -818,7 +911,9 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
     <div className="now-brief-editor">
       {onClose && (
         <p className="now-agent-note">
-          {mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
+          {projectStatus === "archived" ? "This project is archived, so AI apps can't read this brief until you restore it."
+            : projectStatus === "suggested" ? "This project is only a suggestion, so AI apps can't read this brief until you add it."
+            : mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
             ? remote.data
               ? <>{listNames(agents)} can also read this if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
               : <>{listNames(agents)} can ask Memoprism for this within the access you approved.</>
@@ -879,6 +974,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
             <Checkbox
               key={resource.id}
               label={resource.label}
+              description={resources.some((other) => other.id !== resource.id && other.label === resource.label) ? resource.kind === "url" ? displayUrl(resource.location ?? "") : resource.location ?? resource.preview : undefined}
               checked={chosen.includes(resource.id)}
               onChange={(event) => toggleResource(resource.id, event.target.checked)}
             />
@@ -897,7 +993,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
         onChange={(event) => { setEdited(event.target.value); setStatus("idle"); }}
       />
       <div className="now-brief-actions">
-        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim()} onClick={() => void copy()}>
+        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim() || updating} onClick={() => void copy()}>
           {status === "copied" ? "Copied" : "Copy brief"}
         </Button>
         {edited !== undefined && <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={() => { setEdited(undefined); setStatus("idle"); }}>Undo edits</Button>}
@@ -930,13 +1026,12 @@ export function ProjectBriefPanel({ projectId, name, revision = 0, onClose }: { 
   return <BriefEditor key={projectId} recap={recap} revision={revision} autoFocus onClose={onClose} />;
 }
 
-interface ProjectAnswer {
+interface ProjectAnswer extends AnswerState {
+  id: string;
   question: string;
   pending: boolean;
   search?: WorkSearchResult;
   searchError?: string;
-  answer?: ChatMessage;
-  answerError?: string;
   modelNote?: string;
 }
 
@@ -948,35 +1043,65 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
   const modelReady = !isDesktopRuntime() || model.status?.state === "ready";
   const inputId = useId();
   const busy = Boolean(result?.pending);
-  // Each question takes a token; a new project (or question) retires the old one, so a late answer never lands here.
-  const token = useRef(0);
+  const [heldBack, setHeldBack] = useState(false);
+  // The question whose results may land here; a new project retires it, so a late answer never does.
+  const current = useRef<string | undefined>(undefined);
+  /** The question the model is working on. */
+  const answering = useRef<string | undefined>(undefined);
+
+  const cancel = () => {
+    if (answering.current) cancelAnswer(answering.current);
+    answering.current = undefined;
+  };
 
   useEffect(() => {
-    token.current += 1;
     setResult(undefined);
     setDraft("");
+    setHeldBack(false);
+    return () => {
+      current.current = undefined;
+      cancel();
+    };
   }, [projectId]);
 
   const ask = async (event: FormEvent) => {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || busy) return;
-    const mine = ++token.current;
+    if (!text) return;
+    if (busy) {
+      setHeldBack(true);
+      return;
+    }
+    setHeldBack(false);
+    const id = crypto.randomUUID();
+    current.current = id;
     const update = (patch: Partial<ProjectAnswer>) => {
-      if (token.current === mine) setResult((current) => (current ? { ...current, ...patch } : current));
+      if (current.current === id) setResult((shown) => (shown ? { ...shown, ...patch } : shown));
     };
-    setResult({ question: text, pending: true, modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error) });
-    const message: ChatMessage = { id: crypto.randomUUID(), role: "user", content: text, createdAt: new Date().toISOString() };
+    if (modelReady) answering.current = id;
+    setResult({ id, question: text, pending: true, answeringSince: modelReady ? Date.now() : undefined, modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error) });
+    const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
     const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS), projectId)
       .then((value) => update({ search: value }))
       .catch((cause) => update({ searchError: errorMessage(cause) }));
+    // What Memoprism knows about the project can answer a question that search finds nothing for, so the model is always asked.
     const answer = modelReady
-      ? api.chat([message], "optimized", undefined, projectId)
-        .then((value) => update({ answer: value.message }))
-        .catch((cause) => update({ answerError: errorMessage(cause) }))
-      : Promise.resolve();
+      ? requestAnswer({
+        requestId: id,
+        messages: [message],
+        project: projectId,
+        waiting: () => answering.current === id,
+        patch: (state) => { answering.current = undefined; update(state); },
+      })
+      : undefined;
     await Promise.all([search, answer]);
     update({ pending: false });
+  };
+
+  const stop = () => {
+    cancel();
+    setResult((shown) => (shown ? { ...shown, ...STOPPED, pending: false } : shown));
+    document.getElementById(inputId)?.focus();
   };
 
   return (
@@ -1005,15 +1130,19 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
           </button>
         </div>
       </form>
+      {heldBack && busy && <HeldBackNote />}
       {result && (
         <div className="project-ask-result" aria-live="polite">
           <p className="project-ask-question">{result.question}</p>
-          {result.pending && !result.answer && !result.search && <p className="now-quiet" role="status"><Spinner size={14} /> Looking through this project…</p>}
+          {result.answeringSince !== undefined
+            ? <AnswerProgress since={result.answeringSince} label={result.search ? "Writing an answer…" : "Looking through this project…"} onStop={stop} />
+            : result.pending && !result.answer && !result.search && <p className="now-quiet" role="status"><Spinner size={14} /> Looking through this project…</p>}
+          {result.stopped && <p className="now-muted">You stopped this answer.</p>}
           {result.modelNote && <p className="now-muted">{result.modelNote}</p>}
           {result.answer && <div className="now-answer"><MarkdownMessage>{result.answer.content}</MarkdownMessage></div>}
           {result.answerError && <p className="now-error" role="alert">Couldn't answer: {result.answerError}</p>}
           {result.searchError && <p className="now-error" role="alert">Couldn't search: {result.searchError}</p>}
-          {result.search && <SearchHits result={result.search} />}
+          {result.search && <SearchHits result={result.search} answered={Boolean(result.answer)} />}
         </div>
       )}
     </section>

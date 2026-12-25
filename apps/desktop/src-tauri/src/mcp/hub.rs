@@ -125,6 +125,9 @@ impl ConsentHub {
             bytes: 0,
             duration_ms: 0,
             project_id: None,
+            details: None,
+            project_names: vec![],
+            projects_gone: 0,
         })
     }
     /// The new token, and the one it replaced for undo.
@@ -614,6 +617,7 @@ impl ConsentHub {
                 }),
                 items: 0,
                 truncated: false,
+                projects: vec![],
             },
             Ok(stored) => {
                 let changes = stored.changes;
@@ -649,6 +653,7 @@ impl ConsentHub {
                     content,
                     items: (changes.created + changes.merged + changes.resolved) as u32,
                     truncated: stored.truncated_by.is_some(),
+                    projects: vec![],
                 }
             }
             Err(AppError::InvalidInput(_)) => WireOutcome::Error {
@@ -741,6 +746,12 @@ impl ConsentHub {
             }
             _ => None,
         };
+        let details = match &outcome {
+            WireOutcome::Ok {
+                content, projects, ..
+            } => Some(super::audit::details(content, projects)),
+            _ => None,
+        };
         self.db.mcp_append_audit(&AuditRow {
             id: 0,
             at: Utc::now().timestamp(),
@@ -764,6 +775,9 @@ impl ConsentHub {
             bytes,
             duration_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
             project_id,
+            details,
+            project_names: vec![],
+            projects_gone: 0,
         })?;
         writer(&WireResponse {
             v: WIRE_VERSION,
@@ -869,6 +883,7 @@ fn read_outcome(
             content: served.content,
             items: served.items,
             truncated: served.truncated,
+            projects: served.projects,
         },
         Err(AppError::InvalidInput(_)) if ask.tool == ToolName::GetProjectContext => {
             WireOutcome::Error {
@@ -994,6 +1009,29 @@ mod tests {
         assert!(hub.db.mcp_audit(&AuditFilter::default()).unwrap()[0]
             .grant_id
             .is_some());
+    }
+    #[test]
+    fn an_expired_rule_refuses_the_next_call() {
+        let (hub, _rx) = setup(Duration::ZERO);
+        let (_, token) = approved(&hub);
+        let call = || hub.handle(request(Some(&token), "get_profile")).outcome;
+        let until = |seconds: i64| {
+            hub.db
+                .conn()
+                .execute(
+                    "UPDATE mcp_grants SET created_at=?1-7200,expires_at=?1+?2",
+                    rusqlite::params![Utc::now().timestamp(), seconds],
+                )
+                .unwrap();
+        };
+        until(3600);
+        assert!(matches!(call(), WireOutcome::Ok { .. }));
+        until(-1);
+        // Nothing is served: the app has to ask again.
+        assert!(matches!(call(), WireOutcome::Pending { .. }));
+        let latest = &hub.db.mcp_audit(&AuditFilter::default()).unwrap()[0];
+        assert_eq!((latest.decision.as_str(), latest.bytes), ("pending", 0));
+        assert!(latest.details.is_none());
     }
     #[test]
     fn revoke_during_wait_wakes_promptly_and_cancels_pending() {

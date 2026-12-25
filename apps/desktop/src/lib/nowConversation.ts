@@ -7,9 +7,10 @@
  */
 import { useSyncExternalStore } from "react";
 import { onResourceCacheClear } from "../hooks/useResource";
-import type { BriefSectionId, ChatMessage, WorkSearchResult } from "../types";
+import type { BriefSectionId, WorkSearchResult } from "../types";
 import type { BriefSections } from "./workRecap";
-import { FORGET_FACT_EVENT, FORGET_MEMORY_EVENT } from "./privacyEvents";
+import { cancelDropped, type AnswerState } from "./askModel";
+import { PRIVACY_COMMANDS } from "./privacyEvents";
 
 export interface BriefDraft {
   /** Sections of the local (fallback) brief. */
@@ -19,7 +20,7 @@ export interface BriefDraft {
   edited?: string;
 }
 
-export interface Exchange {
+export interface Exchange extends AnswerState {
   id: string;
   question: string;
   scopeLabel?: string;
@@ -31,8 +32,6 @@ export interface Exchange {
   brief?: BriefDraft;
   search?: WorkSearchResult;
   searchError?: string;
-  answer?: ChatMessage;
-  answerError?: string;
   /** Why no model answer was attempted. */
   modelNote?: string;
   pending: boolean;
@@ -40,22 +39,15 @@ export interface Exchange {
 
 let conversation: Exchange[] = [];
 const conversationListeners = new Set<() => void>();
-/** Commands that change what Memoprism may show: exclusions, purges, deletion, sources, forgotten or disputed memory, removed facts and deleted agent reports. */
-const PRIVACY_COMMANDS = new Set([
-  "save_settings",
-  "purge_excluded_data",
-  "delete_all_data",
-  "set_browser_profiles",
-  "reimport_chrome_history",
-  "remove_profile_correction",
-  "dismiss_profile_inference",
-  "delete_agent_report",
-  FORGET_MEMORY_EVENT,
-  FORGET_FACT_EVENT,
-]);
+
+export function getConversation(): Exchange[] {
+  return conversation;
+}
 
 export function setConversation(next: (current: Exchange[]) => Exchange[]) {
-  conversation = next(conversation);
+  const previous = conversation;
+  conversation = next(previous);
+  cancelDropped(previous, conversation);
   conversationListeners.forEach((listener) => listener());
 }
 
@@ -78,6 +70,6 @@ export function useConversation(): Exchange[] {
       conversationListeners.add(listener);
       return () => conversationListeners.delete(listener);
     },
-    () => conversation,
+    getConversation,
   );
 }

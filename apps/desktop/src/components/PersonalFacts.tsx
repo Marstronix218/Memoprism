@@ -1,9 +1,10 @@
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, Ref, useEffect, useRef, useState } from "react";
 import { AlertDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextField } from "@/components/ui/text-field";
+import { activityHref } from "../lib/routes";
 import { errorMessage } from "./ui";
 import { useResource } from "../hooks/useResource";
 import { api, isDesktopRuntime } from "../lib/api";
@@ -91,7 +92,7 @@ function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
       <span>{item.title || item.site || item.app}</span>
       <small>
         {[item.app, item.title ? item.site : null, SOURCE_WORDS[item.source]].filter(Boolean).join(" · ")}
-        {" · "}<time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time>
+        {" · "}<a className="now-link" href={activityHref(new Date(item.at * 1000).toISOString())} title="See in Activity"><time dateTime={new Date(item.at * 1000).toISOString()}>{momentFormat.format(new Date(item.at * 1000))}</time></a>
       </small>
     </li>
   );
@@ -374,14 +375,21 @@ function doneMessage(outcome: PersonalFactAction | "gone", fact: PersonalFact): 
  */
 function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
   const heading = useRef<HTMLHeadingElement>(null);
+  /** The list decisions are in, when it isn't the one under `heading`. */
+  const decisionsHeading = useRef<HTMLElement>(null);
+  const decisionAnswered = useRef(false);
   const [message, setMessage] = useState("");
   const [answers, setAnswers] = useState(0);
   const [askingId, setAskingId] = useState<string>();
   useEffect(() => {
-    if (answers && (document.activeElement === document.body || !document.activeElement)) heading.current?.focus();
+    if (answers && (document.activeElement === document.body || !document.activeElement)) {
+      const target = (decisionAnswered.current && decisionsHeading.current) || heading.current;
+      target?.focus({ preventScroll: true });
+    }
   }, [answers]);
   const onDone: OnDone = (action, fact) => {
     setMessage(doneMessage(action, fact));
+    decisionAnswered.current = isDecision(fact);
     // An edited fact stays in place, and so does its focus.
     if (action !== "edit") setAnswers((value) => value + 1);
     if (action === "approve") setAskingId(CHOICES.has(fact.category) ? fact.id : undefined);
@@ -401,7 +409,7 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
       onSkip={() => { setMessage("Skipped. You can add why under About you at any time."); stopAsking(); }}
     />
   );
-  return { heading, message, setMessage, onDone, question };
+  return { heading, decisionsHeading, message, setMessage, onDone, question };
 }
 
 /** Nothing suggested, approved or turned down so far. */
@@ -462,10 +470,10 @@ export function FactsToReview() {
   );
 }
 
-function FactGroup({ title, note, action, children }: { title: string; note?: string; action?: ReactNode; children: ReactNode }) {
+function FactGroup({ title, headingRef, note, action, children }: { title: string; headingRef?: Ref<HTMLHeadingElement>; note?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="memory-group">
-      {action ? <div className="fact-group-head"><h3>{title}</h3>{action}</div> : <h3>{title}</h3>}
+      {action ? <div className="fact-group-head"><h3 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>{title}</h3>{action}</div> : <h3>{title}</h3>}
       {note && <p className="memory-section-note">{note}</p>}
       <ul className="fact-list">{children}</ul>
     </div>
@@ -493,7 +501,7 @@ export function FactCounts({ facts }: { facts: PersonalFacts }) {
 }
 
 /** What the user chose, why and what they ruled out. */
-function Decisions({ current, act, add, onDone, onAdded }: { current: PersonalFact[]; act: Act; add: Facts["add"]; onDone: OnDone; onAdded: () => void }) {
+function Decisions({ headingRef, current, act, add, onDone, onAdded }: { headingRef: Ref<HTMLHeadingElement>; current: PersonalFact[]; act: Act; add: Facts["add"]; onDone: OnDone; onAdded: () => void }) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -520,6 +528,7 @@ function Decisions({ current, act, add, onDone, onAdded }: { current: PersonalFa
     <>
       <FactGroup
         title="Decisions"
+        headingRef={headingRef}
         note="What you chose, why, and what you ruled out, so an app doesn't suggest it again. A project's own decisions stay on its page in Projects."
         action={!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
       >
@@ -561,7 +570,7 @@ export function WaitingFacts({ facts }: { facts: Facts }) {
 /** About you, part two: approved facts, then decisions. */
 export function SharedFacts({ facts }: { facts: Facts }) {
   const { data, act, add } = facts;
-  const { heading, message, setMessage, onDone } = useAnswerFeedback(data, act);
+  const { heading, decisionsHeading, message, setMessage, onDone } = useAnswerFeedback(data, act);
   if (!data) return null;
   const shared = data.confirmed.filter((fact) => fact.shared);
   const plain = shared.filter((fact) => !isDecision(fact));
@@ -574,7 +583,7 @@ export function SharedFacts({ facts }: { facts: Facts }) {
           ? <ul className="fact-list">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
           : <p className="field-hint">No facts yet. The ones you say Yes to appear here.</p>}
       </div>
-      <Decisions current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
+      <Decisions headingRef={decisionsHeading as Ref<HTMLHeadingElement>} current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
     </>
   );
 }
@@ -598,14 +607,14 @@ export function UnsharedFacts({ facts }: { facts: Facts }) {
 /** Decisions the user has changed since: history only, folded. */
 export function EarlierDecisions({ facts }: { facts: Facts }) {
   const { data, act } = facts;
-  const { message, onDone } = useAnswerFeedback(data, act);
+  const { decisionsHeading, message, onDone } = useAnswerFeedback(data, act);
   if (!data?.earlier.length && !message) return null;
   return (
     <div className="memory-group">
       <p className="fact-status" role="status">{message}</p>
       {data && data.earlier.length > 0 && (
         <details className="fact-why">
-          <summary>Earlier decisions ({data.earlier.length})</summary>
+          <summary ref={decisionsHeading}>Earlier decisions ({data.earlier.length})</summary>
           <p>You changed your mind about these.</p>
           <ul className="fact-list">{data.earlier.map((fact) => <EarlierDecision key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
         </details>

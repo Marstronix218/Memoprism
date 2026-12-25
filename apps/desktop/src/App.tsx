@@ -62,6 +62,8 @@ import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./l
 import {
   collapseRepeatedEvents,
   mergeScreenSegments,
+  linkedMoment,
+  nearestEntryIndex,
   rangeStartSeconds,
   dayKey,
   segmentMatches,
@@ -85,7 +87,7 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectWorkspace } from "./pages/ProjectWorkspace";
 import { SearchPage } from "./pages/SearchPage";
-import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
+import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseActivityRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
@@ -194,7 +196,8 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
 
   const projectRoute = parseProjectRoute(route);
   const searchRoute = parseSearchRoute(route);
-  const path = searchRoute ? "/search" : route;
+  const activityRoute = parseActivityRoute(route);
+  const path = searchRoute ? "/search" : activityRoute ? "/activity" : route;
   useScrollToTop(path);
   const page = projectRoute ? <ProjectWorkspace key={projectRoute.projectId} projectId={projectRoute.projectId} tab={projectRoute.tab} /> : {
     "/dashboard": <NowPage />,
@@ -204,7 +207,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
     "/knowledge": <KnowledgePage />,
     "/agents": <AgentsPage />,
-    "/activity": <ActivityPage />,
+    "/activity": <ActivityPage at={activityRoute?.at} />,
     "/profile": <ProfilePage />,
     "/settings": <SettingsPage />,
   }[path];
@@ -318,6 +321,8 @@ function routeFromHash(): string {
   if (REDIRECTS[candidate]) return REDIRECTS[candidate];
   // Search keeps its query and project scope (#/search?q=…&project=…).
   if (parseSearchRoute(candidate)) return candidate;
+  // Activity keeps the moment a link points at (#/activity?at=…).
+  if (parseActivityRoute(candidate)) return candidate;
   return validRoutes.has(candidate) || isProjectRoute(candidate) ? candidate : "/dashboard";
 }
 
@@ -467,7 +472,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <p>App names, times and durations, on this Mac. Never screenshots, audio, keystrokes or your clipboard. Never the contents of pages or documents either, unless you turn on Screen context in Settings.</p>
           <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Without it, Memoprism still records which apps you use.</p>
+          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Memoprism uses it only for titles, unless you turn on Screen context later: that also reads the text in your windows. Without the permission, Memoprism still records which apps you use.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
@@ -742,15 +747,20 @@ function UnassignedWork() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
-  const threads = (resource.data ? deriveThreads(resource.data) : []).filter((thread) => thread.origin === "topic");
+  const allThreads = resource.data ? deriveThreads(resource.data) : [];
+  const threads = allThreads.filter((thread) => thread.origin === "topic");
+  // Topics are only built while there is no active project (work_threads.rs), so
+  // an empty list never means that everything belongs to a project.
+  const hasProjects = allThreads.some((thread) => thread.origin === "project");
   return (
     <section className="projects-section unassigned-work" aria-labelledby="unassigned-title">
       <div className="projects-section-head">
         <div>
           <h2 id="unassigned-title">Unassigned work</h2>
-          <p>Activity Memoprism grouped by topic but couldn't place in a project. Review the evidence before treating it as intent.</p>
+          <p>Activity Memoprism grouped by topic, outside any project. These are guesses: check what's behind one before relying on it.</p>
         </div>
-        <RangePicker value={range} onChange={setRange} />
+        {/* Topics always look back at least 7 days, so there is no "Today" here. */}
+        <Segmented label="Date range" value={range} onChange={setRange} options={[{ value: "7d", label: "7 days" }, { value: "30d", label: "30 days" }]} />
       </div>
       <ResourceState {...resource}>
         {() => threads.length ? (
@@ -778,29 +788,58 @@ function UnassignedWork() {
               );
             })}
           </ul>
-        ) : <p className="projects-empty">Everything Memoprism saw in this range belongs to a project.</p>}
+        ) : (
+          <p className="projects-empty">
+            {hasProjects
+              ? "Memoprism only lists topics here while you have no active projects. Some activity may still not belong to one. "
+              : `No topic had enough activity in the last ${range === "7d" ? 7 : 30} days to list here. `}
+            <a className="now-link" href="#/activity">See everything recorded</a>
+          </p>
+        )}
       </ResourceState>
     </section>
   );
 }
 
-function ActivityPage() {
+const RANGE_WORDS: Partial<Record<ActivityRange, string>> = { today: "since midnight today", "7d": "in the last 7 days", "30d": "in the last 30 days" };
+
+/** `at`: an ISO timestamp from a link; its local day opens at the nearest row. */
+function ActivityPage({ at }: { at?: string }) {
+  const linked = useMemo(() => linkedMoment(at), [at]);
   // The timeline shows one local day at a time; only Attention sums over longer spans.
-  const [range, setRange] = useState<ActivityRange>("today");
-  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const todayKey = dayKey(new Date());
+  const dayRange = (day: string): ActivityRange => (day === todayKey ? "today" : `day:${day}`);
+  const [range, setRange] = useState<ActivityRange>(() => (linked === undefined ? "today" : dayRange(dayKey(new Date(linked)))));
+  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const selectedDay = range === "today" ? todayKey : range.slice(4);
-  const pickDay = (day: string) => setRange(day === todayKey ? "today" : `day:${day}`);
+  /** The linked moment still to show; picking another day drops it. */
+  const [focusAt, setFocusAt] = useState<number>();
+  const pickDay = (day: string) => {
+    setFocusAt(undefined);
+    setRange(dayRange(day));
+  };
   const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
-  const resource = useResource(() => api.activity(range), [range]);
+  useLayoutEffect(() => {
+    setFocusAt(linked);
+    if (linked === undefined) return;
+    setTab("timeline");
+    setQuery("");
+    setRange(dayRange(dayKey(new Date(linked))));
+    // A new link applies once; later day changes are the user's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked]);
+  // Results carry the day they were asked for, so one day's rows never show under another's date.
+  const resource = useResource(async () => ({ day: selectedDay, events: await api.activity(range) }), [range, selectedDay]);
+  const events = resource.data?.day === selectedDay ? resource.data.events : undefined;
   const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
-    () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
-    [resource.data, query],
+    () => events?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
+    [events, query],
   );
-  const screen = useResource(() => api.screenContext(range), [range]);
+  const screen = useResource(async () => ({ day: selectedDay, segments: (await api.screenContext(range)).segments }), [range, selectedDay]);
+  const daySegments = screen.data?.day === selectedDay ? screen.data.segments : undefined;
   // The collectors keep writing in the background; keep the open timeline current.
   useAutoRefresh(() => {
     void resource.reload();
@@ -809,19 +848,32 @@ function ActivityPage() {
   const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
   const items = useMemo(() => {
     const since = rangeStartSeconds(range);
-    const segments = (screen.data?.segments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
+    const segments = (daySegments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
     return mergeScreenSegments(entries, segments);
-  }, [entries, screen.data, range, query]);
+  }, [entries, daySegments, range, query]);
   useEffect(() => setVisibleCount(ACTIVITY_PAGE_SIZE), [range, query]);
-  const visibleItems = takeActivityRows(items, visibleCount);
-  const shownRows = Math.min(visibleCount, entries.length);
+  const focusIndex = focusAt !== undefined && !query && dayKey(new Date(focusAt)) === selectedDay ? nearestEntryIndex(entries, focusAt) : -1;
+  const focusId = entries[focusIndex]?.event.id;
+  // Enough pages to include the linked row.
+  const rowLimit = Math.max(visibleCount, Math.ceil((focusIndex + 1) / ACTIVITY_PAGE_SIZE) * ACTIVITY_PAGE_SIZE);
+  const visibleItems = takeActivityRows(items, rowLimit);
+  const shownRows = Math.min(rowLimit, entries.length);
+  const scrolledTo = useRef<number>(undefined);
+  // Summaries load on their own and push rows down, so scroll once they are in.
+  const settled = daySegments !== undefined || (screen.error !== undefined && !screen.loading);
+  useEffect(() => {
+    if (focusAt === undefined) scrolledTo.current = undefined;
+    if (focusAt === undefined || focusId === undefined || !settled || tab !== "timeline" || scrolledTo.current === focusAt) return;
+    scrolledTo.current = focusAt;
+    document.querySelector(".activity-row.is-linked")?.scrollIntoView({ block: "center" });
+  }, [focusAt, focusId, settled, tab]);
   const hasMore = shownRows < entries.length;
   return (
     <div className="page">
       <PageHeader
         eyebrow="What was recorded"
         title="Your local timeline"
-        description="Exactly what Memoprism recorded—no hidden content, no reconstructed stories."
+        description="The apps, pages and file saves Memoprism recorded. Cards marked Screen context are summaries written on this Mac, so check them against the rows below."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
       <div className="activity-tabs">
@@ -836,14 +888,14 @@ function ActivityPage() {
         <ScreenContextView />
       ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
-          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where your time went · not a productivity score</small></div>
+          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>{summary.data ? `Where your time went ${RANGE_WORDS[summary.data.range] ?? ""} · ` : ""}not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
               <>
               <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="attention-grid">
-                <section className="panel"><PanelHeader title="Application attention" subtitle="Time in front of you" /><UsageBars items={data.appUsage} /></section>
-                <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
+                <section className="panel"><PanelHeader title="Application attention" subtitle="Total time each app was in front, and its share of all app time" /><UsageBars items={data.appUsage} /></section>
+                <section className="panel"><PanelHeader title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" /><DonutSummary items={data.siteUsage} /></section>
               </div>
               </>
             )}
@@ -857,14 +909,19 @@ function ActivityPage() {
           </div>
           <section className="panel activity-panel">
             <EditorChangeSummary events={filtered ?? []} />
-            <ResourceState {...resource}>
+            <ResourceState data={events} error={resource.error} loading={resource.loading || !resource.error} reload={resource.reload}>
               {() => (
                 <>
-                  <ActivityList items={visibleItems} events={filtered ?? []} />
+                  {entries.some(({ event }) => event.source === "history") && (
+                    <p className="activity-note">Times on “history” rows come from your browser: how long a page stayed open, even in the background. Visits over 12 hours, or with no time from the browser, show “visited”.</p>
+                  )}
+                  {!events?.length && !items.length && !query
+                    ? <EmptyState title="Nothing recorded on this day" detail="Memoprism keeps activity for 30 days, so older days are empty." />
+                    : <ActivityList items={visibleItems} events={filtered ?? []} linkedId={focusId} />}
                   {hasMore && (
                     <div className="activity-load-more">
                       <span>Showing {shownRows} of {entries.length} rows</span>
-                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount(rowLimit + ACTIVITY_PAGE_SIZE)}>
                         Show more
                       </Button>
                     </div>
@@ -898,13 +955,13 @@ function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   );
 }
 
-function ActivityRow({ entry, events }: { entry: TimelineEntry; events: ActivityEvent[] }) {
+function ActivityRow({ entry, events, linked = false }: { entry: TimelineEntry; events: ActivityEvent[]; linked?: boolean }) {
   const { event, count, durationSeconds, firstStartedAt } = entry;
   const appContext = codeActivityContext(event, events);
   const firstTime = formatTime(firstStartedAt);
   const lastTime = formatTime(event.startedAt);
   return (
-    <article className="activity-row">
+    <article className={`activity-row${linked ? " is-linked" : ""}`} aria-current={linked || undefined}>
       <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
       <div className="timeline-marker" />
       <ActivityLogo event={event} />
@@ -940,17 +997,17 @@ function groupTimelineItems(items: TimelineItem[]): ActivityGroup[] {
   return groups;
 }
 
-function ActivityList({ items, events, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; compact?: boolean }) {
+function ActivityList({ items, events, linkedId, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; linkedId?: string; compact?: boolean }) {
   if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
   return (
     <div className={`activity-list ${compact ? "compact" : ""}`}>
       {groupTimelineItems(items).map((group) =>
         group.kind === "row" ? (
-          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} />
+          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} linked={group.entry.event.id === linkedId} />
         ) : (
           <section className="screen-span" key={`screen-${group.segment.id}`}>
             <ScreenSummaryRow segment={group.segment} />
-            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} />)}
+            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} linked={entry.event.id === linkedId} />)}
           </section>
         ),
       )}
@@ -1095,6 +1152,8 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
 
 function activityMeasure(event: ActivityEvent): string {
   if (event.source === "commit") return "committed";
+  // The browser gave no usable time for this visit.
+  if (event.source === "history" && event.durationSeconds === 0) return "visited";
   return event.source === "editor" ? "saved" : formatDuration(event.durationSeconds);
 }
 
@@ -1102,6 +1161,12 @@ function threadMeasure(thread: WorkThread): string {
   return thread.events.length > 0 && thread.events.every((event) => event.source === "editor")
     ? `${thread.editorSaves} saves`
     : formatDuration(thread.totalSeconds);
+}
+
+/** What the macOS permission is used for right now. It allows more than titles, so say what Memoprism reads. */
+function accessibilityUse(settings: SettingsData): string {
+  if (!settings.screenContextEnabled) return "Used only to read window titles. If you turn on Screen context, it's also used to read the text in your windows.";
+  return `Used to read window titles and, because Screen context is on, the text in the window you're using${settings.screenContextAllDisplays ? " and in the window each other display shows" : ""}.`;
 }
 
 function SettingsPage() {
@@ -1165,7 +1230,7 @@ function SettingsPage() {
           <div className="settings-grid">
             <h2 className="settings-group">Recording</h2>
             <section className="panel settings-card full-width">
-              <SettingsHeading icon={<Eye />} title="What gets recorded" detail="App names, window titles, times, and the browser history you choose. It all stays on this Mac." />
+              <SettingsHeading icon={<Eye />} title="What gets recorded" detail={`App names, window titles, times, and the browser history you choose.${settings.screenContextEnabled ? " Screen context also keeps summaries of the text in your windows." : ""} It all stays on this Mac.`} />
               <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
               <div className="permission-row capture-pause-row">
                 <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
@@ -1176,7 +1241,7 @@ function SettingsPage() {
               <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
               <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
               <div className="permission-row">
-                <div><strong>Accessibility permission</strong><p>Needed only for window titles.</p></div>
+                <div><strong>Accessibility permission</strong><p>{accessibilityUse(settings)}</p></div>
                 <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
                 {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
               </div>
@@ -1262,8 +1327,9 @@ function SettingsPage() {
   );
 }
 
-function formatAccuracy(value?: number): string {
-  return value === undefined ? "—" : formatPercentage(value * 100);
+/** Rust sends null for a rate with nothing to measure. */
+function formatAccuracy(value?: number | null): string {
+  return value == null ? "No data yet" : formatPercentage(value * 100);
 }
 
 function PredictionSettings({
@@ -1373,7 +1439,7 @@ function PredictionSettings({
                   <strong>{prediction.intent}</strong>
                   <span>{Math.round(prediction.confidence * 100)}%</span>
                   <span>{prediction.evaluationStatus}</span>
-                  <span>{prediction.matchScore === undefined ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
+                  <span>{prediction.matchScore == null ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
                   <span>{prediction.source}</span>
                   <span>{prediction.userFeedback ?? "—"}</span>
                 </div>

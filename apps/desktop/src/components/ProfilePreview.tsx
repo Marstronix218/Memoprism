@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { clientDisplayLabel } from "../pages/AgentsPage";
 import { useAppStatus } from "../state/AppStatus";
 import type { AgentProfilePreview } from "../types";
+import { AgentPayload } from "./AgentPayload";
 import { errorMessage, Modal } from "./ui";
 
 const REASONS: Record<string, string> = {
@@ -67,7 +68,7 @@ function ProfilePreviewDialog({ onClose }: { onClose: () => void }) {
             <div className="project-agent-preview-result">
               <p className="project-agent-preview-sent" role="status">Nothing was sent. This uses the same rules as a real request.</p>
               {preview.allowed
-                ? <pre className="project-agent-preview-text" tabIndex={0} aria-label="Exact text the app would get">{preview.text}</pre>
+                ? <AgentPayload text={preview.text} rawLabel="Exact text the app would get" />
                 : <p className="project-agent-preview-denied">{clientDisplayLabel(client)} would get nothing: {REASONS[preview.reason ?? ""] ?? "it isn't allowed to read facts about you"}. <a className="now-link" href="#/agents">Change it</a></p>}
             </div>
           )}

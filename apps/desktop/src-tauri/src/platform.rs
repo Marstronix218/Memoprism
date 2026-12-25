@@ -321,6 +321,12 @@ fn discover_browser_profiles(
         ChromeProfile {
             selected: settings.selected_chrome_profiles.contains(&id),
             avatar_url: chrome_profile_avatar(&path, metadata),
+            account: metadata
+                .get("user_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .map(str::to_string),
             color: chrome_profile_color(metadata),
             id,
             name,
@@ -2058,8 +2064,8 @@ mod tests {
         std::fs::write(
             root.path().join("Local State"),
             serde_json::json!({"profile":{"info_cache":{
-                "Default":{"name":"Personal"},
-                "Profile 3":{"name":"Work"},
+                "Default":{"name":"Personal","user_name":""},
+                "Profile 3":{"name":"Work","user_name":"me@work.example"},
                 "No History":{"name":"Empty"},
                 "../escape":{"name":"Outside"}
             }}})
@@ -2092,6 +2098,11 @@ mod tests {
                 ("brave:Default", "Personal", false, "Brave Browser"),
                 ("brave:Profile 3", "Work", true, "Brave Browser"),
             ]
+        );
+        let accounts = profiles.iter().map(|p| p.account.as_deref());
+        assert_eq!(
+            accounts.collect::<Vec<_>>(),
+            [None, Some("me@work.example")]
         );
     }
 

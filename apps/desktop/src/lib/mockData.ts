@@ -1,5 +1,6 @@
 import type {
   ActivityEvent,
+  ActivityRange,
   ContextOverview,
   BrowserProfile,
   DashboardData,
@@ -28,6 +29,7 @@ import type {
   ProjectResourcePatch,
   ProjectResourceRecord,
 } from "../types";
+import { dayKey } from "./timeline";
 
 const now = Date.now();
 const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
@@ -101,6 +103,13 @@ export const mockActivity: ActivityEvent[] = [
   },
 ];
 
+/** The sample rows that fall on a range's day, like the native timeline. */
+export function previewActivity(range: ActivityRange): ActivityEvent[] {
+  if (range === "7d" || range === "30d") return mockActivity;
+  const day = range === "today" ? dayKey(new Date()) : range.slice(4);
+  return mockActivity.filter((event) => dayKey(new Date(event.startedAt)) === day);
+}
+
 /** Mirrors the native thread payload for a group of evidence events (newest first). */
 export function mockThread(title: string, events: ActivityEvent[], overrides: Partial<WorkThread> = {}): WorkThread {
   const sorted = [...events].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
@@ -168,10 +177,10 @@ export const mockDashboard: DashboardData = {
     },
     {
       id: "insight-2",
-      title: "Focused implementation block",
-      description: "Your longest uninterrupted focused session today was in VS Code.",
-      metric: "1h 34m",
-      evidence: "Foreground-app focus excluding idle and locked time.",
+      title: "Longest time in one window",
+      description: "The longest single stretch in one window since midnight today, without switching, was in VS Code.",
+      metric: "1h 34m in a row",
+      evidence: "One uninterrupted stretch, not a total. It doesn't say how focused or productive you were.",
     },
     {
       id: "insight-3",
@@ -279,6 +288,7 @@ export const mockBrowsers: BrowserProfile[] = [
     browserName: "Google Chrome",
     name: "Default",
     path: "~/Library/Application Support/Google/Chrome/Default",
+    account: "sam@home.example",
     selected: true,
     support: "required",
     color: "#1a73e8",
@@ -289,6 +299,7 @@ export const mockBrowsers: BrowserProfile[] = [
     browserName: "Google Chrome",
     name: "Work",
     path: "~/Library/Application Support/Google/Chrome/Profile 1",
+    account: "sam@work.example",
     selected: true,
     support: "required",
     color: "#188038",
@@ -623,12 +634,13 @@ export function mockSearchWork(query: string, project?: string): WorkSearchResul
       source: event.source,
       lastSeenAt: event.startedAt,
       occurrences: 1,
+      eventId: event.id,
     }));
   if (project) {
     const identity = mockProjectIdentity(project);
     return { query, rangeLabel: `${identity?.name ?? project}, the last 60 days`, terms, hits: identity ? hits : [], project: identity?.name };
   }
-  if (wholePeriod) return { query, rangeLabel: /yesterday/i.test(query) ? "yesterday" : "the last 7 days", terms: [], hits, wholePeriod };
+  if (wholePeriod) return { query, rangeLabel: /yesterday/i.test(query) ? "yesterday" : "this week", terms: [], hits, wholePeriod };
   return { query, rangeLabel: "the last 30 days", terms, hits };
 }
 
@@ -661,7 +673,7 @@ const mockMemoryItems: ProjectMemoryItem[] = [
     id: "mem-blocker", projectKey: "memoprism implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
     provenance: "inferred", status: "open", certainty: "medium", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(240), lastSupportedAt: unixMinutesAgo(90), updatedAt: unixMinutesAgo(90), userEdited: false,
-    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift" }],
+    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift", at: unixMinutesAgo(90) }],
   },
   {
     id: "mem-done", projectKey: "memoprism", kind: "completed", text: "Resolved: collector skips Memoprism's own windows",
@@ -684,6 +696,7 @@ const item = (memory: ProjectMemoryItem) => ({
   ...(memory.sourceAgentName ? { sourceAgentName: memory.sourceAgentName } : {}),
   createdAt: memory.createdAt, lastSupportedAt: memory.lastSupportedAt, updatedAt: memory.updatedAt,
   evidence: memory.evidence.flatMap((ref) => (ref.label ? [ref.label] : [])),
+  sources: memory.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])),
 });
 
 const emptyBasis = { sessions: 0, events: 0, files: 0, pages: 0, searches: 0, screenSummaries: 0, memoryItems: 0, agentReports: 0, samples: [] };
@@ -700,7 +713,7 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
     project: identity,
     lastActiveAt: unixMinutesAgo(12),
     recap: { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.", basis: "observed" },
-    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred" },
+    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred", at: unixMinutesAgo(75) },
     objective: byId("mem-objective"),
     decisions: [byId("mem-decision")],
     open: [byId("mem-blocker")],
@@ -740,6 +753,12 @@ const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string
 /** Sections a compact preview brief keeps (the real one trims to its token budget). */
 const MOCK_COMPACT_SECTIONS: BriefSectionId[] = ["project", "instructions", "objective", "current_work", "outstanding"];
 
+/** Lines of the sample brief that repeat what another section states, by that section: they go when it is unticked. */
+const MOCK_REPEATED_LINES: Partial<Record<BriefSectionId, string[]>> = {
+  outstanding: ["Accessibility permission prompt fails after reinstall"],
+  resources: ["collector.rs"],
+};
+
 export function mockProjectBrief(
   project: string,
   sections?: BriefSectionId[],
@@ -766,7 +785,13 @@ export function mockProjectBrief(
     const included = available && fits && (!sections?.length || sections.includes(section.id));
     return { ...section, available, included };
   });
-  const markdown = [...result.filter((section) => section.included).map((section) => section.markdown), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
+  const repeated = sections?.length ? Object.entries(MOCK_REPEATED_LINES).flatMap(([id, facts]) => (sections.includes(id as BriefSectionId) ? [] : facts)) : [];
+  const kept = (section: { id: BriefSectionId; markdown: string }) => {
+    if (own.some(({ id }) => id === section.id)) return section.markdown;
+    const lines = section.markdown.split("\n").filter((line) => !repeated.some((fact) => line.includes(fact)));
+    return lines.length > 1 ? lines.join("\n") : "";
+  };
+  const markdown = [...result.filter((section) => section.included).map(kept).filter(Boolean), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
   return { markdown, sections: result, estimatedTokens: Math.ceil(markdown.length / 4), budgetTokens };
 }
 

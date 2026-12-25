@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { MemoryActions, ProjectMemorySection } from "./components/ProjectMemory";
@@ -54,6 +55,23 @@ describe("Memory: projects", () => {
 
     await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-blocker", "forget", undefined));
     await waitFor(() => expect(api.projectMemory).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps the page still and focuses the next row after an item is forgotten", async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const first = clone(mockProjectMemory[0].items[0]);
+    const two = [first, { ...first, id: "second", text: "Second item" }];
+    function List() {
+      const [items, setItems] = useState(two);
+      return <section><h2>Open</h2><ul>{items.map((item) => <li key={item.id}><MemoryActions item={item} onChanged={() => setItems(two.slice(1))} /></li>)}</ul></section>;
+    }
+    render(<List />);
+    fireEvent.click(screen.getByRole("button", { name: `Correct “${two[0].text}”` }));
+    const forget = screen.getByRole("button", { name: "Forget" });
+    forget.focus();
+    fireEvent.click(forget);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Correct “Second item”" })).toHaveFocus());
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
   });
 
   it("sends items from the user's notes to the note instead of offering corrections", () => {

@@ -69,6 +69,9 @@ describe("project AI apps tab", () => {
     expect(panel).not.toHaveTextContent("tokens");
     expect(within(panel).getByText(/Your project instructions/)).toBeInTheDocument();
     expect(within(panel).getByText("Resources and notes you have not shared")).toBeInTheDocument();
+    // The same payload in words first; the exact text stays folded.
+    expect(within(panel).getByRole("region", { name: "Project" })).toHaveTextContent("Memoprism");
+    expect(within(panel).getByText("Show the exact text").closest("details")).not.toHaveAttribute("open");
     const text = within(panel).getByLabelText("Exact text the AI app would receive");
     expect(text.tagName).toBe("PRE");
     expect(text.textContent).toContain("\"name\": \"Memoprism\"");
@@ -82,6 +85,24 @@ describe("project AI apps tab", () => {
     expect(await within(panel).findByText("Cursor would receive nothing: this AI app has no access to projects.")).toBeInTheDocument();
     expect(within(panel).getByText("Nothing was sent. This uses the same rules as a real request.")).toBeInTheDocument();
     expect(within(panel).queryByLabelText("Exact text the AI app would receive")).not.toBeInTheDocument();
+  });
+
+  it("reloads access and drops the preview when the project is archived or restored", async () => {
+    const access = vi.spyOn(api, "projectAgentAccess");
+    await renderAgentsTab();
+    const panel = screen.getByRole("region", { name: "Preview what it would get" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Preview" }));
+    await within(panel).findByLabelText("Exact text the AI app would receive");
+    for (const [open, restore] of [[true, false], [false, true]]) {
+      const calls = access.mock.calls.length;
+      if (open) {
+        fireEvent.click(screen.getByRole("button", { name: "More project actions" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+      }
+      if (restore) fireEvent.click(within(await screen.findByRole("note")).getByRole("button", { name: "Restore" }));
+      await waitFor(() => expect(access.mock.calls.length).toBeGreaterThan(calls));
+      await waitFor(() => expect(screen.queryByLabelText("Exact text the AI app would receive")).not.toBeInTheDocument());
+    }
   });
 
   it("shows one quiet line and a connect link when no AI apps are connected", async () => {

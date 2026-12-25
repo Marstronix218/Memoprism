@@ -198,6 +198,9 @@ pub(crate) struct EvidenceRef {
     pub model_derived: bool,
     /// A short display label (app and title, report source), when cheap and allowed.
     pub label: Option<String>,
+    /// When the activity behind it happened, so the app can open it in
+    /// Activity. Only for events and screen segments the current rules allow.
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2452,6 +2455,7 @@ fn attach_evidence(
         ids
     };
     let labels = labels(conn, &wanted, rules)?;
+    let times = evidence_times(conn, items, &wanted("segment"), rules)?;
     for item in items.iter_mut() {
         item.evidence = by_item
             .remove(&item.id)
@@ -2459,6 +2463,7 @@ fn attach_evidence(
             .into_iter()
             .map(|(ref_kind, ref_id, model_derived)| EvidenceRef {
                 label: labels.get(&(ref_kind.clone(), ref_id.clone())).cloned(),
+                at: times.get(&(ref_kind.clone(), ref_id.clone())).copied(),
                 ref_kind,
                 ref_id,
                 model_derived,
@@ -2466,6 +2471,38 @@ fn attach_evidence(
             .collect();
     }
     Ok(())
+}
+
+/// When the cited events and screen segments happened, keyed by (kind, id).
+/// Anything the current rules exclude (app, site, title, time window or
+/// pause) is left out, also for items the user confirmed.
+fn evidence_times(
+    conn: &Connection,
+    items: &[MemoryItem],
+    segments: &[String],
+    rules: &Exclusions,
+) -> AppResult<HashMap<(String, String), i64>> {
+    let mut times = cited_events(conn, items)?
+        .into_iter()
+        .filter(|(_, event)| !rules.matches_event(event))
+        .filter_map(|(_, event)| Some((("event".into(), event.id?.to_string()), event.occurred_at)))
+        .collect::<HashMap<_, _>>();
+    let ids = segments
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect::<Vec<_>>();
+    times.extend(
+        crate::screen_context::segments_by_id(conn, &ids)?
+            .into_iter()
+            .filter(|segment| super::evidence::segment_allowed(segment, rules))
+            .map(|segment| {
+                (
+                    ("segment".into(), segment.id.to_string()),
+                    segment.started_at,
+                )
+            }),
+    );
+    Ok(times)
 }
 
 /// Short, sanitized labels for evidence links, keyed by (kind, id): one
@@ -2859,6 +2896,38 @@ mod tests {
         // The cited event (Code) is still allowed; the segment is not.
         assert!(find(&db, MemoryKind::Finding, text).is_none());
         assert!(item_by_id(&db, &item.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn evidence_opens_in_activity_only_while_exclusions_allow_it() {
+        let db = database();
+        let (stored, event) = session(&db, "collector", MON);
+        let text = "Collector settings page has two tabs";
+        let summary = ValidatedSummary {
+            claims: vec![claim(ClaimKind::Finding, text, event)],
+            ..Default::default()
+        };
+        apply_session_summary(&db.conn(), &stored, &summary, &[], MON).unwrap();
+        let item = find(&db, MemoryKind::Finding, text).expect("stored");
+        let occurred_at = count(
+            &db,
+            &format!("SELECT occurred_at FROM activity_events WHERE id={event}"),
+        );
+        assert_eq!(item.evidence[0].at, Some(occurred_at));
+        // A confirmed item outlives an exclusion; the way to its activity does not.
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET provenance='user_confirmed' WHERE id=?1",
+                [&item.id],
+            )
+            .unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Code".into()];
+            Ok(())
+        })
+        .unwrap();
+        let item = find(&db, MemoryKind::Finding, text).expect("confirmed");
+        assert!(item.evidence.iter().all(|reference| reference.at.is_none()));
     }
 
     #[test]

@@ -10,6 +10,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{params, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -54,6 +55,17 @@ pub struct AuditFilter {
     pub before_id: Option<i64>,
     pub limit: Option<usize>,
 }
+/// What an allowed request got: how many entries of each kind and which
+/// projects. Counts and ids only, never the content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditDetails {
+    #[serde(default)]
+    pub kinds: BTreeMap<String, u32>,
+    /// Registry ids: names are looked up when the log is read, so a deleted
+    /// project leaves no name behind here.
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditRow {
@@ -79,6 +91,14 @@ pub struct AuditRow {
     /// may see.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// `None` on requests that got nothing and on rows written before this
+    /// was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<AuditDetails>,
+    /// Current names of the projects involved. Set when reading.
+    pub project_names: Vec<String>,
+    /// How many of those projects no longer exist. Set when reading.
+    pub projects_gone: u32,
 }
 fn decode<T: DeserializeOwned>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
     let value: String = row.get(index)?;
@@ -589,11 +609,55 @@ impl Database {
         Ok(())
     }
     pub fn mcp_append_audit(&self, row: &AuditRow) -> AppResult<()> {
-        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms,row.project_id])?;
+        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id,details) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms,row.project_id,row.details.as_ref().map(serde_json::to_string).transpose()?])?;
         Ok(())
     }
     pub fn mcp_audit(&self, filter: &AuditFilter) -> AppResult<Vec<AuditRow>> {
-        Ok(self.conn().prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?,project_id:r.get(16)?}))?.collect::<Result<Vec<_>,_>>()?)
+        let conn = self.conn();
+        let mut rows = conn.prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id,details FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?,project_id:r.get(16)?,details:r.get::<_,Option<String>>(17)?.and_then(|json|serde_json::from_str(&json).ok()),project_names:vec![],projects_gone:0}))?.collect::<Result<Vec<_>,_>>()?;
+        let projects = conn
+            .prepare("SELECT id,name,status,merged_into FROM projects")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ),
+                ))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        // A merged project lives on in the one it was merged into.
+        let surviving = |id: &String| {
+            let mut id = id.clone();
+            let mut seen = BTreeSet::new();
+            while seen.insert(id.clone()) {
+                match projects.get(&id) {
+                    Some((_, status, Some(target))) if status == "merged" => id.clone_from(target),
+                    _ => break,
+                }
+            }
+            id
+        };
+        for row in &mut rows {
+            let listed = row.details.iter().flat_map(|details| &details.projects);
+            let ids = row
+                .project_id
+                .iter()
+                .chain(listed)
+                .map(surviving)
+                .collect::<BTreeSet<_>>();
+            for id in ids {
+                match projects.get(&id) {
+                    Some((name, status, _)) if status == "active" || status == "archived" => {
+                        row.project_names.push(name.clone())
+                    }
+                    _ => row.projects_gone += 1,
+                }
+            }
+        }
+        Ok(rows)
     }
     /// When `client_id` last called a project tool about `project_id`
     /// (whatever the decision), from the audit log.
@@ -995,6 +1059,96 @@ mod tests {
         assert!(db.mcp_remove_client("unknown").unwrap().is_none());
     }
     #[test]
+    fn audit_details_name_current_projects_and_count_deleted_ones() {
+        let db = Database::in_memory().unwrap();
+        let project = crate::project_registry::create_project(&db, "Atlas", None).unwrap();
+        let mut row = AuditRow {
+            id: 0,
+            at: NOW,
+            client_id: None,
+            client_label: "Codex".into(),
+            reported_name: None,
+            tool: "get_projects".into(),
+            scope: Some("projects".into()),
+            range: None,
+            query_preview: None,
+            decision: "allowed".into(),
+            reason: "granted".into(),
+            grant_id: None,
+            request_id: None,
+            item_count: 2,
+            bytes: 10,
+            duration_ms: 0,
+            project_id: Some(project.id.clone()),
+            details: Some(AuditDetails {
+                kinds: BTreeMap::from([("projects".into(), 2)]),
+                projects: vec![project.id, "prj_deleted".into()],
+            }),
+            project_names: vec![],
+            projects_gone: 0,
+        };
+        db.mcp_append_audit(&row).unwrap();
+        // A row from before details were recorded.
+        row.details = None;
+        row.project_id = None;
+        db.mcp_append_audit(&row).unwrap();
+        let rows = db.mcp_audit(&AuditFilter::default()).unwrap();
+        assert_eq!(rows[1].project_names, ["Atlas"]);
+        assert_eq!(rows[1].projects_gone, 1);
+        assert_eq!(rows[1].details.as_ref().unwrap().kinds["projects"], 2);
+        assert!(rows[0].details.is_none() && rows[0].project_names.is_empty());
+    }
+    #[test]
+    fn audit_rows_of_a_merged_project_name_the_one_that_survives() {
+        let db = Database::in_memory().unwrap();
+        let project = |name: &str| {
+            crate::project_registry::create_project(&db, name, None)
+                .unwrap()
+                .id
+        };
+        let (first, second, last) = (project("Atlas"), project("Borealis"), project("Cygnus"));
+        crate::project_registry::merge_projects(&db, &first, &second).unwrap();
+        crate::project_registry::merge_projects(&db, &second, &last).unwrap();
+        let row = AuditRow {
+            id: 0,
+            at: NOW,
+            client_id: None,
+            client_label: "Codex".into(),
+            reported_name: None,
+            tool: "get_projects".into(),
+            scope: Some("projects".into()),
+            range: None,
+            query_preview: None,
+            decision: "allowed".into(),
+            reason: "granted".into(),
+            grant_id: None,
+            request_id: None,
+            item_count: 3,
+            bytes: 10,
+            duration_ms: 0,
+            project_id: Some(first.clone()),
+            details: Some(AuditDetails {
+                kinds: BTreeMap::new(),
+                projects: vec![first.clone(), second.clone(), last],
+            }),
+            project_names: vec![],
+            projects_gone: 0,
+        };
+        db.mcp_append_audit(&row).unwrap();
+        let read = || db.mcp_audit(&AuditFilter::default()).unwrap().remove(0);
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert_eq!(read().projects_gone, 0);
+        // A cycle ends instead of hanging.
+        db.conn()
+            .execute(
+                "UPDATE projects SET merged_into=?2 WHERE id=?1",
+                [&second, &first],
+            )
+            .unwrap();
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert!(read().projects_gone > 0);
+    }
+    #[test]
     fn audit_filters_paginate_retention_and_delete_all() {
         let db = Database::in_memory().unwrap();
         let client = client(&db);
@@ -1022,6 +1176,9 @@ mod tests {
                 bytes: 0,
                 duration_ms: 0,
                 project_id: None,
+                details: None,
+                project_names: vec![],
+                projects_gone: 0,
             })
             .unwrap();
         }

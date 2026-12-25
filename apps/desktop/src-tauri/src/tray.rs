@@ -34,13 +34,8 @@ struct CaptureMenu {
 /// keeps the menu current. Requires [`AppState`] to be managed already.
 pub fn setup(app: &App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "capture-status", "Capturing", false, None::<&str>)?;
-    let agent_requests = MenuItem::with_id(
-        app,
-        "agent-requests",
-        "No agent requests waiting",
-        true,
-        None::<&str>,
-    )?;
+    let agent_requests =
+        MenuItem::with_id(app, "agent-requests", waiting_label(0), true, None::<&str>)?;
     let pause_hour = MenuItem::with_id(app, "pause-1h", "Pause for 1 hour", true, None::<&str>)?;
     let pause_tomorrow = MenuItem::with_id(
         app,
@@ -112,6 +107,14 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         refresh(&handle);
     });
     Ok(())
+}
+
+fn waiting_label(count: usize) -> String {
+    match count {
+        0 => "No AI app requests waiting".into(),
+        1 => "1 AI app request waiting".into(),
+        _ => format!("{count} AI app requests waiting"),
+    }
 }
 
 /// Brings the window back, from the menu bar or the Dock.
@@ -212,9 +215,7 @@ pub fn refresh(app: &AppHandle) -> CaptureState {
                     .iter()
                     .filter(|r| r.status == "pending" && r.expires_at > now)
                     .count();
-                let _ = menu
-                    .agent_requests
-                    .set_text(format!("{count} agent requests waiting"));
+                let _ = menu.agent_requests.set_text(waiting_label(count));
             }
         }
         let mut last = menu.last.lock().unwrap_or_else(|error| error.into_inner());

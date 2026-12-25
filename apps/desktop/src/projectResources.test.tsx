@@ -72,6 +72,14 @@ describe("knowledge and resources", () => {
     expect(within(link.closest("li")!).getByText(/saved as a reference, not fetched/)).toBeInTheDocument();
   });
 
+  it("shows a link's host and path but not its query", async () => {
+    vi.spyOn(api, "listProjectResources").mockResolvedValue([{ id: "r1", projectId: "prj_memoprism", kind: "url", label: "Sign in", location: "https://example.com/admin?token=secret", sharedWithAgents: false, pinned: false, createdAt: 1, updatedAt: 1 } as unknown as Awaited<ReturnType<typeof api.listProjectResources>>[number]]);
+    const section = await openContext("prj_memoprism");
+    await within(section).findByText("Sign in");
+    expect(row(section, "Sign in")).toHaveTextContent("example.com/admin");
+    expect(row(section, "Sign in")).not.toHaveTextContent("secret");
+  });
+
   it("toggles sharing with AI apps", async () => {
     const update = vi.spyOn(api, "updateProjectResource");
     const section = await openContext("prj_memoprism");

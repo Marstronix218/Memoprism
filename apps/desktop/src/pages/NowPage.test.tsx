@@ -114,6 +114,14 @@ describe("Now status line", () => {
     expect(await within(status).findByText("Last recorded 12 minutes ago")).toBeInTheDocument();
   });
 
+  it("uses the newest event, not the last project session", async () => {
+    vi.spyOn(api, "lastRecordedAt").mockResolvedValue(nowSeconds() - 120);
+    vi.spyOn(api, "listProjects").mockResolvedValue([project("p", "Atlas", { lastActiveAt: nowSeconds() - 3 * 3600 })]);
+    await renderNow();
+
+    expect(await within(screen.getByLabelText("Memoprism status")).findByText("Last recorded 2 minutes ago")).toBeInTheDocument();
+  });
+
   it("says no AI apps are connected and links to connect one", async () => {
     await renderNow();
 
@@ -690,6 +698,155 @@ describe("asking from Now", () => {
     expect(screen.getByLabelText("Example questions")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "Ask about your work" }), { target: { value: "again" } });
     expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled();
+  });
+
+  it("shows the time so far and stops the model on Stop; the late answer never appears", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderNow();
+    await ask("What is Tauri?");
+
+    expect(await screen.findByText("Writing an answer…")).toBeInTheDocument();
+    expect(screen.getByRole("timer")).toHaveTextContent(/^\d+ s$/);
+    expect(screen.getByText(/often take up to a minute, sometimes longer/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(api.chat).mock.calls[0][4]);
+    expect(screen.getByText("You stopped this answer.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Ask about your work" })).toHaveFocus();
+    await act(async () => { resolve(chatResult("Too late.")); });
+    expect(screen.queryByText("Too late.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't answer/)).not.toBeInTheDocument();
+
+    // The stopped question is not history for the next one.
+    await ask("What is Rust?");
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.chat).mock.calls[1][0]).toHaveLength(1);
+  });
+
+  it("stops the model when a new chat drops its question", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValue(new Promise(() => undefined));
+    await renderNow();
+    await ask("What is Tauri?");
+    await waitFor(() => expect(api.chat).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+
+    expect(cancel).toHaveBeenCalledWith(vi.mocked(api.chat).mock.calls[0][4]);
+  });
+
+  it("keeps a follow-up typed too early and says it wasn't sent", async () => {
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderNow();
+    await ask("What is Tauri?");
+    const input = screen.getByRole("textbox", { name: "Ask about your work" });
+
+    fireEvent.change(input, { target: { value: "and after that?" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(await screen.findByText(/^Not sent yet/)).toBeInTheDocument();
+    expect(input).toHaveValue("and after that?");
+    expect(api.chat).toHaveBeenCalledOnce();
+
+    await act(async () => { resolve(chatResult("A framework.")); });
+    await waitFor(() => expect(screen.queryByText(/^Not sent yet/)).not.toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+  });
+
+  it("skips the model for a lookup that found nothing, but not for a general question or a follow-up", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "the last 30 days", terms: ["zebra"], hits: [] }));
+    await renderNow();
+
+    await ask("When did I read about zebras?");
+    expect(await screen.findByText(/No answer was written/)).toBeInTheDocument();
+    expect(api.chat).not.toHaveBeenCalled();
+
+    await ask("What is a zebra?");
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+    await ask("When did I read about it?");
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+  });
+
+  it("stops the model when the period asked about is empty, and keeps its answer out", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What was I working on yesterday?");
+
+    expect(await screen.findByText(/No answer was written/)).toBeInTheDocument();
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(vi.mocked(api.chat).mock.calls[0][4]);
+    await act(async () => { resolve(chatResult("Nothing found.")); });
+    expect(screen.queryByText("Nothing found.")).not.toBeInTheDocument();
+  });
+
+  it("answers anyway after an empty period even while the stopped request never reports back", async () => {
+    vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [], wholePeriod: true }));
+    await renderNow();
+    await ask("What was I working on yesterday?");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Answer anyway" }));
+
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+    const [first, second] = vi.mocked(api.chat).mock.calls.map((call) => call[4]);
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    ["What am I busy with this week?", { rangeLabel: "this week", terms: [], wholePeriod: true }],
+    ["When did I read about pricing yesterday?", { rangeLabel: "yesterday", terms: ["pricing"] }],
+  ])("still asks the model when unsearched memory might answer: %s", async (question, found) => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], ...found }));
+    await renderNow();
+    await ask(question);
+
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+    expect(screen.queryByText(/No answer was written/)).not.toBeInTheDocument();
+  });
+
+  it.each([["this week", "What Memoprism saw this week"], ["the last 7 days", "What Memoprism saw in the last 7 days"]])("titles a whole period of %s", async (rangeLabel, title) => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel, terms: [], wholePeriod: true }));
+    await renderNow();
+
+    await ask("What have I been researching this week?");
+
+    expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
+  });
+
+  it("shows when something was seen, linked to that place in Activity, and says search hits may not be what the answer used", async () => {
+    const at = "2026-12-20T09:30:00+00:00";
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [
+      { kind: "activity", title: "Tauri guide", lastSeenAt: at },
+      { kind: "memory", title: "Prefers Rust", source: "fact", lastSeenAt: at, userConfirmed: true },
+    ] }));
+    await renderNow();
+    await ask("tauri");
+
+    const links = await screen.findAllByRole("link", { name: /^See .* in Activity$/ });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", "#/activity?at=2026-12-20T09%3A30%3A00%2B00%3A00");
+    expect(links[0]).toHaveTextContent(new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(at)));
+    expect(await screen.findByText(/the answer may not have used all of them/)).toBeInTheDocument();
+  });
+
+  it("folds a long detail at a word and expands it", async () => {
+    const detail = `${"several words of evidence ".repeat(15)}ending`;
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [{ kind: "screen", title: "Editing", detail }] }));
+    await renderNow();
+    await ask("editing");
+
+    const more = await screen.findByRole("button", { name: "Show all" });
+    expect(more.closest("p")).toHaveTextContent(/ (several|words|of|evidence)… Show all$/);
+    fireEvent.click(more);
+    expect(more.closest("p")).toHaveTextContent(`${detail} Show less`);
   });
 
   it("keeps an answer that arrives after leaving Now", async () => {

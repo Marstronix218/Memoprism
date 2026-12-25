@@ -83,7 +83,7 @@ export function isOvernight(window: Pick<TimeWindow, "startMinute" | "endMinute"
   return window.endMinute <= window.startMinute;
 }
 
-function describeDays(days: number[]): string {
+export function describeDays(days: number[]): string {
   const ordered = WEEKDAYS.filter((day) => days.includes(day.value));
   if (ordered.length === 7) return "Every day";
   const key = ordered.map((day) => day.value).join(",");

@@ -19,6 +19,7 @@ pub use models::{ContextOverview, Workflow, WorkflowProgress};
 use models::{StateResource, StateStep, UnresolvedItem, WorkState};
 pub use naming::{name_workflows_tick, WORKFLOW_NAMES_PER_TICK};
 use normalize::{normalize_events, split_sessions, step_title, SemanticStep};
+use std::collections::{HashMap, HashSet};
 use workflows::mine_workflows;
 const MINING_LOOKBACK_DAYS: i64 = 30;
 const MINING_INTERVAL_SECONDS: i64 = 30 * 60;
@@ -73,7 +74,50 @@ pub fn workflows(db: &Database) -> AppResult<Vec<Workflow>> {
             .cmp(&(left.status != "dismissed"))
             .then_with(|| right.stats.occurrences.cmp(&left.stats.occurrences))
     });
+    tell_apart(&mut workflows);
     Ok(workflows)
+}
+
+/// Generated names describe a kind of work, so different step sequences can
+/// share one. Those get the steps only they have added, or their whole
+/// sequence when that is not enough. A title the user typed stays as typed.
+fn tell_apart(workflows: &mut [Workflow]) {
+    let mut groups = HashMap::<String, Vec<usize>>::new();
+    for (index, workflow) in workflows.iter().enumerate() {
+        let title = workflow.title.to_lowercase();
+        groups.entry(title).or_default().push(index);
+    }
+    for group in groups.into_values().filter(|group| group.len() > 1) {
+        let labels = group
+            .iter()
+            .map(|index| {
+                let steps = &workflows[*index].steps;
+                steps.iter().map(|s| s.label.clone()).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut details = labels
+            .iter()
+            .map(|own| {
+                let mut seen = HashSet::new();
+                own.iter()
+                    .filter(|label| !labels.iter().all(|other| other.contains(label)))
+                    .filter(|label| seen.insert(*label))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .collect::<Vec<_>>();
+        let distinct = details.iter().collect::<HashSet<_>>().len() == details.len();
+        if !distinct || details.iter().any(String::is_empty) {
+            details = labels.iter().map(|own| own.join(" → ")).collect();
+        }
+        for (index, detail) in group.into_iter().zip(details) {
+            let workflow = &mut workflows[index];
+            if workflow.title_source != "user" {
+                workflow.title = format!("{} ({detail})", workflow.title);
+            }
+        }
+    }
 }
 
 pub fn review_workflow(
@@ -275,6 +319,7 @@ pub(crate) fn prediction_context(
 mod tests {
     use super::*;
     use crate::{
+        agent::models::WorkflowStats,
         agent::normalize::tests::{focus, visit},
         models::ActivityEvent,
     };
@@ -322,6 +367,101 @@ mod tests {
         assert_eq!(gone.len(), 1);
         assert!(!gone[0].active);
         assert!(gone[0].evidence.is_empty());
+    }
+
+    fn insert_workflow(
+        db: &Database,
+        id: &str,
+        title: &str,
+        user_title: Option<&str>,
+        apps: &[&str],
+    ) {
+        let steps = apps
+            .iter()
+            .map(|app| {
+                serde_json::json!({"key":format!("app:{app}"),"kind":"app","category":"code",
+                    "label":app,"title":app,"averageSeconds":60})
+            })
+            .collect::<Vec<_>>();
+        db.conn()
+            .execute(
+                "INSERT INTO workflows(id,generated_title,user_title,steps_json,stats_json,evidence_json,first_seen_at,last_seen_at,updated_at)
+                 VALUES(?1,?2,?3,?4,?5,'[]',1,1,1)",
+                rusqlite::params![
+                    id,
+                    title,
+                    user_title,
+                    serde_json::to_string(&steps).unwrap(),
+                    serde_json::to_string(&WorkflowStats::default()).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+
+    fn titles(db: &Database) -> HashMap<String, String> {
+        workflows(db)
+            .unwrap()
+            .into_iter()
+            .map(|workflow| (workflow.id, workflow.title))
+            .collect()
+    }
+
+    #[test]
+    fn workflows_sharing_a_generated_name_are_told_apart_by_their_steps() {
+        let db = Database::in_memory().unwrap();
+        insert_workflow(
+            &db,
+            "a",
+            "Build and test",
+            None,
+            &["Code", "Terminal", "Slack"],
+        );
+        insert_workflow(
+            &db,
+            "b",
+            "Build and test",
+            None,
+            &["Code", "Terminal", "Notes"],
+        );
+        // The same apps in another order need the whole sequence.
+        insert_workflow(
+            &db,
+            "c",
+            "Research loop",
+            None,
+            &["Search", "Docs", "Video"],
+        );
+        insert_workflow(
+            &db,
+            "d",
+            "Research loop",
+            None,
+            &["Docs", "Search", "Video"],
+        );
+        insert_workflow(&db, "e", "Planning", None, &["Linear"]);
+        // The user's own wording is never changed.
+        insert_workflow(&db, "f", "Design review", Some("Mine"), &["Figma"]);
+        insert_workflow(&db, "g", "Other", Some("Mine"), &["Sketch"]);
+        let titles = titles(&db);
+        assert_eq!(titles["a"], "Build and test (Slack)");
+        assert_eq!(titles["b"], "Build and test (Notes)");
+        assert_eq!(titles["c"], "Research loop (Search → Docs → Video)");
+        assert_eq!(titles["d"], "Research loop (Docs → Search → Video)");
+        assert_eq!(titles["e"], "Planning");
+        assert_eq!((&*titles["f"], &*titles["g"]), ("Mine", "Mine"));
+    }
+
+    #[test]
+    fn an_unreadable_workflow_does_not_hide_the_others() {
+        let db = Database::in_memory().unwrap();
+        insert_workflow(&db, "good", "Planning", None, &["Linear"]);
+        insert_workflow(&db, "bad", "Planning", None, &["Linear"]);
+        db.conn()
+            .execute("UPDATE workflows SET stats_json='{}' WHERE id='bad'", [])
+            .unwrap();
+        let titles = titles(&db);
+        assert_eq!(titles.len(), 1);
+        assert_eq!(titles["good"], "Planning");
     }
 
     #[test]

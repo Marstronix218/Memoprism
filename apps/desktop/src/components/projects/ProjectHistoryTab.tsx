@@ -3,25 +3,18 @@ import { Button } from "@/components/ui/button";
 import { errorMessage } from "../ui";
 import { api } from "../../lib/api";
 import { formatTime } from "../../lib/format";
+import { activityHref } from "../../lib/routes";
 import type { ProjectHistoryEntry, ProjectHistoryKind, ProjectRecord } from "../../types";
 
 export const HISTORY_PAGE_SIZE = 40;
 
-const KIND_LABELS: Record<ProjectHistoryKind, string> = {
-  session: "Worked on",
+/** Labels for entries whose title is only the item's own text. The others are already sentences ("Renamed to Atlas"). */
+const KIND_LABELS: Partial<Record<ProjectHistoryKind, string>> = {
   decision: "Decision",
   completed: "Done",
   objective: "Objective",
   blocker: "Blocker",
   resolved: "Resolved",
-  agentReport: "Update from an AI app",
-  resource: "Resource",
-  created: "Created",
-  renamed: "Renamed",
-  archived: "Archived",
-  restored: "Restored",
-  merged: "Merged",
-  contextEdited: "About edited",
 };
 
 function dayLabel(seconds: number, now = new Date()): string {
@@ -88,12 +81,11 @@ export function ProjectHistoryTab({ project }: { project: ProjectRecord }) {
               <li key={entry.id} className={`history-entry kind-${entry.kind}`}>
                 <time dateTime={new Date(entry.at * 1000).toISOString()}>{formatTime(new Date(entry.at * 1000).toISOString())}</time>
                 <div>
-                  {/* Session headlines are already sentences ("Worked on X in VS Code"). */}
-                  <p>{entry.kind !== "session" && <><span className="history-kind">{KIND_LABELS[entry.kind] ?? entry.kind}</span>{" "}</>}{entry.title}</p>
+                  <p>{KIND_LABELS[entry.kind] && <><span className="history-kind">{KIND_LABELS[entry.kind]}</span>{" "}</>}{entry.title}</p>
                   {(entry.detail || entry.provenance || entry.sessionId) && (
                     <small>
                       {[entry.detail, entry.provenance].filter(Boolean).join(" · ")}
-                      {entry.sessionId && <>{entry.detail || entry.provenance ? " · " : ""}<a className="now-link" href="#/activity">See in Activity</a></>}
+                      {entry.sessionId && <>{entry.detail || entry.provenance ? " · " : ""}<a className="now-link" href={activityHref(new Date(entry.at * 1000).toISOString())}>See in Activity</a></>}
                     </small>
                   )}
                 </div>

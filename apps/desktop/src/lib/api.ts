@@ -63,6 +63,7 @@ import type {
   AgentProfilePreview,
 } from "../types";
 import {
+  previewActivity,
   mockActivity,
   mockContextOverview,
   mockWorkflows,
@@ -237,7 +238,9 @@ export const api = {
   dashboard: (range: ActivityRange) =>
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
   activity: (range: ActivityRange, query = "") =>
-    call<ActivityEvent[]>("get_activity_history", { range, query }, mockActivity),
+    call<ActivityEvent[]>("get_activity_history", { range, query }, previewActivity(range)),
+  /** Unix seconds of the newest activity recorded, in any project or none. */
+  lastRecordedAt: () => call<number | null>("get_last_recorded_at", undefined, Math.floor(Date.parse(mockActivity[0].startedAt) / 1000)),
   profile: () => call<ProfileData>("get_profile", undefined, previewProfile()),
   settings: () => call<SettingsData>("get_settings", undefined, mockSettings),
   predictionsDashboard: () =>
@@ -290,7 +293,7 @@ export const api = {
   projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
     const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details));
     // Answers already shown may cite what was just forgotten or disputed.
-    if (action === "forget" || action === "dispute") clearResourceCache(FORGET_MEMORY_EVENT);
+    if (action === "forget" || action === "dispute" || action === "change") clearResourceCache(FORGET_MEMORY_EVENT);
     return item;
   },
   addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: DecisionDetails) =>
@@ -348,8 +351,12 @@ export const api = {
   /** Private (not shared with agents) until the user shares it. Links are never fetched. */
   addProjectResource: (projectId: string, input: ProjectResourceInput) =>
     callPreview<ProjectResourceRecord>("add_project_resource", { projectId, input }, () => previewAddResource(projectId, input)),
-  updateProjectResource: (id: string, patch: ProjectResourcePatch) =>
-    callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch)),
+  updateProjectResource: async (id: string, patch: ProjectResourcePatch) => {
+    const resource = await callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch));
+    // New text replaces the old; answers built on it must go. Pinning or renaming leaves them.
+    if (patch.content !== undefined) clearResourceCache(FORGET_MEMORY_EVENT);
+    return resource;
+  },
   /** Re-imports a file; a missing file comes back with status "missing". */
   refreshProjectResource: (id: string) =>
     callPreview<ProjectResourceRecord>("refresh_project_resource", { id }, () => previewRefreshResource(id)),
@@ -455,14 +462,18 @@ export const api = {
     call<void>("dismiss_recommendation", { id, feedback }, undefined),
   diagnosticReport: () => call<DiagnosticReport>("get_diagnostic_report", undefined, { version: "0.1.0", platform: "macos", architecture: "aarch64", periodDays: 30, crashes: 0, usage: null }),
   clearCrashReports: () => call<void>("clear_crash_reports"),
+  /** Where feedback goes; null when this build has no address. */
+  feedbackAddress: () => call<string | null>("get_feedback_address", undefined, null),
   openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),
+  /** Stops the `chat` started with this `requestId`; the model stops working on it. */
+  cancelChat: (requestId: string) => call<void>("cancel_chat", { requestId }),
   /** With `project` (thread id, name or alias) the answer is scoped to that project. */
-  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string) =>
+  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string, requestId?: string) =>
     call<ChatRunResult>(
       "chat",
-      { messages, mode, threadContext, project },
+      { messages, mode, threadContext, project, requestId },
       {
         message: {
           id: crypto.randomUUID(),

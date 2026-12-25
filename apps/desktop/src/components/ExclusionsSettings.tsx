@@ -9,6 +9,7 @@ import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import {
   appLabel,
+  describeDays,
   describeWindow,
   EXCLUSION_PRESETS,
   isOvernight,
@@ -294,13 +295,14 @@ export function ExclusionsSettings({
         )}
         <form className="window-form" onSubmit={(event) => void addWindow(event)}>
           <ToggleGroup
-            aria-label="Days"
+            aria-label="Days to exclude"
             variant="buttons"
             size="sm"
             items={WEEKDAYS.map((day) => ({ value: String(day.value), label: day.short, ariaLabel: day.long }))}
             value={days.map(String)}
             onChange={(values) => setDays(values.map(Number))}
           />
+          <p className="field-hint" role="status">{days.length ? `Days to exclude: ${describeDays(days)}` : "No days chosen"}</p>
           <div className="window-times">
             <TimePicker label="From" value={start} onChange={(value) => setStart(value ?? "")} />
             <TimePicker label="To" value={end} onChange={(value) => setEnd(value ?? "")} />

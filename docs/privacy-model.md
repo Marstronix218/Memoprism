@@ -470,6 +470,8 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 - Agent reports, and memory items only they support, are kept for the same
   rolling 30 days as activity.
 - The MCP audit log records time, agent, tool, scope, range, decision and counts.
+  For what was shared it also keeps the number of items of each kind and the ids
+  of the projects; names are looked up when the log is shown.
   Returned response bodies and plaintext tokens are omitted. Audit rows are
   retained for 90 days, decided requests for 30 days.
 - Diagnostics default to off. Local crash reports contain a timestamp with no

@@ -238,6 +238,8 @@ export interface BrowserProfile {
   note?: string | null;
   /** Google account photo as a data: URL, when Chrome has one */
   avatarUrl?: string | null;
+  /** The signed-in account's email, when the browser lists one */
+  account?: string | null;
   /** Chrome's profile colour (#rrggbb), used behind the initial fallback */
   color?: string | null;
 }
@@ -336,7 +338,7 @@ export interface WorkPrediction {
   evaluationStatus: PredictionEvaluationStatus;
   expiresAt: number;
   observedOutcome?: string;
-  matchScore?: number;
+  matchScore?: number | null;
   userFeedback?: PredictionFeedback;
   evaluatedAt?: number;
   goal?: string;
@@ -353,11 +355,11 @@ export interface PredictionStats {
   matched: number;
   partial: number;
   missed: number;
-  providerTop1Accuracy?: number;
-  baselineTop1Accuracy?: number;
-  workflowTop1Accuracy?: number;
-  highConfidenceAccuracy?: number;
-  userPositiveFeedbackRate?: number;
+  providerTop1Accuracy?: number | null;
+  baselineTop1Accuracy?: number | null;
+  workflowTop1Accuracy?: number | null;
+  highConfidenceAccuracy?: number | null;
+  userPositiveFeedbackRate?: number | null;
   calibration?: CalibrationBin[];
 }
 
@@ -649,6 +651,8 @@ export interface McpClient {
   status: "pending" | "approved" | "revoked";
   tokenHint?: string;
   reportedName?: string;
+  /** The name it had when the user approved it; a different one needs approval again. */
+  approvedName?: string;
   lastSeenAt?: number;
   grants: McpGrant[];
   /** Project keys this agent may see; null/absent = every project. */
@@ -712,6 +716,11 @@ export interface McpAuditEntry {
   itemCount: number;
   bytes: number;
   durationMs: number;
+  /** What it got, as counts by kind; absent when it got nothing or the entry is older. */
+  details?: { kinds: Record<string, number>; projects: string[] };
+  projectNames?: string[];
+  /** Projects involved that no longer exist. */
+  projectsGone?: number;
 }
 
 /** A model summary of a few minutes of focused-window text. */
@@ -753,6 +762,8 @@ export interface WorkSearchHit {
   occurrences?: number;
   /** Memory only: whether the user wrote or confirmed it. */
   userConfirmed?: boolean;
+  /** Activity only: the `ActivityEvent.id` this was last seen in. */
+  eventId?: string;
 }
 
 export interface WorkSearchResult {
@@ -789,6 +800,8 @@ export interface ProjectIdentity {
 export interface UnderstandingStatement {
   text: string;
   basis: "observed" | "inferred";
+  /** Inferred only: when the session it describes started. */
+  at?: number;
 }
 
 export interface UnderstandingItem {
@@ -810,6 +823,13 @@ export interface UnderstandingItem {
   updatedAt: number;
   /** Short labels of supporting evidence (app only). */
   evidence?: string[];
+  /** Supporting activity that current exclusions allow, to open in Activity (app only). */
+  sources?: EvidenceSource[];
+}
+
+export interface EvidenceSource {
+  label: string;
+  at: number;
 }
 
 export interface ProjectProgressItem {
@@ -819,6 +839,7 @@ export interface ProjectProgressItem {
   sourceAgentName?: string;
   itemId?: string;
   sessionId?: string;
+  sources?: EvidenceSource[];
 }
 
 export interface ProjectResource {
@@ -908,6 +929,8 @@ export interface MemoryEvidenceRef {
   refId: string;
   modelDerived: boolean;
   label: string | null;
+  /** When the activity happened; only for events and screen summaries current exclusions allow. */
+  at?: number | null;
 }
 
 /** One stored project memory item, as the Memory page lists it. */
