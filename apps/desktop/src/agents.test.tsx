@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { ApprovalModal, CLIENT_NAMES } from "./pages/AgentsPage";
+import { ApprovalModal, CLIENT_NAMES, scopeAccess } from "./pages/AgentsPage";
 import { api } from "./lib/api";
 import { mockContextOverview, mockSettings } from "./lib/mockData";
 import { chooseOption } from "./test/select";
-import type { McpClient, McpClientKind, McpClientSetup, McpOverview, McpRequest } from "./types";
+import type { McpAuditEntry, McpClient, McpClientKind, McpClientSetup, McpGrant, McpOverview, McpRequest } from "./types";
 
 const client: McpClient = { id: "c1", label: "My editor", kind: "cursor", status: "approved", tokenHint: "1234", reportedName: "Cursor", lastSeenAt: 1_800_000_000, grants: [{ id: "g1", clientId: "c1", scope: "recent_activity", mode: "allow", maxRange: "7d", includeSearchQueries: false, createdAt: 1 }] };
 const request: McpRequest = { id: "r1", clientId: "c1", kind: "scope", scope: "search", range: "7d", status: "pending", createdAt: 1, expiresAt: 2 };
@@ -26,6 +26,8 @@ beforeEach(() => {
   vi.spyOn(api, "onMcpRequest").mockResolvedValue(() => undefined);
   vi.spyOn(api, "exportMcpAudit").mockResolvedValue("/Downloads/memoprism-agent-audit.json");
 });
+/** One kind of access on an app's card: its name, then what happens when the app asks for it. */
+const accessRow = (card: HTMLElement, name: string) => within(card).getByText(name, { selector: "dt" }).parentElement!;
 async function agents() {
   window.location.hash = "#/agents";
   render(<App />);
@@ -37,7 +39,9 @@ it("shows AI app statuses and revokes with immediate row refresh", async () => {
   await agents();
   const row = screen.getByRole("article", { name: "My editor" });
   expect(within(row).getByText("approved")).toBeInTheDocument();
-  expect(within(row).getByText("Recent activity · allowed · last 7 days")).toBeInTheDocument();
+  expect(accessRow(row, "Recent activity")).toHaveTextContent("Allowed, last 7 days");
+  // No rule is not a refusal: a request would be put to the user.
+  expect(accessRow(row, "Search your activity")).toHaveTextContent("Asks you first");
   expect(within(screen.getByRole("article", { name: "New AI app" })).getByText("waiting for it to connect")).toBeInTheDocument();
   fireEvent.click(within(row).getByRole("button", { name: "Revoke" }));
   await waitFor(() => expect(revoke).toHaveBeenCalledWith("c1"));
@@ -203,7 +207,7 @@ it("keeps project updates off at setup and allows them per AI app, revocably", a
   const set = vi.spyOn(api, "setMcpGrant").mockResolvedValue(undefined);
   const revoke = vi.spyOn(api, "revokeMcpGrant").mockResolvedValue(undefined);
   await agents();
-  expect(within(screen.getByRole("article", { name: "My editor" })).getByText("Report progress on projects · allowed")).toBeInTheDocument();
+  expect(accessRow(screen.getByRole("article", { name: "My editor" }), "Report progress on projects")).toHaveTextContent("Allowed");
 
   fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
   const wizard = await screen.findByRole("dialog", { name: "Connect an AI app" });
@@ -247,7 +251,7 @@ it("lets each AI app see all projects by default or only selected ones", async (
   const set = vi.spyOn(api, "setMcpProjectAllowlist").mockResolvedValue(undefined);
   await agents();
   const card = screen.getByRole("article", { name: "My editor" });
-  expect(within(card).queryByText(/^Projects · /)).not.toBeInTheDocument();
+  expect(within(card).queryByText("Only some projects")).not.toBeInTheDocument();
   fireEvent.click(within(card).getByRole("button", { name: "Edit sharing" }));
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
@@ -268,7 +272,7 @@ it("shows a restricted AI app's projects, matched by earlier names, and can rest
   await agents();
   const card = screen.getByRole("article", { name: "My editor" });
   // A key no current project has is shown, not silently counted or hidden.
-  expect(within(card).getByText("Projects · 1 selected · 1 no longer a project")).toBeInTheDocument();
+  expect(accessRow(card, "Only some projects")).toHaveTextContent("1 selected1 no longer a projectMemoprism");
   fireEvent.click(within(card).getByRole("button", { name: "Edit sharing" }));
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   const access = within(editor).getByRole("region", { name: "Project access" });
@@ -364,8 +368,8 @@ it("shows a rule past its end as expired, never as allowed", async () => {
   overview.clients[0].grants = [{ id: "g1", clientId: "c1", scope: "raw_activity", mode: "allow", maxRange: "1h", includeSearchQueries: false, createdAt: ended - 3600, expiresAt: ended }];
   await agents();
   const row = screen.getByRole("article", { name: "My editor" });
-  expect(within(row).getByText(/^Every page and window title · expired /)).toBeInTheDocument();
-  expect(row).not.toHaveTextContent("allowed");
+  expect(accessRow(row, "Every page and window title")).toHaveTextContent(/Asks you first\s*expired /);
+  expect(row).not.toHaveTextContent(/allowed/i);
   fireEvent.click(within(row).getByRole("button", { name: "Edit sharing" }));
   const editor = await screen.findByRole("dialog", { name: "Sharing with My editor" });
   expect(within(editor).getByText(/^Every page and window title · expired /)).toBeInTheDocument();
@@ -387,7 +391,7 @@ it("lists writing apart from reading on each AI app", async () => {
   await agents();
   const row = screen.getByRole("article", { name: "My editor" });
   expect(within(row).getByRole("group", { name: "Can read" })).not.toHaveTextContent("Report progress");
-  expect(within(row).getByRole("group", { name: "Can write" })).toHaveTextContent("Report progress on projects · allowed");
+  expect(within(row).getByRole("group", { name: "Can write" })).toHaveTextContent("Report progress on projectsAllowed");
 });
 
 it("names the active filters when no request matches, and clears them", async () => {
@@ -423,4 +427,63 @@ it("shows what each request got, and says when an older entry holds less", async
   expect(context).toHaveTextContent("Projects: Atlas, Vega");
   expect(bare).toHaveTextContent("No entries, only details about the answer");
   expect(within(audit).getByText(/^Older entries say less\./)).toBeInTheDocument();
+});
+
+it("shows each kind of access as the backend would decide it", () => {
+  const rule = (scope: McpGrant["scope"], mode: McpGrant["mode"], extra: Partial<McpGrant> = {}): McpGrant => ({ id: `${scope}-${mode}`, scope, mode, includeSearchQueries: false, createdAt: 1, ...extra });
+  const now = Math.floor(Date.now() / 1000);
+  // A "never" for all apps wins over the app's own rule; otherwise the app's own rule wins.
+  expect(scopeAccess("profile", [rule("profile", "allow")], [rule("profile", "deny")]).access).toBe("deny");
+  expect(scopeAccess("profile", [rule("profile", "allow")], [rule("profile", "ask")]).access).toBe("allow");
+  expect(scopeAccess("profile", [], [rule("profile", "allow")]).access).toBe("allow");
+  // Reports and every page title are never allowed by a rule for all apps, or without an end.
+  expect(scopeAccess("project_updates", [], [rule("project_updates", "allow")]).access).toBe("unset");
+  expect(scopeAccess("raw_activity", [], [rule("raw_activity", "allow", { maxRange: "1h", createdAt: now, expiresAt: now + 3600 })]).access).toBe("unset");
+  expect(scopeAccess("raw_activity", [rule("raw_activity", "allow", { maxRange: "1h" })], []).access).toBe("unset");
+  expect(scopeAccess("raw_activity", [rule("raw_activity", "allow", { maxRange: "1h", createdAt: now, expiresAt: now + 3600 })], []).access).toBe("allow");
+  // Ended and revoked rules don't count, not even a "never".
+  const ended = { createdAt: now - 7200, expiresAt: now - 3600 };
+  expect(scopeAccess("profile", [rule("profile", "allow", ended)], [rule("profile", "ask")]).access).toBe("ask");
+  expect(scopeAccess("profile", [rule("profile", "allow", ended)], [])).toMatchObject({ access: "unset", expired: { mode: "allow" } });
+  expect(scopeAccess("profile", [rule("profile", "deny", ended)], [rule("profile", "allow")]).access).toBe("allow");
+  expect(scopeAccess("profile", [rule("profile", "deny", { revokedAt: now })], [rule("profile", "allow", { revokedAt: now })]).access).toBe("unset");
+  // Activity needs a range, and a "never" for all apps covers reports too.
+  expect(scopeAccess("search", [rule("search", "allow")], []).access).toBe("unset");
+  expect(scopeAccess("search", [rule("search", "allow", { maxRange: "7d" })], []).access).toBe("allow");
+  expect(scopeAccess("project_updates", [rule("project_updates", "allow")], [rule("project_updates", "deny")]).access).toBe("deny");
+});
+
+it("lists waiting requests on the page and opens the one picked", async () => {
+  overview.pending = [request, { ...request, id: "r2", scope: "profile", range: undefined }];
+  await agents();
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Share with My editor?" })).getByRole("button", { name: "Close dialog" }));
+  const waiting = screen.getByRole("region", { name: "Waiting for your approval" });
+  expect(within(waiting).getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(within(waiting).getByRole("button", { name: "Review: My editor wants to read the facts you approved" }));
+  const dialog = await screen.findByRole("dialog", { name: "Share with My editor?" });
+  expect(dialog).toHaveTextContent("My editor wants to read the facts you approved.");
+  // Closing it again leaves both waiting instead of opening the other one.
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close dialog" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  // The page lists them, so the floating button shows only on other pages.
+  expect(screen.queryByRole("button", { name: "Review request" })).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Waiting for your approval" })).getAllByRole("listitem")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Review request" }));
+  expect(await screen.findByRole("dialog", { name: "Share with My editor?" })).toBeInTheDocument();
+});
+
+it("says a paused app gets nothing before listing what it may read", async () => {
+  overview.sharingPaused = true;
+  await agents();
+  expect(screen.getByRole("article", { name: "My editor" })).toHaveTextContent("It gets nothing while all AI apps are paused. After that:");
+});
+
+it("marks a one-time approval in the log", async () => {
+  const entry = { at: 1_800_000_000, clientId: "c1", clientLabel: "My editor", tool: "get_profile", decision: "allowed", reason: "granted", itemCount: 1, bytes: 10, durationMs: 1 };
+  vi.mocked(api.mcpAudit).mockResolvedValue([{ ...entry, id: 2, requestId: "r1", grantId: null }, { ...entry, id: 1, grantId: "g1", requestId: null }] as unknown as McpAuditEntry[]);
+  await agents();
+  const [, once, standing] = await within(screen.getByRole("region", { name: "What AI apps asked for" })).findAllByRole("row");
+  expect(once).toHaveTextContent("Allowed once");
+  expect(standing).not.toHaveTextContent("Allowed once");
 });

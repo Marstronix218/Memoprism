@@ -1,4 +1,4 @@
-import { Brain, Download } from "lucide-react";
+import { Brain, CircleAlert, Download, HardDriveDownload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useEffect, useState } from "react";
@@ -104,17 +104,22 @@ export function ModelStatusPanel() {
   const canRetry = (status.state === "error" || status.state === "notInstalled") && model?.runtimeAvailable !== false;
 
   return (
-    <section className="panel settings-card">
+    <section className="settings-card">
       <SettingsHeading icon={<Brain />} title="Local model" detail="Profiles, chat, and workflow interviews run on this Mac." />
-      <p className="status-detail" role="status">Status: {modelStatusLabel(status)}</p>
-      {status.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
-      {model && !model.runtimeAvailable && <p className="status-detail">This build of Memoprism doesn’t include the model runtime.</p>}
-      {canRetry && (
-        <div className="inline-actions">
-          <Button variant="primary" disabled={busy} loading={busy} icon={<Download size={14} />} onClick={() => void retry()}>Retry download</Button>
+      <div className="settings-rows">
+        <div className={`settings-row model-state${status.state === "error" ? " is-error" : ""}`}>
+          {status.state === "error" ? <CircleAlert size={17} aria-hidden="true" /> : <HardDriveDownload size={17} aria-hidden="true" />}
+          <div>
+            <p role="status">Status: {modelStatusLabel(status)}</p>
+            {status.state === "downloading" && <ModelDownloadProgress bytes={status.detail.bytes} total={status.detail.total} />}
+            {model && !model.runtimeAvailable && <p>This build of Memoprism doesn’t include the model runtime.</p>}
+          </div>
+          {canRetry && <Button variant="primary" size="sm" disabled={busy} loading={busy} icon={<Download size={14} />} onClick={() => void retry()}>Retry download</Button>}
         </div>
-      )}
-      <p className="status-detail">Memoprism downloads its model{approximateSize(model)} once from Hugging Face and checks it against a pinned SHA-256 fingerprint. The download carries no personal data and resumes where it stopped.</p>
+        <div className="settings-row settings-note">
+          <p>Memoprism downloads its model{approximateSize(model)} once from Hugging Face and checks it against a pinned SHA-256 fingerprint. The download carries no personal data and resumes where it stopped.</p>
+        </div>
+      </div>
       {error && <p className="error-message" role="alert">{error}</p>}
     </section>
   );

@@ -58,7 +58,8 @@ export function normalizeSiteInput(value: string): string | null {
     let host = url.hostname.replace(/\.+$/, "");
     if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
     host = host.replace(/^www\./, "");
-    return host || null;
+    // Some engines escape a space or symbol in the host instead of refusing it; the app refuses it.
+    return host && !host.includes("%") ? host : null;
   } catch {
     return null;
   }

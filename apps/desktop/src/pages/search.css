@@ -1,0 +1,106 @@
+/*
+ * Search, and the hits it shares with the ask chats. The box is the one raised
+ * surface. Each kind of hit has its own form: something seen is a row, a summary
+ * the model wrote sits in a well, a decision has two sides, a guess is dashed.
+ */
+
+/* The box ------------------------------------------------------------------- */
+.search-box { padding: var(--space-4) var(--space-4) var(--space-3) var(--space-5); border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface-raised); transition: border-color var(--duration-base) ease, box-shadow var(--duration-base) ease; }
+.search-box:focus-within { border-color: var(--accent-border); box-shadow: 0 0 0 4px var(--accent-tint); }
+.search-box-input { display: flex; align-items: center; gap: var(--space-3); }
+.search-box-input svg { flex: none; color: var(--text-3); }
+.search-box-input input { flex: 1; min-width: 0; height: 36px; padding: 0; border: 0; outline: none; color: var(--text); background: transparent; font-size: var(--text-xl); letter-spacing: -.01em; text-overflow: ellipsis; }
+.search-box-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); }
+.search-box .search-scope { --ui-selc-surface: var(--surface-selected); flex: 0 1 260px; min-width: 0; margin-left: calc(-1 * var(--space-1)); }
+.search-page .search-scope-line { overflow-wrap: anywhere; }
+.search-model-note { display: flex; gap: var(--space-2); margin: var(--space-4) 0 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); color: var(--text-2); background: var(--panel); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.search-model-note svg { flex: none; margin-top: 3px; color: var(--text-3); }
+.search-page > .now-examples { margin-top: var(--space-4); }
+
+/* Before the first search */
+.search-sources { margin-top: var(--space-10); }
+.search-sources h2, .search-answer-head h2, .search-group h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
+.search-sources ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: var(--space-5) var(--space-8); margin: var(--space-4) 0 var(--space-6); padding: 0; list-style: none; }
+.search-sources li { display: flex; gap: var(--space-3); min-width: 0; }
+.search-sources li > div { min-width: 0; }
+.search-sources strong { display: block; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: 1.4; }
+.search-sources p { margin: 0; color: var(--text-3); font-size: var(--text-sm); line-height: 1.45; }
+
+/* The answer ----------------------------------------------------------------- */
+.search-answer { margin-top: var(--space-8); }
+.search-answer-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
+.search-exchange { min-width: 0; padding: var(--space-5); border-radius: var(--radius-lg); background: var(--panel); overflow-wrap: anywhere; }
+.search-exchange + .search-exchange { margin-top: var(--space-3); }
+.search-exchange .search-question { margin: 0 0 var(--space-3); color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.4; letter-spacing: -.01em; }
+.search-exchange .now-answer { max-width: 72ch; }
+.search-exchange > :last-child { margin-bottom: 0; }
+.search-found { margin-top: var(--space-4); }
+.search-found > summary { width: fit-content; color: var(--text-3); font-size: var(--text-sm); cursor: pointer; }
+.search-found > summary:hover { color: var(--text); }
+.search-found .hit { background: var(--panel-soft); }
+
+/* Results --------------------------------------------------------------------- */
+.search-pending { margin: var(--space-8) 0 0; }
+.search-for { margin: var(--space-10) 0 0; color: var(--text); font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.3; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.search-for ~ .now-sources-note { margin: var(--space-1) 0 0; }
+.search-group { margin-top: var(--space-6); }
+.search-group + .search-group { margin-top: var(--space-10); }
+.search-group .now-hits { margin: 0; }
+.search-group .now-hits h3 { margin-bottom: var(--space-3); color: var(--text); font-size: var(--text-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.search-nothing { margin: var(--space-4) 0 0; padding: var(--space-5); border-radius: var(--radius-lg); color: var(--text-2); background: var(--panel); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
+
+.search-project-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.search-project-cards li { position: relative; display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--panel); transition: background-color var(--duration-fast) ease; }
+.search-project-cards li:only-child { grid-column: 1 / -1; }
+.search-project-cards li > div { flex: 1; min-width: 0; }
+.search-project-cards li > svg { flex: none; align-self: center; color: var(--text-3); }
+.search-project-cards small { display: block; color: var(--text-3); font-size: var(--text-xs); }
+.search-project-cards p { margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; }
+
+/* Hits ------------------------------------------------------------------------- */
+.now-hits { container: hits / inline-size; }
+.now-hits .hits { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+.hit { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3); border-radius: var(--radius-lg); background: var(--panel); }
+.hit-icon { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--text-2); background: var(--track); }
+.hit-icon.is-mint, .is-screen > .hit-icon { color: var(--blue); background: var(--blue-tint); }
+.hit-icon.is-rose, .is-fact > .hit-icon { color: var(--purple); background: var(--purple-tint); }
+.is-session > .hit-icon { color: var(--accent); background: var(--accent-tint); }
+.hit-body { min-width: 0; overflow-wrap: anywhere; }
+.hit-body > strong { display: block; color: var(--text); font-size: var(--text-md); font-weight: var(--weight-medium); line-height: 1.4; }
+.hit-body > p:not(.hit-meta) { margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.hit .hit-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); margin: 2px 0 0; color: var(--text-3); font-size: var(--text-xs); line-height: 1.55; }
+.hit-meta > * { min-width: 0; overflow-wrap: anywhere; }
+.hit-kind { color: var(--text-2); font-weight: var(--weight-medium); }
+.hit-when { text-decoration: underline; text-decoration-color: var(--line-hover); text-underline-offset: 3px; }
+.hit-when:hover { color: var(--text); text-decoration-color: currentColor; }
+.hit-open { display: inline-flex; align-self: center; align-items: center; gap: var(--space-1); min-height: 30px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); border: 0; border-radius: var(--radius-md); color: var(--text-2); background: var(--surface-selected); font: inherit; font-size: var(--text-xs); font-weight: var(--weight-medium); cursor: pointer; transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.hit-open svg { color: var(--accent); }
+
+/* A summary is the model's reading of the screen, not a quote from it. */
+.hit-summary { margin-top: var(--space-2); padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.hit-summary > small { display: block; color: var(--blue); font-size: var(--text-xs); }
+.hit-summary > p { margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.is-screen .hit-meta { margin-top: var(--space-2); }
+
+.hit.is-guess { padding: calc(var(--space-3) - 1px) calc(var(--space-4) - 1px) calc(var(--space-3) - 1px) calc(var(--space-3) - 1px); border: 1px dashed var(--line-hover); background: none; }
+.is-guess > .hit-icon { color: var(--orange); background: var(--orange-tint); }
+
+.hit.is-decision { grid-template-columns: minmax(0, 1fr); gap: 0; padding: var(--space-3); }
+.hit.is-decision .hit-meta { margin: var(--space-2) var(--space-3) 0; }
+.hit .hit-why { margin: var(--space-2) var(--space-3) 0; color: var(--text); font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.hit .hit-body .hit-why { margin-inline: 0; }
+.hit-why small { color: var(--text-3); }
+.hit-why q { quotes: "\201C" "\201D"; }
+.hit-why s { color: var(--text-3); text-decoration-color: var(--line-hover); }
+
+@container hits (max-width: 519px) {
+  .hit .decision-sides.has-both { grid-template-columns: minmax(0, 1fr); }
+  .hit { padding-right: var(--space-3); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .hit-open:hover { color: var(--text); background: var(--track-strong); }
+  .search-project-cards li:hover { background: var(--surface-hover); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .search-box, .hit-open, .search-project-cards li { transition: none; }
+}

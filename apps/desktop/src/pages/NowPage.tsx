@@ -1,6 +1,7 @@
 import {
-  ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FolderPlus, GitCompareArrows, Heart, History, Inbox,
-  KeyRound, Lightbulb, OctagonAlert, Pin, Plus, RotateCcw, Ruler, Search, Signpost, SquarePen, Target, UserCheck, type LucideIcon,
+  AppWindow, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FileText, Folder, FolderPlus, GitCompareArrows, Globe,
+  Heart, History, Inbox, KeyRound, Lightbulb, Link2, OctagonAlert, Paperclip, Pin, Plus, RotateCcw, Ruler, ScanText, Search, Signpost, SquarePen, StickyNote, Target,
+  UserCheck, X, type LucideIcon,
 } from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,7 @@ import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
-import { conflictOf } from "../components/ProjectMemory";
+import { conflictOf, decisionLabel } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
 import { ProjectMark } from "../components/projects/ProjectMark";
@@ -54,7 +55,9 @@ import type {
   WorkSearchResult,
   WorkThread,
 } from "../types";
+import "../components/facts.css";
 import "./home.css";
+import "./search.css";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
 export const FOCUS_ASK_EVENT = "memoprism:focus-ask";
@@ -674,17 +677,31 @@ function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onSt
   );
 }
 
-const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Remembered" };
-
 /** Why a search came back empty: an empty period, nothing to look for, or no match. */
+/** "Which app was I in before this?" checks app switches only; no other search across all work has this range. */
+export function isAppSwitchSearch(result: WorkSearchResult): boolean {
+  return !result.project && result.rangeLabel === "the last 24 hours";
+}
+
+/** What a search that found nothing looked through. Naming a time leaves out more, so the text says so. */
+export function searchedText(result?: WorkSearchResult): string {
+  if (result?.project) {
+    return "What Memoprism searches in a project depends on the question: a clock time covers only the project's activity then, and a day or week leaves out older sessions and memory. Try other words, or no time.";
+  }
+  return result && result.rangeLabel !== "the last 30 days"
+    ? `Memoprism looked only at window and page titles, files, searches and on-screen summaries from ${result.rangeLabel}. To include the facts, decisions and notes you gave it, search without naming a time.`
+    : "Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.";
+}
+
 export function emptySearchText(result: WorkSearchResult): string {
   if (result.wholePeriod) {
     return `Memoprism has nothing to show from ${result.rangeLabel}. Apps and sites you excluded, and times when capture was paused, don't appear here.`;
   }
+  if (isAppSwitchSearch(result)) return "Memoprism found no other app in front in the last 24 hours.";
   if (!result.terms.length && !result.project) {
     return "The words in that question are too short or too common to search for. Try naming a page, file or subject with a longer word.";
   }
-  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.`;
+  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. ${searchedText(result)}`;
 }
 
 /** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
@@ -710,15 +727,131 @@ function HitDetail({ text }: { text: string }) {
 function SeenAt({ at }: { at: string }) {
   const time = new Date(at);
   if (Number.isNaN(time.getTime())) return null;
-  return (
-    <small>
-      <a className="now-link" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>
-    </small>
-  );
+  return <a className="hit-when" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>;
 }
 
 function formatDateTime(time: Date): string {
   return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(time);
+}
+
+/** Why the user chose something and what they ruled out, as search words them; undefined when the words can't be told apart. */
+function parseChoice(text = ""): { reason?: string; ruledOut?: string } | undefined {
+  if (!text) return {};
+  if (/^ruled out: /i.test(text)) return { ruledOut: text.slice("ruled out: ".length) };
+  if (!/^reason: /i.test(text)) return undefined;
+  const parts = text.slice("reason: ".length).split("; ruled out: ");
+  return parts.length > 2 ? undefined : { reason: parts[0], ruledOut: parts[1] };
+}
+
+const MEMORY_NOUNS: Record<string, MemoryKind> = {
+  objective: "objective", decision: "decision", blocker: "blocker", "open question": "open_question", "completed item": "completed",
+  finding: "finding", constraint: "constraint", preference: "preference", fact: "fact",
+};
+/** Statuses that change how an item reads. The rest are what its kind already says. */
+const PAST_STATUS: Record<string, string> = { superseded: "Superseded", historical: "No longer current", resolved: "Resolved", stale: "Not seen recently" };
+const MEMORY_DETAIL = /^([a-z ]+) · ([a-z]+) · (confirmed|observed|inferred|reported by .+?)(?: · (because |(?=reason: |ruled out: ))([\s\S]+))?$/;
+
+interface MemoryDetail { kind: MemoryKind; past?: string; provenance: MemoryProvenance; who: string; words?: string; own: boolean }
+
+/** A project memory item's kind, state and source, which search sends as one line. Undefined for any other text. */
+function parseMemoryDetail(text?: string): MemoryDetail | undefined {
+  const [, noun, status, source, lead, words] = MEMORY_DETAIL.exec(text ?? "") ?? [];
+  const kind = MEMORY_NOUNS[noun];
+  if (!kind) return undefined;
+  const agent = source.startsWith("reported by ") ? source.slice("reported by ".length) : undefined;
+  const provenance: MemoryProvenance = agent ? "agent_reported" : source === "confirmed" ? "user_confirmed" : (source as MemoryProvenance);
+  const note = words === "you wrote it in a note";
+  return { kind, past: PAST_STATUS[status], provenance, who: note ? "You wrote this" : provenanceWords(provenance, agent), words: note ? undefined : words, own: lead === "" };
+}
+
+/** An attached resource's detail starts with what it is: "Link attached to Atlas · …". */
+const RESOURCE_ICONS: Record<string, LucideIcon> = { Note: StickyNote, Text: FileText, File: FileText, Folder, Link: Link2 };
+
+type HitForm = "session" | "seen" | "screen" | "resource" | "decision" | "fact" | "memory";
+
+function hitForm(hit: WorkSearchHit, memory?: MemoryDetail): HitForm {
+  if (hit.kind === "screen") return "screen";
+  if (hit.kind === "activity") return hit.source === "session" ? "session" : "seen";
+  // Attached resources come back as memory hits marked by their source.
+  if (hit.source === "resource") return "resource";
+  if (hit.source === "decision" || memory?.kind === "decision") return "decision";
+  return hit.source === "fact" ? "fact" : "memory";
+}
+
+/** One search hit. Each kind has its own form; the title leads, and where it is from and when stay quiet below it. */
+function SearchHit({ hit, now }: { hit: WorkSearchHit; now: Date }) {
+  const url = reopenableWebUrl(hit.url);
+  const memory = hit.kind === "memory" && hit.source !== "resource" ? parseMemoryDetail(hit.detail) : undefined;
+  const form = hitForm(hit, memory);
+  const choice = form === "decision" || memory?.own ? parseChoice(memory ? (memory.own ? memory.words : "") : hit.detail) : undefined;
+  // A decision whose words can't be taken apart is shown as one text, never guessed at.
+  const sides = form === "decision" && choice;
+  const kinds: Record<HitForm, { label: string; icon: LucideIcon }> = {
+    session: { label: "Work session", icon: History },
+    seen: { label: "Seen", icon: url ? Globe : AppWindow },
+    screen: { label: "On screen", icon: ScanText },
+    resource: { label: "Attached knowledge", icon: RESOURCE_ICONS[/^\w+/.exec(hit.detail ?? "")?.[0] ?? ""] ?? Paperclip },
+    decision: { label: memory ? "Decision" : "Your decision", icon: Signpost },
+    fact: { label: "About you", icon: UserCheck },
+    memory: memory ? REMEMBERED_KINDS[memory.kind] : { label: "Remembered", icon: hit.userConfirmed ? StickyNote : Lightbulb },
+  };
+  const { label, icon: Icon } = kinds[form];
+  const where = [
+    form === "resource" ? "You attached this" : form === "fact" || (form === "decision" && !memory) ? "You approved this" : memory ? memory.who
+      : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
+    memory?.past,
+    hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
+    hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
+  ].filter(Boolean).join(" · ");
+  const detail = memory ? (memory.own && choice ? undefined : memory.words) : sides ? undefined : hit.detail;
+  const open = url && <OpenButton url={url} label={hit.title} />;
+  const meta = (
+    <p className="hit-meta">
+      <span className="hit-kind">{label}</span>
+      {where && <small>{where}</small>}
+      {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
+    </p>
+  );
+  const why = choice?.reason ? <p className="hit-why"><small>Why: </small><q>{choice.reason}</q></p> : null;
+  // Only the user's own reason is quoted.
+  const reasoning = memory && detail && !memory.own ? <p className="hit-why"><small>Why: </small>{detail}</p> : null;
+  if (sides) {
+    const settled = !memory || memory.provenance === "user_confirmed";
+    const past = memory?.past;
+    return (
+      <li className={`hit is-decision${past ? " is-earlier" : ""}`}>
+        <div className={`decision-sides${sides.ruledOut ? " has-both" : ""}`}>
+          <div className={`decision-side is-chosen${settled ? "" : " is-unconfirmed"}`}>
+            <span className="decision-mark" aria-hidden="true">{past ? <History size={15} /> : settled ? <Check size={15} /> : <Signpost size={14} />}</span>
+            <div><small>{settled && past ? "Chosen before" : decisionLabel(memory?.provenance ?? "user_confirmed")} </small><strong className="decision-text">{hit.title}</strong></div>
+          </div>
+          {sides.ruledOut && (
+            <div className="decision-side is-ruled-out">
+              <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+              <div><small>Ruled out: </small><s className="decision-text">{sides.ruledOut}</s></div>
+            </div>
+          )}
+        </div>
+        {why ?? reasoning}
+        {meta}
+      </li>
+    );
+  }
+  return (
+    <li className={`hit is-${form}${hit.kind === "memory" && (memory ? memory.provenance === "inferred" : !hit.userConfirmed) ? " is-guess" : ""}`}>
+      <span className="hit-icon" aria-hidden="true"><Icon size={17} /></span>
+      <div className="hit-body">
+        <strong>{hit.title}</strong>
+        {form === "screen" && detail
+          ? <div className="hit-summary"><small>Summary written by the on-device model</small><HitDetail text={detail} /></div>
+          : reasoning ?? (detail && <HitDetail text={detail} />)}
+        {why}
+        {choice?.ruledOut && <p className="hit-why"><small>Ruled out: </small><s>{choice.ruledOut}</s></p>}
+        {meta}
+      </div>
+      {open}
+    </li>
+  );
 }
 
 /** Hits from one search; `title` replaces "Found in …" when Search groups them. `answered`: an answer is shown with them. */
@@ -732,42 +865,21 @@ export function SearchHits({ result, title, answered }: { result: WorkSearchResu
       <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${/^the\b/i.test(result.rangeLabel) ? "in " : ""}${result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
       {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
+        className="hits"
         items={result.hits}
         limit={HITS_LIMIT}
-        render={(hit, index) => {
-          const url = reopenableWebUrl(hit.url);
-          // Attached resources come back as memory hits marked by their source.
-          const attached = hit.kind === "memory" && hit.source === "resource";
-          const fact = hit.source === "fact" || hit.source === "decision";
-          const where = [
-            attached ? "You attached this" : fact ? "You approved this" : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
-            hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
-            hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
-          ].filter(Boolean).join(" · ");
-          return (
-            <li key={`${hit.kind}-${hit.title}-${index}`} className={`now-hit ${hit.kind}`}>
-              <span className="now-hit-kind">{attached ? "Attached knowledge" : hit.source === "decision" ? "Your decision" : fact ? "About you" : HIT_KIND[hit.kind]}</span>
-              <div>
-                <strong>{hit.title}</strong>
-                {hit.detail && <HitDetail text={hit.detail} />}
-                {where && <small>{where}</small>}
-                {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
-              </div>
-              {url && <OpenButton url={url} label={hit.title} />}
-            </li>
-          );
-        }}
+        render={(hit, index) => <SearchHit key={`${hit.kind}-${hit.title}-${index}`} hit={hit} now={now} />}
       />
     </div>
   );
 }
 
-function OpenButton({ url, label, children }: { url: string; label: string; children?: ReactNode }) {
+function OpenButton({ url, label }: { url: string; label: string }) {
   const [state, setState] = useState<"idle" | "error">("idle");
   return (
     <button
       type="button"
-      className="now-open"
+      className="hit-open"
       aria-label={`Open ${label} in your browser`}
       title={state === "error" ? "Couldn't open this link" : displayUrl(url)}
       onClick={() => {
@@ -775,7 +887,7 @@ function OpenButton({ url, label, children }: { url: string; label: string; chil
         void api.openResource(url).catch(() => setState("error"));
       }}
     >
-      {children}{state === "error" ? <span className="now-open-error">Couldn't open</span> : <ArrowUpRight size={15} aria-hidden="true" />}
+      {state === "error" ? <span className="now-open-error">Couldn't open</span> : <>Open<ArrowUpRight size={15} aria-hidden="true" /></>}
     </button>
   );
 }

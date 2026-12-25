@@ -1,4 +1,4 @@
-import { MessageSquareText, ShieldCheck } from "lucide-react";
+import { ClipboardList, MessageSquareText } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "../lib/api";
@@ -47,17 +47,21 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  return <section className="panel settings-card">
-    <SettingsHeading icon={<ShieldCheck />} title="Feedback report" detail="Counts that help fix problems. They stay on this Mac unless you choose to email them." />
-    <Toggle label="Keep crash reports" detail="Save the time when Memoprism stops unexpectedly. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
-    <Toggle label="Keep usage counts" detail="Count a few things you do in the app. No content is included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
-    <div className="inline-actions">
-      <Button variant="secondary" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review report</Button>
-      <Button variant="secondary" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</Button>
+  return <section className="settings-card">
+    <SettingsHeading icon={<ClipboardList />} title="Feedback report" detail="Counts that help fix problems. They stay on this Mac unless you choose to email them." />
+    <div className="settings-rows">
+      <Toggle label="Keep crash reports" detail="Save the time when Memoprism stops unexpectedly. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
+      <Toggle label="Keep usage counts" detail="Count a few things you do in the app. No content is included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
+      <div className="settings-row">
+        <p>Memoprism never sends this by itself. Your mail app opens a draft when you choose to share a report.</p>
+        <div className="settings-row-actions">
+          <Button variant="secondary" size="sm" disabled={busy || (!settings.crashReportingEnabled && !settings.usageReportingEnabled)} onClick={() => void run(async () => setReport(await api.diagnosticReport()))}>Review report</Button>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => void run(async () => { await api.clearCrashReports(); setReport(undefined); setNotice("Local crash reports deleted."); })}>Clear crash reports</Button>
+        </div>
+      </div>
     </div>
-    <p className="status-detail">Memoprism never sends this by itself. Your mail app opens a draft when you choose to share a report.</p>
     {facts.data && <FactCounts facts={facts.data} />}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p className="success-message" role="status">{notice}</p>}
     {error && !report && <p role="alert" className="error-message">{error}</p>}
     {report && <Modal title="Review diagnostic report" onClose={() => setReport(undefined)} wide>
       <p>This is everything that will appear in your email draft.</p>
