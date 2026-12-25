@@ -177,6 +177,9 @@ pub struct UsageItem {
 pub struct Dashboard {
     pub total_seconds: i64,
     pub focused_seconds: i64,
+    /// App and seconds of the longest stretch in one window without switching.
+    pub longest_session: Option<(String, i64)>,
+    pub distinct_pages: usize,
     pub applications: Vec<UsageItem>,
     pub websites: Vec<UsageItem>,
     pub recommendations: Vec<Recommendation>,

@@ -1310,9 +1310,23 @@ impl Database {
                 .zip(&shares.site)
                 .map(|(event, seconds)| (event.url.as_deref().and_then(url_domain), *seconds)),
         );
+        // Only foreground windows: a browser's own visit times keep running
+        // for background tabs.
+        let longest_session = events
+            .iter()
+            .filter(|event| event.source == ActivitySource::AppFocus && event.duration_seconds > 0)
+            .max_by_key(|event| event.duration_seconds)
+            .map(|event| (event.app_name.clone(), event.duration_seconds));
+        let distinct_pages = events
+            .iter()
+            .filter_map(|event| event.url.as_deref())
+            .collect::<HashSet<_>>()
+            .len();
         Ok(Dashboard {
             total_seconds: total,
             focused_seconds: focused,
+            longest_session,
+            distinct_pages,
             applications,
             websites,
             recommendations: self.recommendations(false)?,
@@ -1551,14 +1565,18 @@ impl Database {
             200,
         )
         .into_iter()
-        .map(|((app, title, url), seconds, occurrences)| {
-            serde_json::json!({
+        .map(|((app, title, url), seconds, visits)| {
+            // The model repeats these names and values in text people read.
+            let mut entry = serde_json::json!({
                 "app": app,
                 "title": redact(&title),
                 "site": domain_only(&url),
-                "seconds": seconds,
-                "occurrences": occurrences
-            })
+                "visits": visits
+            });
+            if seconds > 0 {
+                entry["time"] = crate::commands::format_duration(seconds).into();
+            }
+            entry
         })
         .collect::<Vec<_>>();
         Ok(serde_json::json!({ "activitySummary": entries }))
