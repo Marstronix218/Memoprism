@@ -14,7 +14,7 @@ import { projectHref } from "../lib/routes";
 import { ALL_WORK, getSearchSession, updateSearchSession, useSearchSession, type Searched, type Turn } from "../lib/searchSession";
 import { useAppStatus } from "../state/AppStatus";
 import type { ChatMessage, ProjectRecord, WorkSearchResult } from "../types";
-import { modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
+import { emptySearchText, modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
 import "./projects.css";
 
 const INPUT_ID = "search-page-input";
@@ -223,7 +223,9 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
       {searched?.error && <p className="error-message" role="alert">Couldn't search: {searched.error}</p>}
       {searched && nothing && (
         <p className="search-empty" role="status">
-          Nothing in {scopeName} matched “{searched.query}”. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.
+          {result?.wholePeriod
+            ? emptySearchText(result)
+            : <>Nothing in {scopeName} matched “{searched.query}”. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.</>}
         </p>
       )}
       {searched && !nothing && (projectHits.length > 0 || result) && (

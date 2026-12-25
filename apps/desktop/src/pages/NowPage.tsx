@@ -619,6 +619,17 @@ function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onSt
 
 const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Remembered" };
 
+/** Why a search came back empty: an empty period, nothing to look for, or no match. */
+export function emptySearchText(result: WorkSearchResult): string {
+  if (result.wholePeriod) {
+    return `Memoprism has nothing to show from ${result.rangeLabel}. Apps and sites you excluded, and times when capture was paused, don't appear here.`;
+  }
+  if (!result.terms.length && !result.project) {
+    return "The words in that question are too short or too common to search for. Try naming a page, file or subject with a longer word.";
+  }
+  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.`;
+}
+
 /** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
 export const SOURCES_NOTE = "Check the answer against these. Memoprism found them with a separate search, so the answer may not have used all of them.";
 
@@ -657,15 +668,11 @@ function formatDateTime(time: Date): string {
 export function SearchHits({ result, title, answered }: { result: WorkSearchResult; title?: string; answered?: boolean }) {
   const now = new Date();
   if (!result.hits.length) {
-    return (
-      <p className="now-muted">
-        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.
-      </p>
-    );
+    return <p className="now-muted">{emptySearchText(result)}</p>;
   }
   return (
     <div className="now-hits">
-      <h3>{title ?? `Found in ${result.rangeLabel}`}</h3>
+      <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${/^the\b/i.test(result.rangeLabel) ? "in " : ""}${result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
       {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
         items={result.hits}
