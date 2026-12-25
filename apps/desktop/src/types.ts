@@ -336,7 +336,7 @@ export interface WorkPrediction {
   evaluationStatus: PredictionEvaluationStatus;
   expiresAt: number;
   observedOutcome?: string;
-  matchScore?: number;
+  matchScore?: number | null;
   userFeedback?: PredictionFeedback;
   evaluatedAt?: number;
   goal?: string;
@@ -353,11 +353,11 @@ export interface PredictionStats {
   matched: number;
   partial: number;
   missed: number;
-  providerTop1Accuracy?: number;
-  baselineTop1Accuracy?: number;
-  workflowTop1Accuracy?: number;
-  highConfidenceAccuracy?: number;
-  userPositiveFeedbackRate?: number;
+  providerTop1Accuracy?: number | null;
+  baselineTop1Accuracy?: number | null;
+  workflowTop1Accuracy?: number | null;
+  highConfidenceAccuracy?: number | null;
+  userPositiveFeedbackRate?: number | null;
   calibration?: CalibrationBin[];
 }
 

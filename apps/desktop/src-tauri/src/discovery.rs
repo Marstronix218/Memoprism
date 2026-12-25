@@ -165,12 +165,53 @@ pub fn validate_workflow(doc: &WorkflowDocument) -> AppResult<()> {
     }
     Ok(())
 }
-pub fn sessions(db: &Database) -> AppResult<Vec<InterviewSession>> {
+/// Reads a stored document whose workflow sits at `workflow` (a JSON pointer).
+/// Builds with revenue features added a `commercialContext` to it, which the
+/// strict [`WorkflowDocument`] would reject. `None` is one of their sandbox
+/// interviews: sample data, never the user's own work.
+fn stored_document<T: serde::de::DeserializeOwned>(
+    raw: &str,
+    workflow: &str,
+) -> AppResult<Option<T>> {
+    let mut document: serde_json::Value = serde_json::from_str(raw)?;
+    let retired = document
+        .pointer_mut(workflow)
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|fields| fields.remove("commercialContext"));
+    if retired.is_some_and(|context| context["demo"] == true) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(document)?))
+}
+/// Every readable document `sql` selects as (id, document). An unreadable row
+/// is logged and left in place, so it cannot hide the others.
+fn stored_documents<T: serde::de::DeserializeOwned>(
+    db: &Database,
+    sql: &str,
+    workflow: &str,
+) -> AppResult<Vec<T>> {
     let conn = db.conn();
-    let mut stmt =
-        conn.prepare("SELECT document FROM discovery_sessions ORDER BY updated_at DESC,id")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1))))?;
+    let mut documents = Vec::new();
+    for row in rows {
+        let (id, raw) = row?;
+        match raw
+            .map_err(AppError::from)
+            .and_then(|raw| stored_document(&raw, workflow))
+        {
+            Ok(document) => documents.extend(document),
+            Err(error) => eprintln!("saved interview data {id} could not be read: {error}"),
+        }
+    }
+    Ok(documents)
+}
+pub fn sessions(db: &Database) -> AppResult<Vec<InterviewSession>> {
+    stored_documents(
+        db,
+        "SELECT id,document FROM discovery_sessions ORDER BY updated_at DESC,id",
+        "/workflow",
+    )
 }
 pub fn session(db: &Database, id: &str) -> AppResult<InterviewSession> {
     let raw: Option<String> = db
@@ -181,7 +222,8 @@ pub fn session(db: &Database, id: &str) -> AppResult<InterviewSession> {
             |r| r.get(0),
         )
         .optional()?;
-    serde_json::from_str(&raw.ok_or_else(|| invalid("Interview not found."))?).map_err(Into::into)
+    let missing = || invalid("Interview not found.");
+    stored_document(&raw.ok_or_else(missing)?, "/workflow")?.ok_or_else(missing)
 }
 fn persist(db: &Database, session: &mut InterviewSession, expected: Option<i64>) -> AppResult<()> {
     validate_workflow(&session.workflow)?;
@@ -482,11 +524,11 @@ pub fn set_status(db: &Database, id: &str, status: &str) -> AppResult<InterviewS
     Ok(s)
 }
 pub fn workflows(db: &Database) -> AppResult<Vec<WorkflowDocument>> {
-    let conn = db.conn();
-    let mut stmt =
-        conn.prepare("SELECT document FROM discovered_workflows ORDER BY updated_at DESC,id")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    stored_documents(
+        db,
+        "SELECT id,document FROM discovered_workflows ORDER BY updated_at DESC,id",
+        "",
+    )
 }
 pub fn save_workflow(db: &Database, mut doc: WorkflowDocument) -> AppResult<WorkflowDocument> {
     validate_workflow(&doc)?;
@@ -792,6 +834,80 @@ mod tests {
                 .any(|message| message.content == "The invoices arrive by email"));
             assert!(restored.workflow.steps[0].actor.is_empty());
         }
+    }
+
+    /// Rewrites both stored copies of an interview the way another build left them.
+    fn rewrite_stored(db: &Database, id: &str, change: impl Fn(&mut serde_json::Value)) {
+        for (table, key, workflow) in [
+            ("discovery_sessions", "id", "/workflow"),
+            ("discovered_workflows", "session_id", ""),
+        ] {
+            let conn = db.conn();
+            let raw: String = conn
+                .query_row(
+                    &format!("SELECT document FROM {table} WHERE {key}=?1"),
+                    [id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut document: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            change(document.pointer_mut(workflow).unwrap());
+            conn.execute(
+                &format!("UPDATE {table} SET document=?2 WHERE {key}=?1"),
+                params![id, document.to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn saved_lists_survive_rows_from_revenue_builds_and_unreadable_rows() {
+        let db = Database::in_memory().unwrap();
+        let ids = ["Plain", "Revenue", "Sandbox", "Broken"]
+            .map(|name| start(&db, name.into(), None).unwrap().id);
+        for (id, demo) in [(&ids[1], false), (&ids[2], true)] {
+            rewrite_stored(&db, id, |workflow| {
+                workflow["commercialContext"] = json!({"opportunityId":"o","demo":demo});
+            });
+        }
+        rewrite_stored(&db, &ids[3], |workflow| workflow["steps"] = json!("?"));
+
+        let expected = std::collections::HashSet::from([ids[0].clone(), ids[1].clone()]);
+        let listed = sessions(&db).unwrap().into_iter().map(|s| s.id);
+        assert_eq!(
+            listed.collect::<std::collections::HashSet<_>>(),
+            expected,
+            "interviews"
+        );
+        let listed = workflows(&db).unwrap().into_iter().map(|w| w.session_id);
+        assert_eq!(
+            listed.collect::<std::collections::HashSet<_>>(),
+            expected,
+            "workflows"
+        );
+        // The recovered interview opens and can be changed again.
+        assert_eq!(set_status(&db, &ids[1], "paused").unwrap().status, "paused");
+    }
+
+    #[test]
+    fn a_late_answer_is_dropped_after_the_user_stops_waiting() {
+        let db = Database::in_memory().unwrap();
+        let id = start(&db, "Review invoices".into(), None).unwrap().id;
+        let mut late = session(&db, &id).unwrap();
+        let revision = late.revision;
+        late.messages.push(InterviewMessage {
+            role: "assistant".into(),
+            content: "Late question?".into(),
+            created_at: 0,
+        });
+        // "Stop waiting" re-asserts the active status, which moves the revision on.
+        let stopped = set_status(&db, &id, "active").unwrap();
+        assert_eq!(stopped.status, "active");
+        assert!(persist(&db, &mut late, Some(revision)).is_err());
+        assert_eq!(
+            session(&db, &id).unwrap().messages.len(),
+            stopped.messages.len()
+        );
     }
 
     #[test]

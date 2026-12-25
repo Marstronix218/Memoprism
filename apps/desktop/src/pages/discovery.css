@@ -4,6 +4,10 @@
 .discovery-sessions h2 { margin: 0 0 var(--space-3); font-size: var(--text-md); }
 .discovery-session { width: 100%; text-align: left; display: grid; gap: var(--space-1-5); padding: var(--space-3); margin-bottom: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-soft); cursor: pointer; }
 .discovery-session strong { font-size: var(--text-sm); overflow-wrap: anywhere; }
+/* A long message in a narrow column must not squeeze its button to one letter */
+.discovery-page .notice, .knowledge-page .notice { flex-wrap: wrap; }
+.discovery-page .notice > .ui-button, .knowledge-page .notice > .ui-button { flex: none; }
+.discovery-session .discovery-session-hint { text-transform: none; overflow-wrap: anywhere; }
 .discovery-session span { font-size: var(--text-xs); color: var(--muted); text-transform: capitalize; }
 .discovery-conversation { min-width: 0; border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius-lg); overflow: hidden; }
 .discovery-start { padding: var(--space-7); }

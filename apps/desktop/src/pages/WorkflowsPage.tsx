@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
-import { minutesLabel } from "../lib/agentFormat";
+import { count, minutesLabel } from "../lib/agentFormat";
 import { useAppStatus } from "../state/AppStatus";
 import type { Workflow } from "../types";
 
@@ -50,7 +50,7 @@ function WorkflowCard({ workflow, busy, onReview }: { workflow: Workflow; busy: 
         <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
       </form> : <h2>{workflow.title}</h2>}
       {workflow.summary && <p className="workflow-summary">{workflow.summary}</p>}
-      <p className="workflow-stats">Seen {workflow.stats.occurrences} times on {workflow.stats.distinctDays} days · {minutesLabel(workflow.stats.averageDurationSeconds)} per occurrence</p>
+      <p className="workflow-stats">Seen {count(workflow.stats.occurrences, "time")} on {count(workflow.stats.distinctDays, "day")} · {minutesLabel(workflow.stats.averageDurationSeconds)} per occurrence</p>
       <WorkflowChain steps={workflow.steps} />
       <details><summary>Recent evidence</summary><ul>{workflow.evidence.map((item) => <li key={item.startedAt}>{new Date(item.startedAt * 1000).toLocaleDateString()} · {item.details.join(" → ")}</li>)}</ul></details>
       <div className="workflow-actions">
