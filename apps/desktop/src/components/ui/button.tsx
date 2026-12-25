@@ -228,6 +228,8 @@ const css = /* css */ `
   letter-spacing: -0.01em;
   max-width: 100%;
   min-width: 0;
+  /* The label clips, so a flex row would otherwise squeeze a button down to its icon or first letter */
+  flex-shrink: 0;
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;

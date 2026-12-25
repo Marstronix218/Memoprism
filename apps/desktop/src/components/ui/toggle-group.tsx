@@ -191,8 +191,6 @@ const css = /* css */ `
   --ui-tgl-pill-shadow: 0 0 0 1px var(--line-strong);
   --ui-tgl-line: var(--line-strong);
   --ui-tgl-line-strong: var(--line-field);
-  --ui-tgl-chip: var(--surface-selected);
-  --ui-tgl-fill: var(--surface-hover);
   --ui-tgl-wash: var(--surface-tint);
   --ui-tgl-ink: var(--text);
   --ui-tgl-text: var(--text-2);
@@ -297,14 +295,14 @@ const css = /* css */ `
 .ui-tgl[data-variant="tray"]::-webkit-scrollbar { display: none; }
 .ui-tgl[data-variant="tray"] .ui-tgl__item:focus-visible { outline-offset: -2px; }
 
-/* Buttons: separate white chips with an edge; pressed ones sink into a gray fill. Many of them wrap */
+/* Buttons: separate chips with an edge; pressed ones take the accent, so on and off never look alike. Many of them wrap */
 .ui-tgl[data-variant="buttons"] .ui-tgl__item {
   border-radius: calc(var(--ui-tgl-r) - 2px);
-  background: var(--ui-tgl-chip);
+  background: transparent;
   box-shadow: inset 0 0 0 1px var(--ui-tgl-line), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
-.ui-tgl[data-variant="buttons"] .ui-tgl__item::before { background: var(--ui-tgl-fill); box-shadow: inset 0 0 0 1px var(--ui-tgl-line-strong); }
-.ui-tgl[data-variant="buttons"] .ui-tgl__item[aria-pressed="true"] { box-shadow: none; }
+.ui-tgl[data-variant="buttons"] .ui-tgl__item::before { background: var(--accent); box-shadow: none; }
+.ui-tgl[data-variant="buttons"] .ui-tgl__item[aria-pressed="true"] { color: var(--accent-ink); box-shadow: none; }
 @media (hover: hover) {
   .ui-tgl[data-variant="buttons"] .ui-tgl__item:not([aria-pressed="true"]):not(:disabled):hover { background: var(--surface-hover); box-shadow: inset 0 0 0 1px var(--ui-tgl-line-strong), 0 1px 2px rgba(0, 0, 0, 0.04); }
 }
@@ -326,8 +324,6 @@ const css = /* css */ `
   --ui-tgl-pill-shadow: 0 0 0 1px var(--line-strong);
   --ui-tgl-line: var(--line-strong);
   --ui-tgl-line-strong: var(--line-field);
-  --ui-tgl-chip: var(--surface-selected);
-  --ui-tgl-fill: var(--surface-hover);
   --ui-tgl-wash: var(--surface-tint);
   --ui-tgl-ink: var(--text);
   --ui-tgl-text: var(--text-2);
