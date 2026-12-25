@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+use super::cancel::CancelToken;
+
 /// Responses larger than this are refused; completions are far smaller.
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HEADER_LINE: usize = 8 * 1024;
@@ -35,7 +37,36 @@ pub fn request(
     json_body: Option<&[u8]>,
     timeout: Duration,
 ) -> io::Result<HttpResponse> {
+    let cancel = CancelToken::default();
+    request_cancellable(socket, method, path, bearer, json_body, timeout, &cancel)
+}
+
+/// [`request`], ending early with an error once `cancel` is cancelled: the
+/// connection closes, which tells the server to stop.
+pub fn request_cancellable(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    json_body: Option<&[u8]>,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> io::Result<HttpResponse> {
     let mut stream = UnixStream::connect(socket)?;
+    cancel.attach(&stream)?;
+    let response = exchange(&mut stream, method, path, bearer, json_body, timeout);
+    cancel.detach();
+    response
+}
+
+fn exchange(
+    stream: &mut UnixStream,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    json_body: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<HttpResponse> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -244,6 +275,62 @@ mod tests {
             (200, &b"plain"[..])
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_closes_the_connection_and_ends_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("test.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let cancel = CancelToken::default();
+        let client = std::thread::spawn({
+            let (socket, cancel) = (socket.clone(), cancel.clone());
+            move || {
+                request_cancellable(
+                    &socket,
+                    "POST",
+                    "/v1/chat/completions",
+                    None,
+                    Some(b"{}"),
+                    Duration::from_secs(60),
+                    &cancel,
+                )
+            }
+        });
+        // The server has the whole request and is still working on it.
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        while read_line(&mut reader).unwrap() != "" {}
+        let mut body = [0; 2];
+        reader.read_exact(&mut body).unwrap();
+
+        cancel.cancel();
+
+        // It sees the client leave, and the client stops waiting.
+        assert_eq!(reader.read(&mut body).unwrap(), 0);
+        assert!(client.join().unwrap().is_err());
+        // Nothing is sent for a request cancelled before it started.
+        let refused = request_cancellable(
+            &socket,
+            "POST",
+            "/v1/chat/completions",
+            None,
+            Some(b"{}"),
+            Duration::from_secs(5),
+            &cancel,
+        );
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let mut nothing = Vec::new();
+        listener
+            .accept()
+            .unwrap()
+            .0
+            .read_to_end(&mut nothing)
+            .unwrap();
+        assert!(nothing.is_empty());
     }
 
     #[test]

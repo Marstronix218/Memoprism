@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
 import { mockProfile, mockSettings } from "./lib/mockData";
 import { chooseOption } from "./test/select";
@@ -45,7 +46,7 @@ describe("Search", () => {
   it("searches all work by default and groups projects, memory and activity", async () => {
     await renderAt("#/search", "Search");
     expect(screen.getByRole("combobox", { name: "Search in" })).toHaveTextContent("All work");
-    expect(screen.getByText("Searching all your work.")).toBeInTheDocument();
+    expect(screen.getByText("Search covers all your work.")).toBeInTheDocument();
 
     searchFor("memoprism");
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
@@ -87,7 +88,7 @@ describe("Search", () => {
 
     await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("copilot", "prj_research_copilot"));
     expect(await screen.findByRole("combobox", { name: "Search in" })).toHaveTextContent("Research Copilot");
-    expect(await screen.findByText(/Searching only/)).toHaveTextContent("Searching only Research Copilot. Other projects are left out.");
+    expect(await screen.findByText(/Search covers only/)).toHaveTextContent("Search covers only Research Copilot. Other projects are left out.");
     // A project name matches the query, but project matches belong to All work only.
     expect(await screen.findByText(/Nothing in Research Copilot matched “copilot”/)).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Projects" })).not.toBeInTheDocument();
@@ -95,7 +96,7 @@ describe("Search", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Search all work instead" }));
     await waitFor(() => expect(api.searchWork).toHaveBeenLastCalledWith("copilot", undefined));
-    expect(screen.getByText("Searching all your work.")).toBeInTheDocument();
+    expect(screen.getByText("Search covers all your work.")).toBeInTheDocument();
   });
 
   it("only searches while the local model isn't ready", async () => {
@@ -134,6 +135,92 @@ describe("Search", () => {
     expect(screen.queryByText("Here is what you did.")).not.toBeInTheDocument();
   });
 
+  function submit(text: string) {
+    searchFor(text);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+  }
+
+  it("says which query the results belong to once the words are edited", async () => {
+    await renderAt("#/search", "Search");
+    submit("tauri");
+    const label = await screen.findByText(/^Results for “tauri”/);
+    expect(label).not.toHaveTextContent("You changed the words");
+
+    searchFor("tauri icons");
+
+    expect(label).toHaveTextContent("Results for “tauri”. You changed the words since; press Search to update.");
+    expect(api.searchWork).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the query, scope, results and answer after leaving and returning", async () => {
+    await renderAt("#/search?project=prj_memoprism", "Search");
+    submit("what did I decide?");
+    await screen.findByText("Here is what you did.");
+
+    fireEvent.click(screen.getByRole("link", { name: "Activity" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { level: 1, name: "Search" })).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("link", { name: "Search" }));
+
+    expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search or ask about your work" })).toHaveValue("what did I decide?");
+    expect(screen.getByText(/Search covers only/)).toHaveTextContent("Memoprism");
+    expect(screen.getByText("Tauri permissions guide")).toBeInTheDocument();
+    expect(api.searchWork).toHaveBeenCalledOnce();
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("what did I decide?");
+  });
+
+  it.each(["delete_all_data", "save_settings", "purge_excluded_data", "forget_personal_fact"])("forgets everything after %s, and stops an answer on its way", async (command) => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderAt("#/search", "Search");
+    submit("what did I decide?");
+    await screen.findByText("Tauri permissions guide");
+
+    act(() => clearResourceCache(command));
+    await act(async () => { resolve(chatResult("Too late.")); });
+
+    expect(cancel).toHaveBeenCalledWith(vi.mocked(api.chat).mock.calls[0][4]);
+    expect(screen.getByRole("textbox", { name: "Search or ask about your work" })).toHaveValue("");
+    expect(screen.queryByText("Tauri permissions guide")).not.toBeInTheDocument();
+    expect(screen.queryByText("Too late.")).not.toBeInTheDocument();
+  });
+
+  it("doesn't ask the model about words that match nothing, unless told to", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ terms: ["zebra"], hits: [] }));
+    await renderAt("#/search", "Search");
+    submit("zebra crossing");
+
+    expect(await screen.findByText(/No answer was written/)).toBeInTheDocument();
+    expect(api.chat).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Answer anyway" }));
+    expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+  });
+
+  it("still asks within a project when search finds nothing", async () => {
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ terms: ["zebra"], hits: [] }));
+    await renderAt("#/search?project=prj_memoprism", "Search");
+    submit("zebra crossing");
+
+    expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+  });
+
+  it("stops the answer still on its way when a new question is asked, and keeps the first one marked", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    await renderAt("#/search", "Search");
+    submit("what is tauri?");
+    await screen.findByRole("button", { name: "Stop answering" });
+    await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
+
+    submit("what is rust?");
+
+    expect(await screen.findByText("Here is what you did.")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: "what is tauri?" })).getByText("You stopped this answer.")).toBeInTheDocument();
+    expect(cancel).toHaveBeenCalledWith(vi.mocked(api.chat).mock.calls[0][4]);
+  });
+
   it("resets the conversation when the scope changes and drops an answer still on its way", async () => {
     let resolve!: (value: ChatRunResult) => void;
     vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
@@ -145,7 +232,7 @@ describe("Search", () => {
     await chooseOption(screen.getByRole("combobox", { name: "Search in" }), "Research Copilot");
 
     expect(screen.queryByRole("article", { name: "where was I?" })).not.toBeInTheDocument();
-    expect(screen.getByText(/Searching only/)).toHaveTextContent("Research Copilot");
+    expect(screen.getByText(/Search covers only/)).toHaveTextContent("Research Copilot");
     await act(async () => { resolve(chatResult("Memoprism's private answer.")); });
     expect(screen.queryByText("Memoprism's private answer.")).not.toBeInTheDocument();
 

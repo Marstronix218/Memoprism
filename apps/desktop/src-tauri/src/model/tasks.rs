@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{Completion, CompletionRequest, Locality, ModelAccess, ModelProvider};
+use super::{
+    cancel::CancelToken, Completion, CompletionRequest, Locality, ModelAccess, ModelProvider,
+};
 use crate::{
     analytics::estimated_tokens,
     context::CHAT_OUTPUT_TOKEN_RESERVE,
@@ -77,6 +79,15 @@ pub fn complete_with_consent(
     req: CompletionRequest,
     consent: RemoteConsent,
 ) -> AppResult<Completion> {
+    complete_with_access(model, req, consent, ModelAccess::new())
+}
+
+fn complete_with_access(
+    model: &dyn ModelProvider,
+    req: CompletionRequest,
+    consent: RemoteConsent,
+    access: ModelAccess,
+) -> AppResult<Completion> {
     if model.locality() == Locality::Remote && !consent.granted {
         return Err(AppError::InvalidInput(
             "Memoprism only sends personal context to the on-device model.".into(),
@@ -87,7 +98,7 @@ pub fn complete_with_consent(
             "This request is too large for the local model's context window.".into(),
         ));
     }
-    model.complete(req, ModelAccess::new())
+    model.complete(req, access)
 }
 
 fn complete(model: &dyn ModelProvider, req: CompletionRequest) -> AppResult<Completion> {
@@ -109,6 +120,24 @@ pub fn chat(
     conversation: &[ChatMessage],
     message: &str,
 ) -> AppResult<Completion> {
+    chat_cancellable(
+        model,
+        system,
+        conversation,
+        message,
+        &CancelToken::default(),
+    )
+}
+
+/// [`chat`] that stops, with an error, once `cancel` is cancelled. An answer
+/// that finished at the same moment is dropped too.
+pub fn chat_cancellable(
+    model: &dyn ModelProvider,
+    system: &str,
+    conversation: &[ChatMessage],
+    message: &str,
+    cancel: &CancelToken,
+) -> AppResult<Completion> {
     let mut history = conversation.to_vec();
     loop {
         let mut messages = history.clone();
@@ -123,7 +152,16 @@ pub fn chat(
             json_schema: None,
         };
         if history.is_empty() || fits(model, &req) {
-            return complete(model, req);
+            let completion = complete_with_access(
+                model,
+                req,
+                RemoteConsent::NOT_GRANTED,
+                ModelAccess::cancellable(cancel.clone()),
+            );
+            if cancel.is_cancelled() {
+                return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+            }
+            return completion;
         }
         history.remove(0);
         while history.first().is_some_and(|m| m.role == "assistant") {
@@ -1653,6 +1691,17 @@ mod tests {
         assert!(estimate_tokens(&"word ".repeat(300)) >= 500);
         assert!(estimate_tokens("{\"a\":[1,2,3]}") >= estimated_tokens("{\"a\":[1,2,3]}"));
         assert_eq!(estimate_tokens(""), 1);
+    }
+
+    #[test]
+    fn a_stopped_chat_returns_no_answer_even_when_the_model_finished() {
+        let model = ScriptedModel::new("Answer");
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        assert!(matches!(
+            chat_cancellable(&model, "context", &[], "Question?", &cancel),
+            Err(AppError::ModelUnavailable(message)) if message.contains("stopped")
+        ));
     }
 
     #[test]

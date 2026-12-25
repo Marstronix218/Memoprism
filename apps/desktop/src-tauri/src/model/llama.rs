@@ -969,7 +969,7 @@ impl ModelProvider for LlamaServerModel {
         self.inner.manifest.context_window
     }
 
-    fn complete(&self, req: CompletionRequest, _access: ModelAccess) -> AppResult<Completion> {
+    fn complete(&self, req: CompletionRequest, access: ModelAccess) -> AppResult<Completion> {
         let endpoint = self
             .inner
             .endpoint
@@ -978,13 +978,14 @@ impl ModelProvider for LlamaServerModel {
             .and_then(|endpoint| endpoint.clone())
             .ok_or_else(|| AppError::ModelUnavailable("The local model isn't ready yet.".into()))?;
         let body = serde_json::to_vec(&chat_request_body(self.id(), &req))?;
-        let response = unix_http::request(
+        let response = unix_http::request_cancellable(
             &endpoint.socket,
             "POST",
             "/v1/chat/completions",
             Some(&endpoint.api_key),
             Some(&body),
             REQUEST_TIMEOUT,
+            access.cancel_token(),
         )
         .map_err(|error| {
             AppError::ModelUnavailable(format!(
