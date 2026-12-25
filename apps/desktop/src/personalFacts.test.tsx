@@ -36,11 +36,37 @@ describe("facts on Now", () => {
   it("asks about stale plans first and says what Yes shares", async () => {
     const section = await openNow();
 
-    const rows = within(section).getAllByRole("listitem").filter((item) => item.classList.contains("fact-row"));
-    expect(rows.map((item) => item.querySelector(".fact-text")?.textContent)).toEqual([MARATHON, TOKYO, GUITAR]);
+    const rows = within(section).getAllByRole("listitem").filter((item) => item.classList.contains("fact-card"));
+    expect(rows.map((item) => item.querySelector(".fact-card-text")?.textContent)).toEqual([MARATHON, TOKYO, GUITAR]);
     expect(section).toHaveTextContent("Yes shares that fact with every app you let read your profile.");
     expect(rows[0]).toHaveTextContent("Still true?");
     expect(within(rows[0]).queryByRole("button", { name: "Edit" })).not.toBeInTheDocument();
+  });
+
+  it("shows the reason and ruled-out text a stale plan would share again", async () => {
+    const facts = previewFacts();
+    vi.spyOn(api, "personalFacts").mockResolvedValue({
+      ...facts, needsReview: facts.needsReview.map((fact) => ({ ...fact, reason: "To get outside more", ruledOut: "A full marathon" })),
+    });
+    const card = row(await openNow(), MARATHON);
+
+    expect(card).toHaveTextContent("Why: To get outside more");
+    expect(card).toHaveTextContent("Ruled out: A full marathon");
+  });
+
+  it("counts the days seen only when the evidence reaches back to the first one", async () => {
+    const facts = previewFacts();
+    const [tokyo, guitar] = facts.suggested;
+    vi.spyOn(api, "personalFacts").mockResolvedValue({
+      ...facts, suggested: [{ ...tokyo, firstSupportedAt: tokyo.firstSupportedAt - 10 * 86_400 }, guitar],
+    });
+    const section = await openNow();
+
+    expect(within(row(section, GUITAR)).getByRole("img", { name: /^Seen on / })).toBeInTheDocument();
+    expect(row(section, GUITAR)).toHaveTextContent("Seen on 2 days");
+    expect(within(row(section, TOKYO)).queryByRole("img", { name: /^Seen on / })).not.toBeInTheDocument();
+    expect(row(section, TOKYO)).toHaveTextContent(/Seen from .+ to /);
+    expect(row(section, TOKYO)).not.toHaveTextContent(/Seen on \d+ days/);
   });
 
   it("approves a suggestion with Yes", async () => {

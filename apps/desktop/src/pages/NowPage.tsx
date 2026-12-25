@@ -1,4 +1,7 @@
-import { ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, History, Plus, RotateCcw, Search, SquarePen } from "lucide-react";
+import {
+  ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FolderPlus, GitCompareArrows, Heart, History, Inbox,
+  KeyRound, Lightbulb, OctagonAlert, Pin, Plus, RotateCcw, Ruler, Search, Signpost, SquarePen, Target, UserCheck, type LucideIcon,
+} from "lucide-react";
 import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -9,6 +12,7 @@ import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
+import { ProjectMark } from "../components/projects/ProjectMark";
 import { requestCreateProject } from "../components/projects/projectShared";
 import { errorMessage } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
@@ -37,6 +41,8 @@ import type {
   BriefSectionId,
   ChatMessage,
   McpRequest,
+  MemoryKind,
+  MemoryProvenance,
   ModelStatus,
   PredictionDashboard,
   ProjectBrief,
@@ -47,6 +53,7 @@ import type {
   WorkSearchResult,
   WorkThread,
 } from "../types";
+import "./home.css";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
 export const FOCUS_ASK_EVENT = "memoprism:focus-ask";
@@ -116,13 +123,22 @@ function ContinueWorking() {
   const { projects } = useAppStatus();
   const now = useNow(60_000);
   const [briefFor, setBriefFor] = useState<string>();
+  const briefId = useId();
+  const cardsRef = useRef<HTMLUListElement>(null);
   const all = projects.data ?? [];
   const list = continueWorking(all);
   const suggested = all.filter((project) => project.status === "suggested").length;
+  const briefed = list.find((project) => project.id === briefFor);
+
+  // The panel sits below the cards, away from its button: closing it returns there.
+  const closeBrief = () => {
+    cardsRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus();
+    setBriefFor(undefined);
+  };
 
   return (
-    <section className="home-section" aria-labelledby="home-continue-title">
-      <div className="home-section-head">
+    <section className="home-block" aria-labelledby="home-continue-title">
+      <div className="home-block-head">
         <h2 id="home-continue-title">Continue working</h2>
         {list.length > 0 && <a className="now-link" href="#/projects">All projects <ChevronRight size={14} aria-hidden="true" /></a>}
       </div>
@@ -131,9 +147,9 @@ function ContinueWorking() {
       ) : projects.error && !projects.data ? (
         <p className="now-error" role="alert">Couldn't load your projects: {projects.error} <Button variant="secondary" size="sm" onClick={() => void projects.reload()}>Try again</Button></p>
       ) : list.length === 0 ? (
-        <div className="home-empty">
+        <div className="home-blank">
           <p>No projects yet. Create one for work you want Memoprism to keep together{suggested > 0 ? ", or review the ones it noticed" : ""}.</p>
-          <div className="home-empty-actions">
+          <div className="home-blank-actions">
             <Button variant="primary" size="sm" icon={<Plus size={15} />} onClick={requestCreateProject}>Create project</Button>
             {suggested > 0 && <a className="ghost-button" href="#/projects">Review {suggested} suggested project{suggested === 1 ? "" : "s"}</a>}
           </div>
@@ -141,37 +157,36 @@ function ContinueWorking() {
         </div>
       ) : (
         <>
-          <ul className="home-projects">
-            {list.map((project) => (
-              <li key={project.id} className="home-project">
-                <div className="home-project-row">
-                  <div className="home-project-main">
-                    <div className="home-project-title">
-                      <a href={projectHref(project.id)} title={project.name}>{project.name}</a>
-                      <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
-                    </div>
-                    {project.latestHeadline && <p>{project.latestHeadline}</p>}
-                  </div>
-                  <button
-                    type="button"
-                    className="home-project-brief"
-                    aria-expanded={briefFor === project.id}
-                    aria-label={`Prepare an AI brief for ${project.name}`}
-                    onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
-                  >
-                    <Copy size={14} aria-hidden="true" />Prepare an AI brief
-                  </button>
+          <ul ref={cardsRef} className="home-cards" data-count={list.length}>
+            {list.map((project, index) => (
+              <li key={project.id} className={`home-card${index === 0 ? " is-featured" : ""}`}>
+                <ProjectMark project={project} size={index === 0 ? "lg" : "md"} />
+                <div className="home-card-title">
+                  <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
+                  <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
                 </div>
-                {briefFor === project.id && (
-                  <div className="home-project-panel">
-                    <ProjectBriefPanel projectId={project.id} name={project.name} onClose={() => setBriefFor(undefined)} />
-                  </div>
-                )}
+                {project.latestHeadline && <p className="home-card-latest" title={project.latestHeadline}>{project.latestHeadline}</p>}
+                <button
+                  type="button"
+                  className="home-card-brief"
+                  aria-expanded={briefFor === project.id}
+                  aria-controls={briefFor === project.id ? briefId : undefined}
+                  aria-label={`Prepare an AI brief for ${project.name}`}
+                  onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
+                >
+                  <Copy size={14} aria-hidden="true" />Prepare an AI brief
+                </button>
               </li>
             ))}
           </ul>
+          {briefed && (
+            <div id={briefId} className="home-brief" role="group" aria-labelledby={`${briefId}-title`}>
+              <h3 id={`${briefId}-title`}>AI brief for {briefed.name}</h3>
+              <ProjectBriefPanel projectId={briefed.id} name={briefed.name} onClose={closeBrief} />
+            </div>
+          )}
           {!list.some((project) => project.lastActiveAt) && (
-            <div className="home-empty">
+            <div className="home-blank">
               <p>No activity on your projects yet. As you work, Memoprism links what it sees to them.</p>
               <CaptureNote />
             </div>
@@ -199,8 +214,13 @@ function CaptureNote() {
 
 /* Needs your attention and Recently remembered ----------------------------- */
 
+type AttentionKind = "request" | "suggestion" | "conflict" | "update";
+
+const ATTENTION_ICONS: Record<AttentionKind, LucideIcon> = { request: KeyRound, suggestion: FolderPlus, conflict: GitCompareArrows, update: Inbox };
+
 interface AttentionItem {
   id: string;
+  kind: AttentionKind;
   text: string;
   href: string;
   action: string;
@@ -224,18 +244,18 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (pending.length) {
-    items.push({ id: "agent-requests", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
+    items.push({ id: "agent-requests", kind: "request", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
   }
   const suggested = projects.filter((project) => project.status === "suggested").length;
   if (suggested) {
-    items.push({ id: "suggestions", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
+    items.push({ id: "suggestions", kind: "suggestion", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
   }
   const active = projects.filter((project) => project.status === "active");
   for (const entry of memory) {
     const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
     const conflicts = entry.items.filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
     if (project && conflicts) {
-      items.push({ id: `conflicts-${project.id}`, text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
+      items.push({ id: `conflicts-${project.id}`, kind: "conflict", text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
     }
   }
   const updates = new Map<string, { project: ProjectRecord; count: number }>();
@@ -246,7 +266,7 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
     updates.set(project.id, { project, count: (updates.get(project.id)?.count ?? 0) + 1 });
   }
   for (const { project, count: value } of updates.values()) {
-    items.push({ id: `updates-${project.id}`, text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
+    items.push({ id: `updates-${project.id}`, kind: "update", text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
   }
   return items;
 }
@@ -273,6 +293,20 @@ export function recentlyRemembered(memory: ProjectMemory[], projects: ProjectRec
     .slice(0, REMEMBERED_LIMIT);
 }
 
+const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> = {
+  objective: { label: "Objective", icon: Target },
+  decision: { label: "Decision", icon: Signpost },
+  blocker: { label: "Blocker", icon: OctagonAlert },
+  open_question: { label: "Open question", icon: CircleHelp },
+  completed: { label: "Done", icon: CircleCheck },
+  finding: { label: "Finding", icon: Lightbulb },
+  constraint: { label: "Constraint", icon: Ruler },
+  preference: { label: "Preference", icon: Heart },
+  fact: { label: "Fact", icon: Pin },
+};
+
+const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
+
 /** Both read project memory, so they share one request. */
 function HomeMemory() {
   const { projects, mcp } = useAppStatus();
@@ -290,40 +324,53 @@ function HomeMemory() {
   });
   const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);
 
+  if (!attention.length && !remembered.length) return null;
   return (
-    <>
+    <div className="home-pair">
       {attention.length > 0 && (
-        <section className="home-section" aria-labelledby="home-attention-title">
-          <div className="home-section-head"><h2 id="home-attention-title">Needs your attention</h2></div>
-          <ul className="home-list">
-            {attention.map((item) => (
-              <li key={item.id} className="home-item">
-                <span>{item.text}</span>
-                <a className="now-link" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
-              </li>
-            ))}
+        <section className="home-block" aria-labelledby="home-attention-title">
+          <div className="home-block-head"><h2 id="home-attention-title">Needs your attention</h2></div>
+          <ul className="home-tasks">
+            {attention.map((item) => {
+              const Icon = ATTENTION_ICONS[item.kind];
+              return (
+                <li key={item.id} className={`home-task is-${item.kind}`}>
+                  <div className="home-task-what">
+                    <span className="home-task-icon" aria-hidden="true"><Icon size={17} /></span>
+                    <span>{item.text}</span>
+                  </div>
+                  <a className="home-task-action" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
       {remembered.length > 0 && (
-        <section className="home-section" aria-labelledby="home-remembered-title">
-          <div className="home-section-head"><h2 id="home-remembered-title">Recently remembered</h2></div>
-          <ul className="home-list">
-            {remembered.map(({ item, project }) => (
-              <li key={item.id} className="home-item home-memory">
-                <div>
-                  <span>{item.text}</span>
-                  <small>
-                    <a href={projectHref(project.id, "context")}>{project.name}</a>
-                    {" · "}{[item.kind === "decision" ? "Decision" : undefined, provenanceWords(item.provenance, item.sourceAgentName), relativeSeconds(item.updatedAt, now)].filter(Boolean).join(" · ")}
-                  </small>
-                </div>
-              </li>
-            ))}
-          </ul>
+        <section className="home-block" aria-labelledby="home-remembered-title">
+          <div className="home-block-head"><h2 id="home-remembered-title">Recently remembered</h2></div>
+          <ol className="home-trail">
+            {remembered.map(({ item, project }) => {
+              const { label, icon: Icon } = REMEMBERED_KINDS[item.kind];
+              const Source = PROVENANCE_ICONS[item.provenance];
+              return (
+                <li key={item.id} className="home-memo">
+                  <span className="home-memo-icon" aria-hidden="true"><Icon size={16} /></span>
+                  <div>
+                    <p className="home-memo-kind">
+                      <strong>{label}</strong><span aria-hidden="true"> · </span>
+                      <span className={`home-memo-source is-${item.provenance}`}><Source size={13} aria-hidden="true" />{provenanceWords(item.provenance, item.sourceAgentName)}</span>
+                    </p>
+                    <p className="home-memo-text">{item.text}</p>
+                    <small><a href={projectHref(project.id, "context")} title={project.name}>{project.name}</a><span>{relativeSeconds(item.updatedAt, now)}</span></small>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
         </section>
       )}
-    </>
+    </div>
   );
 }
 
