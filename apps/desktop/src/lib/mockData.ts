@@ -672,7 +672,7 @@ const mockMemoryItems: ProjectMemoryItem[] = [
     id: "mem-blocker", projectKey: "memoprism implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
     provenance: "inferred", status: "open", certainty: "medium", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(240), lastSupportedAt: unixMinutesAgo(90), updatedAt: unixMinutesAgo(90), userEdited: false,
-    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift" }],
+    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift", at: unixMinutesAgo(90) }],
   },
   {
     id: "mem-done", projectKey: "memoprism", kind: "completed", text: "Resolved: collector skips Memoprism's own windows",
@@ -695,6 +695,7 @@ const item = (memory: ProjectMemoryItem) => ({
   ...(memory.sourceAgentName ? { sourceAgentName: memory.sourceAgentName } : {}),
   createdAt: memory.createdAt, lastSupportedAt: memory.lastSupportedAt, updatedAt: memory.updatedAt,
   evidence: memory.evidence.flatMap((ref) => (ref.label ? [ref.label] : [])),
+  sources: memory.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])),
 });
 
 const emptyBasis = { sessions: 0, events: 0, files: 0, pages: 0, searches: 0, screenSummaries: 0, memoryItems: 0, agentReports: 0, samples: [] };
@@ -711,7 +712,7 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
     project: identity,
     lastActiveAt: unixMinutesAgo(12),
     recap: { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.", basis: "observed" },
-    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred" },
+    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred", at: unixMinutesAgo(75) },
     objective: byId("mem-objective"),
     decisions: [byId("mem-decision")],
     open: [byId("mem-blocker")],
@@ -751,6 +752,12 @@ const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string
 /** Sections a compact preview brief keeps (the real one trims to its token budget). */
 const MOCK_COMPACT_SECTIONS: BriefSectionId[] = ["project", "instructions", "objective", "current_work", "outstanding"];
 
+/** Lines of the sample brief that repeat what another section states, by that section: they go when it is unticked. */
+const MOCK_REPEATED_LINES: Partial<Record<BriefSectionId, string[]>> = {
+  outstanding: ["Accessibility permission prompt fails after reinstall"],
+  resources: ["collector.rs"],
+};
+
 export function mockProjectBrief(
   project: string,
   sections?: BriefSectionId[],
@@ -777,7 +784,13 @@ export function mockProjectBrief(
     const included = available && fits && (!sections?.length || sections.includes(section.id));
     return { ...section, available, included };
   });
-  const markdown = [...result.filter((section) => section.included).map((section) => section.markdown), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
+  const repeated = sections?.length ? Object.entries(MOCK_REPEATED_LINES).flatMap(([id, facts]) => (sections.includes(id as BriefSectionId) ? [] : facts)) : [];
+  const kept = (section: { id: BriefSectionId; markdown: string }) => {
+    if (own.some(({ id }) => id === section.id)) return section.markdown;
+    const lines = section.markdown.split("\n").filter((line) => !repeated.some((fact) => line.includes(fact)));
+    return lines.length > 1 ? lines.join("\n") : "";
+  };
+  const markdown = [...result.filter((section) => section.included).map(kept).filter(Boolean), "Ask me before assuming decisions or plans that are not listed here."].join("\n\n");
   return { markdown, sections: result, estimatedTokens: Math.ceil(markdown.length / 4), budgetTokens };
 }
 

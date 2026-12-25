@@ -493,7 +493,7 @@ pub const SESSION_CLAIM_KINDS: &[&str] = &[
 /// Version of the session-summary request (system prompt, example, user
 /// turn and schema). Sessions rejected under another version are retried
 /// once when it changes (`intelligence::summarize_tick`).
-pub(crate) const SESSION_SUMMARY_PROMPT_VERSION: u32 = 2;
+pub(crate) const SESSION_SUMMARY_PROMPT_VERSION: u32 = 3;
 
 const SESSION_SUMMARY_RULES: &str = "You write a short, factual log entry for one work session on one \
     project, using only the numbered lines of the input. Describe what the evidence shows and cite the ids \
@@ -511,11 +511,12 @@ const SESSION_SUMMARY_RULES: &str = "You write a short, factual log entry for on
     the same thing; else null.\n\
     3. claims: up to three {kind, text, evidence, relates_to}. Prefer `finding` (what the lines show: what \
     changed together, what was run, what the pages were about) and `open_question` (only a question a line \
-    itself states or searches for, such as an issue title, an error or a search, in its words; never \
+    itself states or searches for, such as an issue title, an error or a search, using its words but \
+    written as one complete, grammatical question ending in a question mark; never \
     one you think of yourself, such as whether tests pass or what else could change). Use `decision` only when a line itself says \
     decided, chose, switched, adopted or names an ADR/RFC; `completed` only when a line itself says \
     merged, passed, released, shipped, closed, fixed or done; `blocker` only when a line shows a failure. \
-    text: one short sentence without a subject. evidence: the supporting ids, at least one E id. \
+    text: one short sentence without a subject (a full question for `open_question`). evidence: the supporting ids, at least one E id. \
     relates_to: K ids the claim updates, else [].\n\
     Wording: opening or visiting something is not reading it (say visited, viewed or had open, never \
     read); editing a file is not completing the work; searching for an error does not mean the error \
@@ -540,7 +541,7 @@ pub(crate) const SESSION_SUMMARY_EXAMPLE: &str = "\nExample input:\n\
     [\"E1\",\"E2\",\"E3\"]},\"claims\":[{\"kind\":\"finding\",\"text\":\"Converter code and its tests \
     changed together\",\"evidence\":[\"E1\",\"E2\"],\"relates_to\":[]},{\"kind\":\"finding\",\"text\":\
     \"Converter tests were run in a terminal\",\"evidence\":[\"E5\"],\"relates_to\":[]},\
-    {\"kind\":\"open_question\",\"text\":\"How to parse mixed fractions in Python\",\"evidence\":\
+    {\"kind\":\"open_question\",\"text\":\"How do you parse mixed fractions in Python?\",\"evidence\":\
     [\"E4\"],\"relates_to\":[]}]}\n\
     Example input:\n\
     PROJECT: Trip Planning\n\

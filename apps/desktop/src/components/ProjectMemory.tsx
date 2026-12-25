@@ -1,5 +1,5 @@
 import { Check, MoreHorizontal, Plus, Trash2 } from "lucide-react";
-import { FormEvent, useId, useState } from "react";
+import { FormEvent, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { TextField } from "@/components/ui/text-field";
@@ -8,9 +8,11 @@ import { DetailFields, FactForm } from "./PersonalFacts";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
+import { activityHref } from "../lib/routes";
 import type {
   AgentProjectReport,
   DecisionDetails,
+  EvidenceSource,
   MemoryKind,
   MemoryProvenance,
   ProjectMemory,
@@ -70,6 +72,40 @@ export function DecisionWhy({ item }: { item: Pick<CorrectableItem, "reason" | "
   );
 }
 
+/** Links that open the activity behind a guess at its time. Activity the current exclusions hide has no entry here. */
+export function EvidenceLinks({ sources = [] }: { sources?: EvidenceSource[] }) {
+  if (!sources.length) return null;
+  return (
+    <small className="evidence-links">
+      Based on{" "}
+      {sources.map((source, index) => (
+        <span key={`${source.at}-${source.label}`}>
+          {index > 0 && ", "}
+          <a className="now-link" href={activityHref(new Date(source.at * 1000).toISOString())} title="See in Activity">{source.label}</a>
+        </span>
+      ))}
+    </small>
+  );
+}
+
+/**
+ * Where the keyboard goes when a correction removed the control it was on: this
+ * row, else the next or previous one, else the section's heading. The page never scrolls.
+ */
+function focusAfterCorrection(root: HTMLElement | null): () => void {
+  const row = root?.closest("li");
+  const section = row?.closest("section");
+  const rows = [row, row?.nextElementSibling, row?.previousElementSibling];
+  return () => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const nearRow = rows.find((item) => item?.isConnected);
+    const near = nearRow?.querySelector<HTMLElement>(".memory-more") ?? nearRow?.querySelector<HTMLElement>("a, button");
+    const heading = section?.querySelector<HTMLElement>("h2");
+    if (!near && heading) heading.tabIndex = -1;
+    (near ?? heading)?.focus({ preventScroll: true });
+  };
+}
+
 /**
  * Compact corrections for one memory item: a "more" button that reveals
  * That's right, Edit, Resolved/Reopen, Not right and Forget in place. A current
@@ -89,17 +125,21 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const groupId = useId();
+  const root = useRef<HTMLDivElement>(null);
   const short = item.text.length > 60 ? `${item.text.slice(0, 57)}…` : item.text;
 
   const run = async (action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
     setBusy(true);
     setError("");
+    const restoreFocus = focusAfterCorrection(root.current);
     try {
       await (details ? api.projectMemoryAction(item.id, action, text, details) : api.projectMemoryAction(item.id, action, text));
       setEditing(false);
       setForm(undefined);
       setOpen(false);
       await onChanged(action);
+      // The list without the item renders first.
+      setTimeout(restoreFocus, 0);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -135,7 +175,7 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
   ].filter((entry) => !hide.includes(entry.action));
 
   return (
-    <div className="memory-actions">
+    <div className="memory-actions" ref={root}>
       <button
         type="button"
         className="memory-more"
@@ -373,6 +413,7 @@ function MemoryRow({ item, onChanged, historical = false }: { item: ProjectMemor
         <strong>{item.text}</strong>
         <DecisionWhy item={item} />
         <small>{meta}</small>
+        {item.provenance === "inferred" && <EvidenceLinks sources={item.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])).slice(0, 3)} />}
       </div>
       <span className={`provenance ${badge}`}>
         {item.provenance === "user_confirmed" && <Check size={13} aria-hidden="true" />}

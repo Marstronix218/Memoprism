@@ -111,7 +111,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
                     <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => setMerging(project)}>Merge with…</Button>
                     <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => void act(project, () => api.ignoreProjectSuggestion(project.id), `Ignored ${project.name}. Memoprism won't suggest it again.`)}>Ignore</Button>
                   </ProjectRow>
-                )) : <p className="projects-empty">No suggestions right now.</p>}
+                )) : <p className="projects-empty">{searching ? "No suggested project matches." : "No suggestions right now."}</p>}
               </ProjectSection>
             )}
             {show("archived") && (archived.length > 0 || filter === "archived") && (
@@ -129,7 +129,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
                       <ProjectRow key={project.id} project={project}>
                         <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.setProjectStatus(project.id, "active"), `Restored ${project.name}.`)}>Restore</Button>
                       </ProjectRow>
-                    )) : <p className="projects-empty">Nothing archived.</p>}
+                    )) : <p className="projects-empty">{searching ? "No archived project matches." : "Nothing archived."}</p>}
                   </ul>
                 )}
               </section>

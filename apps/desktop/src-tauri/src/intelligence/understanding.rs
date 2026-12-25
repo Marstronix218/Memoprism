@@ -89,6 +89,9 @@ pub(crate) struct Statement {
     pub text: String,
     /// `observed` (read off evidence) or `inferred` (a validated model summary).
     pub basis: &'static str,
+    /// When the session an inferred statement describes started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -117,6 +120,17 @@ pub(crate) struct UnderstandingItem {
     /// Short labels of what supports it (app only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    /// Supporting activity the app can open at its time (app only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<EvidenceSource>,
+}
+
+/// A piece of supporting activity the current exclusions allow, and when it happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EvidenceSource {
+    pub label: String,
+    pub at: i64,
 }
 
 impl UnderstandingItem {
@@ -147,6 +161,8 @@ pub(crate) struct ProgressItem {
     pub item_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<EvidenceSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -635,6 +651,7 @@ fn note_item(note: &Note) -> UnderstandingItem {
         last_supported_at: note.at,
         updated_at: note.at,
         evidence: Vec::new(),
+        sources: Vec::new(),
     }
 }
 
@@ -736,6 +753,23 @@ fn to_item(rules: &Exclusions, item: &MemoryItem, purpose: Purpose) -> Option<Un
                 .take(3)
                 .collect()
         },
+        sources: if purpose.compact() {
+            Vec::new()
+        } else {
+            let mut sources: Vec<EvidenceSource> = Vec::new();
+            for reference in &item.evidence {
+                let (Some(label), Some(at)) = (&reference.label, reference.at) else {
+                    continue;
+                };
+                if let Some(label) = clean(rules, label, LABEL_MAX_CHARS) {
+                    if !sources.iter().any(|source| source.label == label) {
+                        sources.push(EvidenceSource { label, at });
+                    }
+                }
+            }
+            sources.truncate(3);
+            sources
+        },
     })
 }
 
@@ -806,6 +840,8 @@ fn resources(
 ) -> Vec<Resource> {
     struct Tally {
         resource: Resource,
+        /// Files only: tells the same path in two workspaces apart.
+        workspace: Option<String>,
         score: f64,
     }
     let mut files: Vec<(String, Tally)> = Vec::new();
@@ -832,6 +868,7 @@ fn resources(
                 None => windows.push((
                     key,
                     Tally {
+                        workspace: None,
                         resource: Resource {
                             kind: if window.document { "doc" } else { "window" },
                             label,
@@ -866,6 +903,10 @@ fn resources(
                 None => files.push((
                     key,
                     Tally {
+                        workspace: file
+                            .workspace
+                            .as_deref()
+                            .and_then(|name| clean(rules, name, LABEL_MAX_CHARS)),
                         resource: Resource {
                             kind: "file",
                             label,
@@ -908,6 +949,7 @@ fn resources(
                 None => pages.push((
                     key,
                     Tally {
+                        workspace: None,
                         resource: Resource {
                             kind: if is_doc_like(page.title.as_deref(), url.as_deref()) {
                                 "doc"
@@ -923,6 +965,22 @@ fn resources(
                         score,
                     },
                 )),
+            }
+        }
+    }
+    let path = |tally: &Tally| {
+        let resource = &tally.resource;
+        resource.detail.clone().unwrap_or(resource.label.clone())
+    };
+    let paths = files
+        .iter()
+        .map(|(_, tally)| path(tally))
+        .collect::<Vec<_>>();
+    for (index, (_, tally)) in files.iter_mut().enumerate() {
+        let own = &paths[index];
+        if paths.iter().filter(|other| *other == own).count() > 1 {
+            if let Some(workspace) = &tally.workspace {
+                tally.resource.detail = Some(format!("{workspace}/{own}"));
             }
         }
     }
@@ -1173,19 +1231,21 @@ fn build_understanding(
         Some(Statement {
             text,
             basis: "observed",
+            at: None,
         })
     });
     let narrative = recap_session
-        .and_then(|session| session_narrative(rules, session))
+        .and_then(|session| Some((session_narrative(rules, session)?, session.started_at)))
         .or_else(|| {
             sessions
                 .iter()
                 .take(3)
-                .find_map(|session| session_narrative(rules, session))
+                .find_map(|session| Some((session_narrative(rules, session)?, session.started_at)))
         })
-        .map(|text| Statement {
+        .map(|(text, started_at)| Statement {
             text,
             basis: "inferred",
+            at: Some(started_at),
         });
 
     // Items, cleaned; conflicting ones only feed uncertainties.
@@ -1261,6 +1321,7 @@ fn build_understanding(
                 last_supported_at: context.updated_at,
                 updated_at: context.updated_at,
                 evidence: Vec::new(),
+                sources: Vec::new(),
             }),
             learned_objective,
         ),
@@ -1366,6 +1427,7 @@ fn build_understanding(
             source_agent_name: item.source_agent_name.clone(),
             item_id: Some(item.id.clone()),
             session_id: None,
+            sources: item.sources.clone(),
         })
         .collect::<Vec<_>>();
     progress.extend(
@@ -1381,6 +1443,7 @@ fn build_understanding(
                     source_agent_name: None,
                     item_id: None,
                     session_id: Some(session.id.clone()),
+                    sources: Vec::new(),
                 })
             }),
     );
@@ -2845,8 +2908,59 @@ impl DraftSection {
     }
 }
 
-fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
+/// Whether `text` contains `name` as a whole ("main.rs", not in "domain.rs"), ignoring case.
+fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    let word = |character: Option<char>| character.is_some_and(char::is_alphanumeric);
+    !name.is_empty()
+        && text.match_indices(&name).any(|(at, _)| {
+            !word(text[..at].chars().next_back()) && !word(text[at + name.len()..].chars().next())
+        })
+}
+
+/// Every section, with the lines a brief of the `wanted` ones may hold: what
+/// an unwanted section states is left out of the others too. The user's own
+/// text and the resources they attached are never changed.
+fn draft_sections(
+    understanding: &ProjectUnderstanding,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Vec<DraftSection> {
     let u = understanding;
+    // What the unwanted sections state, as their items' texts.
+    let mut left_out: Vec<String> = Vec::new();
+    for (id, items) in [
+        ("objective", u.objective.iter().collect::<Vec<_>>()),
+        ("decisions", u.decisions.iter().collect()),
+        ("outstanding", u.open.iter().chain(&u.stale).collect()),
+    ] {
+        if !wanted(id) {
+            left_out.extend(items.iter().map(|item| item.text.to_lowercase()));
+        }
+    }
+    if !wanted("recent_progress") {
+        left_out.extend(u.progress.iter().map(|item| item.text.to_lowercase()));
+    }
+    let repeats = |text: &str| {
+        let text = text.to_lowercase();
+        left_out
+            .iter()
+            .any(|fact| text == *fact || text.contains(&format!("\"{fact}\"")))
+    };
+    // Recaps and session headlines are built from files and pages, so they go
+    // with "Files and sources" when they name one of them.
+    let sources = u
+        .resources
+        .iter()
+        .filter(|_| !wanted("resources"))
+        .flat_map(|resource| {
+            // A window's detail is only its app.
+            let detail = (resource.kind == "file" || resource.url.is_some())
+                .then_some(resource.detail.as_ref())
+                .flatten();
+            std::iter::once(&resource.label).chain(detail)
+        })
+        .collect::<Vec<_>>();
+    let names_source = |text: &str| sources.iter().any(|source| names(text, source));
     let mut project_lines = vec![format!(
         "Prepared by Memoprism from my local activity, {}. Unmarked lines were observed; lines starting [inferred] are Memoprism's guess, [confirmed] came from me, [reported by …] came from a coding agent.",
         date_label(u.generated_at)
@@ -2861,17 +2975,22 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let objective = u
         .objective
         .iter()
+        .filter(|item| !repeats(&item.text))
         .map(|item| item_line(item, false))
         .collect::<Vec<_>>();
 
     let mut current = Vec::new();
-    if let Some(recap) = &u.recap {
+    if let Some(recap) = u.recap.as_ref().filter(|recap| !names_source(&recap.text)) {
         current.push(format!("- {}", recap.text));
     }
-    if let Some(narrative) = &u.narrative {
+    if let Some(narrative) = u
+        .narrative
+        .as_ref()
+        .filter(|narrative| !names_source(&narrative.text))
+    {
         current.push(format!("- [inferred] {}", narrative.text));
     }
-    if let Some(session) = u.sessions.first() {
+    if let Some(session) = u.sessions.first().filter(|_| wanted("resources")) {
         if !session.files.is_empty() {
             current.push(format!(
                 "- Files in the last session: {}",
@@ -2883,8 +3002,15 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let mut progress = u
         .progress
         .iter()
-        // The recap already states the last session.
-        .filter(|item| u.recap.as_ref().is_none_or(|recap| recap.text != item.text))
+        // The recap already states the last session (with its date or a count around it).
+        .filter(|item| {
+            item.session_id.is_none()
+                || (!names_source(&item.text)
+                    && u.recap
+                        .as_ref()
+                        .is_none_or(|recap| !recap.text.contains(&item.text)))
+        })
+        .filter(|item| !repeats(&item.text))
         .map(|item| {
             format!(
                 "- {}{} ({})",
@@ -2894,7 +3020,11 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
             )
         })
         .collect::<Vec<_>>();
-    for item in u.history.iter().filter(|item| item.status == "resolved") {
+    for item in u
+        .history
+        .iter()
+        .filter(|item| item.status == "resolved" && !repeats(&item.text))
+    {
         let text = if item.text.to_lowercase().starts_with("resolved") {
             item.text.clone()
         } else {
@@ -2915,12 +3045,14 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let decisions = u
         .decisions
         .iter()
+        .filter(|item| !repeats(&item.text))
         .map(|item| item_line(item, true))
         .collect::<Vec<_>>();
 
     let mut outstanding = u
         .open
         .iter()
+        .filter(|item| !repeats(&item.text))
         .map(|item| {
             let line = item_line(item, false);
             if item.kind == MemoryKind::Blocker {
@@ -2933,12 +3065,20 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     outstanding.extend(
         u.stale
             .iter()
+            .filter(|item| !repeats(&item.text))
             .map(|item| format!("- {} (no activity for three weeks)", item.text)),
     );
 
     let resources = u
         .resources
         .iter()
+        .filter(|resource| {
+            wanted("knowledge")
+                || resource.url.is_none()
+                || u.knowledge
+                    .iter()
+                    .all(|attached| attached.url != resource.url)
+        })
         .map(|resource| match (resource.kind, &resource.url) {
             ("file", _) => format!(
                 "- {}",
@@ -2952,6 +3092,7 @@ fn draft_sections(understanding: &ProjectUnderstanding) -> Vec<DraftSection> {
     let uncertainties = u
         .uncertainties
         .iter()
+        .filter(|text| !repeats(text))
         .map(|text| format!("- {text}"))
         .collect::<Vec<_>>();
 
@@ -3054,22 +3195,16 @@ pub(crate) fn render_brief(
     sections: Option<&[String]>,
     budget_tokens: usize,
 ) -> ProjectBrief {
-    let drafts = draft_sections(understanding);
+    let drafts = draft_sections(understanding, &|_| true);
     let wanted = |id: &str| {
         sections
             .filter(|list| !list.is_empty())
             .is_none_or(|list| list.iter().any(|wanted| wanted == id))
     };
-    let mut included = drafts
-        .iter()
+    let mut included = draft_sections(understanding, &wanted)
+        .into_iter()
         .filter(|draft| !draft.lines.is_empty() || draft.id == "project")
         .filter(|draft| wanted(draft.id))
-        .map(|draft| DraftSection {
-            id: draft.id,
-            title: draft.title.clone(),
-            lines: draft.lines.clone(),
-            rank: draft.rank,
-        })
         .collect::<Vec<_>>();
     let compose = |included: &[DraftSection], footer: bool| {
         let mut parts = included
@@ -4273,6 +4408,99 @@ mod tests {
         );
         assert!(chosen.markdown.contains("## Open items"));
         assert!(!chosen.markdown.contains("## Decisions"));
+    }
+
+    #[test]
+    fn an_unticked_section_does_not_come_back_in_another() {
+        let db = busy();
+        let stale = add_user_item(
+            &db,
+            "Ledger API",
+            MemoryKind::OpenQuestion,
+            "Is the archive bucket still needed?",
+            NOW - 30 * DAY,
+        )
+        .unwrap();
+        // Only guesses go stale.
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET provenance='inferred' WHERE id=?1",
+                [&stale.id],
+            )
+            .unwrap();
+        memory_store::mark_stale(&db.conn(), NOW).unwrap();
+        let mut understanding = understand(&db, "Ledger API", Purpose::Brief);
+        let decision = understanding.decisions[0].text.clone();
+        let objective = understanding.objective.as_ref().unwrap().text.clone();
+        for text in [&decision, &objective] {
+            understanding
+                .uncertainties
+                .push(format!("Claude Code reported a change to \"{text}\"."));
+        }
+        let full = render_brief(&understanding, None, 8_000);
+        let without = |unticked: &str| {
+            let wanted = full
+                .sections
+                .iter()
+                .filter(|section| section.id != unticked)
+                .map(|section| section.id.to_string())
+                .collect::<Vec<_>>();
+            render_brief(&understanding, Some(&wanted), 8_000).markdown
+        };
+        for (section, fact) in [
+            ("decisions", decision.as_str()),
+            ("objective", objective.as_str()),
+            ("outstanding", "Is the archive bucket still needed?"),
+        ] {
+            assert!(
+                full.markdown.matches(fact).count() > 1,
+                "{fact}: {}",
+                full.markdown
+            );
+            let brief = without(section);
+            assert!(!brief.contains(fact), "{section}: {brief}");
+        }
+        // The recap and "Files in the last session" name the files, too.
+        assert!(full.markdown.matches("invoice_export.rs").count() > 1);
+        let brief = without("resources");
+        assert!(!brief.contains("invoice_export.rs"), "{brief}");
+        assert!(brief.contains(&decision), "{brief}");
+        // Unticking "Current focus" does not move the last session to progress.
+        let last = &understanding.sessions[0].headline;
+        assert!(full.markdown.contains(last.as_str()));
+        assert!(!without("current_work").contains(last.as_str()));
+    }
+
+    #[test]
+    fn the_same_file_in_two_workspaces_says_which() {
+        let db = database(&["Ledger API"]);
+        let start = NOW - 3 * HOUR;
+        insert(
+            &db,
+            &[
+                focus(start, "Code", "main.rs — Ledger API"),
+                save(start + MIN, "ledger-api", "src/main.rs"),
+                save(start + 2 * MIN, "ledger-api-tools", "src/main.rs"),
+                save(start + 3 * MIN, "ledger-api", "src/rounding.rs"),
+            ],
+        );
+        refresh_sessions(&db, NOW).unwrap();
+        let understanding = understand(&db, "Ledger API", Purpose::Ui);
+        let mut details = understanding
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == "file")
+            .filter_map(|resource| resource.detail.as_deref())
+            .collect::<Vec<_>>();
+        details.sort();
+        assert_eq!(
+            details,
+            [
+                "ledger-api-tools/src/main.rs",
+                "ledger-api/src/main.rs",
+                "src/rounding.rs"
+            ]
+        );
     }
 
     #[test]

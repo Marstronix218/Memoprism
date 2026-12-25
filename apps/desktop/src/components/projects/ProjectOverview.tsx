@@ -3,12 +3,12 @@ import { FormEvent, ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "../ui";
-import { DecisionWhy, MemoryActions, relativeSeconds } from "../ProjectMemory";
+import { DecisionWhy, EvidenceLinks, MemoryActions, relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
-import { domainFromUrl } from "../../lib/format";
 import { projectHref, searchHref } from "../../lib/routes";
+import { displayUrl } from "../../lib/workRecap";
 import { ProjectAsk, ProjectBriefPanel } from "../../pages/NowPage";
 import type { ProjectContext, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
 import { ContextFieldForm, SaveStatus } from "./ProjectContextTab";
@@ -51,6 +51,7 @@ function Claim({ item, onChanged, note }: { item: UnderstandingItem; onChanged: 
         <span title={item.reasoning && !item.reason ? `Why: ${item.reasoning}` : undefined}>{item.text}</span>
         {(item.reason || item.ruledOut) && <DecisionWhy item={item} />}
         <small>{meta}</small>
+        {item.provenance === "inferred" && <EvidenceLinks sources={item.sources} />}
       </div>
       <MemoryActions item={item} onChanged={onChanged} />
     </li>
@@ -94,21 +95,23 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
           <h2 id="overview-leftoff-title">Where you left off</h2>
           {lastActive && <small>Last active {relativeSeconds(lastActive, now)}</small>}
         </div>
-        {understanding.loading && !understanding.data && <p className="field-hint" role="status">Reading this project's recent work…</p>}
-        {understanding.error && !understanding.data && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
-        {data?.recap && <p className="overview-lede">{data.recap.text}</p>}
-        {data?.narrative && <p className="overview-likely"><span>Memoprism's guess:</span> {data.narrative.text}</p>}
-        {!data?.recap && !data?.narrative && understanding.data !== undefined && (
-          <p className="overview-lede is-quiet">
-            {project.latestHeadline ?? "Memoprism hasn't seen work for this project yet. As you work, the files, pages and decisions it notices show up here."}
-          </p>
-        )}
+        {/* Above what loads, so the buttons never move. */}
         <div className="overview-actions">
           <Button variant={briefOpen ? "secondary" : "primary"} icon={<Copy size={15} />} aria-expanded={briefOpen} onClick={() => setBriefOpen((open) => !open)}>Prepare an AI brief</Button>
           <a className="ghost-button" href={projectHref(project.id, "history")}><History size={15} aria-hidden="true" /> View history</a>
           <a className="ghost-button" href={searchHref({ projectId: project.id })}><Search size={15} aria-hidden="true" /> Search this project</a>
         </div>
         {briefOpen && <ProjectBriefPanel projectId={project.id} name={project.name} revision={revision} onClose={() => setBriefOpen(false)} />}
+        {understanding.loading && !understanding.data && <p className="field-hint" role="status">Reading this project's recent work…</p>}
+        {understanding.error && !understanding.data && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
+        {data?.recap && <p className="overview-lede">{data.recap.text}</p>}
+        {data?.narrative && <p className="overview-likely"><span>Memoprism's guess:</span> {data.narrative.text}</p>}
+        {data?.narrative?.at && <EvidenceLinks sources={[{ label: "that work session", at: data.narrative.at }]} />}
+        {!data?.recap && !data?.narrative && understanding.data !== undefined && (
+          <p className="overview-lede is-quiet">
+            {project.latestHeadline ?? "Memoprism hasn't seen work for this project yet. As you work, the files, pages and decisions it notices show up here."}
+          </p>
+        )}
       </section>
 
       <ObjectiveSection project={project} context={context} inferred={data?.objective} onCorrected={corrected} />
@@ -131,6 +134,7 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
                 <div>
                   <span>{item.text}</span>
                   <small>{[relativeSeconds(item.at, now), provenanceLabel(item.provenance, item.sourceAgentName)].join(" · ")}</small>
+                  {item.provenance === "inferred" && <EvidenceLinks sources={item.sources} />}
                 </div>
               </li>
             )}
@@ -150,12 +154,13 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
 function ResourceItem({ resource, now }: { resource: ProjectResource; now: Date }) {
   const [failed, setFailed] = useState(false);
   const url = reopenableWebUrl(resource.url);
-  const where = resource.detail ?? (url ? domainFromUrl(url) : undefined);
+  // Host and path (never the query) tell pages with the same title apart.
+  const where = url ? displayUrl(url) : resource.detail;
   return (
     <li className="overview-resource">
       <div>
         {resource.kind === "file" ? <code title={resource.detail ?? resource.label}>{resource.label}</code> : <span title={resource.label}>{resource.label}</span>}
-        <small>{[where, relativeSeconds(resource.lastAt, now), failed ? "Couldn't open" : undefined].filter(Boolean).join(" · ")}</small>
+        <small title={where}>{[where, relativeSeconds(resource.lastAt, now), failed ? "Couldn't open" : undefined].filter(Boolean).join(" · ")}</small>
       </div>
       {url && (
         <button type="button" className="now-open" aria-label={`Open ${resource.label} in your browser`} onClick={() => { setFailed(false); void api.openResource(url).catch(() => setFailed(true)); }}>

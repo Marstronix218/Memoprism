@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
@@ -9,7 +9,7 @@ import type { MemoryProvenance, ProjectRecord } from "../../types";
 import { relativeSeconds } from "../ProjectMemory";
 
 export const PROJECT_NAME_LIMIT = 120;
-export const PROJECT_DESCRIPTION_LIMIT = 2_000;
+export const PROJECT_DESCRIPTION_LIMIT = 1_000;
 
 /** Fired by the sidebar, the command menu and All projects; the shell opens one dialog. */
 export const CREATE_PROJECT_EVENT = "memoprism:create-project";
@@ -51,13 +51,17 @@ export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
   const [nameError, setNameError] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const nameRef = useRef<HTMLInputElement>(null);
 
+  // The pressed button is disabled while saving, which drops its focus: a failure returns it to the name.
+  useEffect(() => { if (error) nameRef.current?.focus(); }, [error]);
   useEffect(() => { if (name.trim()) setNameError(""); }, [name]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!name.trim()) {
       setNameError("Give the project a name.");
+      nameRef.current?.focus();
       return;
     }
     setSaving(true);
@@ -74,10 +78,12 @@ export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="Create project" onClose={() => { if (!saving) onClose(); }}>
-      <form className="stack-form" noValidate onSubmit={(event) => void submit(event)}>
+      <form className="stack-form create-project-form" noValidate onSubmit={(event) => void submit(event)}>
         <TextField
+          ref={nameRef}
           label="Project name"
           data-autofocus
+          counter
           required
           maxLength={PROJECT_NAME_LIMIT}
           value={name}
@@ -88,6 +94,7 @@ export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
         <TextArea
           label="What are you working on?"
           optional
+          counter
           maxLength={PROJECT_DESCRIPTION_LIMIT}
           minRows={3}
           value={description}

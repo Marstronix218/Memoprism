@@ -111,7 +111,7 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
   const togglePin = () => void run(() => api.updateProject(project.id, { pinned: !project.pinned }));
   const setArchived = (archived: boolean) => void run(
     () => api.setProjectStatus(project.id, archived ? "archived" : "active"),
-    archived ? `Archived ${project.name}. AI apps can't read it until you restore it.` : `Restored ${project.name}.`,
+    archived ? `Archived ${project.name}. AI apps can't open it as a project until you restore it.` : `Restored ${project.name}.`,
   );
 
   return (
@@ -181,7 +181,7 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
 
       {project.status === "archived" && (
         <div className="project-banner" role="note">
-          <span>Archived. Memoprism keeps its history, but AI apps can't read or report on it until you restore it.</span>
+          <span>Archived. Memoprism keeps its history. Until you restore it, AI apps can't read what Memoprism knows about this project or report on it. Apps you allow to read all your activity can still see activity from it.</span>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => setArchived(false)}>Restore</Button>
         </div>
       )}

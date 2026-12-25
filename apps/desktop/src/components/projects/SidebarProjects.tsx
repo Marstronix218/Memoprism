@@ -24,6 +24,8 @@ export function SidebarProjects({ route }: { route: string }) {
   const open = all.find((project) => project.id === current);
   if (open && !shown.includes(open)) shown = [...shown.slice(0, SIDEBAR_PROJECT_LIMIT - 1), open];
 
+  const hidden = all.length - shown.length;
+
   const toggle = () => {
     setCollapsed((value) => {
       localStorage.setItem(COLLAPSED_KEY, String(!value));
@@ -81,8 +83,8 @@ export function SidebarProjects({ route }: { route: string }) {
             })}
           </ul>
           {projects.data && !all.length && <p className="sidebar-projects-empty">No projects yet.</p>}
-          <a href="#/projects" className={`sidebar-projects-all${route === "/projects" ? " active" : ""}`} aria-current={route === "/projects" ? "page" : undefined}>
-            View all projects
+          <a href="#/projects" title={hidden > 0 ? `${hidden} more` : undefined} className={`sidebar-projects-all${hidden > 0 ? " has-more" : ""}${route === "/projects" ? " active" : ""}`} aria-current={route === "/projects" ? "page" : undefined}>
+            View all projects{hidden > 0 && <span className="sidebar-projects-more" aria-hidden="true">{hidden} more</span>}
           </a>
         </>
       )}

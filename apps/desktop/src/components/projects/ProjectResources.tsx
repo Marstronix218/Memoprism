@@ -8,6 +8,7 @@ import { MarkdownMessage } from "../MarkdownMessage";
 import { errorMessage, Modal } from "../ui";
 import { useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
+import { displayUrl } from "../../lib/workRecap";
 import type { ProjectResourceInput, ProjectResourceRecord, ResourceKind } from "../../types";
 
 const KIND_LABEL: Record<ResourceKind, string> = { note: "Note", text: "Text", file: "File", folder: "Folder", url: "Link" };
@@ -274,7 +275,7 @@ function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourc
   };
   const viewable = resource.kind === "note" || resource.kind === "text" || (resource.kind === "file" && resource.mode === "imported");
   const detail = resource.kind === "url"
-    ? `${resource.location} · saved as a reference, not fetched`
+    ? `${displayUrl(resource.location ?? "")} · saved as a reference, not fetched`
     : resource.location ?? resource.preview;
   return (
     <li className="project-knowledge-item">

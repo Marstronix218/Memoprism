@@ -46,7 +46,7 @@ const PREVIEW_REASONS: Record<string, string> = {
 /** Which connected agents can read this project and report on it. Rules stay on Agents; reading is the agent's project list. */
 export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
   const { mcp } = useAppStatus();
-  const access = useResource(() => api.projectAgentAccess(project.id), [project.id], `project-agents:${project.id}`);
+  const access = useResource(() => api.projectAgentAccess(project.id), [project.id, project.status], `project-agents:${project.id}`);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
 
@@ -127,7 +127,7 @@ export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
                 </ul>
               </section>
             )}
-            <ContextPreviewPanel project={project} agents={agents} />
+            <ContextPreviewPanel key={project.status} project={project} agents={agents} />
           </>
         ) : (
           <p className="projects-empty">No AI apps are connected. <a className="now-link" href="#/agents">Connect an AI app</a></p>
