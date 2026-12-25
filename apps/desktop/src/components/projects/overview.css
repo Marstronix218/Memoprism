@@ -1,0 +1,122 @@
+/* A project's header and Overview. Forms are shared with Now and About you:
+   filled panels, decision cards and the dated trail come from home.css and facts.css.
+   Guesses are dashed; the user's own objective is the one tinted panel. */
+
+/* Header --------------------------------------------------------------------- */
+.project-identity { display: flex; align-items: flex-start; gap: var(--space-5); }
+.project-identity .project-mark { width: 64px; height: 64px; border-radius: 16px; font-size: var(--text-xl); }
+.project-header.is-archived .project-mark { color: var(--text-3); background: var(--panel); }
+.project-identity-body { flex: 1; min-width: 0; }
+.project-identity .project-header-top { min-height: 32px; margin-bottom: calc(-1 * var(--space-1)); }
+.project-identity .project-title { margin-top: 0; }
+.project-identity .project-title-button { display: inline; }
+.project-identity .project-title-pencil { margin-left: var(--space-2); opacity: 1; }
+.project-identity .project-description { overflow-wrap: anywhere; }
+.project-identity .project-description.is-empty svg { margin-right: var(--space-1); vertical-align: -2px; }
+.project-identity .project-aliases { overflow-wrap: anywhere; }
+
+.project-header .project-banner { align-items: flex-start; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-4); border: 0; border-radius: var(--radius-lg); background: var(--panel); overflow-wrap: anywhere; }
+.project-header .project-banner > span { min-width: 0; }
+.project-header .project-banner > button { align-self: center; }
+.project-header .project-banner > .project-banner-icon { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--text-2); background: var(--track); }
+.project-header .project-banner > .project-banner-icon + span { flex: 1 1 260px; align-self: center; }
+.project-header .project-banner.is-suggested { color: var(--text); background: color-mix(in srgb, var(--orange) 9%, var(--panel)); }
+.project-header .is-suggested > .project-banner-icon { color: var(--orange); background: var(--orange-tint); }
+
+/* Shared pieces -------------------------------------------------------------- */
+.project-overview .project-ask { margin-bottom: var(--space-6); }
+.project-overview > .home-block, .project-overview > .home-pair { margin-top: var(--space-10); }
+.project-overview .home-block-head { align-items: center; min-height: 32px; margin-bottom: var(--space-2); }
+.project-overview .now-more { min-height: 28px; margin-top: var(--space-3); }
+.project-overview .memory-more { width: 28px; height: 28px; }
+.overview-tile { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--blue); background: var(--blue-tint); }
+.overview-item-body { min-width: 0; overflow-wrap: anywhere; }
+.overview-quiet { margin: 0; color: var(--text-3); font-size: var(--text-md); line-height: var(--leading-relaxed); }
+.overview-source { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--space-3); min-width: 0; color: var(--text-3); font-size: var(--text-xs); }
+.overview-source .evidence-links { min-width: 0; margin: 0; }
+.overview-source .is-user_authored { color: var(--accent); }
+.project-overview .home-memo .evidence-links { display: block; }
+.project-overview .home-memo .evidence-links a { overflow: visible; white-space: normal; color: var(--accent); text-decoration-color: transparent; }
+
+/* Where you left off --------------------------------------------------------- */
+.overview-leftoff { padding: var(--space-5); border-radius: var(--radius-lg); background: var(--panel); }
+.overview-leftoff-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-4); }
+.overview-leftoff-head h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
+.overview-leftoff-head small { color: var(--text-3); font-size: var(--text-xs); }
+.overview-leftoff .overview-actions { gap: var(--space-2); margin: 0; }
+.overview-action { display: inline-flex; align-items: center; gap: var(--space-1-5); min-height: 32px; padding: 0 var(--space-3); border-radius: var(--radius-md); color: var(--text-2); background: var(--surface-selected); font-size: var(--text-xs); font-weight: var(--weight-medium); transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.overview-latest { margin: var(--space-5) 0 0; color: var(--text); font-size: var(--text-xl); font-weight: var(--weight-medium); line-height: 1.4; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.overview-leftoff .overview-quiet { margin-top: var(--space-4); }
+.project-overview .overview-leftoff .now-brief-editor { padding-bottom: var(--space-5); border-bottom: 1px solid var(--line); }
+.overview-guess { display: flex; gap: var(--space-3); margin-top: var(--space-5); padding: var(--space-3) var(--space-4); border: 1px dashed var(--line-hover); border-radius: var(--radius-md); }
+.overview-guess > svg { flex: none; margin-top: 3px; color: var(--orange); }
+.overview-guess > div { min-width: 0; }
+.overview-guess p { margin: 0; color: var(--text-2); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.overview-guess p > span { color: var(--orange); }
+
+/* Current objective ---------------------------------------------------------- */
+.overview-objective { display: flex; align-items: flex-start; gap: var(--space-4); margin-top: var(--space-3); padding: var(--space-5); border: 1px solid transparent; border-radius: var(--radius-lg); background: var(--panel); }
+.overview-objective.is-yours { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.overview-objective.is-guess { border: 1px dashed var(--line-hover); background: none; }
+.overview-objective-icon { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; color: var(--text-2); background: var(--track); }
+.is-yours > .overview-objective-icon { color: var(--accent-ink); background: var(--accent); }
+.is-guess > .overview-objective-icon { color: var(--orange); background: var(--orange-tint); }
+.is-reported > .overview-objective-icon { color: var(--blue); background: var(--blue-tint); }
+.overview-objective .overview-objective-body { flex: 1; min-width: 0; max-width: none; }
+.overview-objective-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 32px; margin-top: -6px; }
+.overview-objective-head h2 { margin: 0; color: var(--text-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.overview-objective ul { margin: 0; padding: 0; list-style: none; }
+.overview-objective-claim { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-2) var(--space-3); }
+.overview-objective-text { margin: 0 0 var(--space-2); color: var(--text); font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.35; letter-spacing: -.01em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.overview-objective-text.is-long { font-size: var(--text-md); font-weight: var(--weight-regular); line-height: var(--leading-relaxed); letter-spacing: 0; }
+
+/* Decisions: the sides stack in half a page and sit side by side in a whole one. */
+.project-overview .decision-cards { margin: 0; }
+.project-overview .decision-sides.has-both { grid-template-columns: minmax(0, 1fr); }
+@container home-block (min-width: 520px) {
+  .project-overview .decision-sides.has-both { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
+.overview-decision.is-guess { padding: calc(var(--space-4) - 1px); border: 1px dashed var(--line-hover); background: none; }
+.overview-decision.is-guess .decision-side.is-chosen { background: var(--surface-tint); }
+.overview-decision.is-guess .is-chosen .decision-mark { color: var(--orange); background: var(--orange-tint); }
+.overview-decision.is-guess .is-chosen small { color: var(--orange); }
+.project-overview .decision-foot > .overview-source { flex: 1; }
+.project-overview .decision-foot > .memory-actions > :is(.fact-edit, .memory-edit, .memory-action-row, .now-error) { flex: 1 0 100%; min-width: 0; }
+
+/* Still open ----------------------------------------------------------------- */
+.overview-open-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.overview-open-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--panel); }
+.overview-open-item > .overview-tile { margin-top: var(--space-1); }
+.overview-open-item.is-blocker > .overview-tile { color: var(--danger); background: var(--danger-tint); }
+.overview-item-kind { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin: 0; color: var(--text-3); font-size: var(--text-xs); }
+.overview-item-kind strong { color: var(--blue); font-weight: var(--weight-semibold); }
+.is-blocker .overview-item-kind strong { color: var(--danger-text); }
+.overview-item-text { margin: 0 0 var(--space-1); color: var(--text); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.project-overview :is(.overview-open-item, .overview-objective-claim) .decision-reason { margin: 0 0 var(--space-1); color: var(--text-2); font-size: var(--text-sm); }
+.overview-empty { display: flex; gap: var(--space-3); margin: 0; padding: var(--space-4); border-radius: var(--radius-lg); color: var(--text-3); background: var(--surface-tint); font-size: var(--text-sm); }
+.overview-empty svg { flex: none; margin-top: 3px; }
+.project-overview .overview-add { margin-bottom: var(--space-2); padding: var(--space-4); border-radius: var(--radius-lg); background: var(--panel); }
+
+/* Resources ------------------------------------------------------------------ */
+.overview-resources { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.project-overview .overview-resource { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-3); padding: var(--space-3); border: 0; border-radius: var(--radius-lg); background: var(--panel); }
+.overview-resource.is-file > .overview-tile { color: var(--accent); background: var(--accent-tint); }
+.project-overview .overview-resource .overview-item-body > :is(code, span) { overflow: visible; white-space: normal; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: 1.4; }
+.project-overview .overview-resource > .overview-tile { display: grid; }
+.project-overview .overview-resource .overview-failed { display: inline; color: var(--danger-text); }
+.overview-resource .now-open { justify-content: center; width: 32px; height: 32px; color: var(--text-2); background: var(--surface-tint-strong); }
+
+@media (hover: hover) and (pointer: fine) {
+  .overview-action:hover { color: var(--text); background: var(--track-strong); }
+  .overview-resource .now-open:hover { color: var(--accent); background: var(--surface-selected); }
+}
+@media (max-width: 860px) {
+  .project-identity { gap: var(--space-4); }
+  .overview-leftoff, .overview-objective { padding: var(--space-4); }
+  .overview-leftoff .overview-actions { gap: var(--space-1-5); }
+  .overview-action { padding: 0 var(--space-2); }
+  .project-identity .project-mark { width: 48px; height: 48px; border-radius: var(--radius-lg); font-size: var(--text-lg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .overview-action { transition: none; }
+}

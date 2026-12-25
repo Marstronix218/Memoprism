@@ -10,6 +10,7 @@ import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
 import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
+import { conflictOf } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
 import { ProjectMark } from "../components/projects/ProjectMark";
@@ -253,7 +254,7 @@ export function attentionItems({ projects, pending, reports, memory, nowSeconds 
   const active = projects.filter((project) => project.status === "active");
   for (const entry of memory) {
     const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
-    const conflicts = entry.items.filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
+    const conflicts = entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status)).length;
     if (project && conflicts) {
       items.push({ id: `conflicts-${project.id}`, kind: "conflict", text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
     }

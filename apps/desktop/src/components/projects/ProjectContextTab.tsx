@@ -1,4 +1,4 @@
-import { Pencil } from "lucide-react";
+import { FileText, Pencil, ScrollText, Share2, Target, type LucideIcon } from "lucide-react";
 import { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { TextArea } from "@/components/ui/text-area";
@@ -9,6 +9,7 @@ import { useResource } from "../../hooks/useResource";
 import type { ProjectContext, ProjectContextField, ProjectRecord } from "../../types";
 import { ProjectResources } from "./ProjectResources";
 import { type ContextFieldEditor, useContextField } from "./useContextField";
+import "./project-tabs.css";
 
 type ContextResource = ReturnType<typeof useResource<ProjectContext>>;
 
@@ -67,27 +68,32 @@ export function ContextFieldForm({ editor, label, hint, minRows = 6 }: { editor:
   );
 }
 
-const FIELDS: { field: ProjectContextField; title: string; detail: string; empty: string; markdown: boolean; hint: string }[] = [
+const SHARING_RULE = "Shared with AI apps that can read this project.";
+
+const FIELDS: { field: ProjectContextField; icon: LucideIcon; title: string; detail: string; empty: string; markdown: boolean; hint: string }[] = [
   {
     field: "about",
+    icon: FileText,
     title: "About this project",
-    detail: "What it is, who it's for, and anything an assistant should know. Written by you; Memoprism never rewrites it. Shared with AI apps that can read this project.",
+    detail: "What it is, who it's for, and anything an assistant should know. Written by you; Memoprism never rewrites it.",
     empty: "Nothing written yet.",
     markdown: true,
     hint: "Markdown. Up to 50,000 characters.",
   },
   {
     field: "objective",
+    icon: Target,
     title: "Current objective",
-    detail: "What you're trying to get done now. When set, it replaces Memoprism's guess at the objective. Shared with AI apps that can read this project.",
+    detail: "What you're trying to get done now. When set, it replaces Memoprism's guess at the objective.",
     empty: "No objective set. Memoprism shows its own guess on Overview until you write one.",
     markdown: false,
     hint: "Plain text. Up to 2,000 characters.",
   },
   {
     field: "instructions",
+    icon: ScrollText,
     title: "Project instructions",
-    detail: "How AI apps should work on this project. Delivered as your project instructions, below Memoprism's own permission rules. Shared with AI apps that can read this project.",
+    detail: "How AI apps should work on this project. Delivered as your project instructions, below Memoprism's own permission rules.",
     empty: "No instructions yet.",
     markdown: true,
     hint: "Markdown. Up to 20,000 characters.",
@@ -98,9 +104,11 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
   const editor = useContextField(projectId, config.field, context);
   const value = editor.saved;
   const headingId = `context-${config.field}-title`;
+  const Icon = config.icon;
   return (
-    <section className="project-context-section" aria-labelledby={headingId}>
-      <div className="project-context-head">
+    <section className={`context-doc is-${config.field}${value.trim() || editor.editing ? "" : " is-empty"}`} aria-labelledby={headingId}>
+      <div className="context-doc-head">
+        <span className="context-doc-icon" aria-hidden="true"><Icon size={18} /></span>
         <div>
           <h2 id={headingId}>{config.title}</h2>
           <p>{config.detail}</p>
@@ -112,13 +120,14 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
       {editor.editing ? (
         <ContextFieldForm editor={editor} label={config.title} hint={config.hint} minRows={config.field === "objective" ? 2 : 8} />
       ) : (
-        <>
-          {value.trim()
-            ? <div className="context-field-body">{config.markdown ? <MarkdownMessage>{value}</MarkdownMessage> : <p>{value}</p>}</div>
-            : <p className="projects-empty">{config.empty}</p>}
-          <SaveStatus editor={editor} />
-        </>
+        value.trim()
+          ? <div className="context-field-body">{config.markdown ? <MarkdownMessage>{value}</MarkdownMessage> : <p>{value}</p>}</div>
+          : <p className="context-doc-empty">{config.empty}</p>
       )}
+      <footer>
+        <span className="context-doc-rule"><Share2 size={14} aria-hidden="true" />{SHARING_RULE}</span>
+        {!editor.editing && <SaveStatus editor={editor} />}
+      </footer>
     </section>
   );
 }

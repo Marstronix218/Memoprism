@@ -1,4 +1,7 @@
-import { Check, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import {
+  BookMarked, Bot, Check, ChevronRight, CircleCheck, CircleHelp, Eye, GitCompareArrows, Heart, Lightbulb, MoreHorizontal, OctagonAlert, Pin, Plus,
+  Ruler, Signpost, Target, Trash2, UserCheck, X, type LucideIcon,
+} from "lucide-react";
 import { FormEvent, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
@@ -20,6 +23,7 @@ import type {
   ProjectMemoryItem,
   WorkThread,
 } from "../types";
+import "./projects/project-tabs.css";
 
 /** Unix seconds as the relative phrase the rest of the app uses ("12 minutes ago"). */
 export function relativeSeconds(seconds: number, now = new Date()): string {
@@ -282,6 +286,20 @@ const KIND_LABELS: Record<MemoryKind, string> = {
   fact: "Fact",
 };
 
+const KIND_ICONS: Record<MemoryKind, LucideIcon> = {
+  objective: Target,
+  decision: Signpost,
+  blocker: OctagonAlert,
+  open_question: CircleHelp,
+  constraint: Ruler,
+  preference: Heart,
+  completed: CircleCheck,
+  finding: Lightbulb,
+  fact: Pin,
+};
+
+const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
+
 const HISTORY_STATUS: Record<string, string> = {
   historical: "Earlier objective",
   superseded: "Superseded",
@@ -290,16 +308,18 @@ const HISTORY_STATUS: Record<string, string> = {
   disputed: "You said not right",
 };
 
-interface MemoryGroup { title: string; items: ProjectMemoryItem[] }
+/** How a group is drawn: one statement, chosen / ruled out cards, icon tiles, or a dated trail. */
+type MemoryForm = "statement" | "decision" | "tile" | "trail";
+interface MemoryGroup { title: string; form: MemoryForm; items: ProjectMemoryItem[] }
 
 function groupItems(items: ProjectMemoryItem[]): { groups: MemoryGroup[]; history: ProjectMemoryItem[] } {
   const take = (kinds: MemoryKind[], statuses: string[]) => items.filter((item) => kinds.includes(item.kind) && statuses.includes(item.status));
   const groups: MemoryGroup[] = [
-    { title: "Current objective", items: take(["objective"], ["current"]) },
-    { title: "Decisions", items: take(["decision"], ["current"]) },
-    { title: "Open items", items: take(["blocker", "open_question"], ["open"]) },
-    { title: "Constraints", items: take(["constraint", "preference"], ["current"]) },
-    { title: "Progress and findings", items: take(["completed", "finding", "fact"], ["recorded"]) },
+    { title: "Current objective", form: "statement", items: take(["objective"], ["current"]) },
+    { title: "Decisions", form: "decision", items: take(["decision"], ["current"]) },
+    { title: "Open items", form: "tile", items: take(["blocker", "open_question"], ["open"]) },
+    { title: "Constraints", form: "tile", items: take(["constraint", "preference"], ["current"]) },
+    { title: "Progress and findings", form: "trail", items: take(["completed", "finding", "fact"], ["recorded"]) },
   ];
   const shown = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
   return { groups: groups.filter((group) => group.items.length), history: items.filter((item) => !shown.has(item.id)) };
@@ -330,22 +350,11 @@ export function ProjectMemorySection({ project }: { project?: ScopedProject } = 
       ...reports,
       data: reports.data?.filter((report) => keys.has(report.projectKey.trim().toLowerCase()) || (report.projectName !== undefined && keys.has(report.projectName.trim().toLowerCase()))),
     };
-    const entries = memory.data ?? [];
+    // Scoped to one project, the backend answers with one entry or none.
+    const entry = memory.data && (memory.data[0] ?? { project: { id: project.id, key: project.name.toLowerCase(), name: project.name, aliases: [] }, items: [] });
     return (
       <div className="project-memory">
-        <section className="project-context-section" aria-labelledby="project-learned-title">
-          <div className="project-context-head">
-            <div>
-              <h2 id="project-learned-title">What Memoprism has learned</h2>
-              <p>Objectives, decisions and open items Memoprism keeps for this project. Each says where it came from; correct anything that's wrong.</p>
-            </div>
-          </div>
-          {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
-          {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
-          {memory.data && (entries.length
-            ? entries.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} bare />)
-            : <ProjectMemoryCard entry={{ project: { id: project.id, key: project.name.toLowerCase(), name: project.name, aliases: [] }, items: [] }} onChanged={refresh} bare />)}
-        </section>
+        <ScopedMemory entry={entry} memory={memory} onChanged={refresh} />
         <AgentReports resource={scopedReports} onChanged={refresh} title="Updates from AI apps" />
       </div>
     );
@@ -371,56 +380,185 @@ export function ProjectMemorySection({ project }: { project?: ScopedProject } = 
   );
 }
 
-function ProjectMemoryCard({ entry, onChanged, bare = false }: { entry: ProjectMemory; onChanged: () => Promise<void>; bare?: boolean }) {
-  const { groups, history } = groupItems(entry.items);
+/** "What Memoprism has learned" on a project's About tab. */
+function ScopedMemory({ entry, memory, onChanged }: {
+  entry: ProjectMemory | null | undefined;
+  memory: Pick<ReturnType<typeof useResource<ProjectMemory[]>>, "error" | "loading" | "data" | "reload">;
+  onChanged: () => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="about-tab-part" aria-labelledby="project-learned-title">
+      <div className="about-tab-part-head">
+        <span className="about-part-icon is-local" aria-hidden="true"><BookMarked size={20} /></span>
+        <div>
+          <h2 id="project-learned-title">What Memoprism has learned</h2>
+          <p>Objectives, decisions and open items Memoprism keeps for this project. Each says where it came from; correct anything that's wrong.</p>
+        </div>
+        {entry && !adding && <AddButton name={entry.project.name} onClick={() => setAdding(true)} />}
+      </div>
+      {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
+      {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
+      {entry && (
+        <article className="project-memory-card is-bare" aria-label={`${entry.project.name} memory`}>
+          <MemoryBody entry={entry} adding={adding} onAdding={setAdding} onChanged={onChanged} />
+        </article>
+      )}
+    </section>
+  );
+}
+
+function AddButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return <Button variant="secondary" size="sm" icon={<Plus size={15} />} aria-label={`Add to ${name}`} onClick={onClick}>Add</Button>;
+}
+
+function ProjectMemoryCard({ entry, onChanged }: { entry: ProjectMemory; onChanged: () => Promise<void> }) {
   const [adding, setAdding] = useState(false);
   const headingId = useId();
   return (
-    <article className={`project-memory-card${bare ? " is-bare" : ""}`} aria-labelledby={bare ? undefined : headingId} aria-label={bare ? `${entry.project.name} memory` : undefined}>
+    <article className="project-memory-card" aria-labelledby={headingId}>
       <header>
-        {bare ? <span /> : <h3 id={headingId}>{entry.project.name}</h3>}
-        {!adding && <Button variant="secondary" size="sm" icon={<Plus size={15} />} aria-label={`Add to ${entry.project.name}`} onClick={() => setAdding(true)}>Add</Button>}
+        <h3 id={headingId}>{entry.project.name}</h3>
+        {!adding && <AddButton name={entry.project.name} onClick={() => setAdding(true)} />}
       </header>
-      {adding && <AddMemoryForm project={entry.project.id} name={entry.project.name} onDone={async (added) => { setAdding(false); if (added) await onChanged(); }} />}
-      {groups.length === 0 && !adding && <p className="field-hint">Nothing kept for this project yet.</p>}
-      {groups.map((group) => (
-        <div key={group.title} className="project-memory-group">
-          <h4>{group.title}</h4>
-          <ul>{group.items.map((item) => <MemoryRow key={item.id} item={item} onChanged={onChanged} />)}</ul>
-        </div>
-      ))}
-      {history.length > 0 && (
-        <details className="project-memory-history">
-          <summary>History ({history.length})</summary>
-          <ul>{history.map((item) => <MemoryRow key={item.id} item={item} onChanged={onChanged} historical />)}</ul>
-        </details>
-      )}
+      <MemoryBody entry={entry} adding={adding} onAdding={setAdding} onChanged={onChanged} />
     </article>
   );
 }
 
-function MemoryRow({ item, onChanged, historical = false }: { item: ProjectMemoryItem; onChanged: () => Promise<void>; historical?: boolean }) {
-  const words = provenanceWords(item.provenance, item.sourceAgentName);
-  const badge = item.provenance === "user_confirmed" ? "user" : item.provenance === "agent_reported" ? "agent" : item.provenance;
-  const meta = [
-    historical ? KIND_LABELS[item.kind] : item.kind === "blocker" ? "Blocker" : undefined,
-    historical ? item.changedAt ? "You changed your mind; AI apps don't get it" : HISTORY_STATUS[item.status] ?? item.status : undefined,
-    `last seen ${relativeSeconds(item.lastSupportedAt)}`,
-  ].filter(Boolean).join(" · ");
+const ACTIVE_STATUSES = new Set(["current", "open", "recorded", "stale"]);
+
+/** How settled a decision is, from who says so: only the user's own word is a plain "Chosen". */
+export function decisionLabel(provenance: MemoryProvenance): string {
+  return provenance === "user_confirmed" ? "Chosen" : provenance === "agent_reported" ? "Reported choice" : "Likely chosen";
+}
+
+interface Conflict { text?: string; kind?: MemoryKind }
+
+/** What an item disagrees with, unless that other item is already settled. */
+export function conflictOf(item: ProjectMemoryItem, items: ProjectMemoryItem[]): Conflict | undefined {
+  if (!item.conflictsWith || !ACTIVE_STATUSES.has(item.status)) return undefined;
+  const other = items.find(({ id }) => id === item.conflictsWith);
+  return other && !ACTIVE_STATUSES.has(other.status) ? undefined : { text: other?.text, kind: other?.kind };
+}
+
+/** What to do about it. Something reported done against an open item is not a contradiction: resolving settles it. */
+function conflictAdvice(item: ProjectMemoryItem, other: Conflict): string {
+  return item.kind === "completed" && (other.kind === "blocker" || other.kind === "open_question")
+    ? "If it's done, mark the other one resolved. If it isn't, mark this Not right."
+    : "Keep the one that's right and mark the other Not right.";
+}
+
+function MemoryBody({ entry, adding, onAdding, onChanged }: { entry: ProjectMemory; adding: boolean; onAdding: (adding: boolean) => void; onChanged: () => Promise<void> }) {
+  const { groups, history } = groupItems(entry.items);
   return (
-    <li className="project-memory-item">
-      <div>
-        <strong>{item.text}</strong>
+    <>
+      {adding && <AddMemoryForm project={entry.project.id} name={entry.project.name} onDone={async (added) => { onAdding(false); if (added) await onChanged(); }} />}
+      {groups.length === 0 && !adding && <p className="fact-empty">Nothing kept for this project yet.</p>}
+      {groups.map((group) => (
+        <div key={group.title} className="project-memory-group">
+          <h4>{group.title}</h4>
+          <ul className={`memory-form is-${group.form}`}>
+            {group.items.map((item) => <MemoryEntry key={item.id} item={item} form={group.form} conflict={conflictOf(item, entry.items)} onChanged={onChanged} />)}
+          </ul>
+        </div>
+      ))}
+      {history.length > 0 && (
+        <details className="project-memory-history">
+          <summary><ChevronRight size={15} aria-hidden="true" />History ({history.length})</summary>
+          <ul className="memory-form is-trail">
+            {history.map((item) => <MemoryEntry key={item.id} item={item} form="trail" historical conflict={conflictOf(item, entry.items)} onChanged={onChanged} />)}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** Where an item came from, always in words. */
+function Source({ item }: { item: ProjectMemoryItem }) {
+  const Icon = PROVENANCE_ICONS[item.provenance];
+  return <span className={`memory-source is-${item.provenance}`}><Icon size={14} aria-hidden="true" /><span>{provenanceWords(item.provenance, item.sourceAgentName)}</span></span>;
+}
+
+/** One stored item: what it says, where it came from, when it was last seen, and its corrections. */
+function MemoryEntry({ item, form, conflict, onChanged, historical = false }: {
+  item: ProjectMemoryItem;
+  form: MemoryForm;
+  conflict?: Conflict;
+  onChanged: () => Promise<void>;
+  historical?: boolean;
+}) {
+  const Icon = KIND_ICONS[item.kind];
+  const status = historical ? (item.changedAt ? "You changed your mind; AI apps don't get it" : HISTORY_STATUS[item.status] ?? item.status) : undefined;
+  const facts = (
+    <small className="memory-facts">
+      {form !== "decision" && form !== "statement" && <strong>{KIND_LABELS[item.kind]}</strong>}
+      {status && <span className={item.status === "stale" ? "is-stale" : undefined}>{status}</span>}
+      <Source item={item} />
+      <span>last seen {relativeSeconds(item.lastSupportedAt)}</span>
+    </small>
+  );
+  const evidence = item.provenance === "inferred" && (
+    <EvidenceLinks sources={item.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])).slice(0, 3)} />
+  );
+  const conflictNote = conflict && (
+    <p className="memory-conflict">
+      <GitCompareArrows size={16} aria-hidden="true" />
+      <span><strong>Conflicts with {conflict.text ? `“${conflict.text}”` : "another item"}.</strong> {conflictAdvice(item, conflict)}</span>
+    </p>
+  );
+  const actions = <MemoryActions item={item} onChanged={() => onChanged()} />;
+  const className = `project-memory-entry${conflict ? " is-conflict" : ""}`;
+
+  if (form === "decision") {
+    return (
+      <li className={`${className} decision-card`}>
+        <DecisionSides item={item} />
+        {conflictNote}
+        <div className="decision-foot">
+          <div>{facts}{evidence}</div>
+          {actions}
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li className={`${className} kind-${item.kind}`}>
+      <span className="memory-icon" aria-hidden="true"><Icon size={form === "trail" ? 15 : 18} /></span>
+      <div className="memory-body">
+        {form === "trail" && facts}
+        <strong className="memory-text">{item.text}</strong>
         <DecisionWhy item={item} />
-        <small>{meta}</small>
-        {item.provenance === "inferred" && <EvidenceLinks sources={item.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])).slice(0, 3)} />}
+        {form !== "trail" && facts}
+        {evidence}
+        {conflictNote}
       </div>
-      <span className={`provenance ${badge}`}>
-        {item.provenance === "user_confirmed" && <Check size={13} aria-hidden="true" />}
-        {words}
-      </span>
-      <MemoryActions item={item} onChanged={() => onChanged()} />
+      {actions}
     </li>
+  );
+}
+
+/** What was chosen against what was ruled out, and why. Only the user's own reason is quoted. */
+function DecisionSides({ item }: { item: ProjectMemoryItem }) {
+  const settled = item.provenance === "user_confirmed";
+  const why = item.reason ?? item.reasoning;
+  return (
+    <>
+      <div className={`decision-sides${item.ruledOut ? " has-both" : ""}`}>
+        <div className={`decision-side is-chosen${settled ? "" : " is-unconfirmed"}`}>
+          <span className="decision-mark" aria-hidden="true">{settled ? <Check size={15} /> : <Signpost size={14} />}</span>
+          <div><small>{decisionLabel(item.provenance)} </small><strong className="decision-text">{item.text}</strong></div>
+        </div>
+        {item.ruledOut && (
+          <div className="decision-side is-ruled-out">
+            <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+            <div><small>Ruled out: </small><s className="decision-text">{item.ruledOut}</s></div>
+          </div>
+        )}
+      </div>
+      {why && <p className="decision-reason"><small>Why: </small>{item.reason ? <q>{why}</q> : why}</p>}
+    </>
   );
 }
 
@@ -462,12 +600,12 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
   );
 }
 
-const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" | "constraints"; label: string }[] = [
-  { key: "completed", label: "Done" },
-  { key: "decisions", label: "Decisions" },
-  { key: "openItems", label: "Open" },
-  { key: "resolved", label: "Resolved" },
-  { key: "constraints", label: "Constraints" },
+const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" | "constraints"; label: string; icon: LucideIcon }[] = [
+  { key: "completed", label: "Done", icon: CircleCheck },
+  { key: "decisions", label: "Decisions", icon: Signpost },
+  { key: "openItems", label: "Open", icon: CircleHelp },
+  { key: "resolved", label: "Resolved", icon: Check },
+  { key: "constraints", label: "Constraints", icon: Ruler },
 ];
 
 function AgentReports({ resource, onChanged, title = "Updates from AI apps" }: {
@@ -491,8 +629,9 @@ function AgentReports({ resource, onChanged, title = "Updates from AI apps" }: {
   };
   const reports = resource.data ?? [];
   return (
-    <section className="panel profile-section" aria-labelledby="agent-reports-title">
-      <div className="panel-header">
+    <section className="about-tab-part" aria-labelledby="agent-reports-title">
+      <div className="about-tab-part-head">
+        <span className="about-part-icon is-reported" aria-hidden="true"><Bot size={20} /></span>
         <div>
           <h2 id="agent-reports-title">{title}</h2>
           <p>
@@ -503,29 +642,35 @@ function AgentReports({ resource, onChanged, title = "Updates from AI apps" }: {
       </div>
       {resource.error && <p className="notice error" role="alert">{resource.error}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      {resource.data && !reports.length && <p className="field-hint">No AI app has reported on a project.</p>}
+      {resource.data && !reports.length && <p className="fact-empty">No AI app has reported on a project.</p>}
       {reports.length > 0 && (
         <ul className="agent-reports">
           {reports.map((report) => (
             <li key={report.id}>
-              <div>
-                <strong>{report.clientName}</strong>
-                <small>{[report.projectName ?? report.projectKey, relativeSeconds(report.receivedAt)].join(" · ")}</small>
-                {report.summary && <p>{report.summary}</p>}
-                {REPORT_LISTS.filter(({ key }) => report[key].length).map(({ key, label }) => (
-                  <p key={key}><span className="agent-report-label">{label}:</span> {report[key].join("; ")}</p>
-                ))}
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<Trash2 size={15} />}
-                disabled={busyId === report.id}
-                aria-label={`Delete report from ${report.clientName}, ${relativeSeconds(report.receivedAt)}`}
-                onClick={() => void remove(report)}
-              >
-                Delete
-              </Button>
+              <header>
+                <div className="report-from">
+                  <strong>{report.clientName}</strong>
+                  <span className="report-unverified">Unverified</span>
+                  <small>{[report.projectName ?? report.projectKey, relativeSeconds(report.receivedAt)].join(" · ")}</small>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Trash2 size={15} />}
+                  disabled={busyId === report.id}
+                  aria-label={`Delete report from ${report.clientName}, ${relativeSeconds(report.receivedAt)}`}
+                  onClick={() => void remove(report)}
+                >
+                  Delete
+                </Button>
+              </header>
+              {report.summary && <p className="report-summary">{report.summary}</p>}
+              {REPORT_LISTS.filter(({ key }) => report[key].length).map(({ key, label, icon: Icon }) => (
+                <div key={key} className="report-list">
+                  <span className="report-list-label"><Icon size={14} aria-hidden="true" />{label}: </span>
+                  <ul>{report[key].map((text, index) => <li key={index}>{text}</li>)}</ul>
+                </div>
+              ))}
             </li>
           ))}
         </ul>

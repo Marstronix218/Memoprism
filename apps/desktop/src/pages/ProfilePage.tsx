@@ -7,6 +7,7 @@ import { TextField } from "@/components/ui/text-field";
 import { CopyProfile } from "../components/CopyProfile";
 import { ProfilePreviewButton } from "../components/ProfilePreview";
 import { EarlierDecisions, SharedFacts, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
+import { conflictOf } from "../components/ProjectMemory";
 import { errorMessage, Modal, PageHeader, ResourceState } from "../components/ui";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
@@ -295,8 +296,7 @@ function ProjectMemoryLinks({ children }: { children?: ReactNode }) {
     const names = new Set([project.name, ...project.aliases].map((name) => name.trim().toLowerCase()));
     return (memory.data ?? [])
       .filter((entry) => [entry.project.name, ...entry.project.aliases].some((name) => names.has(name.trim().toLowerCase())))
-      .flatMap((entry) => entry.items)
-      .filter((item) => item.conflictsWith && ["current", "open"].includes(item.status)).length;
+      .flatMap((entry) => entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status))).length;
   };
   const toReview = active.reduce((sum, project) => sum + conflicts(project), 0);
   return (

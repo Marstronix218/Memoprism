@@ -70,6 +70,7 @@ describe("knowledge and resources", () => {
     const section = await openContext("prj_memoprism");
     const link = await within(section).findByText("Tauri capabilities guide");
     expect(within(link.closest("li")!).getByText(/saved as a reference, not fetched/)).toBeInTheDocument();
+    expect(link.closest("li")).toHaveTextContent("Off. Private. AI apps don't get this attachment.");
   });
 
   it("shows a link's host and path but not its query", async () => {
