@@ -462,6 +462,21 @@ describe("prediction experiment", () => {
     expect(screen.getByRole("heading", { name: "Continue working" })).toBeInTheDocument();
   });
 
+  it("says there is no data yet for rates with nothing evaluated", async () => {
+    // Rust sends null, not undefined, for an empty rate.
+    const dashboard = clone(mockPredictionDashboard);
+    vi.mocked(api.predictionsDashboard).mockResolvedValue({
+      ...dashboard,
+      stats: { ...dashboard.stats, evaluatedPredictions: 0, providerTop1Accuracy: null, baselineTop1Accuracy: null, workflowTop1Accuracy: null, highConfidenceAccuracy: null, userPositiveFeedbackRate: null },
+    });
+
+    await renderRoute("#/settings");
+
+    const stats = await screen.findByLabelText("Prediction statistics");
+    expect(within(stats).getAllByText("No data yet")).toHaveLength(5);
+    expect(stats).not.toHaveTextContent("0.0%");
+  });
+
   it("shows the default-off disabled state in Settings", async () => {
     await renderRoute("#/settings");
 

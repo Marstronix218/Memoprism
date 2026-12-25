@@ -1262,8 +1262,9 @@ function SettingsPage() {
   );
 }
 
-function formatAccuracy(value?: number): string {
-  return value === undefined ? "—" : formatPercentage(value * 100);
+/** Rust sends null for a rate with nothing to measure. */
+function formatAccuracy(value?: number | null): string {
+  return value == null ? "No data yet" : formatPercentage(value * 100);
 }
 
 function PredictionSettings({
@@ -1373,7 +1374,7 @@ function PredictionSettings({
                   <strong>{prediction.intent}</strong>
                   <span>{Math.round(prediction.confidence * 100)}%</span>
                   <span>{prediction.evaluationStatus}</span>
-                  <span>{prediction.matchScore === undefined ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
+                  <span>{prediction.matchScore == null ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
                   <span>{prediction.source}</span>
                   <span>{prediction.userFeedback ?? "—"}</span>
                 </div>
