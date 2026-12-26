@@ -14,14 +14,24 @@ queries. Supported editors contribute metadata-only save signals and safe
 relative Git working-tree paths. Memoprism never opens source files or Local History
 snapshots and filters generated, dependency, hidden, and credential-like paths.
 
-Private browser windows are not recorded. When Chrome, Brave, Edge or Chromium
-is in front, Memoprism asks it through Apple Events whether the window is
-incognito, and skips the window's title, time and screen text if it is. If the
-browser does not answer, for example because Automation permission was refused,
-Memoprism keeps the browser's time but not the window's title or text. Firefox
-private windows are recognized by their "Private Browsing" title suffix. Safari,
-Arc, Vivaldi and Opera do not reveal private windows, so their private windows
-are recorded like normal ones; exclude those apps if that matters to you.
+Private browser windows are not recorded: not their title, their screen text or
+the time spent in them. How Memoprism knows depends on the browser:
+
+- **Chrome, Brave, Edge, Chromium, Arc, Vivaldi and Opera** are asked through
+  Apple Events whether the window in front is normal or incognito. macOS asks you
+  once per browser to allow this.
+- **Safari and Firefox** mark a private window in its title ("…, Private
+  Browsing"). Safari's mark is known in every language Safari has, Firefox's in
+  English and Japanese. A private Firefox window in another language is not
+  recognized; exclude Firefox if that matters to you.
+- **Zen and Orion** are not known to show it either way.
+
+Unless a browser says that a window is normal, Memoprism keeps the time spent in
+the browser but not the window's title or text. That is the case for Zen and
+Orion, for a browser you did not allow Memoprism to ask, and for Arc while any of
+its windows is incognito. Browser history imports are not affected: browsers do
+not write private windows to their history, and pages from normal windows still
+arrive from it for the browsers you picked.
 
 Git commits are a separate opt-in (Settings → Recording → Git commits, off by
 default). When on, Memoprism reads only the repositories behind workspaces the

@@ -554,12 +554,13 @@ impl Sampler {
             if reading.unaddressed_pages || (reading.url.is_none() && is_browser(&identity)) {
                 continue;
             }
-            // Private Firefox windows are known only by their title.
+            // Private Firefox and Safari windows are known only by their
+            // title, so a browser window without one is not read either.
             if is_browser(&identity)
                 && reading
                     .window_title
                     .as_deref()
-                    .is_some_and(crate::private_browsing::is_firefox_private_title)
+                    .is_none_or(|title| crate::private_browsing::is_private_title(&identity, title))
             {
                 continue;
             }
