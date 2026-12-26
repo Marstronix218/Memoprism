@@ -14,15 +14,18 @@ use crate::{
     db::Database,
     error::{AppError, AppResult},
     exclusions::Exclusions,
-    intelligence::personal_facts::{self, insert_for_test, Words},
+    intelligence::{
+        period,
+        personal_facts::{self, insert_for_test, Words},
+    },
     model::{
         cancel::CancelToken, Completion, CompletionRequest, Locality, ModelAccess, ModelProvider,
         ModelStatus,
     },
 };
 
-const NOW: i64 = 1_797_508_800;
-const LIMIT: usize = 6;
+pub(super) const NOW: i64 = 1_797_508_800;
+pub(super) const LIMIT: usize = 6;
 
 /// `(key, text, category)`.
 const FACTS: &[(&str, &str, &str)] = &[
@@ -616,6 +619,11 @@ impl Score {
     }
 }
 
+/// The first person's approved facts.
+pub(super) fn first_person() -> Database {
+    FIRST.database()
+}
+
 fn measure(person: &Person, model: &dyn ModelProvider) -> Score {
     let db = person.database();
     let mut score = Score::default();
@@ -836,6 +844,29 @@ fn eval_the_model_is_not_asked_when_there_is_nothing_to_judge() {
     );
     let empty = Database::in_memory().unwrap();
     assert!(asked(&empty, "What should I pack for Japan?", &model).is_empty());
+}
+
+/// What was seen or done is in the activity, so the question gets only facts
+/// it names and does not wait for the model.
+#[test]
+fn eval_the_model_is_not_asked_what_happened() {
+    let never = |_: &str| -> AppResult<String> { panic!("the model is not needed") };
+    let model = Scripted(never, 8_192);
+    let db = FIRST.database();
+    assert!(asked(&db, "What was I working on yesterday?", &model).is_empty());
+    assert_eq!(
+        asked(&db, "When did I read about temples in Kyoto?", &model),
+        [FIRST.text("kyoto")]
+    );
+    for person in [FIRST, SECOND, THIRD] {
+        for question in person.questions {
+            assert!(
+                !period::asks_what_happened(question.asks),
+                "{}",
+                question.asks
+            );
+        }
+    }
 }
 
 /// A person with more facts than the context window holds still gets an

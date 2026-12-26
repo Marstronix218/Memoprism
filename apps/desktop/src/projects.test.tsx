@@ -461,6 +461,25 @@ describe("project ask", () => {
     expect(cancel).toHaveBeenLastCalledWith(vi.mocked(api.chat).mock.calls[1][4]);
   });
 
+  it("shows a project's answer while it is written, and still stops it", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
+    vi.spyOn(api, "chat").mockReturnValueOnce(new Promise(() => undefined));
+    await renderRoute("#/projects/prj_memoprism");
+    const input = await screen.findByRole("textbox", { name: "Ask about Memoprism" });
+    fireEvent.change(input, { target: { value: "What did I decide?" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
+    const [, , , , requestId, write] = vi.mocked(api.chat).mock.calls[0];
+    act(() => write!("You chose "));
+    act(() => write!("Postgres"));
+
+    expect(screen.getByText("You chose Postgres")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(requestId);
+    expect(screen.getByText("You chose Postgres")).toBeInTheDocument();
+  });
+
   it("starts fresh in another project and drops an answer meant for the previous one", async () => {
     let resolve!: (value: Awaited<ReturnType<typeof api.chat>>) => void;
     vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });

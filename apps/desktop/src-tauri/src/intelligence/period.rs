@@ -65,6 +65,33 @@ pub(crate) fn has_no_topic(query: &str) -> bool {
         })
 }
 
+/// Whether the question asks what was seen or done ("When did I read about
+/// zebras?", "What was I working on yesterday?"), not for help with something
+/// ("What should I read next?"). A decision is not activity.
+pub(crate) fn asks_what_happened(question: &str) -> bool {
+    let words = question
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
+    let any = |listed: &str| {
+        words
+            .iter()
+            .any(|word| listed.split_whitespace().any(|known| known == word))
+    };
+    any("i") && any(PAST) && !any(AHEAD) && (any(OBSERVED) || asks_about_period(question))
+}
+
+const PAST: &str = "did was have had ve been";
+/// What Memoprism can see someone do.
+const OBSERVED: &str = "\
+    read see seen open opened visit visited view viewed watch watched browse browsed \
+    search searched google googled edit edited spend spent";
+/// The answer is about what comes next, or is advice.
+const AHEAD: &str = "\
+    should would could can will shall may might must need next tomorrow recommend suggest \
+    enough else similar like instead better best";
+
 /// Activity stopwords that can still be the thing asked about ("in Chrome").
 const SUBJECTS: &[&str] = &["architecture", "browser", "chrome"];
 
@@ -307,6 +334,32 @@ fn app_seconds(intervals: HashMap<String, Vec<(i64, i64)>>) -> Vec<(String, i64)
 mod tests {
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
+
+    #[test]
+    fn what_was_seen_or_done_is_told_from_asking_for_help() {
+        for question in [
+            "What was I working on yesterday?",
+            "When did I read about zebras?",
+            "Have I seen this invoice before?",
+            "How much time did I spend in Slack this week?",
+            "Which videos have I watched about sourdough?",
+            "What did I do on December 3?",
+        ] {
+            assert!(asks_what_happened(question), "{question}");
+        }
+        for question in [
+            "What should I read next?",
+            "I read the visa rules, what do I need?",
+            "What did I decide about hosting?",
+            "Why did I pick Hetzner?",
+            "What should I do on Saturday?",
+            "Which film did I watch that is like the ones I love?",
+            "Who won the football last night?",
+            "Where did I leave off on Atlas?",
+        ] {
+            assert!(!asks_what_happened(question), "{question}");
+        }
+    }
 
     #[test]
     fn only_questions_without_a_topic_ask_about_the_period() {

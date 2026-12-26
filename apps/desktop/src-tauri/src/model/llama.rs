@@ -57,6 +57,11 @@ const LOG_CAP_BYTES: u64 = 1024 * 1024;
 const LOG_LINE_BYTES: usize = 4 * 1024;
 /// `sun_path` holds 104 bytes including the terminating NUL.
 const MAX_SOCKET_PATH_BYTES: usize = 103;
+/// What the server may keep of earlier prompts besides the running one, so
+/// that Ask's instructions and the user's facts are not read again for every
+/// question. The server's own default is 8 GB, all the memory a small Mac has;
+/// this holds a few long prompts, at about 150 KB for every token.
+const PROMPT_CACHE_MIB: u32 = 1_024;
 const SOCKET_NAME: &str = "llama.sock";
 const JSON_TEMPERATURE: f64 = 0.2;
 const CHAT_TEMPERATURE: f64 = 0.7;
@@ -116,6 +121,8 @@ pub fn server_arguments(model: &Path, socket: &Path, context_window: u32) -> Vec
         "all",
         "-np",
         "1",
+        "--cache-ram",
+        &PROMPT_CACHE_MIB.to_string(),
         "--no-webui",
         "--no-slots",
         "--offline",
@@ -182,8 +189,9 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The OpenAI-compatible body for `POST /v1/chat/completions`.
-pub fn chat_request_body(model_id: &str, req: &CompletionRequest) -> Value {
+/// The OpenAI-compatible body for `POST /v1/chat/completions`. With `stream`
+/// the server sends the answer in pieces, read by [`AnswerPieces`].
+pub fn chat_request_body(model_id: &str, req: &CompletionRequest, stream: bool) -> Value {
     let mut messages = vec![json!({"role":"system","content":req.system})];
     messages.extend(
         req.messages
@@ -195,8 +203,11 @@ pub fn chat_request_body(model_id: &str, req: &CompletionRequest) -> Value {
         "messages": messages,
         "max_tokens": req.max_tokens,
         "temperature": if req.json_schema.is_some() { JSON_TEMPERATURE } else { CHAT_TEMPERATURE },
-        "stream": false,
+        "stream": stream,
     });
+    if stream {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     if let Some(schema) = &req.json_schema {
         body["response_format"] = json!({
             "type": "json_schema",
@@ -223,6 +234,78 @@ pub fn parse_chat_response(value: &Value, model_id: &str) -> AppResult<Completio
         output_tokens: usage("completion_tokens"),
         model: model_id.to_string(),
     })
+}
+
+/// Reads an answer sent in pieces: server-sent events, one `data:` line of
+/// JSON per piece, then the token counts and `data: [DONE]`. A server that
+/// answers in one JSON body instead leaves this empty.
+#[derive(Default)]
+struct AnswerPieces {
+    /// The start of a line whose end has not arrived.
+    line: Vec<u8>,
+    text: String,
+    usage: Value,
+    error: Option<Value>,
+    done: bool,
+    any: bool,
+}
+
+impl AnswerPieces {
+    /// Takes the next bytes and returns the text they complete.
+    fn push(&mut self, bytes: &[u8]) -> String {
+        let mut added = String::new();
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                let line = std::mem::take(&mut self.line);
+                added.push_str(&self.event(&line));
+            }
+        }
+        self.text.push_str(&added);
+        added
+    }
+
+    fn event(&mut self, line: &[u8]) -> String {
+        let Some(data) = line.strip_prefix(b"data:") else {
+            return String::new();
+        };
+        self.any = true;
+        let data = data.trim_ascii();
+        if data == b"[DONE]" {
+            self.done = true;
+            return String::new();
+        }
+        let Ok(event) = serde_json::from_slice::<Value>(data) else {
+            return String::new();
+        };
+        if event.get("error").is_some() {
+            self.error = Some(event);
+            return String::new();
+        }
+        // Only the last event carries the counts.
+        if event["usage"].is_object() {
+            self.usage = event["usage"].clone();
+        }
+        event
+            .pointer("/choices/0/delta/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The answer in the shape of one that was not sent in pieces.
+    fn finish(self) -> AppResult<Value> {
+        if let Some(error) = self.error {
+            return Ok(error);
+        }
+        if !self.done {
+            return Err(AppError::Model("the answer was cut off".into()));
+        }
+        Ok(json!({
+            "choices": [{"message": {"role": "assistant", "content": self.text}}],
+            "usage": self.usage,
+        }))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -977,7 +1060,9 @@ impl ModelProvider for LlamaServerModel {
             .ok()
             .and_then(|endpoint| endpoint.clone())
             .ok_or_else(|| AppError::ModelUnavailable("The local model isn't ready yet.".into()))?;
-        let body = serde_json::to_vec(&chat_request_body(self.id(), &req))?;
+        let on_text = access.on_text();
+        let body = serde_json::to_vec(&chat_request_body(self.id(), &req, on_text.is_some()))?;
+        let mut pieces = AnswerPieces::default();
         let response = unix_http::request_cancellable(
             &endpoint.socket,
             "POST",
@@ -986,16 +1071,27 @@ impl ModelProvider for LlamaServerModel {
             Some(&body),
             REQUEST_TIMEOUT,
             access.cancel_token(),
+            &mut |bytes| {
+                let Some(on_text) = on_text else { return };
+                let added = pieces.push(bytes);
+                if !added.is_empty() {
+                    on_text(&added);
+                }
+            },
         )
         .map_err(|error| {
             AppError::ModelUnavailable(format!(
                 "The local model did not answer ({error}). Try again in a moment."
             ))
         })?;
-        let value: Value = serde_json::from_slice(&response.body).map_err(|_| {
-            AppError::Model(format!("HTTP {} with a non-JSON body", response.status))
-        })?;
-        if response.status != 200 {
+        let value: Value = if pieces.any {
+            pieces.finish()?
+        } else {
+            serde_json::from_slice(&response.body).map_err(|_| {
+                AppError::Model(format!("HTTP {} with a non-JSON body", response.status))
+            })?
+        };
+        if response.status != 200 || value.get("error").is_some() {
             // The server's message can quote the request, so only its error
             // type is passed on.
             let kind = value
@@ -1043,6 +1139,7 @@ mod tests {
         assert!(joined.contains("-c 8192"));
         assert!(joined.contains("-ngl all"));
         assert!(joined.contains("-np 1"));
+        assert!(joined.contains("--cache-ram 1024"));
         for flag in ["--no-webui", "--no-slots", "--offline", "--log-disable"] {
             assert!(args.contains(&flag.to_string()), "{flag}");
         }
@@ -1219,7 +1316,7 @@ mod tests {
     #[test]
     fn json_tasks_map_to_a_strict_json_schema_response_format() {
         let schema = json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]});
-        let body = chat_request_body("m", &request(Some(schema.clone())));
+        let body = chat_request_body("m", &request(Some(schema.clone())), false);
         assert_eq!(
             body["response_format"],
             json!({"type":"json_schema","json_schema":{"name":"memoprism","strict":true,"schema":schema}})
@@ -1238,9 +1335,129 @@ mod tests {
 
     #[test]
     fn chat_requests_have_no_response_format() {
-        let body = chat_request_body("m", &request(None));
+        let body = chat_request_body("m", &request(None), false);
         assert!(body.get("response_format").is_none());
         assert_eq!(body["temperature"], json!(CHAT_TEMPERATURE));
+    }
+
+    #[test]
+    fn a_followed_request_asks_for_pieces_and_their_token_counts() {
+        let body = chat_request_body("m", &request(None), true);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+    }
+
+    /// As the bundled llama-server (b13545) sends it, shortened.
+    const PIECES: &str = concat!(
+        r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":null}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{"content":"In "}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{"content":"京都"}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"finish_reason":"stop","index":0,"delta":{}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[],"usage":{"completion_tokens":2,"prompt_tokens":7}}"#,
+        "\n\n",
+        "data: [DONE]\n\n",
+    );
+
+    #[test]
+    fn pieces_make_the_answer_however_the_bytes_are_split() {
+        for size in [1, 5, 64, PIECES.len()] {
+            let mut pieces = AnswerPieces::default();
+            let shown = PIECES
+                .as_bytes()
+                .chunks(size)
+                .map(|bytes| pieces.push(bytes))
+                .collect::<String>();
+            assert_eq!(shown, "In 京都");
+            let answer = parse_chat_response(&pieces.finish().unwrap(), "m").unwrap();
+            assert_eq!(answer.text, "In 京都");
+            assert_eq!(
+                (answer.input_tokens, answer.output_tokens),
+                (Some(7), Some(2))
+            );
+        }
+        let mut cut_off = AnswerPieces::default();
+        cut_off.push(PIECES.split("data: [DONE]").next().unwrap().as_bytes());
+        assert!(cut_off.finish().is_err());
+    }
+
+    /// A model whose server answers every request with `response`.
+    fn served(dir: &Path, response: String) -> LlamaServerModel {
+        let socket = dir.join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    let mut byte = [0; 4096];
+                    let read = stream.read(&mut byte).unwrap();
+                    request.extend_from_slice(&byte[..read]);
+                }
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let model =
+            LlamaServerModel::new(super::super::manifest::default_manifest(), paths(dir, None));
+        *model.inner.endpoint.write().unwrap() = Some(Endpoint {
+            socket,
+            api_key: "key".into(),
+        });
+        model
+    }
+
+    /// The answer and the pieces it came in.
+    fn followed(model: &LlamaServerModel) -> (AppResult<Completion>, Vec<String>) {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let sink = shown.clone();
+        let access = ModelAccess::new().followed_by(Some(Arc::new(move |piece: &str| {
+            sink.lock().unwrap().push(piece.to_string())
+        })));
+        let answer = model.complete(request(None), access);
+        let shown = shown.lock().unwrap().clone();
+        (answer, shown)
+    }
+
+    #[test]
+    fn a_followed_answer_is_shown_in_pieces_and_returned_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = PIECES
+            .split_inclusive("\n\n")
+            .map(|event| format!("{:x}\r\n{event}\r\n", event.len()))
+            .collect::<String>();
+        let model = served(
+            dir.path(),
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}0\r\n\r\n"),
+        );
+        let (answer, shown) = followed(&model);
+        assert_eq!(answer.unwrap().text, "In 京都");
+        assert_eq!(shown, ["In ", "京都"]);
+    }
+
+    #[test]
+    fn a_server_that_answers_in_one_body_still_answers_a_followed_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = r#"{"choices":[{"message":{"content":"Whole"}}]}"#;
+        let head = |status: &str, body: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let (answer, shown) = followed(&served(dir.path(), head("200 OK", body)));
+        assert_eq!(answer.unwrap().text, "Whole");
+        assert!(shown.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let refused =
+            r#"{"error":{"message":"quotes the prompt","type":"exceed_context_size_error"}}"#;
+        let (answer, shown) = followed(&served(dir.path(), head("400 Bad Request", refused)));
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("exceed_context_size_error") && !error.contains("quotes"));
+        assert!(shown.is_empty());
     }
 
     #[test]

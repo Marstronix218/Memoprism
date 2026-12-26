@@ -209,7 +209,8 @@ approve it.
   their reasons and your notes. Search matches words, as for agents. Ask also has the
   on-device model read your approved facts and decisions and choose the ones that help
   with the question, so a trip to Kyoto is found when you ask about Japan; if the
-  model can't, it matches words. This happens on your Mac and gives agents nothing
+  model can't, it matches words. The model reads them when you start typing a question,
+  so that the answer comes sooner. This happens on your Mac and gives agents nothing
   more: suggestions stay out, and a plan waiting for "Still true?" is not used as
   current.
 - **Decisions you enter** under About you are facts in your own words, so the
