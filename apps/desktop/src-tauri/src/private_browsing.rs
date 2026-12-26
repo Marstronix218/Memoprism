@@ -10,8 +10,11 @@
 //! else happens (no answer, an unexpected one, no title), the window is
 //! [`WindowPrivacy::Unknown`] and its title and text are not kept.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 use std::process::Command;
+
+#[cfg(feature = "e2e")]
+use crate::e2e::run_script;
 
 /// Whether a browser window is private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,7 +202,7 @@ fn any_private_window(bundle_id: &str, ask: impl FnOnce(&str) -> Option<String>)
 
 /// Runs a short AppleScript and returns its output. The app is frontmost or
 /// showing a window, so `tell application id` never launches it.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 fn run_script(script: &str) -> Option<String> {
     let output = Command::new("/usr/bin/osascript")
         .args(["-e", script])
@@ -211,7 +214,7 @@ fn run_script(script: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "e2e")))]
 fn run_script(_script: &str) -> Option<String> {
     None
 }

@@ -277,6 +277,7 @@ cargo clippy --manifest-path "$M" --all-targets --features chrome-extension -- -
 cargo test --manifest-path "$M"
 npm run typecheck
 npm test
+npm run test:app   # opens the desktop app and clicks through it, on made-up data
 npm run build
 npm run typecheck:extension
 npm run test:extension

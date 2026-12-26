@@ -19,7 +19,9 @@ fn deletion_succeeded(exit_code: Option<i32>) -> bool {
 
 /// Deletes every legacy item; returns true when none remain.
 pub fn purge() -> bool {
-    if !cfg!(target_os = "macos") {
+    // The Keychain belongs to the real installation, not to a run on a
+    // throwaway data folder.
+    if !cfg!(target_os = "macos") || crate::data_dir::override_dir().is_some() {
         return true;
     }
     LEGACY_ACCOUNTS.iter().fold(true, |all_removed, account| {
