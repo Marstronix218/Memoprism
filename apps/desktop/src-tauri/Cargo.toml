@@ -9,6 +9,10 @@ default-run = "memoprism-desktop"
 [features]
 default = []
 chrome-extension = []
+# The click-through test's copy of the app: a WebDriver server inside, and
+# stand-ins for everything it would read from a real Mac. Debug builds only
+# (src/e2e.rs); `scripts/verify-dmg.sh` checks that a release has none of it.
+e2e = ["dep:tauri-plugin-wdio-webdriver"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -43,6 +47,8 @@ thiserror = "2"
 tiny_http = "0.12"
 # Model download only (HTTPS via rustls, no cookies, no compression).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# 2.x needs a newer Tauri than the app ships with.
+tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 

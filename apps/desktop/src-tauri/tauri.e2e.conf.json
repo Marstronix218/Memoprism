@@ -1,0 +1,19 @@
+{
+  "identifier": "com.memoprism.e2e",
+  "mainBinaryName": "memoprism-e2e",
+  "build": {
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "e2e",
+          "windows": ["main"],
+          "permissions": ["wdio-webdriver:default"]
+        }
+      ]
+    }
+  }
+}

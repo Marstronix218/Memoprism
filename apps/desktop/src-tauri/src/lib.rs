@@ -8,6 +8,8 @@ mod data_dir;
 mod db;
 mod diagnostics;
 mod discovery;
+#[cfg(feature = "e2e")]
+mod e2e;
 mod error;
 #[cfg(test)]
 mod eval;
@@ -39,10 +41,11 @@ use std::sync::{atomic::AtomicBool, Arc, RwLock};
 
 use commands::AppState;
 use db::Database;
-use model::{
-    llama::{LlamaServerModel, ModelPaths},
-    manifest::default_manifest,
-};
+#[cfg(feature = "e2e")]
+use e2e::model_manifest as default_manifest;
+use model::llama::{LlamaServerModel, ModelPaths};
+#[cfg(not(feature = "e2e"))]
+use model::manifest::default_manifest;
 use platform::RuntimeStatus;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
@@ -51,6 +54,7 @@ use tauri_plugin_autostart::ManagerExt;
 /// The bundled llama-server: `Contents/Resources/llama/` in Memoprism.app. Debug
 /// builds fall back to the copy `scripts/fetch-llama.sh` put in the source
 /// tree, so `tauri dev` works before resources are copied.
+#[cfg(not(feature = "e2e"))]
 fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     let bundled = resource_dir.map(|dir| dir.join("llama/llama-server"));
     #[cfg(debug_assertions)]
@@ -58,6 +62,11 @@ fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::
         Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/llama/llama-server"))
     });
     bundled.filter(|path| path.exists())
+}
+
+#[cfg(feature = "e2e")]
+fn llama_server_binary(_resource_dir: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    e2e::model_server()
 }
 
 /// Gives the webviews of a `MEMOPRISM_DATA_DIR` run (debug only) their own WebKit
@@ -86,12 +95,17 @@ fn isolate_webview_storage(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "e2e")]
+    e2e::require_throwaway_folders();
     let mut context = tauri::generate_context!();
     // Release builds never have an override, so their windows are unchanged.
     if let Some(directory) = data_dir::override_dir() {
         isolate_webview_storage(&mut context.config_mut().app.windows, &directory);
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "e2e")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    let app = builder
         .menu(app_menu)
         .plugin(tauri_plugin_notification::init())
         .plugin(

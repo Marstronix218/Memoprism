@@ -8,6 +8,7 @@ M=apps/desktop/src-tauri/Cargo.toml
 cargo fmt --manifest-path "$M" --check
 cargo clippy --manifest-path "$M" --all-targets -- -D warnings
 cargo clippy --manifest-path "$M" --all-targets --features chrome-extension -- -D warnings
+cargo clippy --manifest-path "$M" --all-targets --features e2e -- -D warnings
 cargo test --manifest-path "$M"
 npm run typecheck
 npm test
@@ -60,6 +61,50 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
+
+## Click-through test
+
+A robot opens the desktop app on a Mac and clicks through it: setup, Now, About
+you, Ask, Settings, closing the window, opening it again and deleting
+everything. It checks the screen and the database after each step and saves
+pictures.
+
+```sh
+npm run test:app                 # builds the test copy first
+npm run test:app -- --no-build   # again, without building
+```
+
+Pictures and the app's output go to `apps/desktop/e2e/results`. A window opens
+and closes a few times during the run; you don't have to touch it. GitHub runs
+the same test on every pull request ("App test") and keeps the pictures for two
+weeks.
+
+**What it drives.** A debug build with the `e2e` Cargo feature
+(`src-tauri/src/e2e.rs`): the app itself, plus a WebDriver server so
+[WebdriverIO](https://webdriver.io) can press its buttons.
+
+- *Safe beside your own Memoprism.* It starts only when both its data folder and
+  its home folder are throwaway ones under `/tmp`, which are deleted afterwards.
+  It never opens your database, browser history, editors or Keychain.
+- *Nothing real is recorded.* The front window comes from a file the test
+  writes, and the browser history is made up.
+- *Never in a release.* The feature doesn't compile without debug assertions,
+  and `scripts/verify-dmg.sh` rejects an app that contains the server.
+
+**The app people download** is checked too, on GitHub's Mac only, because it
+uses the real home folder (`e2e/installed.e2e.ts`): it is built and packed like
+a tester build, installed, opened, asked for the profile by an unknown AI app,
+closed and opened again, with a test copy running and deleting its own data
+beside it.
+
+**What it can't tell you.** These still need a person:
+
+- macOS permission prompts, and window titles from real apps.
+- Private windows and history in real browsers.
+- How good the on-device model's facts and answers are. A script answers in its
+  place (`e2e/model-server.ts`); the 2.5 GB download and the bundled
+  llama-server's answers are not exercised.
+- The menu bar icon and its menu.
 
 ## Isolated native smoke test
 

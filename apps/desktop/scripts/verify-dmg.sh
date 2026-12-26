@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that a built DMG holds a complete, launchable Memoprism.app: the main
 # binary, the memoprism-mcp helper, the model runtime, the permission text macOS
-# shows, and a valid signature. With --notarized it also checks that Gatekeeper
-# accepts the app. It does not start the app itself.
+# shows, a valid signature, and no test server. With --notarized it also checks
+# that Gatekeeper accepts the app. It does not start the app itself.
 #
 # Usage: verify-dmg.sh path/to/Memoprism.dmg [--notarized]
 set -euo pipefail
@@ -31,6 +31,12 @@ done
   || fail "the bundled llama.cpp files don't match SHA256SUMS"
 "${APP}/Contents/Resources/llama/llama-server" --version >/dev/null 2>&1 \
   || fail "the bundled llama-server does not run"
+
+# The click-through test's copy of the app holds a server that lets other
+# programs control it (src-tauri/src/e2e.rs).
+if grep -qa "wdio-webdriver" "${APP}/Contents/MacOS/memoprism-desktop"; then
+  fail "the app contains the test server; build it without the e2e feature"
+fi
 
 # Without both of these, macOS silently refuses the collector's requests.
 /usr/libexec/PlistBuddy -c "Print :NSAppleEventsUsageDescription" "${APP}/Contents/Info.plist" >/dev/null \

@@ -24,6 +24,8 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(feature = "e2e")]
+use crate::e2e::{active_window, inactive_user_seconds};
 use crate::{
     capture,
     db::Database,
@@ -1462,7 +1464,7 @@ pub(crate) fn foreground_tick(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 fn active_window() -> Result<ForegroundSample, String> {
     let script = r#"tell application "System Events"
 set p to first application process whose frontmost is true
@@ -1514,7 +1516,7 @@ end tell"#;
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 fn inactive_user_seconds() -> Option<u64> {
     let output = Command::new("/usr/sbin/ioreg")
         .args(["-c", "IOHIDSystem"])
@@ -1529,12 +1531,12 @@ fn inactive_user_seconds() -> Option<u64> {
     Some(nanoseconds / 1_000_000_000)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "e2e")))]
 fn active_window() -> Result<ForegroundSample, String> {
     Err("Foreground collection is supported on macOS only.".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "e2e")))]
 fn inactive_user_seconds() -> Option<u64> {
     None
 }
