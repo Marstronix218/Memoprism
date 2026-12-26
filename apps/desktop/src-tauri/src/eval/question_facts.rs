@@ -552,6 +552,7 @@ impl Person {
                 text: Some(text),
                 reason: Some(reason),
                 ruled_out: Some(ruled_out),
+                ends_on: None,
             };
             personal_facts::add_decision(&db, words, NOW - 30 - index as i64).unwrap();
         }

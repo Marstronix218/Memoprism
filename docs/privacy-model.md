@@ -233,9 +233,13 @@ approve it.
 - **Confirming a guess** under About you turns exactly that text into a
   confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
   not apply.
-- **Plans go stale.** A confirmed plan with no supporting activity for 30 days
-  stops being shared and asks "Still true?". Other confirmed facts stay until
-  you remove them.
+- **Old facts are asked about.** You can give a plan a last day; it stops being
+  shared the day after. A plan with no supporting activity for 30 days, an
+  interest, skill or routine with none for 90 days, and a preference with none for
+  180 days also stop being shared. Each asks "Still true?", and your Yes shares it
+  again. The time counts from the last matching activity or your last Yes,
+  whichever is later. Decisions, and anything but a plan that you gave a reason
+  for, stay until you change or remove them.
 - **Deletion.** Purging activity, or adding an exclusion that matches it, removes
   every suggestion citing that activity. When activity reaches its 30-day limit,
   a suggestion stays only while its remaining evidence covers two different
