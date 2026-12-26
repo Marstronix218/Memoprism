@@ -1806,6 +1806,9 @@ fn intents(query: &str) -> Vec<Intent> {
 /// The time span a query states ("yesterday", "since last week"), reusing
 /// the activity range parser; `None` when it states none.
 fn query_time_range(query: &str, today_start: i64, now: i64) -> Option<(i64, i64)> {
+    if let Some(named) = super::dates::named(query, now) {
+        return Some((named.start, named.end));
+    }
     let lower = query.to_lowercase();
     let states = ["yesterday", "today", "this week", "past week", "last week"]
         .iter()
@@ -1935,7 +1938,7 @@ fn search_in(
         .chain(&project.aliases)
         .flat_map(|name| significant_tokens(name))
         .collect::<HashSet<_>>();
-    let all_terms = significant_tokens(query)
+    let all_terms = significant_tokens(&super::dates::without(query))
         .into_iter()
         .filter(|term| !noise.contains(term))
         .collect::<Vec<_>>();

@@ -14,7 +14,7 @@ import { projectHref } from "../lib/routes";
 import { ALL_WORK, getSearchSession, updateSearchSession, useSearchSession, type Searched, type Turn } from "../lib/searchSession";
 import { useAppStatus } from "../state/AppStatus";
 import type { ChatMessage, ProjectRecord, WorkSearchResult } from "../types";
-import { emptySearchText, isAppSwitchSearch, searchedText, modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
+import { emptySearchText, isAppSwitchSearch, SAVED_THEN, searchedText, modelUnavailable, SearchHits, SOURCES_NOTE } from "./NowPage";
 import "./projects.css";
 import "./home.css";
 import "./search.css";
@@ -318,13 +318,14 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
       {searched?.error && <p className="error-message" role="alert">Couldn't search: {searched.error}</p>}
       {searched && nothing && (
         <p className="search-nothing" role="status">
-          {result && (result.wholePeriod || isAppSwitchSearch(result))
+          {result && (result.wholePeriod || result.deleted || isAppSwitchSearch(result))
             ? emptySearchText(result)
             : <>Nothing in {scopeName} matched “{searched.query}”. {searchedText(result)}</>}
         </p>
       )}
       {searched && !nothing && (projectHits.length > 0 || result) && (
         <div className="search-results">
+          {result?.deleted && <p className="now-muted" role="status">{result.deleted.note}</p>}
           {projectHits.length > 0 && (
             <section className="search-group" aria-labelledby="search-projects-title">
               <h2 id="search-projects-title">Projects</h2>
@@ -345,7 +346,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           )}
           {result && memoryHits.length > 0 && (
             <section className="search-group" aria-label="Memory and project knowledge">
-              <SearchHits result={{ ...result, hits: memoryHits }} title="Memory and project knowledge" />
+              <SearchHits result={{ ...result, hits: memoryHits }} title={result.deleted?.all ? SAVED_THEN : "Memory and project knowledge"} />
             </section>
           )}
           {result && workHits.length > 0 && (

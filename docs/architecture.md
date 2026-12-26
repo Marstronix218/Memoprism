@@ -215,6 +215,15 @@ questions were never used to adjust the prompt). Measure again with
 `MEMOPRISM_TEST_MODEL_PATH=<model.gguf> cargo test --lib
 eval_real_model_question_facts -- --ignored --nocapture`.
 
+A time in the question says where to look. `intelligence/dates.rs` reads named dates
+("on December 3", "in September", "last Friday", "3 days ago", "between December 3
+and 5") by rule, in English; a date without a year is the latest one that has begun,
+and a question that looks ahead names none. `asked::span` turns it into the range that
+search, Ask and project search use. When that range is older than the 30 days activity
+is kept, the result says that the activity was deleted and lists the decisions saved
+then that still hold; Ask answers a first question with that, without the model.
+`eval/date_questions.rs` holds the test questions, twenty of which nothing can answer.
+
 ## Local inference
 
 `ModelProvider` isolates inference tasks from runtime implementation. The only

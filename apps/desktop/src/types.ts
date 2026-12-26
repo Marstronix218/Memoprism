@@ -780,6 +780,8 @@ export interface WorkSearchResult {
   hits: WorkSearchHit[];
   /** The question named a time and no topic: the hits are what that time held. */
   wholePeriod?: boolean;
+  /** Activity from the time asked about has been deleted: `all` of it, or only its beginning. */
+  deleted?: { all: boolean; note: string };
   /** Set when the search was limited to one project (its current name). */
   project?: string;
 }

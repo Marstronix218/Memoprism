@@ -8,8 +8,10 @@ use chrono::{Duration, Local, NaiveDate, TimeZone};
 use rusqlite::params;
 
 use super::{
+    dates::{self, Deleted},
     evidence::segment_allowed,
     period::{asks_about_period, has_no_topic},
+    personal_facts::{decided_between, SharedFact},
 };
 use crate::{
     db::{map_activity, metadata_contains_query_term, query_relevance, Database},
@@ -21,6 +23,7 @@ use crate::{
 };
 
 const MAX_SCREENS: usize = 4;
+const MAX_DECIDED: usize = 8;
 const MAX_MOMENTS: usize = 12;
 const MAX_APP_SWITCHES: usize = 8;
 /// "At 3pm" means around then.
@@ -45,7 +48,20 @@ pub(crate) struct Span {
 }
 
 pub(crate) fn span(question: &str, today_start: i64, now: i64) -> Span {
-    if let Some(span) = clock_span(question, now) {
+    if let Some(named) = dates::named(question, now) {
+        let clock = named
+            .day
+            .and_then(|day| clock_span(&named.rest, now, Some(day)));
+        return clock.unwrap_or_else(|| Span {
+            start: named.start,
+            end: named.end,
+            whole_period: has_no_topic(&named.rest),
+            label: named.label,
+            stated: true,
+            clock: false,
+        });
+    }
+    if let Some(span) = clock_span(question, now, None) {
         return span;
     }
     let stated = crate::commands::states_time(question);
@@ -87,7 +103,49 @@ pub(crate) struct Asked {
     pub app_switches: Option<Vec<Moment>>,
     pub oldest_first: bool,
     pub now: Option<i64>,
+    /// What the time asked about lost to the days activity is kept.
+    pub deleted: Option<Deleted>,
+    /// Decisions saved in the time asked about, oldest first, when they are
+    /// asked for or its activity has been deleted.
+    pub decided: Vec<SharedFact>,
 }
+
+/// What of the time asked about is past the days activity is kept. History
+/// imported for a first profile can reach further back for a while.
+pub(crate) fn deleted(db: &Database, span: &Span, now: i64) -> AppResult<Option<Deleted>> {
+    if !span.stated {
+        return Ok(None);
+    }
+    let Some(deleted) = dates::deleted(span.start, span.end, &span.label, now) else {
+        return Ok(None);
+    };
+    // Rows a day past the window only wait for the next clean-up.
+    let kept_from = now - (dates::ACTIVITY_DAYS + 1) * 86_400;
+    let imported: bool = db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM activity_events
+         WHERE occurred_at>=?1 AND occurred_at<=?2)",
+        params![span.start, span.end.min(kept_from)],
+        |row| row.get(0),
+    )?;
+    Ok((!imported).then_some(deleted))
+}
+
+/// Words that ask for decisions, not what they are about.
+const DECIDING: &[&str] = &[
+    "decide",
+    "decided",
+    "decision",
+    "decisions",
+    "choose",
+    "chose",
+    "chosen",
+    "choice",
+    "choices",
+    "settle",
+    "settled",
+    "agree",
+    "agreed",
+];
 
 /// `scope` limits activity to one project's events. Screen summaries carry no
 /// project, so a scoped question gets none here.
@@ -118,6 +176,20 @@ pub(crate) fn load(
         switches.truncate(MAX_APP_SWITCHES);
         asked.app_switches = Some(switches);
         return Ok(asked);
+    }
+    asked.deleted = deleted(db, span, now)?;
+    let (deciding, about): (Vec<&String>, Vec<&String>) = terms
+        .iter()
+        .partition(|term| DECIDING.contains(&term.as_str()));
+    if scope.is_none() && span.stated && (asked.deleted.is_some() || !deciding.is_empty()) {
+        asked.decided = decided_between(
+            db,
+            rules,
+            (span.start, span.end),
+            &about.into_iter().cloned().collect::<Vec<_>>(),
+            MAX_DECIDED,
+            now,
+        )?;
     }
     if span.clock {
         let seen = moments(db, rules, span.start, span.end, scope, false)?;
@@ -479,8 +551,9 @@ fn names_another_day(words: &[&str]) -> bool {
     })
 }
 
-/// The clock time a question names, today unless it says yesterday.
-fn clock_span(question: &str, now: i64) -> Option<Span> {
+/// The clock time a question names, on `day` when a date was read from it,
+/// otherwise today unless it says yesterday.
+fn clock_span(question: &str, now: i64, day: Option<NaiveDate>) -> Option<Span> {
     let text = question
         .to_lowercase()
         .replace("a.m.", "am")
@@ -530,7 +603,8 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     })?;
 
     let today = Local.timestamp_opt(now, 0).single()?.date_naive();
-    let yesterday = words.contains(&"yesterday");
+    let another_day = day.filter(|day| *day != today);
+    let yesterday = words.contains(&"yesterday") || another_day.is_some();
     let before = index.checked_sub(1).map(|index| words[index]);
     // "Yesterday from 9am" is the rest of yesterday.
     let before = match before {
@@ -539,7 +613,11 @@ fn clock_span(question: &str, now: i64) -> Option<Span> {
     };
     // "Since 5pm", "from 9am" and "2pm to now" run up to now.
     let to_now = second.is_none() && (to_now || matches!(before, Some("since" | "from")));
-    let mut day = if yesterday { today.pred_opt()? } else { today };
+    let mut day = match another_day {
+        Some(day) => day,
+        None if yesterday => today.pred_opt()?,
+        None => today,
+    };
     let (mut from, mut to) = match second {
         Some(second) => {
             let mut from = first.minutes(first.pm.or(second.pm));
@@ -729,7 +807,7 @@ mod tests {
                 "yesterday, 22:00 to today, 06:00",
             ),
         ] {
-            let span = clock_span(question, evening()).expect(question);
+            let span = clock_span(question, evening(), None).expect(question);
             assert_eq!(span.label, label, "{question}");
             assert!(span.stated && span.clock);
         }
@@ -742,24 +820,24 @@ mod tests {
             "Did I read 5 files or 10-15 pages?",
             "What am I working on",
         ] {
-            assert_eq!(clock_span(question, evening()), None, "{question}");
+            assert_eq!(clock_span(question, evening(), None), None, "{question}");
         }
     }
 
     #[test]
     fn since_a_late_hour_asked_after_midnight_runs_to_now() {
         let one = local_minute(today(), 60).unwrap();
-        let span = clock_span("What did I do since 11pm?", one).unwrap();
+        let span = clock_span("What did I do since 11pm?", one, None).unwrap();
         assert_eq!(span.start, one - 2 * 3_600);
         assert_eq!(span.end, one);
         assert_eq!(span.label, "yesterday, 23:00 to today, 01:00");
         // "After" keeps to its own day.
-        let span = clock_span("What did I do after 11pm?", one).unwrap();
+        let span = clock_span("What did I do after 11pm?", one, None).unwrap();
         assert_eq!(span.end, one - 3_600 - 1);
         assert_eq!(span.label, "yesterday, 23:00–23:59");
         // A working day asked about late at night is still that day.
         let night = local_minute(today(), 23 * 60).unwrap();
-        let span = clock_span("What did I do from 9:00 to 5:00?", night).unwrap();
+        let span = clock_span("What did I do from 9:00 to 5:00?", night, None).unwrap();
         assert_eq!(span.label, "today, 09:00–17:00");
     }
 

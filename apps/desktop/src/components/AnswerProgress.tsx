@@ -27,7 +27,9 @@ export function NoAnswerNote({ stopped, skipped, search, onAnswer }: { stopped?:
   if (!skipped) return null;
   return (
     <p className="now-muted">
-      {search?.wholePeriod
+      {search?.deleted?.all
+        ? "No answer was written, because that activity is no longer on this Mac."
+        : search?.wholePeriod
         ? `No answer was written, because Memoprism has no activity to show from ${search.rangeLabel}. What it remembers about you wasn't checked.`
         : "No answer was written, because nothing in your activity or memory matched."}{" "}
       <button type="button" className="now-link" onClick={onAnswer}>Answer anyway</button>

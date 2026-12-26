@@ -117,6 +117,15 @@ describe("Search", () => {
     expect(await screen.findByText(/^Nothing in all your work matched/)).toHaveTextContent("on-screen summaries from yesterday. To include the facts, decisions and notes you gave it, search without naming a time.");
   });
 
+  it("says when activity from the time searched has been deleted", async () => {
+    const note = "Memoprism keeps activity for 30 days, so any activity from September has been deleted.";
+    const deleted = { all: true, note };
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], terms: ["tauri"], rangeLabel: "September", deleted }));
+    await renderAt("#/search?q=tauri%20in%20september", "Search");
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.queryByText(/without naming a time/)).not.toBeInTheDocument();
+  });
+
   it("says what an empty search for the previous app checked", async () => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ hits: [], terms: [], rangeLabel: "the last 24 hours" }));
     await renderAt("#/search?q=which%20app%20was%20I%20in%20before%20this", "Search");
