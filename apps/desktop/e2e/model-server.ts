@@ -38,6 +38,13 @@ function suggestFacts(prompt: string) {
   };
 }
 
+/** Which approved facts a question is about. It knows one thing: the Golden Pavilion is in Kyoto. */
+function relatedFacts(prompt: string) {
+  const [facts, question] = prompt.slice(prompt.lastIndexOf("FACTS:")).split("QUESTION:");
+  const kyoto = [...facts.matchAll(/^(\d+)\. .*Kyoto/gm)].map(([, number]) => Number(number));
+  return { about: "a question", belongs_to: ["something"], facts: /golden pavilion/i.test(question) ? kyoto : [] };
+}
+
 /** The emptiest value a schema allows. */
 function empty(schema: Schema): unknown {
   if (schema.enum) return schema.enum[0];
@@ -56,6 +63,7 @@ function answer({ messages, response_format }: ChatRequest): string {
   const prompt = messages.map((message) => message.content).join("\n");
   const schema = response_format?.json_schema.schema;
   if (!schema) return `Stand-in answer to “${messages.at(-1)!.content}”.`;
+  if (schema.properties?.belongs_to) return JSON.stringify(relatedFacts(messages.at(-1)!.content));
   if (schema.properties?.facts) return JSON.stringify(suggestFacts(prompt));
   const value = empty(schema) as Record<string, unknown>;
   if (schema.properties?.profile) {

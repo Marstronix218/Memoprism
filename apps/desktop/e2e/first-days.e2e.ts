@@ -112,7 +112,7 @@ step("Now: suggests facts from what was seen, and keeps the answers", async () =
   await app.press("Yes", factCard("Planning a trip to Kyoto", NOW));
   await app.field("Why did you choose this?").setValue("Autumn leaves");
   await app.press("Save", NOW);
-  await app.see("Saved with why you chose it.");
+  await app.see("Saved with what you added.");
   await app.press("No", factCard("Interested in backyard telescopes", NOW));
   await app.see("You said No to “Interested in backyard telescopes”.");
   await until("the No to be stored", () => mac.query("SELECT 1 FROM personal_facts WHERE status='rejected'").length === 1);
@@ -155,6 +155,17 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   for (const secret of ["Learning to bake sourdough", "backyard telescopes", "bank.example", "A private page"]) {
     assert.ok(!asked.system.includes(secret), `the model must not get “${secret}”`);
   }
+
+  // No word in common with the fact: the model has to say that it belongs.
+  await app.press("New chat");
+  await app.browser.$("#now-ask-input").setValue("When does the Golden Pavilion open?");
+  await app.press("Ask");
+  await app.see("Stand-in answer to “When does the Golden Pavilion open?”.", ".now-transcript");
+  const requests = mac.modelRequests();
+  const chosenFrom = requests.findLast((request) => request.schema.includes("belongs_to"));
+  assert.ok(chosenFrom?.question.includes("Planning a trip to Kyoto"), "the model chooses among the approved facts");
+  assert.ok(!chosenFrom.question.includes("Learning to bake sourdough"), "a fact without an answer is not offered");
+  assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
 
 step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
