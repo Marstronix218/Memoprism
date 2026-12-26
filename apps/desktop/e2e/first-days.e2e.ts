@@ -145,6 +145,10 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   await app.open("Now");
   await app.browser.$("#now-ask-input").setValue("What am I planning for Kyoto?");
   await app.press("Ask");
+  await app.see("Writing the answer…", ".now-transcript");
+  const soFar = await app.text(".now-transcript .now-answer");
+  assert.ok(soFar.startsWith("Stand-in"), `the answer shows while it is written: “${soFar}”`);
+  assert.ok(!soFar.endsWith("Kyoto?”."), "the answer was not finished yet");
   await app.see("Stand-in answer to “What am I planning for Kyoto?”.", ".now-transcript");
   await app.see("Found in the last 30 days", ".now-transcript");
   await app.see("You approved this", ".now-transcript");
