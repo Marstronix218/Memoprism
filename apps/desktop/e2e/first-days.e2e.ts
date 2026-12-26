@@ -163,7 +163,8 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   await app.see("Stand-in answer to “When does the Golden Pavilion open?”.", ".now-transcript");
   const requests = mac.modelRequests();
   const chosenFrom = requests.findLast((request) => request.schema.includes("belongs_to"));
-  assert.ok(chosenFrom?.question.includes("Planning a trip to Kyoto"), "the model chooses among the approved facts");
+  assert.ok(chosenFrom, "the model is asked which facts belong");
+  assert.ok(chosenFrom.question.includes("Planning a trip to Kyoto"), "the model chooses among the approved facts");
   assert.ok(!chosenFrom.question.includes("Learning to bake sourdough"), "a fact without an answer is not offered");
   assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
