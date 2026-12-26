@@ -54,6 +54,21 @@ describe("facts on Now", () => {
     expect(card).toHaveTextContent("Ruled out: A full marathon");
   });
 
+  it("says why each approved fact is asked about again", async () => {
+    const facts = previewFacts();
+    const [plan] = facts.needsReview;
+    const at = (month: number, date: number) => new Date(new Date().getFullYear(), month, date, 12).getTime() / 1000;
+    vi.spyOn(api, "personalFacts").mockResolvedValue({ ...facts, needsReview: [
+      { ...plan, id: "ended", text: "Planning a trip to Oslo", endsOn: `${new Date().getFullYear()}-01-05`, ended: true },
+      { ...plan, id: "quiet", text: "Learning marimba", category: "skill", lastSupportedAt: at(0, 2), confirmedAt: at(0, 9) },
+    ] });
+    const section = await openNow();
+
+    expect(row(section, "Planning a trip to Oslo")).toHaveTextContent("It ended on Jan 5, so AI apps no longer get it.");
+    expect(row(section, "Learning marimba")).toHaveTextContent("Nothing since Jan 9, so AI apps no longer get it.");
+    expect(within(section).getByRole("group", { name: "Still true? Learning marimba" })).toBeInTheDocument();
+  });
+
   it("counts the days seen only when the evidence reaches back to the first one", async () => {
     const facts = previewFacts();
     const [tokyo, guitar] = facts.suggested;
@@ -241,10 +256,30 @@ describe("why you chose it", () => {
     expect(field(question, "decide against")).toHaveValue("");
     press(question, "Save");
 
-    await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "Cherry blossoms", ruledOut: "" }));
+    await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "Cherry blossoms", ruledOut: "", endsOn: "" }));
     await waitFor(() => expect(within(section).queryByRole("form")).not.toBeInTheDocument());
-    expect(within(section).getByRole("status")).toHaveTextContent("Saved with why you chose it.");
+    expect(within(section).getByRole("status")).toHaveTextContent("Saved with what you added.");
     expect(previewFacts().confirmed[0]).toMatchObject({ id: "fact-tokyo", reason: "Cherry blossoms", ruledOut: null, userEdited: false });
+  });
+
+  it("also asks when a plan ends, and shows it with the plan", async () => {
+    const act = vi.spyOn(api, "personalFactAction");
+    const year = new Date().getFullYear() + 1;
+    const section = await openNow();
+    press(row(section, TOKYO), "Yes");
+    const question = await asked(section);
+    fireEvent.change(within(question).getByLabelText(/When does it end\?/), { target: { value: `${year}-04-10` } });
+    press(question, "Save");
+    await waitFor(() => expect(act).toHaveBeenLastCalledWith("fact-tokyo", "edit", TOKYO, { reason: "", ruledOut: "", endsOn: `${year}-04-10` }));
+    await waitFor(() => expect(previewFacts().confirmed[0]).toMatchObject({ id: "fact-tokyo", endsOn: `${year}-04-10`, reason: null }));
+
+    fireEvent.click(screen.getByRole("link", { name: "About you" }));
+    const chip = (await screen.findByText(TOKYO)).closest("li")!;
+    expect(chip).toHaveTextContent(`ends Apr 10, ${year}`);
+    fireEvent.click(within(chip).getByRole("button", { name: `Edit fact: ${TOKYO}` }));
+    fireEvent.change(within(chip).getByLabelText(/Ends/), { target: { value: "" } });
+    press(chip, "Save");
+    await waitFor(() => expect(previewFacts().confirmed[0].endsOn).toBeNull());
   });
 
   it("can be skipped, and the fact stays approved without a reason", async () => {

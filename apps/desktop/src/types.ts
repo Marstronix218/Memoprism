@@ -159,6 +159,8 @@ export type PersonalFactAction = "approve" | "edit" | "change" | "reject" | "del
 export interface DecisionDetails {
   reason: string;
   ruledOut: string;
+  /** A plan's last day, "YYYY-MM-DD", or empty for none; left out for anything else. */
+  endsOn?: string;
 }
 
 /** One activity event a fact cites. Times are Unix seconds. */
@@ -193,6 +195,10 @@ export interface PersonalFact {
   ruledOut: string | null;
   /** When the user replaced this decision with another. */
   replacedAt: number | null;
+  /** A plan's last day, "YYYY-MM-DD", when the user gave one. Sharing stops the day after. */
+  endsOn: string | null;
+  /** That day has passed. */
+  ended: boolean;
 }
 
 /** Why a model suggestion was dropped before the user saw it. */
@@ -201,7 +207,7 @@ export type PersonalFactDropReason = "evidence" | "relevance" | "sensitive" | "d
 export interface PersonalFacts {
   suggested: PersonalFact[];
   confirmed: PersonalFact[];
-  /** Confirmed plans waiting for "Still true?". */
+  /** Plans that ended and approved facts that went quiet, waiting for "Still true?". */
   needsReview: PersonalFact[];
   /** Decisions the user has changed, newest first. Never shared. */
   earlier: PersonalFact[];
@@ -774,6 +780,8 @@ export interface WorkSearchResult {
   hits: WorkSearchHit[];
   /** The question named a time and no topic: the hits are what that time held. */
   wholePeriod?: boolean;
+  /** Activity from the time asked about has been deleted: `all` of it, or only its beginning. */
+  deleted?: { all: boolean; note: string };
   /** Set when the search was limited to one project (its current name). */
   project?: string;
 }

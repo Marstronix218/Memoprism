@@ -366,6 +366,33 @@ fn context_units(
 /// All of it ranks above memories: it answers the question directly.
 fn asked_units(asked: &Asked) -> Vec<(u16, Option<i64>, String)> {
     let mut units = Vec::new();
+    if let Some(deleted) = &asked.deleted {
+        units.push((
+            970,
+            None,
+            format!(
+                "- [deleted-activity] {} Say this first. {}",
+                deleted.note,
+                if deleted.all {
+                    "Nothing else here shows what the user did then: do not answer with activity \
+                     from another time"
+                } else {
+                    "The other units cover only the rest of the time asked about"
+                }
+            ),
+        ));
+    }
+    for decision in &asked.decided {
+        units.push((
+            965,
+            Some(decision.saved_at),
+            format!(
+                "- [decided-then] saved={}; text={}",
+                formatted_timestamp(decision.saved_at),
+                quoted(&safe_or_redacted(&decision.line(), 400)),
+            ),
+        ));
+    }
     if let Some(switches) = &asked.app_switches {
         units.push((
             960,

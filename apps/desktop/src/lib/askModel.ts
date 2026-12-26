@@ -62,7 +62,8 @@ export function waitsFor(item: AnswerState | undefined, requestId: string): bool
  * model be skipped when there is nothing to answer from: a `lookup` waits for
  * it and needs a match, unless memory went unsearched and might hold one; any
  * other question is asked at once, and stopped only if it was about what
- * happened in a whole period that turns out empty. `waiting` says whether the answer is still
+ * happened in a whole period that turns out empty, or in a time whose activity
+ * has been deleted. `waiting` says whether the answer is still
  * wanted: one that was stopped or dropped is never asked for or shown.
  */
 export async function requestAnswer({ requestId, messages, project, search, lookup = false, waiting, patch }: {
@@ -77,7 +78,10 @@ export async function requestAnswer({ requestId, messages, project, search, look
 }): Promise<void> {
   const skip = () => patch({ answeringSince: undefined, skipped: true });
   const question = messages[messages.length - 1].content;
-  const emptyPeriod = (found?: WorkSearchResult) => Boolean(found?.wholePeriod && !found.hits.length && asksAboutPast(question));
+  // Decisions saved in a time can be listed without its activity; the search shows them itself.
+  const emptyPeriod = (found?: WorkSearchResult) => Boolean(
+    found && !found.hits.some((hit) => hit.kind !== "memory") && (found.deleted?.all || (found.wholePeriod && asksAboutPast(question))),
+  );
   if (search && lookup) {
     const found = await search;
     if (!waiting()) return;

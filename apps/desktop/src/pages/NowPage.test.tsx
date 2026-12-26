@@ -549,6 +549,51 @@ describe("asking from Now", () => {
     expect(screen.queryByText(/try other words/)).not.toBeInTheDocument();
   });
 
+  const deleted = { all: true, note: "Memoprism keeps activity for 30 days, so any activity from September has been deleted." };
+
+  it("says activity from a deleted time is gone and lists what was saved then, without asking the model", async () => {
+    const cancel = vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({
+      rangeLabel: "September", terms: [], wholePeriod: true, deleted,
+      hits: [{ kind: "memory", title: "Use Postgres for the ledger", source: "decision", userConfirmed: true }],
+    }));
+    await renderNow();
+
+    await ask("What did I do in September?");
+
+    expect(await screen.findByText(deleted.note)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What you saved then" })).toBeInTheDocument();
+    expect(screen.getByText("Use Postgres for the ledger")).toBeInTheDocument();
+    expect(screen.getByText(/that activity is no longer on this Mac/)).toBeInTheDocument();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("says activity is gone when a deleted time is asked about by subject and nothing was saved", async () => {
+    vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "September", terms: ["kyoto"], hits: [], deleted }));
+    await renderNow();
+
+    await ask("What did I read about Kyoto in September?");
+
+    expect(await screen.findByText(deleted.note)).toBeInTheDocument();
+    expect(screen.queryByText(/matched/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Answer anyway" })).toBeInTheDocument();
+  });
+
+  it("still answers about a time that is only partly deleted, and says from when activity is kept", async () => {
+    const note = "Memoprism keeps activity for 30 days, so any activity from before November 25 has been deleted.";
+    vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "November", terms: [], wholePeriod: true, deleted: { all: false, note } }));
+    await renderNow();
+
+    await ask("What did I do in November?");
+
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What Memoprism saw in November" })).toBeInTheDocument();
+    expect(await screen.findByText("You were validating the permission bridge.")).toBeInTheDocument();
+  });
+
   it("says when every word was too short or common to search for", async () => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [] }));
     await renderNow();
@@ -813,7 +858,7 @@ describe("asking from Now", () => {
     expect(screen.queryByText(/No answer was written/)).not.toBeInTheDocument();
   });
 
-  it.each([["this week", "What Memoprism saw this week"], ["the last 7 days", "What Memoprism saw in the last 7 days"]])("titles a whole period of %s", async (rangeLabel, title) => {
+  it.each([["this week", "What Memoprism saw this week"], ["the last 7 days", "What Memoprism saw in the last 7 days"], ["December 3", "What Memoprism saw on December 3"], ["Friday, December 18", "What Memoprism saw on Friday, December 18"], ["December 3 to December 5", "What Memoprism saw from December 3 to December 5"]])("titles a whole period of %s", async (rangeLabel, title) => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel, terms: [], wholePeriod: true }));
     await renderNow();
 

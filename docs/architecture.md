@@ -171,14 +171,16 @@ activity_events → digest by topic and day → local model proposals
                     duplicates and rejected facts, limits (drops are counted)
   → suggested ── user: Yes / Edit ──► confirmed ──► relevance ──► get_profile, search_context
               └─ user: No ──► rejected (text erased, hashed tombstone)
-confirmed plan, 30 days without support → "Still true?" (not shared)
+confirmed plan past its last day (`ends_on`)       → "Still true?" (not shared)
+confirmed, nothing for 30 days (plan), 90 (interest, skill, routine) or
+          180 (preference); never a decision       → "Still true?" (not shared)
 confirmed + reason / ruled out (user only) = decision
 decision ── user: Changed my mind ──► replaced (history, not shared) + new decision
 ```
 
 A decision is a confirmed fact with the user's `reason` or `ruled_out`, or one
 the user entered (`category` `decision`), in the same table. So approval,
-exclusions, purges, plans going quiet, deletion and the sharing rule need no
+exclusions, purges, facts going quiet, deletion and the sharing rule need no
 second implementation. Project decisions stay in project memory: they are
 observed, inferred or reported by agents, belong to one project, and reach
 agents only through `get_project_context`. A personal decision is never copied
@@ -195,10 +197,32 @@ counts only when no subject is named. Agents are told to send related words, and
 an empty answer says that nothing matched.
 
 The sharing rule is applied where the MCP payload is built, including the
-30-day check for plans, so it does not depend on scheduled upkeep. In-app chat
+checks for plans that ended and facts that went quiet, so it does not depend on scheduled upkeep. In-app chat
 and work search use the same approved facts and decisions (`for_question`), before
 the inferred profile. They run on the Mac only and do not change what an agent
 gets.
+
+Ask goes one step further (`for_question_by_meaning`): the on-device model reads the
+approved facts, says what the question is part of, and picks the facts that help,
+because words cannot tell that Kyoto is in Japan. Facts sharing a name with the question
+stay whatever it picks; loose matches need its pick. If it fails, matching by words is
+used. It is given the same approved facts and nothing else.
+
+`eval/question_facts.rs` holds three made-up people with 150 labeled questions, 40 of
+which no fact answers. Matching by words finds 20 of 110; the bundled model finds 100 and
+brings an unrelated fact into 14 of 150 (31 of 33 and 2 of 45 for the person whose
+questions were never used to adjust the prompt). Measure again with
+`MEMOPRISM_TEST_MODEL_PATH=<model.gguf> cargo test --lib
+eval_real_model_question_facts -- --ignored --nocapture`.
+
+A time in the question says where to look. `intelligence/dates.rs` reads named dates
+("on December 3", "in September", "last Friday", "3 days ago", "between December 3
+and 5") by rule, in English; a date without a year is the latest one that has begun,
+and a question that looks ahead names none. `asked::span` turns it into the range that
+search, Ask and project search use. When that range is older than the 30 days activity
+is kept, the result says that the activity was deleted and lists the decisions saved
+then that still hold; Ask answers a first question with that, without the model.
+`eval/date_questions.rs` holds the test questions, twenty of which nothing can answer.
 
 ## Local inference
 

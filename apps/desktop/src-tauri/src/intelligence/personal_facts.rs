@@ -35,9 +35,10 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::Exclusions,
     model::{
+        cancel::CancelToken,
         tasks::{
-            propose_personal_facts, sensitive_inference, unsafe_guidance, PersonalFactsInput,
-            ProposedFact,
+            propose_personal_facts, related_facts, sensitive_inference, unsafe_guidance,
+            PersonalFactsInput, ProposedFact,
         },
         ModelProvider,
     },
@@ -57,6 +58,11 @@ const MAX_WAITING: i64 = 15;
 const REJECTED_SUBJECT_SECONDS: i64 = 60 * DAY;
 /// Facts whose words overlap this much (Jaccard) say the same thing.
 const SAME_FACT_SIMILARITY: f64 = 0.6;
+/// How long an approved fact holds with no activity on it and no word from the
+/// user, before they are asked "Still true?". A plan is asked about after
+/// [`WINDOW_SECONDS`]; a decision never, because it holds until they change it.
+const HABIT_SECONDS: i64 = 90 * DAY;
+const PREFERENCE_SECONDS: i64 = 180 * DAY;
 const UPKEEP_SECONDS: i64 = 3_600;
 /// Events stored per fact and local day; more add nothing to "Why this?".
 const EVIDENCE_PER_DAY: usize = 3;
@@ -100,7 +106,7 @@ const GENERIC_WORDS: &str = "\
     short fast slow real right wrong true ultra super famous popular amazing awesome perfect \
     life live lives people man men woman women city town place places house room food water \
     back down again after before next still ever never always many much each both only just \
-    also than then there here now minute minutes hour hours second seconds number numbers \
+    also than then there here without now minute minutes hour hours second seconds number numbers \
     parts series episode episodes season trailer story stories picture pictures photo photos \
     image images idea ideas question questions answer answers explained explain explains \
     difference different cheap price prices buy sale shop store order pack set size color \
@@ -198,8 +204,14 @@ pub(crate) struct Fact {
     pub ruled_out: Option<String>,
     /// When the user replaced this decision with another one.
     pub replaced_at: Option<i64>,
+    /// A plan's last day, "YYYY-MM-DD", when the user gave one.
+    pub ends_on: Option<String>,
+    /// That day has passed.
+    pub ended: bool,
     #[serde(skip)]
     from_user: bool,
+    #[serde(skip)]
+    created_at: i64,
 }
 
 impl Fact {
@@ -216,10 +228,34 @@ impl Fact {
         .join("\n")
     }
 
-    /// A confirmed plan nothing has supported or renewed for 30 days.
+    /// How long this holds unasked; `None` for a decision, and for anything the
+    /// user chose for a reason. Only a plan goes quiet with its reason.
+    fn holds_for(&self) -> Option<i64> {
+        let chosen = self.reason.is_some() || self.ruled_out.is_some();
+        match self.category.as_str() {
+            "plan" => Some(WINDOW_SECONDS),
+            "interest" | "skill" | "routine" if !chosen => Some(HABIT_SECONDS),
+            "preference" if !chosen => Some(PREFERENCE_SECONDS),
+            _ => None,
+        }
+    }
+
+    /// The last day of this plan is over.
+    fn has_ended(&self, now: i64) -> bool {
+        self.ends_on
+            .as_deref()
+            .and_then(|day| day.parse::<NaiveDate>().ok())
+            .is_some_and(|day| day < local_day(now))
+    }
+
+    /// Approved, but due to be asked about again: its last day is over, or
+    /// nothing has supported or renewed it for as long as it holds.
     fn stale(&self, now: i64) -> bool {
-        self.category == "plan"
-            && self.last_supported_at.max(self.confirmed_at.unwrap_or(0)) < now - WINDOW_SECONDS
+        let renewed = self.last_supported_at.max(self.confirmed_at.unwrap_or(0));
+        self.has_ended(now)
+            || self
+                .holds_for()
+                .is_some_and(|seconds| renewed < now - seconds)
     }
 }
 
@@ -266,6 +302,8 @@ pub(crate) struct SharedFact {
     pub reason: Option<String>,
     pub ruled_out: Option<String>,
     pub confirmed_at: i64,
+    /// When it was first saved; confirming it again does not move this.
+    pub saved_at: i64,
 }
 
 impl SharedFact {
@@ -1067,7 +1105,8 @@ fn room(conn: &Connection, now: i64) -> AppResult<bool> {
 // ----------------------------------------------------------------- storage
 
 const FACT_COLUMNS: &str = "id,text,category,status,confidence,first_supported_at,
-    last_supported_at,confirmed_at,user_edited,origin,reason,ruled_out,updated_at";
+    last_supported_at,confirmed_at,user_edited,origin,reason,ruled_out,updated_at,ends_on,
+    created_at";
 
 fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
     let replaced = row.get::<_, String>(3)? == "replaced";
@@ -1088,7 +1127,10 @@ fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
         reason: row.get(10)?,
         ruled_out: row.get(11)?,
         replaced_at: replaced.then(|| row.get(12)).transpose()?,
+        ends_on: row.get(13)?,
+        ended: false,
         from_user: row.get::<_, String>(9)? != "suggestion",
+        created_at: row.get(14)?,
     })
 }
 
@@ -1563,10 +1605,18 @@ fn check<'a>(
 }
 
 /// Hourly, without the model: links newer matching activity to suggestions
-/// and confirmed plans, then marks plans nothing supported for 30 days.
+/// and to approved facts that can go quiet, then marks the ones that did and
+/// the plans that ended.
 pub(crate) fn upkeep(db: &Database, now: i64) -> AppResult<()> {
     let mut conn = db.conn();
-    let last = counter(&conn, "upkeep_at")?;
+    // Before this only plans were kept up: the first run after an update looks
+    // at all kept activity, so nothing recent is asked about.
+    let first = counter(&conn, "upkeep_kinds")? == 0;
+    let last = if first {
+        0
+    } else {
+        counter(&conn, "upkeep_at")?
+    };
     if (0..UPKEEP_SECONDS).contains(&(now - last)) {
         return Ok(());
     }
@@ -1576,7 +1626,7 @@ pub(crate) fn upkeep(db: &Database, now: i64) -> AppResult<()> {
     let open = facts(&tx)?
         .into_iter()
         .filter(|fact| {
-            fact.status == "suggested" || (fact.status == "confirmed" && fact.category == "plan")
+            fact.status == "suggested" || (fact.status == "confirmed" && fact.holds_for().is_some())
         })
         .collect::<Vec<_>>();
     if !open.is_empty() {
@@ -1600,6 +1650,7 @@ pub(crate) fn upkeep(db: &Database, now: i64) -> AppResult<()> {
             }
         }
     }
+    set_counter(&tx, "upkeep_kinds", 1)?;
     set_counter(&tx, "upkeep_at", now)?;
     tx.commit()?;
     Ok(())
@@ -1617,6 +1668,7 @@ pub(crate) fn view(db: &Database, now: i64) -> AppResult<FactsView> {
             continue;
         }
         attach_evidence(&conn, &mut fact, &rules)?;
+        fact.ended = fact.has_ended(now);
         match fact.status.as_str() {
             "suggested" => view.suggested.push(fact),
             "confirmed" if !fact.stale(now) => {
@@ -1678,8 +1730,9 @@ fn attach_evidence(conn: &Connection, fact: &mut Fact, rules: &Exclusions) -> Ap
     Ok(())
 }
 
-/// The only read agents get: confirmed facts, without plans that went quiet
-/// (checked here too, so it never depends on [`upkeep`] having run), without
+/// The only read agents get: confirmed facts, without plans that ended and facts
+/// waiting for "Still true?" (checked here too, so it never depends on
+/// [`upkeep`] having run), without
 /// decisions the user has changed and without ones naming an excluded site.
 /// Most recently confirmed first.
 pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<Vec<SharedFact>> {
@@ -1696,6 +1749,7 @@ pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<V
                 reason: fact.reason,
                 ruled_out: fact.ruled_out,
                 confirmed_at,
+                saved_at: fact.created_at,
             });
         }
     }
@@ -1714,16 +1768,57 @@ pub(crate) fn for_question(
     limit: usize,
     now: i64,
 ) -> AppResult<Vec<SharedFact>> {
+    fitting(db, rules, question, limit, now, None)
+}
+
+/// [`for_question`], with the on-device model choosing by meaning, so that
+/// "What should I pack for Japan?" finds a trip to Kyoto. Facts that share a
+/// name with the question always come first. A loose match ("home", "run")
+/// counts only when the model chooses it too, or when it fails. The model is
+/// not asked when the question names nothing or only a kind of fact.
+pub(crate) fn for_question_by_meaning(
+    db: &Database,
+    rules: &Exclusions,
+    question: &str,
+    limit: usize,
+    now: i64,
+    model: &dyn ModelProvider,
+    cancel: &CancelToken,
+) -> AppResult<Vec<SharedFact>> {
+    fitting(db, rules, question, limit, now, Some((model, cancel)))
+}
+
+fn fitting(
+    db: &Database,
+    rules: &Exclusions,
+    question: &str,
+    limit: usize,
+    now: i64,
+    chooser: Option<(&dyn ModelProvider, &CancelToken)>,
+) -> AppResult<Vec<SharedFact>> {
     let mut facts = shared(db, rules, now)?;
     facts.retain(|fact| !rules.mentions_excluded(&fact.line()));
     let Some(topic) = Topic::of(question) else {
         facts.truncate(limit);
         return Ok(facts);
     };
-    let chosen = topic.matching(
-        &facts.iter().map(SharedFact::entry).collect::<Vec<_>>(),
-        limit,
-    );
+    let entries = facts.iter().map(SharedFact::entry).collect::<Vec<_>>();
+    let mut chosen = topic.matching(&entries, limit);
+    if let Some((model, cancel)) = chooser.filter(|_| !facts.is_empty() && !topic.is_a_kind()) {
+        let lines = facts.iter().map(SharedFact::line).collect::<Vec<_>>();
+        match related_facts(model, question, &lines, cancel) {
+            Ok(related) => {
+                chosen = topic.naming(&entries, limit);
+                for index in related {
+                    if !chosen.contains(&index) {
+                        chosen.push(index);
+                    }
+                }
+                chosen.truncate(limit);
+            }
+            Err(error) => eprintln!("approved facts were matched by words only: {error}"),
+        }
+    }
     let mut facts = facts.into_iter().map(Some).collect::<Vec<_>>();
     Ok(chosen
         .into_iter()
@@ -1732,6 +1827,34 @@ pub(crate) fn for_question(
 }
 
 // ----------------------------------------------------------------- actions
+
+/// Decisions saved in `[start, end]` that still hold, oldest first: what is left
+/// of a time whose activity has been deleted. With `terms`, only those that
+/// contain one.
+pub(crate) fn decided_between(
+    db: &Database,
+    rules: &Exclusions,
+    (start, end): (i64, i64),
+    terms: &[String],
+    limit: usize,
+    now: i64,
+) -> AppResult<Vec<SharedFact>> {
+    let mut facts = shared(db, rules, now)?;
+    facts.retain(|fact| {
+        let line = fact.line();
+        let lower = line.to_lowercase();
+        fact.is_decision()
+            && (start..=end).contains(&fact.saved_at)
+            && !rules.mentions_excluded(&line)
+            && (terms.is_empty()
+                || terms
+                    .iter()
+                    .any(|term| crate::db::metadata_contains_query_term(&lower, term)))
+    });
+    facts.sort_by_key(|fact| fact.saved_at);
+    facts.truncate(limit);
+    Ok(facts)
+}
 
 fn gone() -> AppError {
     AppError::InvalidInput("That fact is no longer here. Refresh and try again.".into())
@@ -1744,6 +1867,8 @@ pub(crate) struct Words<'a> {
     pub text: Option<&'a str>,
     pub reason: Option<&'a str>,
     pub ruled_out: Option<&'a str>,
+    /// A plan's last day, "YYYY-MM-DD".
+    pub ends_on: Option<&'a str>,
 }
 
 /// A reason or ruled-out text as stored; blank is none.
@@ -1764,6 +1889,36 @@ fn explain(conn: &Connection, id: &str, words: &Words<'_>, rules: &Exclusions) -
             )?;
         }
     }
+    Ok(())
+}
+
+/// Stores the last day the user gave a plan, or that it has none.
+fn set_end(conn: &Connection, fact: &Fact, ends_on: Option<&str>, now: i64) -> AppResult<()> {
+    let Some(ends_on) = ends_on.map(str::trim) else {
+        return Ok(());
+    };
+    if ends_on == fact.ends_on.as_deref().unwrap_or_default() {
+        return Ok(());
+    }
+    let day = if ends_on.is_empty() {
+        None
+    } else {
+        let day = NaiveDate::parse_from_str(ends_on, "%Y-%m-%d")
+            .map_err(|_| AppError::InvalidInput("Give the end as a date.".into()))?;
+        if fact.category != "plan" {
+            return Err(AppError::InvalidInput("Only a plan has an end.".into()));
+        }
+        if day < local_day(now) {
+            return Err(AppError::InvalidInput(
+                "That day has passed. Choose today or a later day.".into(),
+            ));
+        }
+        Some(day.to_string())
+    };
+    conn.execute(
+        "UPDATE personal_facts SET ends_on=?2,updated_at=?3 WHERE id=?1",
+        params![fact.id, day, now],
+    )?;
     Ok(())
 }
 
@@ -1810,6 +1965,7 @@ pub(crate) fn act(
                 confirm(&tx, &fact, Some(&text), now)?;
             }
             explain(&tx, id, &words, &rules)?;
+            set_end(&tx, &fact, words.ends_on, now)?;
         }
         // The user decided differently: the old decision leaves what agents
         // see in the same step that the new one enters it.
@@ -1836,11 +1992,12 @@ pub(crate) fn act(
             )?;
             bump(&tx, "rejected")?;
         }
+        // A plan that goes on past its last day has none until they give one.
         "still_true" if expired => {
             tx.execute(
-                "UPDATE personal_facts SET status='confirmed',confirmed_at=?2,updated_at=?2
-                 WHERE id=?1",
-                params![id, now],
+                "UPDATE personal_facts SET status='confirmed',confirmed_at=?2,updated_at=?2,
+                   ends_on=CASE WHEN ?3 THEN NULL ELSE ends_on END WHERE id=?1",
+                params![id, now, fact.has_ended(now)],
             )?;
         }
         "no_longer_true" if expired => {
@@ -2920,7 +3077,7 @@ mod tests {
     fn a_quiet_plan_stops_being_shared_and_asks_again() {
         let (db, id) = suggested_trip(&[1, 3]);
         act(&db, &id, "approve", None, NOW).unwrap();
-        insert_for_test(&db, "Learning marimba", "skill", "confirmed", NOW);
+        insert_for_test(&db, "Learning marimba", "decision", "confirmed", NOW);
         let none = Exclusions::default();
         let names = |now| {
             let mut names = shared(&db, &none, now)
@@ -2974,6 +3131,161 @@ mod tests {
         assert_eq!(state.confirmed[0].last_supported_at, later - 5 * DAY);
     }
 
+    /// The texts shared at `now`, sorted.
+    fn shared_texts(db: &Database, now: i64) -> Vec<String> {
+        let mut texts = shared(db, &Exclusions::default(), now)
+            .unwrap()
+            .into_iter()
+            .map(|fact| fact.text)
+            .collect::<Vec<_>>();
+        texts.sort();
+        texts
+    }
+
+    #[test]
+    fn each_kind_is_asked_about_after_its_own_time() {
+        let db = Database::in_memory().unwrap();
+        for (text, category) in [
+            ("Interested in pottery", "interest"),
+            ("Learning marimba", "skill"),
+            ("Often codes at night", "routine"),
+            ("Prefers aisle seats", "preference"),
+        ] {
+            insert_for_test(&db, text, category, "confirmed", NOW);
+        }
+        add_decision(&db, say("Host on Hetzner", "Cheaper", "Vercel"), NOW).unwrap();
+        // A preference with a reason is a choice, kept until it is changed.
+        let chosen = insert_for_test(&db, "Prefers tabs", "preference", "confirmed", NOW);
+        super::act(&db, &chosen, "edit", say("Prefers tabs", "Easier", ""), NOW).unwrap();
+        assert_eq!(shared_texts(&db, NOW + 90 * DAY).len(), 6);
+        let kept = ["Host on Hetzner", "Prefers aisle seats", "Prefers tabs"];
+        assert_eq!(shared_texts(&db, NOW + 91 * DAY), kept);
+        assert_eq!(shared_texts(&db, NOW + 180 * DAY), kept);
+        let later = NOW + 181 * DAY;
+        assert_eq!(
+            shared_texts(&db, later),
+            ["Host on Hetzner", "Prefers tabs"]
+        );
+        upkeep(&db, later).unwrap();
+        assert_eq!(view(&db, later).unwrap().needs_review.len(), 4);
+        let id = |text: &str| {
+            let waiting = view(&db, later).unwrap().needs_review;
+            waiting
+                .into_iter()
+                .find(|fact| fact.text == text)
+                .unwrap()
+                .id
+        };
+        act(&db, &id("Learning marimba"), "still_true", None, later).unwrap();
+        act(
+            &db,
+            &id("Often codes at night"),
+            "no_longer_true",
+            None,
+            later,
+        )
+        .unwrap();
+        assert!(shared_texts(&db, later + 90 * DAY).contains(&"Learning marimba".to_string()));
+        assert!(!shared_texts(&db, later + 91 * DAY).contains(&"Learning marimba".to_string()));
+        assert_eq!(view(&db, later).unwrap().needs_review.len(), 2);
+    }
+
+    #[test]
+    fn matching_activity_keeps_an_interest_from_being_asked_about() {
+        let db = Database::in_memory().unwrap();
+        insert_for_test(&db, "Interested in pottery", "interest", "confirmed", NOW);
+        // The version before this kept up only plans, an hour ago or less.
+        let later = NOW + 100 * DAY;
+        set_counter(&db.conn(), "upkeep_at", later - 60).unwrap();
+        insert(
+            &db,
+            &[page(
+                later - 20 * DAY,
+                "Pottery glazes",
+                "https://a.example/1",
+            )],
+        );
+        upkeep(&db, later).unwrap();
+        assert_eq!(shared_texts(&db, later), ["Interested in pottery"]);
+        assert_eq!(
+            view(&db, later).unwrap().confirmed[0].last_supported_at,
+            later - 20 * DAY
+        );
+        // From then on it runs once an hour again.
+        insert(&db, &[page(later, "Pottery wheels", "https://a.example/2")]);
+        upkeep(&db, later + 60).unwrap();
+        assert_eq!(
+            view(&db, later).unwrap().confirmed[0].last_supported_at,
+            later - 20 * DAY
+        );
+    }
+
+    #[test]
+    fn a_plan_with_an_end_stops_being_shared_the_day_after() {
+        let (db, id) = suggested_trip(&[1, 3]);
+        act(&db, &id, "approve", None, NOW).unwrap();
+        let end = |day: &str, now: i64| {
+            let words = Words {
+                text: Some(TRIP),
+                ends_on: Some(day),
+                ..Default::default()
+            };
+            super::act(&db, &id, "edit", words, now)
+        };
+        let day = |at: i64| local_day(at).to_string();
+        assert!(end("soon", NOW).is_err());
+        assert!(end(&day(NOW - DAY), NOW).is_err());
+        end(&day(NOW + 5 * DAY), NOW).unwrap();
+        let fact = view(&db, NOW).unwrap().confirmed.remove(0);
+        assert_eq!(fact.ends_on, Some(day(NOW + 5 * DAY)));
+        assert!(!fact.ended && fact.reason.is_none());
+
+        // Shared on its last day, whatever activity there is the day after.
+        let after = NOW + 6 * DAY;
+        insert(
+            &db,
+            &[page(after - 600, "Tokyo hotels", "https://a.example/9")],
+        );
+        assert_eq!(shared_texts(&db, NOW + 5 * DAY), [TRIP]);
+        assert!(shared_texts(&db, after).is_empty());
+        upkeep(&db, after).unwrap();
+        let state = view(&db, after).unwrap();
+        assert!(state.needs_review[0].ended);
+        assert!(shared_texts(&db, after).is_empty());
+
+        // It goes on: shared again, with no end until the user gives one.
+        act(&db, &id, "still_true", None, after).unwrap();
+        assert_eq!(shared_texts(&db, after), [TRIP]);
+        assert_eq!(view(&db, after).unwrap().confirmed[0].ends_on, None);
+        end(&day(after + 60 * DAY), after).unwrap();
+        // An edit that says nothing about the end leaves it.
+        act(&db, &id, "edit", Some(TRIP), after).unwrap();
+        assert!(view(&db, after).unwrap().confirmed[0].ends_on.is_some());
+        // A far end does not keep a plan that went quiet.
+        assert!(shared_texts(&db, after + 31 * DAY).is_empty());
+        act(&db, &id, "still_true", None, after + 31 * DAY).unwrap();
+        assert!(view(&db, after + 31 * DAY).unwrap().confirmed[0]
+            .ends_on
+            .is_some());
+        end("", after + 31 * DAY).unwrap();
+        assert_eq!(
+            view(&db, after + 31 * DAY).unwrap().confirmed[0].ends_on,
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_plan_has_an_end() {
+        let db = Database::in_memory().unwrap();
+        let id = insert_for_test(&db, "Learning marimba", "skill", "confirmed", NOW);
+        let words = Words {
+            text: Some("Learning marimba"),
+            ends_on: Some("2099-01-01"),
+            ..Default::default()
+        };
+        assert!(super::act(&db, &id, "edit", words, NOW).is_err());
+    }
+
     // ------------------------------------------------------------- decisions
 
     fn say<'a>(text: &'a str, reason: &'a str, ruled_out: &'a str) -> Words<'a> {
@@ -2981,6 +3293,7 @@ mod tests {
             text: Some(text),
             reason: Some(reason),
             ruled_out: Some(ruled_out),
+            ends_on: None,
         }
     }
 
@@ -3036,6 +3349,7 @@ mod tests {
             text: Some("Going to Tokyo"),
             reason: Some(" "),
             ruled_out: None,
+            ends_on: None,
         };
         super::act(&db, &id, "edit", only_reason, NOW + 120).unwrap();
         assert_eq!(

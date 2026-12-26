@@ -1307,7 +1307,8 @@ pub async fn get_personal_facts(
 
 /// The user's answer to one fact or decision (`approve`, `edit`, `change`,
 /// `reject`, `delete`, `still_true`, `no_longer_true`). `reason` and
-/// `ruled_out` are the user's words, for `edit` and `change`. Under the policy
+/// `ruled_out` are the user's words, for `edit` and `change`; `ends_on` is a
+/// plan's last day ("YYYY-MM-DD", empty for none), for `edit`. Under the policy
 /// lock, so an agent's read never races a removal.
 #[tauri::command]
 pub async fn personal_fact_action(
@@ -1316,6 +1317,7 @@ pub async fn personal_fact_action(
     text: Option<String>,
     reason: Option<String>,
     ruled_out: Option<String>,
+    ends_on: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
     let (db, mcp, undo) = (state.db.clone(), state.mcp.clone(), state.undo.clone());
@@ -1325,6 +1327,7 @@ pub async fn personal_fact_action(
             text: text.as_deref(),
             reason: reason.as_deref(),
             ruled_out: ruled_out.as_deref(),
+            ends_on: ends_on.as_deref(),
         };
         let rejected = mcp.with_policy_write(|| {
             let rejected = match action.as_str() {
@@ -1357,6 +1360,7 @@ pub async fn add_personal_decision(
             text: Some(&choice),
             reason: reason.as_deref(),
             ruled_out: ruled_out.as_deref(),
+            ends_on: None,
         };
         mcp.with_policy_write(|| personal_facts::add_decision(&db, words, now))?;
         personal_facts::view(&db, now)
@@ -2153,8 +2157,26 @@ pub async fn chat(
     }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
-    let approved =
-        personal_facts::for_question(&state.db, &rules, &memory_query, MAX_CHAT_FACTS, now)?;
+    let approved = {
+        let (db, model) = (state.db.clone(), state.model.clone());
+        let (rules, query) = (rules.clone(), memory_query.clone());
+        let cancel = running.token.clone();
+        blocking(move || {
+            personal_facts::for_question_by_meaning(
+                &db,
+                &rules,
+                &query,
+                MAX_CHAT_FACTS,
+                now,
+                model.as_ref(),
+                &cancel,
+            )
+        })
+        .await?
+    };
+    if running.token.is_cancelled() {
+        return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+    }
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = chat_memories(
         &state.db,
@@ -2194,6 +2216,8 @@ pub async fn chat(
         activity_facts.clear();
     }
     if let Some(understanding) = &scoped {
+        // The project's own understanding carries its decisions.
+        asked_evidence.decided.clear();
         asked_evidence.screens = project_screens(
             &state.db,
             &rules,
@@ -2410,6 +2434,9 @@ pub struct WorkSearchResult {
     pub hits: Vec<WorkSearchHit>,
     /// The question named a time and no topic: the hits are what that time held.
     pub whole_period: bool,
+    /// The question named a time whose activity is past the 30 days kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<crate::intelligence::dates::Deleted>,
     /// The project the search was limited to, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -2487,6 +2514,7 @@ pub(crate) fn search_work_project(
             terms: search.terms,
             hits: moment_hits(seen.clock.iter().flat_map(|(_, moments)| moments)),
             whole_period: false,
+            deleted: seen.deleted,
             project: Some(search.project.name),
         });
     }
@@ -2539,6 +2567,7 @@ pub(crate) fn search_work_project(
         terms: search.terms,
         hits,
         whole_period: false,
+        deleted: asked::deleted(db, &span, now)?,
         project: Some(search.project.name),
     })
 }
@@ -2565,12 +2594,14 @@ pub(crate) fn search_work_local(
             terms,
             hits: moment_hits(switches),
             whole_period: false,
+            deleted: None,
             project: None,
         });
     }
     if span.whole_period {
         let period = period::load(db, &exclusions, start_at, end_at, None)?;
         let mut hits = period_hits(&period);
+        hits.extend(found.decided.iter().map(fact_hit));
         if found.oldest_first {
             oldest_hits_first(&mut hits);
         }
@@ -2580,6 +2611,7 @@ pub(crate) fn search_work_local(
             terms: Vec::new(),
             hits,
             whole_period: true,
+            deleted: found.deleted,
             project: None,
         });
     }
@@ -2599,6 +2631,7 @@ pub(crate) fn search_work_local(
         moments.retain(|moment| !hits.iter().any(|hit| hit.event_id == moment.event_id));
         hits.extend(moments);
     }
+    hits.extend(found.decided.iter().map(fact_hit));
     if found.oldest_first {
         oldest_hits_first(&mut hits);
     }
@@ -2657,6 +2690,7 @@ pub(crate) fn search_work_local(
         terms,
         hits,
         whole_period: false,
+        deleted: found.deleted,
         project: None,
     })
 }
@@ -2866,9 +2900,11 @@ pub(crate) fn names_seven_days(query: &str) -> bool {
     words.windows(2).any(|pair| pair == ["7", "days"])
 }
 
-/// Whether the question states a time `query_activity_range` understands.
+/// Whether the question states a time: one `query_activity_range` understands,
+/// or a date.
 pub(crate) fn states_time(query: &str) -> bool {
     query_range_label(query) != DEFAULT_QUERY_RANGE_LABEL
+        || crate::intelligence::dates::names_time(query)
 }
 
 /// Plain-language name of the range `query_activity_range` picks.
@@ -3893,7 +3929,8 @@ fn activity_query_text(
     history: &[ChatMessage],
     thread_context: Option<&ThreadContext>,
 ) -> String {
-    let lower = question.to_ascii_lowercase();
+    // "This month" names a time too.
+    let lower = crate::intelligence::dates::without(question).to_ascii_lowercase();
     let words = |text: &str| {
         text.split(|character: char| !character.is_alphanumeric())
             .map(str::to_owned)
@@ -5260,6 +5297,7 @@ mod tests {
             text: Some(choice),
             reason: Some(reason),
             ruled_out: Some(ruled_out),
+            ends_on: None,
         };
         personal_facts::add_decision(db, words, unix_now()).unwrap();
     }

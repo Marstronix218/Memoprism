@@ -1492,6 +1492,7 @@ mod tests {
             text: Some(text),
             reason: Some(reason),
             ruled_out: Some(ruled_out),
+            ends_on: None,
         }
     }
     fn decide(db: &Database, text: &str, reason: &str, ruled_out: &str) {

@@ -206,9 +206,12 @@ approve it.
   Ask passes the matching decisions, with their reasons, to the on-device model to
   answer you. They are shared together with the fact they belong to.
 - **Ask and Search know what you approved.** Both use approved facts, decisions with
-  their reasons and your notes, chosen by the same word matching as for agents.
-  This happens on your Mac and gives agents nothing more: suggestions stay out,
-  and a plan waiting for "Still true?" is not used as current.
+  their reasons and your notes. Search matches words, as for agents. Ask also has the
+  on-device model read your approved facts and decisions and choose the ones that help
+  with the question, so a trip to Kyoto is found when you ask about Japan; if the
+  model can't, it matches words. This happens on your Mac and gives agents nothing
+  more: suggestions stay out, and a plan waiting for "Still true?" is not used as
+  current.
 - **Decisions you enter** under About you are facts in your own words, so the
   sensitive-topic filter does not apply to them. The on-device model is shown
   what you chose, so that it does not suggest it again, but never your reason or
@@ -230,9 +233,13 @@ approve it.
 - **Confirming a guess** under About you turns exactly that text into a
   confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
   not apply.
-- **Plans go stale.** A confirmed plan with no supporting activity for 30 days
-  stops being shared and asks "Still true?". Other confirmed facts stay until
-  you remove them.
+- **Old facts are asked about.** You can give a plan a last day; it stops being
+  shared the day after. A plan with no supporting activity for 30 days, an
+  interest, skill or routine with none for 90 days, and a preference with none for
+  180 days also stop being shared. Each asks "Still true?", and your Yes shares it
+  again. The time counts from the last matching activity or your last Yes,
+  whichever is later. Decisions, and anything but a plan that you gave a reason
+  for, stay until you change or remove them.
 - **Deletion.** Purging activity, or adding an exclusion that matches it, removes
   every suggestion citing that activity. When activity reaches its 30-day limit,
   a suggestion stays only while its remaining evidence covers two different
@@ -474,6 +481,8 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 - Normal detailed activity is kept for a rolling 30 days. Up to 90 days of
   selected history can be used temporarily for a first profile when the local
   model is ready. Older bootstrap events are purged on successful profiling.
+  Asked about a time before that, Ask and Search say that its activity was deleted
+  and show only the decisions you saved then.
 - Profiles, confirmed facts, corrections, workflows and other derived documents remain until
   changed, purged or deleted. Workflow mining follows the recent activity
   window and preserves user reviews.

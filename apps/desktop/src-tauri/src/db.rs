@@ -519,6 +519,10 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
 /// so it isn't in `MIGRATIONS`.
 const MCP_AUDIT_DETAILS: &str = "ALTER TABLE mcp_audit ADD COLUMN details TEXT;";
 
+/// The last local day of a plan, as "YYYY-MM-DD", when the user gave one. Only
+/// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
+const PERSONAL_FACT_END: &str = "ALTER TABLE personal_facts ADD COLUMN ends_on TEXT;";
+
 pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
 CREATE TABLE activity_events (
@@ -1014,6 +1018,12 @@ impl Database {
         if !decisions {
             conn.execute_batch(MIGRATION_PERSONAL_DECISIONS)?;
         }
+        let fact_end = conn
+            .prepare("SELECT 1 FROM pragma_table_info('personal_facts') WHERE name='ends_on'")?
+            .exists([])?;
+        if !fact_end {
+            conn.execute_batch(PERSONAL_FACT_END)?;
+        }
         conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
@@ -1345,7 +1355,7 @@ impl Database {
     }
 
     pub fn purge_expired(&self, now: i64, include_bootstrap: bool) -> AppResult<usize> {
-        let cutoff = now - 30 * 86_400;
+        let cutoff = now - crate::intelligence::dates::ACTIVITY_DAYS * 86_400;
         let sql = if include_bootstrap {
             "DELETE FROM activity_events WHERE occurred_at < ?1"
         } else {
@@ -2597,7 +2607,10 @@ fn query_subject_priority(subject: &str) -> usize {
     ) as usize
 }
 
+/// The words to look for. A date the question names ("on December 3") says when
+/// to look, not what for.
 pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
+    let query = crate::intelligence::dates::without(query);
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     for term in query
@@ -3724,6 +3737,60 @@ mod tests {
         drop(db);
         let db = Database::open(&path).unwrap();
         assert_eq!(dump(&db.conn()), after);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_plan_end_is_added_after_a_backup_and_keeps_every_fact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        drop(Database::open(&path).unwrap());
+        let dump = |conn: &Connection| {
+            conn.prepare(
+                "SELECT id,text,category,status,confidence,origin,first_supported_at,
+                   last_supported_at,created_at,confirmed_at,updated_at,user_edited,reason,ruled_out
+                 FROM personal_facts ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                (0..14)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        let before = {
+            // As the version before this one left it.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE personal_facts DROP COLUMN ends_on;
+                 INSERT INTO personal_facts VALUES
+                   ('a','Planning a trip','plan','confirmed','high','suggestion',1,2,3,4,5,1,'Spring',NULL),
+                   ('b','Learning Rust','skill','suggested','low','suggestion',1,2,3,NULL,5,0,NULL,NULL),
+                   ('c','','interest','rejected','low','suggestion',1,2,3,NULL,5,0,NULL,NULL),
+                   ('d','Use Postgres','decision','replaced','medium','user',1,2,3,4,5,0,'Known','MySQL');
+                 INSERT INTO personal_fact_evidence VALUES('a',7);",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        assert!(backup_files(directory.path()).is_empty());
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            one("SELECT COUNT(*) FROM personal_facts WHERE ends_on IS NOT NULL"),
+            0
+        );
+        assert_eq!(one("SELECT COUNT(*) FROM personal_fact_evidence"), 1);
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(dump(&Connection::open(&backups[0]).unwrap()), before);
+        // Opening it again changes nothing and needs no backup.
+        drop(db);
+        drop(Database::open(&path).unwrap());
         assert_eq!(backup_files(directory.path()).len(), 1);
     }
 
