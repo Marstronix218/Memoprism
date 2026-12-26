@@ -31,7 +31,8 @@ const QUESTIONS: [&str; 3] = [
     "Explain ownership and lifetimes",
 ];
 
-/// Made-up activity in the form Ask gives it, up to `tokens` in all.
+/// Made-up activity in the form Ask gives it, up to `tokens` in all. No two
+/// start alike, or the server would reuse what it read for another question.
 fn context(tokens: i64, question: usize) -> String {
     let mut text = format!(
         "{}QUERY-COMPLETE CONTEXT UNITS:",
@@ -39,7 +40,7 @@ fn context(tokens: i64, question: usize) -> String {
     );
     for index in 0.. {
         let unit = format!(
-            "\n- [recent-matching-item | seen=Dec {}, {}:{:02}] title=\"Notes on subject {question}, part {index}\" site=\"example.com\"",
+            "\n- [recent-matching-item | seen=Dec {}, {}:{:02}] title=\"Notes on subject {tokens}-{question}, part {index}\" site=\"example.com\"",
             1 + index % 28,
             8 + index % 12,
             (index * 7) % 60

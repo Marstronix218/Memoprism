@@ -218,7 +218,11 @@ what every question shares (Ask's instructions, then the facts), and llama-serve
 that for the question, in a prompt cache of at most 1 GB. `eval/ask_speed.rs` measures the
 wait with and without it:
 `MEMOPRISM_TEST_MODEL_PATH=<model.gguf> cargo test --lib eval_real_model_ask_speed --
---ignored --nocapture`.
+--ignored --nocapture`. After preparing, the pick still writes 20 to 45 tokens and the
+answer still reads its evidence, up to about 2,500 tokens, which is most of the wait.
+
+A shorter form for the pick (one line instead of JSON, 18 tokens on average) was measured
+and not used: it found 99 of 110, but brought an unrelated fact into 24 of 150.
 
 `eval/question_facts.rs` holds three made-up people with 150 labeled questions, 40 of
 which no fact answers. Matching by words finds 20 of 110; the bundled model finds 100 and
