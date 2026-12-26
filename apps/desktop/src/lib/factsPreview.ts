@@ -30,6 +30,8 @@ function fact(id: string, text: string, category: PersonalFactCategory, override
     reason: null,
     ruledOut: null,
     replacedAt: null,
+    endsOn: null,
+    ended: false,
     ...overrides,
   };
 }
@@ -146,7 +148,7 @@ export function previewProfile(): ProfileData {
 
 /** The details as stored: blank is none. */
 const stored = (details?: DecisionDetails) =>
-  details ? { reason: details.reason.trim() || null, ruledOut: details.ruledOut.trim() || null } : {};
+  details ? { reason: details.reason.trim() || null, ruledOut: details.ruledOut.trim() || null, ...(details.endsOn !== undefined && { endsOn: details.endsOn || null }) } : {};
 
 export function previewAddDecision(choice: string, details: DecisionDetails): PersonalFacts {
   const added = fact(`decision-${facts.confirmed.length + facts.earlier.length}`, choice.trim(), "decision", { status: "confirmed", confirmedAt: nowSeconds(), ...stored(details) });
@@ -165,7 +167,7 @@ export function previewFactAction(id: string, action: PersonalFactAction, text?:
     rest.confirmed = [{ ...current, text: wording || current.text, status: "confirmed", shared: true, confirmedAt: nowSeconds(), userEdited: changed }, ...rest.confirmed];
     rest.counts = { ...facts.counts, [changed ? "approvedEdited" : "approvedUnchanged"]: facts.counts[changed ? "approvedEdited" : "approvedUnchanged"] + 1 };
   } else if (action === "still_true") {
-    rest.confirmed = [{ ...current, status: "confirmed", shared: true, confirmedAt: nowSeconds() }, ...rest.confirmed];
+    rest.confirmed = [{ ...current, status: "confirmed", shared: true, confirmedAt: nowSeconds(), endsOn: current.ended ? null : current.endsOn, ended: false }, ...rest.confirmed];
   } else if (action === "edit") {
     rest.confirmed = facts.confirmed.map((item) => (item.id === id ? { ...item, text: wording || item.text, userEdited: item.userEdited || changed, ...stored(details) } : item));
   } else if (action === "change") {

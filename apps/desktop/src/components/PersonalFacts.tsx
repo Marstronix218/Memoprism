@@ -60,6 +60,17 @@ const DROP_REASONS: [PersonalFactDropReason, string][] = [
 const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const momentFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const day = (seconds: number) => dayFormat.format(new Date(seconds * 1000));
+const yearFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+/** "YYYY-MM-DD" as a local day, with its year when that isn't this one. */
+function calendarDay(date: string): string {
+  const [year, month, dayOfMonth] = date.split("-").map(Number);
+  return (year === new Date().getFullYear() ? dayFormat : yearFormat).format(new Date(year, month - 1, dayOfMonth));
+}
+/** Today as "YYYY-MM-DD", on this Mac's calendar. */
+function today(): string {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+}
 
 function supportedDays(fact: PersonalFact): string {
   const [first, last] = [day(fact.firstSupportedAt), day(fact.lastSupportedAt)];
@@ -212,12 +223,16 @@ function useRowAction(fact: PersonalFact, act: Act, onDone: OnDone) {
 }
 
 /**
- * The two things only the user can say about a choice. `asking` puts the first
+ * What only the user can say about a choice, and for a plan (`endsOn` is set)
+ * its last day. `asking` puts the first
  * as a question and holds the second back until there is a reason.
  */
 export function DetailFields({ details, onChange, autoFocus = false, asking = false }: { details: DecisionDetails; onChange: (details: DecisionDetails) => void; autoFocus?: boolean; asking?: boolean }) {
   return (
     <>
+      {details.endsOn !== undefined && (
+        <TextField size="sm" type="date" label={asking ? "When does it end? (optional)" : "Ends (optional)"} hint="AI apps stop getting it the day after." min={today()} value={details.endsOn} onChange={(event) => onChange({ ...details, endsOn: event.target.value })} />
+      )}
       <TextField size="sm" label={asking ? "Why did you choose this? (optional)" : "Why (optional)"} autoFocus={autoFocus} maxLength={DETAIL_MAX_CHARS} value={details.reason} onChange={(event) => onChange({ ...details, reason: event.target.value })} />
       {(!asking || details.reason.trim() || details.ruledOut) && (
         <TextField size="sm" label={asking ? "What did you decide against? (optional)" : "Decided against (optional)"} hint="For example, another tool or place you considered." maxLength={DETAIL_MAX_CHARS} value={details.ruledOut} onChange={(event) => onChange({ ...details, ruledOut: event.target.value })} />
@@ -239,7 +254,7 @@ export function FactForm({ label, initial, submitLabel, busy, onSubmit, onCancel
   const [details, setDetails] = useState(initial.details);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (draft.trim()) onSubmit(draft.trim(), details && { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
+    if (draft.trim()) onSubmit(draft.trim(), details && { ...details, reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
   };
   return (
     <form className={`fact-edit${details ? " has-details" : ""}`} onSubmit={submit} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onCancel(); } }}>
@@ -287,7 +302,7 @@ function DecisionBody({ fact, earlier = false }: { fact: PersonalFact; earlier?:
 
 type OnDone = (outcome: PersonalFactAction | "gone", fact: PersonalFact) => void;
 
-/** A suggestion (Yes, Edit, No) or a plan gone quiet (Still true? Yes, No). */
+/** A suggestion (Yes, Edit, No), or a plan that ended or a fact gone quiet (Still true? Yes, No). */
 function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onDone: OnDone }) {
   const [editing, setEditing] = useState(false);
   const { busy, error, run } = useRowAction(fact, act, onDone);
@@ -320,7 +335,9 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
           )}
         </div>
         {!editing && (stale
-          ? <p className="fact-glance-note">Nothing since {day(fact.lastSupportedAt)}, so AI apps no longer get it.</p>
+          ? <p className="fact-glance-note">{fact.ended && fact.endsOn
+            ? `It ended on ${calendarDay(fact.endsOn)}, so AI apps no longer get it. Yes shares it again with no end.`
+            : `Nothing since ${day(Math.max(fact.lastSupportedAt, fact.confirmedAt ?? 0))}, so AI apps no longer get it.`}</p>
           : <EvidenceGlance fact={fact} />)}
         {editing && <FactForm label="Edit the wording" initial={{ text: fact.text }} submitLabel="Save and approve" busy={busy} onSubmit={(text) => void run("approve", text)} onCancel={stopEditing} />}
       </div>
@@ -350,24 +367,25 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
   const editButton = useRef<HTMLButtonElement>(null);
   const decision = isDecision(fact);
   const noun = decision ? "decision" : "fact";
-  const details: DecisionDetails = { reason: fact.reason ?? "", ruledOut: fact.ruledOut ?? "" };
+  const details: DecisionDetails = { reason: fact.reason ?? "", ruledOut: fact.ruledOut ?? "", ...(fact.category === "plan" && { endsOn: fact.endsOn ?? "" }) };
   const close = () => {
     setForm(undefined);
     setTimeout(() => editButton.current?.focus(), 0);
   };
   const edit = (text: string, next?: DecisionDetails) => {
-    if (text === fact.text && (!next || (next.reason === details.reason && next.ruledOut === details.ruledOut))) return close();
+    if (text === fact.text && (!next || (next.reason === details.reason && next.ruledOut === details.ruledOut && next.endsOn === details.endsOn))) return close();
     void run("edit", text, next).then((saved) => { if (saved) close(); });
   };
   const provenance = [
     fact.category === "decision" ? undefined : CATEGORY_WORDS[fact.category],
     fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it",
     fact.userEdited ? "edited by you" : undefined,
+    fact.endsOn ? `ends ${calendarDay(fact.endsOn)}` : undefined,
   ].filter(Boolean).join(" · ");
   const actions = !form && (
     <div className="fact-tools">
       {decision && <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>}
-      <IconButton ref={editButton} variant="ghost" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
+      <IconButton ref={editButton} variant="ghost" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : fact.category === "plan" ? "Edit, or add its end or why" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
       <IconButton variant="ghost" size="sm" label={`Delete ${noun}: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
     </div>
   );
@@ -457,12 +475,12 @@ function EarlierDecision({ fact, act, onDone }: { fact: PersonalFact; act: Act; 
  * never why they chose, so Memoprism asks and guesses nothing.
  */
 function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: Act; onSaved: OnDone; onSkip: () => void }) {
-  const [details, setDetails] = useState<DecisionDetails>({ reason: "", ruledOut: "" });
+  const [details, setDetails] = useState<DecisionDetails>({ reason: "", ruledOut: "", ...(fact.category === "plan" && { endsOn: "" }) });
   const { busy, error, run } = useRowAction(fact, act, onSaved);
-  const empty = !details.reason.trim() && !details.ruledOut.trim();
+  const empty = !details.reason.trim() && !details.ruledOut.trim() && !details.endsOn;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!empty) void run("edit", fact.text, { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
+    if (!empty) void run("edit", fact.text, { ...details, reason: details.reason.trim(), ruledOut: details.ruledOut.trim() });
   };
   return (
     <form className="fact-followup" aria-label="Why you chose this" onSubmit={submit}>
@@ -474,7 +492,7 @@ function WhyQuestion({ fact, act, onSaved, onSkip }: { fact: PersonalFact; act: 
           <Button size="sm" variant="ghost" disabled={busy} onClick={onSkip}>Skip</Button>
         </div>
       </div>
-      <p className="memory-section-note">AI apps you let read your profile get your answer with this fact, so their suggestions can fit it. Memoprism never guesses it.</p>
+      <p className="memory-section-note">AI apps you let read your profile get your reason with this fact, so their suggestions can fit it. Memoprism never guesses it.</p>
       {error && <p className="now-error" role="alert">{error}</p>}
     </form>
   );
@@ -529,8 +547,8 @@ function useAnswerFeedback(data: PersonalFacts | undefined, act: Act) {
       key={asking.id}
       fact={asking}
       act={act}
-      onSaved={(outcome, fact) => { setMessage(outcome === "gone" ? doneMessage("gone", fact) : "Saved with why you chose it."); stopAsking(); }}
-      onSkip={() => { setMessage("Skipped. You can add why under About you at any time."); stopAsking(); }}
+      onSaved={(outcome, fact) => { setMessage(outcome === "gone" ? doneMessage("gone", fact) : "Saved with what you added."); stopAsking(); }}
+      onSkip={() => { setMessage(asking.category === "plan" ? "Skipped. You can add its end or why under About you at any time." : "Skipped. You can add why under About you at any time."); stopAsking(); }}
     />
   );
   return { heading, decisionsHeading, message, setMessage, onDone, question };
@@ -569,7 +587,7 @@ export function FirstFactsNote() {
   );
 }
 
-/** First on Now while something waits: plans to re-check, then new suggestions, at most three. */
+/** First on Now while something waits: facts to re-check, then new suggestions, at most three. */
 export function FactsToReview() {
   const { data, error, act } = usePersonalFacts();
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);
@@ -661,7 +679,7 @@ function Decisions({ headingRef, current, act, add, onDone, onAdded }: { heading
 
 type Facts = ReturnType<typeof usePersonalFacts>;
 
-/** About you, part one: every question Memoprism has, plans gone quiet first. Nothing here is shared. */
+/** About you, part one: every question Memoprism has, "Still true?" first. Nothing here is shared. */
 export function WaitingFacts({ facts }: { facts: Facts }) {
   const { data, error, act } = facts;
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);

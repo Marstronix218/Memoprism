@@ -171,14 +171,16 @@ activity_events → digest by topic and day → local model proposals
                     duplicates and rejected facts, limits (drops are counted)
   → suggested ── user: Yes / Edit ──► confirmed ──► relevance ──► get_profile, search_context
               └─ user: No ──► rejected (text erased, hashed tombstone)
-confirmed plan, 30 days without support → "Still true?" (not shared)
+confirmed plan past its last day (`ends_on`)       → "Still true?" (not shared)
+confirmed, nothing for 30 days (plan), 90 (interest, skill, routine) or
+          180 (preference); never a decision       → "Still true?" (not shared)
 confirmed + reason / ruled out (user only) = decision
 decision ── user: Changed my mind ──► replaced (history, not shared) + new decision
 ```
 
 A decision is a confirmed fact with the user's `reason` or `ruled_out`, or one
 the user entered (`category` `decision`), in the same table. So approval,
-exclusions, purges, plans going quiet, deletion and the sharing rule need no
+exclusions, purges, facts going quiet, deletion and the sharing rule need no
 second implementation. Project decisions stay in project memory: they are
 observed, inferred or reported by agents, belong to one project, and reach
 agents only through `get_project_context`. A personal decision is never copied
@@ -195,7 +197,7 @@ counts only when no subject is named. Agents are told to send related words, and
 an empty answer says that nothing matched.
 
 The sharing rule is applied where the MCP payload is built, including the
-30-day check for plans, so it does not depend on scheduled upkeep. In-app chat
+checks for plans that ended and facts that went quiet, so it does not depend on scheduled upkeep. In-app chat
 and work search use the same approved facts and decisions (`for_question`), before
 the inferred profile. They run on the Mac only and do not change what an agent
 gets.

@@ -1307,7 +1307,8 @@ pub async fn get_personal_facts(
 
 /// The user's answer to one fact or decision (`approve`, `edit`, `change`,
 /// `reject`, `delete`, `still_true`, `no_longer_true`). `reason` and
-/// `ruled_out` are the user's words, for `edit` and `change`. Under the policy
+/// `ruled_out` are the user's words, for `edit` and `change`; `ends_on` is a
+/// plan's last day ("YYYY-MM-DD", empty for none), for `edit`. Under the policy
 /// lock, so an agent's read never races a removal.
 #[tauri::command]
 pub async fn personal_fact_action(
@@ -1316,6 +1317,7 @@ pub async fn personal_fact_action(
     text: Option<String>,
     reason: Option<String>,
     ruled_out: Option<String>,
+    ends_on: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
     let (db, mcp, undo) = (state.db.clone(), state.mcp.clone(), state.undo.clone());
@@ -1325,6 +1327,7 @@ pub async fn personal_fact_action(
             text: text.as_deref(),
             reason: reason.as_deref(),
             ruled_out: ruled_out.as_deref(),
+            ends_on: ends_on.as_deref(),
         };
         let rejected = mcp.with_policy_write(|| {
             let rejected = match action.as_str() {
@@ -1357,6 +1360,7 @@ pub async fn add_personal_decision(
             text: Some(&choice),
             reason: reason.as_deref(),
             ruled_out: ruled_out.as_deref(),
+            ends_on: None,
         };
         mcp.with_policy_write(|| personal_facts::add_decision(&db, words, now))?;
         personal_facts::view(&db, now)
@@ -5278,6 +5282,7 @@ mod tests {
             text: Some(choice),
             reason: Some(reason),
             ruled_out: Some(ruled_out),
+            ends_on: None,
         };
         personal_facts::add_decision(db, words, unix_now()).unwrap();
     }
