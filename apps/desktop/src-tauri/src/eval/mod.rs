@@ -8,6 +8,7 @@
 //! on [`intelligence::IntelligencePipeline`] next to a fresh baseline run. See
 //! `docs/evaluation.md`.
 
+mod ask_speed;
 mod baseline;
 mod date_questions;
 mod harness;

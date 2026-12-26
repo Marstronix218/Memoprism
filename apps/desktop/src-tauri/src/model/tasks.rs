@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::{
     cancel::CancelToken, Completion, CompletionRequest, Locality, ModelAccess, ModelProvider,
+    OnText,
 };
 use crate::{
     analytics::estimated_tokens,
@@ -126,17 +127,20 @@ pub fn chat(
         conversation,
         message,
         &CancelToken::default(),
+        None,
     )
 }
 
 /// [`chat`] that stops, with an error, once `cancel` is cancelled. An answer
-/// that finished at the same moment is dropped too.
+/// that finished at the same moment is dropped too. `on_text` gets the answer
+/// piece by piece while it is written.
 pub fn chat_cancellable(
     model: &dyn ModelProvider,
     system: &str,
     conversation: &[ChatMessage],
     message: &str,
     cancel: &CancelToken,
+    on_text: Option<OnText>,
 ) -> AppResult<Completion> {
     let mut history = conversation.to_vec();
     loop {
@@ -156,7 +160,7 @@ pub fn chat_cancellable(
                 model,
                 req,
                 RemoteConsent::NOT_GRANTED,
-                ModelAccess::cancellable(cancel.clone()),
+                ModelAccess::cancellable(cancel.clone()).followed_by(on_text),
             );
             if cancel.is_cancelled() {
                 return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
@@ -1017,6 +1021,66 @@ fn related_facts_request(question: &str, facts: &[String]) -> CompletionRequest 
     }
 }
 
+/// Has the model read the `opening` of a system prompt, for the same reason as
+/// [`prepare_related_facts`]: [`chat`] then has less left to read.
+pub fn prepare_chat(
+    model: &dyn ModelProvider,
+    opening: &str,
+    cancel: &CancelToken,
+) -> AppResult<()> {
+    let req = CompletionRequest {
+        system: opening.into(),
+        messages: user_turn(String::new()),
+        max_tokens: 1,
+        json_schema: None,
+    };
+    complete_with_access(
+        model,
+        req,
+        RemoteConsent::NOT_GRANTED,
+        ModelAccess::cancellable(cancel.clone()),
+    )
+    .map(|_| ())
+}
+
+/// The facts that fit next to the question, the most recent first.
+fn facts_that_fit<'a>(
+    model: &dyn ModelProvider,
+    question: &str,
+    facts: &'a [String],
+) -> &'a [String] {
+    let mut shown = facts;
+    while !shown.is_empty() && !fits(model, &related_facts_request(question, shown)) {
+        shown = &shown[..shown.len() - 1];
+    }
+    shown
+}
+
+/// Has the model read everything [`related_facts`] sends before the question.
+/// The server keeps what it has read, so the choice then starts sooner. The
+/// one token it writes is ignored.
+pub fn prepare_related_facts(
+    model: &dyn ModelProvider,
+    facts: &[String],
+    cancel: &CancelToken,
+) -> AppResult<()> {
+    let shown = facts_that_fit(model, "", facts);
+    if shown.is_empty() {
+        return Ok(());
+    }
+    let req = CompletionRequest {
+        max_tokens: 1,
+        ..related_facts_request("", shown)
+    };
+    complete_with_access(
+        model,
+        req,
+        RemoteConsent::NOT_GRANTED,
+        ModelAccess::cancellable(cancel.clone()),
+    )
+    .map(|_| ())
+}
+
 /// The positions in `facts` (approved facts about the user, most recent
 /// first) that help answer `question`, best first. Matching by words cannot
 /// tell that Kyoto is in Japan; the model can. When not all facts fit the
@@ -1027,10 +1091,7 @@ pub fn related_facts(
     facts: &[String],
     cancel: &CancelToken,
 ) -> AppResult<Vec<usize>> {
-    let mut shown = facts;
-    while !shown.is_empty() && !fits(model, &related_facts_request(question, shown)) {
-        shown = &shown[..shown.len() - 1];
-    }
+    let shown = facts_that_fit(model, question, facts);
     if shown.is_empty() {
         return Ok(Vec::new());
     }
@@ -1635,6 +1696,29 @@ mod tests {
         assert!(requests[0].json_schema.is_none());
     }
 
+    /// What was read ahead is reused only as far as the next prompt starts the
+    /// same way.
+    #[test]
+    fn what_is_read_ahead_is_the_start_of_what_is_asked() {
+        let model = ScriptedModel::new("{\"facts\":[1]}");
+        let facts = ["Learning Rust".to_string(), "Learning Go".to_string()];
+        let cancel = CancelToken::default();
+        prepare_related_facts(&model, &facts, &cancel).unwrap();
+        related_facts(&model, "Which editor?", &facts, &cancel).unwrap();
+        prepare_chat(&model, "Answer the question.\n", &cancel).unwrap();
+        prepare_related_facts(&model, &[], &cancel).unwrap();
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].system, requests[1].system);
+        assert_eq!(requests[0].json_schema, requests[1].json_schema);
+        assert_eq!(
+            requests[1].messages[0].content,
+            format!("{}Which editor?", requests[0].messages[0].content)
+        );
+        assert_eq!(requests[2].system, "Answer the question.\n");
+        assert_eq!((requests[0].max_tokens, requests[2].max_tokens), (1, 1));
+    }
+
     #[test]
     fn predict_work_requests_the_prediction_schema() {
         let model = ScriptedModel::new("{\"predictions\":[]}");
@@ -1820,7 +1904,7 @@ mod tests {
         let cancel = CancelToken::default();
         cancel.cancel();
         assert!(matches!(
-            chat_cancellable(&model, "context", &[], "Question?", &cancel),
+            chat_cancellable(&model, "context", &[], "Question?", &cancel, None),
             Err(AppError::ModelUnavailable(message)) if message.contains("stopped")
         ));
     }

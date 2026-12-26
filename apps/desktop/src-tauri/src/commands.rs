@@ -30,7 +30,7 @@ use crate::{
     capture::CaptureState,
     context::{
         build_baseline_context, build_scoped_context_package, compose_measured_prompt,
-        configured_context_token_budget, configured_request_token_budget,
+        configured_context_token_budget, configured_request_token_budget, package_opening,
         CHAT_OUTPUT_TOKEN_RESERVE,
     },
     db::{Database, PurgeCounts},
@@ -43,10 +43,10 @@ use crate::{
     legacy_keys,
     memory::safe_local_search,
     model::{
-        cancel::CHATS,
+        cancel::{CancelToken, CHATS},
         ensure_ready, is_ready,
         llama::{LlamaServerModel, ModelInfo},
-        tasks, ModelProvider, ModelStatus,
+        tasks, ModelProvider, ModelStatus, OnText,
     },
     models::{
         ChatMessage, DashboardRequest, HistoryRequest, Settings, ThreadContext, UserCorrection,
@@ -2070,6 +2070,8 @@ pub struct UiChatMessage {
     pub content: String,
 }
 
+/// Answers the last message. `on_text` gets the answer piece by piece while it
+/// is written; what is returned is the whole of it.
 #[tauri::command]
 pub async fn chat(
     messages: Vec<UiChatMessage>,
@@ -2077,6 +2079,7 @@ pub async fn chat(
     thread_context: Option<ThreadContext>,
     project: Option<String>,
     request_id: Option<String>,
+    on_text: tauri::ipc::Channel<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
     let running = CHATS.start(request_id);
@@ -2174,6 +2177,8 @@ pub async fn chat(
         })
         .await?
     };
+    // It is done by now, unless this question needed no choice of facts.
+    stop_preparing();
     if running.token.is_cancelled() {
         return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
     }
@@ -2308,8 +2313,19 @@ pub async fn chat(
     let model = state.model.clone();
     let started = Instant::now();
     let cancel = running.token.clone();
+    let on_text: OnText = Arc::new(move |piece: &str| {
+        // A window that is gone has nobody left to show the answer to.
+        let _ = on_text.send(piece.to_string());
+    });
     let completion = blocking(move || {
-        tasks::chat_cancellable(model.as_ref(), &system, &history, &question, &cancel)
+        tasks::chat_cancellable(
+            model.as_ref(),
+            &system,
+            &history,
+            &question,
+            &cancel,
+            Some(on_text),
+        )
     })
     .await?;
     let latency_ms = started.elapsed().as_millis() as i64;
@@ -2359,6 +2375,40 @@ pub async fn chat(
         },
         "retrievedMemories":retrieved_memories
     }))
+}
+
+/// The preparation that is running, if any.
+static PREPARING: Mutex<Option<CancelToken>> = Mutex::new(None);
+
+fn stop_preparing() {
+    let preparing = PREPARING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some(cancel) = preparing {
+        cancel.cancel();
+    }
+}
+
+/// Called when the user starts typing a question: the model reads what every
+/// question shares, so that only the question is left to read once it is asked.
+/// Nothing is written or kept, and a failure only means a slower answer.
+#[tauri::command]
+pub async fn prepare_chat(state: State<'_, AppState>) -> AppResult<()> {
+    if !is_ready(state.model.as_ref()) {
+        return Ok(());
+    }
+    let cancel = CancelToken::default();
+    stop_preparing();
+    *PREPARING.lock().unwrap_or_else(|error| error.into_inner()) = Some(cancel.clone());
+    let (db, model) = (state.db.clone(), state.model.clone());
+    blocking(move || {
+        let opening = package_opening(configured_context_token_budget());
+        tasks::prepare_chat(model.as_ref(), &opening, &cancel)?;
+        let rules = Exclusions::from_settings(&db.settings()?);
+        personal_facts::prepare_for_question(&db, &rules, unix_now(), model.as_ref(), &cancel)
+    })
+    .await
 }
 
 /// Stops the chat request the app started as `request_id`: the model stops

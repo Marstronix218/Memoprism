@@ -7,9 +7,8 @@ import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, u
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
-import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
+import { Answer, AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
-import { MarkdownMessage } from "../components/MarkdownMessage";
 import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
 import { conflictOf, decisionLabel } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
@@ -21,7 +20,7 @@ import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
-import { cancelAnswer, isLookup, newAttempt, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
+import { cancelAnswer, isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
 import { domainFromUrl, formatRelativeTime } from "../lib/format";
 import {
   DEFAULT_BRIEF_SECTIONS,
@@ -586,6 +585,7 @@ function AskPanel() {
           placeholder={chatting ? "Ask a follow-up…" : "Ask about any of your work, or find something you saw…"}
           onChange={(event) => {
             setDraft(event.target.value);
+            if (modelReady) prepareAnswer();
             resizeComposer(event.currentTarget);
           }}
           onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -660,11 +660,11 @@ function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onSt
         <p className="now-question">{exchange.question}</p>
       </div>
       <div className={`now-msg assistant${exchange.pending ? " is-pending" : ""}`}>
-        {exchange.answer && <div className="now-answer"><MarkdownMessage>{exchange.answer.content}</MarkdownMessage></div>}
+        <Answer answer={exchange.answer} partial={exchange.partial} />
         {exchange.answerError && <p className="now-error" role="alert">Couldn't answer: {exchange.answerError}</p>}
         {exchange.modelNote && <p className="now-muted">{exchange.modelNote}</p>}
         {exchange.answeringSince !== undefined
-          ? <AnswerProgress since={exchange.answeringSince} label={exchange.search ? "Writing an answer…" : "Looking through your activity…"} onStop={onStop} />
+          ? <AnswerProgress since={exchange.answeringSince} partial={exchange.partial} label={exchange.search ? "Preparing an answer…" : "Looking through your activity…"} onStop={onStop} />
           : exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
         <NoAnswerNote stopped={exchange.stopped} skipped={exchange.skipped} search={exchange.search} onAnswer={onAnswer} />
         {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
@@ -1265,7 +1265,7 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
         messages: [message],
         project: projectId,
         waiting: () => answering.current === id,
-        patch: (state) => { answering.current = undefined; update(state); },
+        patch: (state) => { if (!state.partial) answering.current = undefined; update(state); },
       })
       : undefined;
     await Promise.all([search, answer]);
@@ -1288,7 +1288,7 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
           maxLength={4000}
           value={draft}
           placeholder="Ask about this project, or find something you saw…"
-          onChange={(event) => { setDraft(event.target.value); resizeComposer(event.currentTarget); }}
+          onChange={(event) => { setDraft(event.target.value); if (modelReady) prepareAnswer(); resizeComposer(event.currentTarget); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter" && !event.shiftKey) {
@@ -1308,12 +1308,12 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
       {result && (
         <div className="project-ask-result" aria-live="polite">
           <p className="project-ask-question">{result.question}</p>
+          <Answer answer={result.answer} partial={result.partial} />
           {result.answeringSince !== undefined
-            ? <AnswerProgress since={result.answeringSince} label={result.search ? "Writing an answer…" : "Looking through this project…"} onStop={stop} />
+            ? <AnswerProgress since={result.answeringSince} partial={result.partial} label={result.search ? "Preparing an answer…" : "Looking through this project…"} onStop={stop} />
             : result.pending && !result.answer && !result.search && <p className="now-quiet" role="status"><Spinner size={14} /> Looking through this project…</p>}
           {result.stopped && <p className="now-muted">You stopped this answer.</p>}
           {result.modelNote && <p className="now-muted">{result.modelNote}</p>}
-          {result.answer && <div className="now-answer"><MarkdownMessage>{result.answer.content}</MarkdownMessage></div>}
           {result.answerError && <p className="now-error" role="alert">Couldn't answer: {result.answerError}</p>}
           {result.searchError && <p className="now-error" role="alert">Couldn't search: {result.searchError}</p>}
           {result.search && <SearchHits result={result.search} answered={Boolean(result.answer)} />}
