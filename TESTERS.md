@@ -45,8 +45,8 @@ decides what gets built next.
 When macOS asks whether Memoprism may control **System Events**, click
 **Allow**. That's how it sees which app is in front.
 
-macOS may ask the same about Chrome, Brave, Edge or Chromium. Click **Allow** so
-Memoprism can tell when a window is private and skip it. If you don't, it records
+macOS may ask the same about Chrome, Brave, Edge, Chromium, Arc, Vivaldi or Opera.
+Click **Allow** so Memoprism can tell when a window is private and skip it. If you don't, it records
 time in that browser but no window titles.
 
 **You can close the window.** Memoprism keeps recording in the menu bar at the top
@@ -96,10 +96,10 @@ A line or two a day about those moments is the most useful feedback you can give
   text in the window you're using, including the content of pages and documents. It
   skips password fields and anything you excluded, and deletes the raw text
   within 2 hours. The summaries stay for 30 days.
-- **Private browsing:** private windows are skipped in Chrome, Brave, Edge, Chromium
-  and Firefox. Memoprism can't recognize them in Safari, Arc, Vivaldi or Opera and
-  records them like any other window, so exclude those apps if you browse privately
-  there.
+- **Private browsing:** private windows are skipped in Safari, Chrome, Arc, Brave,
+  Edge, Firefox, Vivaldi, Opera and Chromium. In Zen and Orion, Memoprism can't tell
+  which windows are private, so it records the time but no window titles. Firefox
+  private windows are recognized in English and Japanese only.
 - **Never:** screenshots, audio, keystrokes or your clipboard.
 
 Titles and web addresses can contain private details, so use exclusions for
