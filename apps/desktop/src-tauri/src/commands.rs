@@ -2153,8 +2153,26 @@ pub async fn chat(
     }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
-    let approved =
-        personal_facts::for_question(&state.db, &rules, &memory_query, MAX_CHAT_FACTS, now)?;
+    let approved = {
+        let (db, model) = (state.db.clone(), state.model.clone());
+        let (rules, query) = (rules.clone(), memory_query.clone());
+        let cancel = running.token.clone();
+        blocking(move || {
+            personal_facts::for_question_by_meaning(
+                &db,
+                &rules,
+                &query,
+                MAX_CHAT_FACTS,
+                now,
+                model.as_ref(),
+                &cancel,
+            )
+        })
+        .await?
+    };
+    if running.token.is_cancelled() {
+        return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+    }
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = chat_memories(
         &state.db,

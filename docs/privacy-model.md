@@ -206,9 +206,12 @@ approve it.
   Ask passes the matching decisions, with their reasons, to the on-device model to
   answer you. They are shared together with the fact they belong to.
 - **Ask and Search know what you approved.** Both use approved facts, decisions with
-  their reasons and your notes, chosen by the same word matching as for agents.
-  This happens on your Mac and gives agents nothing more: suggestions stay out,
-  and a plan waiting for "Still true?" is not used as current.
+  their reasons and your notes. Search matches words, as for agents. Ask also has the
+  on-device model read your approved facts and decisions and choose the ones that help
+  with the question, so a trip to Kyoto is found when you ask about Japan; if the
+  model can't, it matches words. This happens on your Mac and gives agents nothing
+  more: suggestions stay out, and a plan waiting for "Still true?" is not used as
+  current.
 - **Decisions you enter** under About you are facts in your own words, so the
   sensitive-topic filter does not apply to them. The on-device model is shown
   what you chose, so that it does not suggest it again, but never your reason or

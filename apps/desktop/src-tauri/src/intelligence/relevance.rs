@@ -5,7 +5,8 @@
 //! words, with a few related ones folded together. It runs without the model,
 //! so the same question always gets the same answer. It cannot tell that Kyoto
 //! is in Japan: agents are told to send related words, and a miss is reported
-//! as a miss.
+//! as a miss. Ask also has the on-device model choose
+//! (`personal_facts::for_question_by_meaning`).
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -179,6 +180,20 @@ impl Topic {
         named * NAMED + related + mentioned
     }
 
+    /// Whether the question asks only for a kind of fact ("what are my
+    /// plans?"), which needs no judgment about meaning.
+    pub(crate) fn is_a_kind(&self) -> bool {
+        !self.kinds.is_empty()
+    }
+
+    /// The part of [`Self::matching`] that shares a name with the question,
+    /// not only an everyday word such as "home" or "run".
+    pub(crate) fn naming(&self, entries: &[Entry<'_>], limit: usize) -> Vec<usize> {
+        let mut found = self.matching(entries, limit);
+        found.retain(|index| self.score(&entries[*index]) >= NAMED);
+        found
+    }
+
     /// The positions of the entries that fit, best first and otherwise in the
     /// order given. Once something shares a name with the question, entries
     /// that are only loosely related are left out: a question about Tokyo
@@ -270,6 +285,14 @@ mod tests {
 
     #[test]
     fn a_loose_match_counts_only_when_nothing_is_named() {
+        let entry = |subject: &str| Entry {
+            subject: subject.into(),
+            ..Default::default()
+        };
+        let entries = [entry("Planning a trip to Tokyo"), entry("Learning Rust")];
+        let naming = |question: &str| Topic::of(question).unwrap().naming(&entries, 10);
+        assert_eq!(naming("flights to tokyo"), [0]);
+        assert!(naming("book flights for my vacation").is_empty());
         assert_eq!(
             found("book flights for my vacation"),
             [FACTS[0].0, FACTS[1].0, FACTS[7].0]
