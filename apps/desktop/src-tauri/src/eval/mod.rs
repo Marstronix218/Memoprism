@@ -13,6 +13,7 @@ mod harness;
 mod intelligence;
 mod metrics;
 mod personal_facts;
+mod question_facts;
 mod real_model;
 mod scenario;
 mod smoke_seed;

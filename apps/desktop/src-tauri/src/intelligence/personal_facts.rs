@@ -35,9 +35,10 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::Exclusions,
     model::{
+        cancel::CancelToken,
         tasks::{
-            propose_personal_facts, sensitive_inference, unsafe_guidance, PersonalFactsInput,
-            ProposedFact,
+            propose_personal_facts, related_facts, sensitive_inference, unsafe_guidance,
+            PersonalFactsInput, ProposedFact,
         },
         ModelProvider,
     },
@@ -100,7 +101,7 @@ const GENERIC_WORDS: &str = "\
     short fast slow real right wrong true ultra super famous popular amazing awesome perfect \
     life live lives people man men woman women city town place places house room food water \
     back down again after before next still ever never always many much each both only just \
-    also than then there here now minute minutes hour hours second seconds number numbers \
+    also than then there here without now minute minutes hour hours second seconds number numbers \
     parts series episode episodes season trailer story stories picture pictures photo photos \
     image images idea ideas question questions answer answers explained explain explains \
     difference different cheap price prices buy sale shop store order pack set size color \
@@ -1714,16 +1715,57 @@ pub(crate) fn for_question(
     limit: usize,
     now: i64,
 ) -> AppResult<Vec<SharedFact>> {
+    fitting(db, rules, question, limit, now, None)
+}
+
+/// [`for_question`], with the on-device model choosing by meaning, so that
+/// "What should I pack for Japan?" finds a trip to Kyoto. Facts that share a
+/// name with the question always come first. A loose match ("home", "run")
+/// counts only when the model chooses it too, or when it fails. The model is
+/// not asked when the question names nothing or only a kind of fact.
+pub(crate) fn for_question_by_meaning(
+    db: &Database,
+    rules: &Exclusions,
+    question: &str,
+    limit: usize,
+    now: i64,
+    model: &dyn ModelProvider,
+    cancel: &CancelToken,
+) -> AppResult<Vec<SharedFact>> {
+    fitting(db, rules, question, limit, now, Some((model, cancel)))
+}
+
+fn fitting(
+    db: &Database,
+    rules: &Exclusions,
+    question: &str,
+    limit: usize,
+    now: i64,
+    chooser: Option<(&dyn ModelProvider, &CancelToken)>,
+) -> AppResult<Vec<SharedFact>> {
     let mut facts = shared(db, rules, now)?;
     facts.retain(|fact| !rules.mentions_excluded(&fact.line()));
     let Some(topic) = Topic::of(question) else {
         facts.truncate(limit);
         return Ok(facts);
     };
-    let chosen = topic.matching(
-        &facts.iter().map(SharedFact::entry).collect::<Vec<_>>(),
-        limit,
-    );
+    let entries = facts.iter().map(SharedFact::entry).collect::<Vec<_>>();
+    let mut chosen = topic.matching(&entries, limit);
+    if let Some((model, cancel)) = chooser.filter(|_| !facts.is_empty() && !topic.is_a_kind()) {
+        let lines = facts.iter().map(SharedFact::line).collect::<Vec<_>>();
+        match related_facts(model, question, &lines, cancel) {
+            Ok(related) => {
+                chosen = topic.naming(&entries, limit);
+                for index in related {
+                    if !chosen.contains(&index) {
+                        chosen.push(index);
+                    }
+                }
+                chosen.truncate(limit);
+            }
+            Err(error) => eprintln!("approved facts were matched by words only: {error}"),
+        }
+    }
     let mut facts = facts.into_iter().map(Some).collect::<Vec<_>>();
     Ok(chosen
         .into_iter()

@@ -200,6 +200,19 @@ and work search use the same approved facts and decisions (`for_question`), befo
 the inferred profile. They run on the Mac only and do not change what an agent
 gets.
 
+Ask goes one step further (`for_question_by_meaning`): the on-device model reads the
+approved facts, says what the question is part of, and picks the facts that help,
+because words cannot tell that Kyoto is in Japan. Facts sharing a name with the question
+stay whatever it picks; loose matches need its pick. If it fails, matching by words is
+used. It is given the same approved facts and nothing else.
+
+`eval/question_facts.rs` holds three made-up people with 150 labeled questions, 40 of
+which no fact answers. Matching by words finds 20 of 110; the bundled model finds 100 and
+brings an unrelated fact into 14 of 150 (31 of 33 and 2 of 45 for the person whose
+questions were never used to adjust the prompt). Measure again with
+`MEMOPRISM_TEST_MODEL_PATH=<model.gguf> cargo test --lib
+eval_real_model_question_facts -- --ignored --nocapture`.
+
 ## Local inference
 
 `ModelProvider` isolates inference tasks from runtime implementation. The only
