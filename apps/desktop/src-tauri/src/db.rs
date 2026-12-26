@@ -1355,7 +1355,7 @@ impl Database {
     }
 
     pub fn purge_expired(&self, now: i64, include_bootstrap: bool) -> AppResult<usize> {
-        let cutoff = now - 30 * 86_400;
+        let cutoff = now - crate::intelligence::dates::ACTIVITY_DAYS * 86_400;
         let sql = if include_bootstrap {
             "DELETE FROM activity_events WHERE occurred_at < ?1"
         } else {
@@ -2607,7 +2607,10 @@ fn query_subject_priority(subject: &str) -> usize {
     ) as usize
 }
 
+/// The words to look for. A date the question names ("on December 3") says when
+/// to look, not what for.
 pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
+    let query = crate::intelligence::dates::without(query);
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     for term in query

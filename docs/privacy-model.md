@@ -481,6 +481,8 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
 - Normal detailed activity is kept for a rolling 30 days. Up to 90 days of
   selected history can be used temporarily for a first profile when the local
   model is ready. Older bootstrap events are purged on successful profiling.
+  Asked about a time before that, Ask and Search say that its activity was deleted
+  and show only the decisions you saved then.
 - Profiles, confirmed facts, corrections, workflows and other derived documents remain until
   changed, purged or deleted. Workflow mining follows the recent activity
   window and preserves user reviews.

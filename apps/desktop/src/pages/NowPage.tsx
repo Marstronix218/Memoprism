@@ -694,6 +694,7 @@ export function searchedText(result?: WorkSearchResult): string {
 }
 
 export function emptySearchText(result: WorkSearchResult): string {
+  if (result.deleted) return result.deleted.all ? result.deleted.note : `${result.deleted.note} ${emptySearchText({ ...result, deleted: undefined })}`;
   if (result.wholePeriod) {
     return `Memoprism has nothing to show from ${result.rangeLabel}. Apps and sites you excluded, and times when capture was paused, don't appear here.`;
   }
@@ -703,6 +704,18 @@ export function emptySearchText(result: WorkSearchResult): string {
   }
   return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. ${searchedText(result)}`;
 }
+
+/** A range as it reads after a verb: "yesterday", "on December 3", "in September". */
+function duringRange(label: string): string {
+  const day = "(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{1,2}(?:, \\d{4})?";
+  if (new RegExp(`^(?:[A-Z][a-z]+day, )?${day}$`).test(label)) return `on ${label}`;
+  if (new RegExp(`^${day} to ${day}$`).test(label)) return `from ${label}`;
+  // "the last 7 days", "September 2025", "Q3", "2025"; not "yesterday" or "this week".
+  return /^(?:the\b|[A-Z]|\d)/.test(label) ? `in ${label}` : label;
+}
+
+/** Heads what is left of a time whose activity has been deleted. */
+export const SAVED_THEN = "What you saved then";
 
 /** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
 export const SOURCES_NOTE = "Check the answer against these. Memoprism found them with a separate search, so the answer may not have used all of them.";
@@ -862,7 +875,8 @@ export function SearchHits({ result, title, answered }: { result: WorkSearchResu
   }
   return (
     <div className="now-hits">
-      <h3>{title ?? (result.wholePeriod ? `What Memoprism saw ${/^the\b/i.test(result.rangeLabel) ? "in " : ""}${result.rangeLabel}` : `Found in ${result.rangeLabel}`)}</h3>
+      {!title && result.deleted && <p className="now-muted">{result.deleted.note}</p>}
+      <h3>{title ?? (result.deleted?.all ? SAVED_THEN : result.wholePeriod ? `What Memoprism saw ${duringRange(result.rangeLabel)}` : `Found in ${result.rangeLabel}`)}</h3>
       {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
         className="hits"

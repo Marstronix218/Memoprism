@@ -49,6 +49,7 @@ pub(crate) fn asks_about_period(query: &str) -> bool {
 
 /// Whether every word only phrases a question about a time or recent work.
 pub(crate) fn has_no_topic(query: &str) -> bool {
+    let query = &super::dates::without(query);
     let phrasing = PHRASING.split_whitespace().collect::<HashSet<_>>();
     // "In chronological order" says how to list the work, not what to find.
     let ordered = super::asked::wants_oldest_first(query);
@@ -318,6 +319,9 @@ mod tests {
             "yesterday",
             "Recap this week in chronological order",
             "What did I do last week, oldest first?",
+            "What was I doing in the past 17 days?",
+            "What did I do on December 3?",
+            "What did I do in September?",
         ] {
             assert!(asks_about_period(question), "{question}");
         }
@@ -328,9 +332,9 @@ mod tests {
             "research notes yesterday",
             "What did I do in Chrome yesterday?",
             "Go project yesterday",
-            "What was I doing in the past 17 days?",
             "昨日 yesterday",
             "my order yesterday",
+            "What did I read about Kyoto on December 3?",
         ] {
             assert!(!asks_about_period(question), "{question}");
         }

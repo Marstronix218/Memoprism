@@ -210,6 +210,8 @@ pub(crate) struct Fact {
     pub ended: bool,
     #[serde(skip)]
     from_user: bool,
+    #[serde(skip)]
+    created_at: i64,
 }
 
 impl Fact {
@@ -300,6 +302,8 @@ pub(crate) struct SharedFact {
     pub reason: Option<String>,
     pub ruled_out: Option<String>,
     pub confirmed_at: i64,
+    /// When it was first saved; confirming it again does not move this.
+    pub saved_at: i64,
 }
 
 impl SharedFact {
@@ -1101,7 +1105,8 @@ fn room(conn: &Connection, now: i64) -> AppResult<bool> {
 // ----------------------------------------------------------------- storage
 
 const FACT_COLUMNS: &str = "id,text,category,status,confidence,first_supported_at,
-    last_supported_at,confirmed_at,user_edited,origin,reason,ruled_out,updated_at,ends_on";
+    last_supported_at,confirmed_at,user_edited,origin,reason,ruled_out,updated_at,ends_on,
+    created_at";
 
 fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
     let replaced = row.get::<_, String>(3)? == "replaced";
@@ -1125,6 +1130,7 @@ fn map_fact(row: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
         ends_on: row.get(13)?,
         ended: false,
         from_user: row.get::<_, String>(9)? != "suggestion",
+        created_at: row.get(14)?,
     })
 }
 
@@ -1743,6 +1749,7 @@ pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<V
                 reason: fact.reason,
                 ruled_out: fact.ruled_out,
                 confirmed_at,
+                saved_at: fact.created_at,
             });
         }
     }
@@ -1820,6 +1827,34 @@ fn fitting(
 }
 
 // ----------------------------------------------------------------- actions
+
+/// Decisions saved in `[start, end]` that still hold, oldest first: what is left
+/// of a time whose activity has been deleted. With `terms`, only those that
+/// contain one.
+pub(crate) fn decided_between(
+    db: &Database,
+    rules: &Exclusions,
+    (start, end): (i64, i64),
+    terms: &[String],
+    limit: usize,
+    now: i64,
+) -> AppResult<Vec<SharedFact>> {
+    let mut facts = shared(db, rules, now)?;
+    facts.retain(|fact| {
+        let line = fact.line();
+        let lower = line.to_lowercase();
+        fact.is_decision()
+            && (start..=end).contains(&fact.saved_at)
+            && !rules.mentions_excluded(&line)
+            && (terms.is_empty()
+                || terms
+                    .iter()
+                    .any(|term| crate::db::metadata_contains_query_term(&lower, term)))
+    });
+    facts.sort_by_key(|fact| fact.saved_at);
+    facts.truncate(limit);
+    Ok(facts)
+}
 
 fn gone() -> AppError {
     AppError::InvalidInput("That fact is no longer here. Refresh and try again.".into())
