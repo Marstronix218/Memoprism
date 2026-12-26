@@ -1,0 +1,223 @@
+/**
+ * What someone does in their first days with Memoprism, in the order they
+ * would: setup, Now, About you, Ask, Settings, closing the window, opening it
+ * again and deleting everything. Each test starts where the last one ended.
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, before, test } from "node:test";
+import { type RunningApp, TestMac, until, type Visit } from "./app.ts";
+
+const at = (daysAgo: number, hour: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hour, 10, 0, 0);
+  return date;
+};
+const VISITS: Visit[] = [
+  { at: at(6, 19), url: "https://travel.example/kyoto/temples", title: "Kyoto temples worth an early start" },
+  { at: at(6, 20), url: "https://recipes.example/sourdough/starter", title: "Sourdough starter for beginners" },
+  { at: at(5, 21), url: "https://stars.example/telescope/first", title: "Choosing a first telescope for the backyard" },
+  { at: at(4, 19), url: "https://travel.example/kyoto/ryokan", title: "Kyoto ryokan or hotel: how to choose" },
+  { at: at(4, 12), url: "https://online.bank.example/accounts", title: "Your accounts, Example Bank" },
+  { at: at(3, 18), url: "https://recipes.example/sourdough/loaf", title: "Sourdough loaf with a crisp crust" },
+  { at: at(3, 21), url: "https://stars.example/telescope/moon", title: "What a small telescope shows of the moon" },
+  { at: at(2, 19), url: "https://travel.example/kyoto/trains", title: "Kyoto trains and buses for visitors" },
+];
+const NOW = `//section[@aria-labelledby="home-facts-title"]`;
+
+const mac = new TestMac("first-days");
+let app: RunningApp;
+let broken = false;
+
+/** The settings Memoprism has stored. */
+const settings = () => JSON.parse(mac.query("SELECT value FROM settings WHERE key='settings'")[0].value as string);
+const factCard = (text: string, within = "") => `${within}//li[contains(@class, "fact-card")][.//*[normalize-space(.)=${JSON.stringify(text)}]]`;
+const recorded = (title: string) => mac.query("SELECT app_name FROM activity_events WHERE window_title=?", title).length > 0;
+
+before(async () => {
+  mac.browseInChrome("Sample person", VISITS);
+  app = await mac.launch({ model: true });
+});
+afterEach(async (context) => {
+  if (!("passed" in context) || context.passed || broken) return;
+  // Later steps build on this one, so only the first failure says something.
+  broken = true;
+  await app.picture(`failed-${context.name.replace(/\W+/g, "-")}`).catch(() => undefined);
+  console.log(`The window said:\n${await app.text().catch(() => "(nothing)")}`);
+});
+after(async () => {
+  await app?.quit().catch(() => undefined);
+  mac.remove();
+});
+const step = (name: string, run: () => Promise<void>) => test(name, async (context) => {
+  if (broken) return context.skip("an earlier step failed");
+  await run();
+});
+
+step("setup: collection, exclusions, a project, the model, and history", async () => {
+  await app.see("Memoprism gets to know you. You decide what it shares.");
+  const everyChromeProfile = app.browser.$(`//input[@aria-label="Select all Google Chrome profiles"]`);
+  await everyChromeProfile.waitForExist();
+  await everyChromeProfile.click();
+  await app.see("1 of 1 selected");
+  await app.picture("01-setup-collection");
+  await app.press("Continue");
+
+  await app.see("Choose what stays out.");
+  await app.field("Site").setValue("bank.example");
+  await app.press("Add site");
+  await app.see("bank.example: excluded. Nothing already stored matches.");
+  await app.picture("02-setup-exclusions");
+  await app.press("Continue");
+
+  await app.see("Create your first project.");
+  await app.press("Create project");
+  await app.see("Give the project a name, or skip this step.");
+  await app.field("Project name").setValue("Kitchen renovation");
+  await app.press("Create project");
+
+  await app.see("The local model is ready.");
+  await app.press("Continue");
+  await app.see("1 browser profile selected for history import.");
+  await app.picture("03-setup-ready");
+  await app.press("Finish setup");
+  await app.see("Capturing on this Mac", "main", 60);
+
+  const visited = mac.query("SELECT url FROM activity_events WHERE url IS NOT NULL").map((row) => row.url as string);
+  assert.equal(visited.length, VISITS.length - 1, "every visit is imported once, except the excluded site's");
+  assert.ok(!visited.some((url) => url.includes("bank.example")), "an excluded site is never stored");
+  assert.ok(settings().excludedDomains.includes("bank.example"));
+  assert.deepEqual(mac.query("SELECT name FROM projects WHERE status='active'").map((row) => row.name), ["Kitchen renovation"]);
+});
+
+step("Now: records the window in front, and never a private one", async () => {
+  mac.showWindow({ appName: "Google Chrome", bundleId: "com.google.Chrome", title: "A private page", mode: "incognito" });
+  await new Promise((resolve) => setTimeout(resolve, 7_000));
+  mac.showWindow({ appName: "Numbers", bundleId: "com.apple.iWork.Numbers", title: "Kitchen renovation budget" });
+  await until("the window to be recorded", () => recorded("Kitchen renovation budget"), 30);
+  assert.ok(!recorded("A private page"), "a private window is never recorded");
+  await app.see("Kitchen renovation", ".home-cards");
+  await app.picture("04-now");
+});
+
+step("Now: suggests facts from what was seen, and keeps the answers", async () => {
+  await app.open("About you");
+  await app.press("Refresh understanding");
+  await app.see("Updated from recent activity.", "main", 60);
+  await app.open("Now");
+  await app.see("Is this right about you?");
+  for (const fact of ["Planning a trip to Kyoto", "Learning to bake sourdough", "Interested in backyard telescopes"]) await app.see(fact);
+  await app.picture("05-now-questions");
+
+  await app.press("Yes", factCard("Planning a trip to Kyoto", NOW));
+  await app.field("Why did you choose this?").setValue("Autumn leaves");
+  await app.press("Save", NOW);
+  await app.see("Saved with why you chose it.");
+  await app.press("No", factCard("Interested in backyard telescopes", NOW));
+  await app.see("You said No to “Interested in backyard telescopes”.");
+  await until("the No to be stored", () => mac.query("SELECT 1 FROM personal_facts WHERE status='rejected'").length === 1);
+  assert.deepEqual(
+    mac.query("SELECT text, status, reason FROM personal_facts ORDER BY status").map((row) => ({ ...row })),
+    [
+      { text: "Planning a trip to Kyoto", status: "confirmed", reason: "Autumn leaves" },
+      { text: "", status: "rejected", reason: null },
+      { text: "Learning to bake sourdough", status: "suggested", reason: null },
+    ],
+    "a Yes is kept with its reason, a No leaves no words behind, and no answer changes nothing",
+  );
+});
+
+step("About you: shows what is shared and what still waits, and takes a note", async () => {
+  await app.open("About you");
+  await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
+  await app.see("Autumn leaves", `[aria-labelledby="profile-shared-title"]`);
+  await app.see("Learning to bake sourdough", `[aria-labelledby="profile-waiting-title"]`);
+  assert.ok(!(await app.text("main")).includes("telescopes"), "a fact that got a No is gone");
+  await app.press("Add decision");
+  await app.field("What did you decide?").setValue("Use oak for the counters");
+  await app.press("Save decision");
+  await app.see("Decision saved.");
+  await app.see("Use oak for the counters", `[aria-labelledby="profile-shared-title"]`);
+  await app.picture("06-about-you");
+});
+
+step("Ask: answers with approved facts only, next to what it found", async () => {
+  await app.open("Now");
+  await app.browser.$("#now-ask-input").setValue("What am I planning for Kyoto?");
+  await app.press("Ask");
+  await app.see("Stand-in answer to “What am I planning for Kyoto?”.", ".now-transcript");
+  await app.see("Found in the last 30 days", ".now-transcript");
+  await app.see("You approved this", ".now-transcript");
+  await app.picture("07-ask");
+  const asked = mac.modelRequests().findLast((request) => request.schema.length === 0);
+  assert.equal(asked?.question, "What am I planning for Kyoto?");
+  assert.ok(asked.system.includes("Planning a trip to Kyoto"), "the model gets the approved fact");
+  for (const secret of ["Learning to bake sourdough", "backyard telescopes", "bank.example", "A private page"]) {
+    assert.ok(!asked.system.includes(secret), `the model must not get “${secret}”`);
+  }
+});
+
+step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
+  await app.open("Settings");
+  await app.press("Pause until I resume", "//main");
+  await app.see("Resume capture", "main");
+  mac.showWindow({ appName: "TextEdit", bundleId: "com.apple.TextEdit", title: "Written while paused" });
+  await new Promise((resolve) => setTimeout(resolve, 7_000));
+  assert.ok(!recorded("Written while paused"), "nothing is recorded while paused");
+  await app.press("Resume capture", "//main");
+  mac.showWindow({ appName: "TextEdit", bundleId: "com.apple.TextEdit", title: "Written after resuming" });
+  await until("recording to resume", () => recorded("Written after resuming"), 30);
+
+  await app.field("App name").setValue("TextEdit");
+  await app.press("Add app");
+  await app.see("Delete matching stored data?");
+  await app.picture("08-settings-exclusion");
+  await app.browser.$(`//dialog//button[starts-with(normalize-space(.), "Also delete")]`).click();
+  await app.see("already stored for TextEdit.");
+  assert.ok(!recorded("Written after resuming"), "excluding an app can delete what it left");
+
+  await app.field("Labs").click();
+  await app.see("Workflow Discovery", "nav");
+  assert.equal(settings().labsEnabled, true);
+  await app.picture("09-settings");
+});
+
+step("closing the window hides it once Memoprism has explained that, and recording goes on", async () => {
+  // The same request macOS sends for the red button and ⌘W.
+  await app.browser.closeWindow();
+  await app.see("Memoprism keeps recording");
+  await app.picture("10-close-notice");
+  await app.press("Close window");
+  await until("the choice to be stored", () => settings().closeNoticeSeen);
+  assert.ok(app.running, "closing the window does not quit Memoprism");
+  mac.showWindow({ appName: "Notes", bundleId: "com.apple.Notes", title: "Written with the window closed" });
+  await until("recording with the window closed", () => recorded("Written with the window closed"), 30);
+});
+
+step("opened again without the model: everything is still there, and Ask still finds things", async () => {
+  assert.equal(await app.quit(), 0, "Memoprism closes by itself when asked to");
+  assert.deepEqual(mac.query("PRAGMA integrity_check").map((row) => row.integrity_check), ["ok"]);
+  app = await mac.launch();
+  await app.see("Capturing on this Mac");
+  await app.see("Kitchen renovation", ".home-cards");
+  await app.see("Learning to bake sourdough");
+  await app.browser.$("#now-ask-input").setValue("Kyoto");
+  await app.press("Ask");
+  await app.see("The on-device model isn't running, so here is what Memoprism found.", ".now-transcript");
+  await app.see("Kyoto trains and buses for visitors", ".now-transcript");
+  await app.picture("11-reopened");
+  await app.open("About you");
+  await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
+});
+
+step("Delete everything empties the database and starts over", async () => {
+  await app.open("Settings");
+  await app.press("Delete everything");
+  await app.see("Delete everything?");
+  await app.press("Delete permanently");
+  await app.see("Memoprism gets to know you. You decide what it shares.", "body", 30);
+  for (const table of ["activity_events", "personal_facts", "projects", "user_corrections"]) {
+    assert.equal(mac.query(`SELECT COUNT(*) AS rows FROM ${table}`)[0].rows, 0, `${table} is empty`);
+  }
+  await app.picture("12-deleted");
+});

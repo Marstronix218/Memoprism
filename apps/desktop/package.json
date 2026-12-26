@@ -11,8 +11,9 @@
     "prepare:extension-sidecar": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin memoprism-native-host && mkdir -p src-tauri/binaries && cp src-tauri/target/release/memoprism-native-host src-tauri/binaries/memoprism-native-host-aarch64-apple-darwin",
     "bundle": "tauri build --config src-tauri/tauri.mcp.conf.json",
     "bundle:with-extension": "npm run prepare:extension-sidecar && tauri build --features chrome-extension --config src-tauri/tauri.bundle.conf.json",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p e2e/tsconfig.json",
     "test": "vitest run",
+    "test:app": "bash e2e/run.sh",
     "test:watch": "vitest",
     "preview": "vite preview",
     "tauri": "tauri",
@@ -37,6 +38,7 @@
     "jsdom": "^27.1.0",
     "typescript": "~5.8.3",
     "vite": "^7.3.7",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "webdriverio": "^10.2.0"
   }
 }
