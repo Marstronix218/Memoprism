@@ -210,6 +210,11 @@ export class RunningApp {
       waitforTimeout: 15_000,
       capabilities: { browserName: "tauri", "wdio:enforceWebDriverClassic": true } as WebdriverIO.Capabilities,
     });
+    // On a busy Mac, WebKit can lose the answer to a script sent while the page
+    // is still loading. Give up on it early and ask again.
+    await this.browser.setTimeout({ script: 5_000 });
+    await until("the window to load", () => this.browser.execute(() =>
+      document.readyState === "complete" && !!document.body.innerText.trim()), 60);
   }
 
   /** A button by its name: what it says, or its label for screen readers. Waits until it can be pressed. */
