@@ -452,7 +452,7 @@ pub(crate) fn sync_in(conn: &Connection) -> AppResult<()> {
                 apply_note(conn, note, now)?;
             }
         }
-        discover(conn, &legacy, now)?;
+        discover(conn, &rules, &legacy, now)?;
     }
     let applied = serde_json::to_string(&Applied {
         corrections: current,
@@ -629,9 +629,118 @@ fn apply_note(conn: &Connection, note: &UserCorrection, now: i64) -> AppResult<(
     Ok(())
 }
 
-/// Model-inferred names: known ones add their missing names as aliases;
-/// unknown ones become suggestions. Suggestion reasons are refreshed.
-fn discover(conn: &Connection, legacy: &ResolvedProjects, now: i64) -> AppResult<()> {
+/// The part before the dot of a one-word product name ("Piece" in
+/// "Piece.ai").
+fn domain_stem(name: &str) -> Option<&str> {
+    let name = name.trim();
+    let (stem, suffix) = name.rsplit_once('.')?;
+    let listed = ["ai", "com", "app", "io"]
+        .iter()
+        .any(|known| suffix.eq_ignore_ascii_case(known));
+    (listed && stem.chars().count() >= 3 && !name.contains(char::is_whitespace)).then_some(stem)
+}
+
+/// Whether two display names look like one product written with and
+/// without its domain ending ("Piece.ai" and "piece").
+fn name_variants(left: &str, right: &str) -> bool {
+    let is_stem_of = |name: &str, other: &str| {
+        domain_stem(name).is_some_and(|stem| stem.to_lowercase() == other.trim().to_lowercase())
+    };
+    is_stem_of(left, right) || is_stem_of(right, left)
+}
+
+/// Whether `names` hold another spelling of a project that has `owned`. Not
+/// when both have an ending of their own: "Piece.io" is not "Piece.ai", even
+/// if that one is also known as "piece".
+fn spell_same_project(names: &[&str], owned: &[String]) -> bool {
+    let pairs = || {
+        names
+            .iter()
+            .flat_map(|name| owned.iter().map(move |other| (*name, other.as_str())))
+    };
+    let conflicts = |(left, right): (&str, &str)| match (domain_stem(left), domain_stem(right)) {
+        (Some(a), Some(b)) => {
+            a.to_lowercase() == b.to_lowercase()
+                && left.trim().to_lowercase() != right.trim().to_lowercase()
+        }
+        _ => false,
+    };
+    pairs().any(|(left, right)| name_variants(left, right)) && !pairs().any(conflicts)
+}
+
+/// The projects that `names` are another spelling of, with their status.
+/// Projects the exclusions hide are left out.
+fn variant_projects(
+    conn: &Connection,
+    rules: &Exclusions,
+    names: &[&str],
+) -> AppResult<Vec<(ProjectVariant, String)>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT p.id,p.name,p.status,n.display FROM projects p
+         JOIN project_names n ON n.project_id=p.id ORDER BY p.id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            ProjectVariant {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            },
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut projects: Vec<(ProjectVariant, String, Vec<String>)> = Vec::new();
+    for row in rows {
+        let (project, status, display) = row?;
+        match projects.last_mut() {
+            Some((last, _, owned)) if last.id == project.id => owned.push(display),
+            _ => projects.push((project, status, vec![display])),
+        }
+    }
+    Ok(projects
+        .into_iter()
+        .filter(|(project, _, owned)| {
+            spell_same_project(names, owned) && !rules.mentions_excluded(&project.name)
+        })
+        .map(|(project, status, _)| (project, status))
+        .collect())
+}
+
+/// The suggested or ignored project that new model names are only another
+/// spelling of. AI apps can read neither. Joining an active project would also
+/// move past activity to where they may read it, so that takes a merge.
+/// `None` when several match or something learned is stored under a new name.
+fn variant_owner(
+    conn: &Connection,
+    rules: &Exclusions,
+    names: &[(String, &str)],
+) -> AppResult<Option<String>> {
+    for (name, _) in names {
+        if has_learned(conn, &project_key(name))? {
+            return Ok(None);
+        }
+    }
+    let names = names
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>();
+    Ok(match variant_projects(conn, rules, &names)?.as_slice() {
+        [(project, status)] if matches!(status.as_str(), "suggested" | "ignored") => {
+            Some(project.id.clone())
+        }
+        _ => None,
+    })
+}
+
+/// Model-inferred names: known ones, and other spellings of one suggestion,
+/// add their missing names as aliases; unknown ones become suggestions.
+/// Suggestion reasons are refreshed.
+fn discover(
+    conn: &Connection,
+    rules: &Exclusions,
+    legacy: &ResolvedProjects,
+    now: i64,
+) -> AppResult<()> {
     for project in &legacy.active {
         let names = names_of(project);
         let found = names
@@ -639,6 +748,10 @@ fn discover(conn: &Connection, legacy: &ResolvedProjects, now: i64) -> AppResult
             .map(|(name, _)| owner(conn, &project_key(name)))
             .find_map(|found| found.transpose())
             .transpose()?;
+        let found = match found {
+            Some(id) => Some(id),
+            None => variant_owner(conn, rules, &names)?,
+        };
         let id = match found {
             Some(id) => id,
             None => {
@@ -982,6 +1095,16 @@ pub(crate) struct ProjectRecord {
     pub latest_headline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion_reason: Option<String>,
+    /// Only for suggested projects: the active project it looks like another
+    /// spelling of, so the user can merge them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_of: Option<ProjectVariant>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ProjectVariant {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1005,6 +1128,22 @@ fn context_of(row: &Row) -> ProjectContext {
     }
 }
 
+/// The only active project that a suggestion called `name` is another spelling of.
+fn variant_of(
+    conn: &Connection,
+    rules: &Exclusions,
+    name: &str,
+) -> AppResult<Option<ProjectVariant>> {
+    let mut active = variant_projects(conn, rules, &[name])?
+        .into_iter()
+        .filter(|(_, status)| status == "active")
+        .map(|(project, _)| project);
+    Ok(match (active.next(), active.next()) {
+        (Some(project), None) => Some(project),
+        _ => None,
+    })
+}
+
 fn record_in(conn: &Connection, rules: &Exclusions, row: Row) -> AppResult<ProjectRecord> {
     let current = project_key(&row.name);
     let names = {
@@ -1024,7 +1163,12 @@ fn record_in(conn: &Connection, rules: &Exclusions, row: Row) -> AppResult<Proje
         .filter(|alias| !rules.mentions_excluded(alias))
         .collect();
     let (last_active_at, latest_headline) = latest_activity(conn, rules, &keys)?;
+    let variant_of = match row.status.as_str() {
+        "suggested" => variant_of(conn, rules, &row.name)?,
+        _ => None,
+    };
     Ok(ProjectRecord {
+        variant_of,
         suggestion_reason: (row.status == "suggested")
             .then_some(row.suggestion_reason)
             .flatten(),
@@ -2931,6 +3075,231 @@ mod tests {
         );
         let context = agent_context(&db, None, "Orion").unwrap();
         assert!(!context.contains("Use Rust"), "{context}");
+    }
+
+    #[test]
+    fn only_domain_endings_make_names_variants() {
+        for (left, right) in [
+            ("Piece.ai", "piece"),
+            ("piece", "PIECE.AI"),
+            ("Linear.app", "Linear"),
+            ("Cal.com", "cal"),
+            ("Socket.io", "socket"),
+        ] {
+            assert!(name_variants(left, right), "{left} / {right}");
+        }
+        for (left, right) in [
+            ("Atlas", "Atlas Mobile"),
+            ("Piece AI", "piece"),
+            ("Piece.ai", "Piece.io"),
+            ("Node.js", "node"),
+            ("The Piece.ai", "The Piece"),
+            ("Go.ai", "go"),
+            ("Piece", "piece"),
+        ] {
+            assert!(!name_variants(left, right), "{left} / {right}");
+        }
+    }
+
+    #[test]
+    fn another_spelling_of_a_suggestion_joins_it_and_is_attributed_to_it() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        profile(&db, &["Atlas", "Piece.ai"], "2026-12-02");
+        let piece = by_name(&db, "Piece.ai");
+        profile(&db, &["Atlas", "piece"], "2026-12-03");
+        // Adding it leaves no second suggestion behind.
+        accept_suggestion(&db, &piece.id).unwrap();
+        assert!(list_projects(&db, true)
+            .unwrap()
+            .iter()
+            .all(|project| project.status == "active"));
+
+        assert_eq!(list_projects(&db, true).unwrap().len(), 2);
+        assert_eq!(get_project(&db, &piece.id).unwrap().aliases, ["piece"]);
+        let projects = crate::projects::attribution_projects(&db).unwrap();
+        let event = ActivityEvent {
+            id: Some(1),
+            occurred_at: NOW,
+            ended_at: None,
+            duration_seconds: 60,
+            app_name: "Code".into(),
+            window_title: Some("next-env.d.ts — piece".into()),
+            url: None,
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: crate::models::ActivitySource::AppFocus,
+            is_bootstrap: false,
+        };
+        let matched = crate::work_threads::attribute_events(&[event], &[], &projects);
+        assert_eq!(projects[matched[0].unwrap()].id, piece.id);
+    }
+
+    #[test]
+    fn another_spelling_never_joins_an_active_or_archived_project_by_itself() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        let piece = create_project(&db, "Piece.ai", None).unwrap();
+        let cal = create_project(&db, "Cal.com", None).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE projects SET status='archived' WHERE id=?1",
+                [&cal.id],
+            )
+            .unwrap();
+        profile(&db, &["Atlas", "piece", "cal"], "2026-12-02");
+
+        let suggestion = by_name(&db, "piece");
+        assert_eq!(suggestion.status, "suggested");
+        assert_eq!(suggestion.variant_of.unwrap().id, piece.id);
+        assert_eq!(by_name(&db, "Piece.ai").aliases, Vec::<String>::new());
+        assert_eq!(by_name(&db, "cal").status, "suggested");
+        assert_eq!(by_name(&db, "cal").variant_of, None);
+    }
+
+    #[test]
+    fn different_endings_stay_apart_even_through_a_shared_spelling() {
+        for names in [
+            ["piece", "Piece.ai", "Piece.io"],
+            ["Piece.ai", "piece", "Piece.io"],
+        ] {
+            let db = Database::in_memory().unwrap();
+            profile(&db, &["Atlas"], "2026-12-01");
+            profile(&db, &["Atlas", names[0], names[1], names[2]], "2026-12-02");
+            let first = by_name(&db, names[0]);
+            assert_eq!(first.aliases, [names[1]]);
+            assert_eq!(by_name(&db, "Piece.io").status, "suggested");
+            accept_suggestion(&db, &first.id).unwrap();
+            assert_eq!(by_name(&db, "Piece.io").variant_of, None);
+        }
+    }
+
+    #[test]
+    fn a_name_never_joins_a_project_that_exclusions_hide() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        profile(&db, &["Atlas", "Piece.ai"], "2026-12-02");
+        let hidden = by_name(&db, "Piece.ai");
+        let mut settings = db.settings().unwrap();
+        settings.excluded_domains.push("piece.ai".into());
+        db.save_settings(&settings).unwrap();
+        profile(&db, &["Atlas", "piece"], "2026-12-03");
+        assert_ne!(owner(&db.conn(), "piece").unwrap(), Some(hidden.id));
+        assert_eq!(by_name(&db, "piece").status, "suggested");
+    }
+
+    #[test]
+    fn variants_arriving_together_make_one_suggestion() {
+        for (day, names) in [
+            ("2026-12-02", ["Piece.ai", "piece"]),
+            ("2026-12-03", ["piece", "Piece.ai"]),
+        ] {
+            let db = Database::in_memory().unwrap();
+            profile(&db, &["Atlas"], "2026-12-01");
+            profile(&db, &["Atlas", names[0], names[1]], day);
+            let all = list_projects(&db, true).unwrap();
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert_eq!(by_name(&db, names[0]).aliases, [names[1]]);
+        }
+    }
+
+    #[test]
+    fn a_variant_with_learned_data_stays_a_suggestion_that_names_the_project() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        profile(&db, &["Atlas", "Piece.ai"], "2026-12-02");
+        insert_item(&db, "p1", "piece", "decision", "Use Rust", "observed", 1);
+        profile(&db, &["Atlas", "Piece.ai", "piece"], "2026-12-03");
+
+        let suggestion = by_name(&db, "piece");
+        assert_eq!(suggestion.status, "suggested");
+        // Not while Piece.ai is itself only suggested.
+        assert_eq!(suggestion.variant_of, None);
+        let piece = by_name(&db, "Piece.ai");
+        assert_eq!(piece.aliases, Vec::<String>::new());
+
+        accept_suggestion(&db, &piece.id).unwrap();
+        let suggestion = by_name(&db, "piece");
+        assert_eq!(
+            serde_json::to_value(&suggestion).unwrap()["variantOf"],
+            serde_json::json!({ "id": piece.id, "name": "Piece.ai" })
+        );
+        assert_eq!(
+            get_project(&db, &suggestion.id).unwrap().variant_of,
+            suggestion.variant_of
+        );
+        let confirmed = by_name(&db, "Piece.ai");
+        assert!(serde_json::to_value(&confirmed)
+            .unwrap()
+            .get("variantOf")
+            .is_none());
+        // Confirming both leaves neither pointing at the other.
+        accept_suggestion(&db, &suggestion.id).unwrap();
+        assert!(list_projects(&db, true)
+            .unwrap()
+            .iter()
+            .all(|project| project.variant_of.is_none()));
+
+        merge_projects(&db, &suggestion.id, &piece.id).unwrap();
+        profile(&db, &["Atlas", "Piece.ai", "piece"], "2026-12-04");
+        assert_eq!(
+            statuses(&db),
+            [
+                ("Atlas".into(), "active".into()),
+                ("Piece.ai".into(), "active".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn merging_a_variant_suggestion_keeps_it_away() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        insert_item(&db, "p1", "piece", "decision", "Use Rust", "observed", 1);
+        profile(&db, &["Atlas", "piece"], "2026-12-02");
+        let piece = create_project(&db, "Piece.ai", None).unwrap();
+        let suggestion = by_name(&db, "piece");
+        assert!(suggestion.variant_of.is_some());
+
+        merge_projects(&db, &suggestion.id, &piece.id).unwrap();
+        profile(&db, &["Atlas", "piece"], "2026-12-03");
+        assert_eq!(
+            statuses(&db),
+            [
+                ("Atlas".into(), "active".into()),
+                ("Piece.ai".into(), "active".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_variant_of_an_ignored_suggestion_is_not_suggested_again() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        profile(&db, &["Atlas", "Piece.ai"], "2026-12-02");
+        let piece = by_name(&db, "Piece.ai");
+        ignore_suggestion(&db, &piece.id).unwrap();
+        profile(&db, &["Atlas", "piece"], "2026-12-03");
+
+        assert_eq!(statuses(&db), [("Atlas".into(), "active".into())]);
+        let row = row_in(&db.conn(), &piece.id).unwrap().unwrap();
+        assert_eq!(row.status, "ignored");
+        assert_eq!(owner(&db.conn(), "piece").unwrap(), Some(piece.id));
+    }
+
+    #[test]
+    fn a_name_that_could_be_either_of_two_projects_is_left_alone() {
+        let db = Database::in_memory().unwrap();
+        profile(&db, &["Atlas"], "2026-12-01");
+        create_project(&db, "Piece.ai", None).unwrap();
+        create_project(&db, "Piece.io", None).unwrap();
+        profile(&db, &["Atlas", "piece"], "2026-12-02");
+
+        let suggestion = by_name(&db, "piece");
+        assert_eq!(suggestion.status, "suggested");
+        assert_eq!(suggestion.variant_of, None);
+        assert_eq!(by_name(&db, "Piece.ai").aliases, Vec::<String>::new());
     }
 
     #[test]

@@ -246,6 +246,102 @@ describe("All projects", () => {
   });
 });
 
+describe("All projects freshness", () => {
+  const quiet = () => project("p1", "Atlas");
+  const busy = () => project("p1", "Atlas", { lastActiveAt: now() - 60, latestHeadline: "Drafted the launch plan" });
+  const card = () => within(screen.getByRole("region", { name: "Active" })).getByRole("listitem");
+
+  it("picks up activity attributed later, and keeps it when a refresh fails", async () => {
+    const list = vi.spyOn(api, "listProjects").mockResolvedValue([quiet()]);
+    await renderRoute("#/projects");
+    await waitFor(() => expect(card()).toHaveTextContent("No activity yet"));
+    expect(list).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("textbox", { name: "Find a project" }), { target: { value: "atl" } });
+
+    list.mockResolvedValue([busy()]);
+    fireEvent.focus(window);
+    await waitFor(() => expect(card()).toHaveTextContent("Drafted the launch plan"));
+    expect(card()).not.toHaveTextContent("No activity yet");
+
+    list.mockRejectedValue(new Error("database is locked"));
+    await act(async () => { fireEvent.focus(window); });
+    expect(card()).toHaveTextContent("Drafted the launch plan");
+    expect(screen.queryByText("Couldn’t load this")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Find a project" })).toHaveValue("atl");
+  });
+
+  it("reloads when All projects is opened again", async () => {
+    const list = vi.spyOn(api, "listProjects").mockResolvedValue([quiet()]);
+    await renderRoute("#/projects");
+    await waitFor(() => expect(card()).toHaveTextContent("No activity yet"));
+
+    window.location.hash = "#/projects/p1";
+    expect(await screen.findByRole("heading", { level: 1, name: "Atlas" })).toBeInTheDocument();
+    list.mockResolvedValue([busy()]);
+    window.location.hash = "#/projects";
+
+    await waitFor(() => expect(card()).toHaveTextContent("Drafted the launch plan"));
+  });
+
+  it("keeps saying a project is gone while the list refreshes", async () => {
+    const list = vi.spyOn(api, "listProjects").mockResolvedValue([quiet()]);
+    await renderRoute("#/projects/prj_gone");
+    expect(await screen.findByText("This project isn't here")).toBeInTheDocument();
+
+    list.mockReturnValue(new Promise(() => {}));
+    fireEvent.focus(window);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("This project isn't here")).toBeInTheDocument();
+  });
+});
+
+describe("suggestion that looks like an active project", () => {
+  const list = () => [
+    project("p-atlas", "Atlas", { lastActiveAt: now() - 60 }),
+    project("p-piece", "Piece.ai", { lastActiveAt: now() - DAY }),
+    project("s-piece", "piece", { status: "suggested", suggestionReason: "Seen in 3 sessions", variantOf: { id: "p-piece", name: "Piece.ai" } }),
+    project("s-garden", "Garden", { status: "suggested", suggestionReason: "Seen in 2 sessions" }),
+  ];
+  const draft = async (name: string) =>
+    (await within(await screen.findByRole("region", { name: "Suggested" })).findByText(name, { selector: "strong" })).closest("li")!;
+  const buttons = (card: HTMLElement) => within(card).getAllByRole("button").map((button) => button.textContent);
+
+  it("offers that merge, and leaves other suggestions as they were", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue(list());
+    await renderRoute("#/projects");
+
+    const variant = await draft("piece");
+    expect(variant).toHaveTextContent("Looks like the same project as Piece.ai.");
+    expect(variant).not.toHaveTextContent("Seen in 3 sessions");
+    expect(buttons(variant)).toEqual(["Merge with Piece.ai", "Add project", "Ignore"]);
+
+    const other = await draft("Garden");
+    expect(other).toHaveTextContent("Seen in 2 sessions");
+    expect(buttons(other)).toEqual(["Add project", "Merge with…", "Ignore"]);
+  });
+
+  it("opens the merge dialog on that project and merges only after confirming", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue(list());
+    const preview = vi.spyOn(api, "previewProjectMerge").mockImplementation(async (sourceId, targetId) => ({
+      source: list().find((item) => item.id === sourceId)!, target: list().find((item) => item.id === targetId)!,
+      sessions: 3, memoryItems: 0, resources: 0, agentReports: 0, names: ["piece"], conflicts: [], agentsGainingAccess: [], agentsLosingAccess: [],
+    }));
+    const merge = vi.spyOn(api, "mergeProjects").mockResolvedValue(list()[1]);
+    await renderRoute("#/projects");
+
+    fireEvent.click(within(await draft("piece")).getByRole("button", { name: "Merge with Piece.ai" }));
+    const dialog = await screen.findByRole("dialog", { name: "Merge “piece” into…" });
+    const confirm = within(dialog).getByRole("button", { name: "Merge projects" });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(preview).toHaveBeenCalledWith("s-piece", "p-piece");
+    expect(merge).not.toHaveBeenCalled();
+
+    fireEvent.click(confirm);
+    await waitFor(() => expect(merge).toHaveBeenCalledWith("s-piece", "p-piece"));
+    expect(await screen.findByText("Merged piece into Piece.ai.")).toBeInTheDocument();
+  });
+});
+
 describe("All projects search", () => {
   it("tells no matching archived project from an empty archive", async () => {
     await renderRoute("#/projects");

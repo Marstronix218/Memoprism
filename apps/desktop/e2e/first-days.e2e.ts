@@ -1,6 +1,6 @@
 /**
  * What someone does in their first days with Memoprism, in the order they
- * would: setup, Now, About you, Ask, Settings, closing the window, opening it
+ * would: setup, Now, About you, Ask, Projects, Settings, closing the window, opening it
  * again and deleting everything. Each test starts where the last one ended.
  */
 import assert from "node:assert/strict";
@@ -173,6 +173,38 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
 
+/** Lets buttons and dialogs finish animating, so a picture shows them. */
+const settled = () => new Promise((resolve) => setTimeout(resolve, 1_000));
+
+step("Projects: a suggestion that is another spelling of a project can be merged into it", async () => {
+  const showProjects = async () => {
+    await app.browser.execute(() => { window.location.hash = "/projects"; });
+    await app.see("Everything Memoprism keeps is organized by project.");
+  };
+  await showProjects();
+  await app.see("Sourdough", ".project-drafts");
+  await app.press("New project");
+  await app.field("Project name").setValue("Sourdough.app");
+  await app.press("Create project", "//dialog");
+  await app.browser.$(`//h1[normalize-space(.)="Sourdough.app"]`).waitForDisplayed();
+  await showProjects();
+  await app.see("Looks like the same project as Sourdough.app.", ".project-drafts");
+  await settled();
+  await app.picture("08-projects");
+
+  await app.press("Merge with Sourdough.app");
+  await app.see("“Sourdough” becomes another name for it", "dialog");
+  await settled();
+  await app.picture("09-projects-merge");
+  await app.press("Merge projects", "//dialog");
+  await app.see("Merged Sourdough into Sourdough.app.");
+  await app.browser.$(".project-drafts").waitForExist({ reverse: true });
+  assert.deepEqual(
+    mac.query("SELECT name, status FROM projects WHERE name LIKE 'Sourdough%' ORDER BY name").map((row) => ({ ...row })),
+    [{ name: "Sourdough", status: "merged" }, { name: "Sourdough.app", status: "active" }],
+  );
+});
+
 step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
   await app.open("Settings");
   await app.press("Pause until I resume", "//main");
@@ -187,7 +219,7 @@ step("Settings: pausing, recording, exclusions and Labs all take effect", async 
   await app.field("App name").setValue("TextEdit");
   await app.press("Add app");
   await app.see("Delete matching stored data?");
-  await app.picture("08-settings-exclusion");
+  await app.picture("10-settings-exclusion");
   await app.browser.$(`//dialog//button[starts-with(normalize-space(.), "Also delete")]`).click();
   await app.see("already stored for TextEdit.");
   assert.ok(!recorded("Written after resuming"), "excluding an app can delete what it left");
@@ -195,14 +227,14 @@ step("Settings: pausing, recording, exclusions and Labs all take effect", async 
   await app.field("Labs").click();
   await app.see("Workflow Discovery", "nav");
   assert.equal(settings().labsEnabled, true);
-  await app.picture("09-settings");
+  await app.picture("11-settings");
 });
 
 step("closing the window hides it once Memoprism has explained that, and recording goes on", async () => {
   // The same request macOS sends for the red button and ⌘W.
   await app.browser.closeWindow();
   await app.see("Memoprism keeps recording");
-  await app.picture("10-close-notice");
+  await app.picture("12-close-notice");
   await app.press("Close window");
   await until("the choice to be stored", () => settings().closeNoticeSeen);
   assert.ok(app.running, "closing the window does not quit Memoprism");
@@ -221,7 +253,7 @@ step("opened again without the model: everything is still there, and Ask still f
   await app.press("Ask");
   await app.see("The on-device model isn't running, so here is what Memoprism found.", ".now-transcript");
   await app.see("Kyoto trains and buses for visitors", ".now-transcript");
-  await app.picture("11-reopened");
+  await app.picture("13-reopened");
   await app.open("About you");
   await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
 });
@@ -235,5 +267,5 @@ step("Delete everything empties the database and starts over", async () => {
   for (const table of ["activity_events", "personal_facts", "projects", "user_corrections"]) {
     assert.equal(mac.query(`SELECT COUNT(*) AS rows FROM ${table}`)[0].rows, 0, `${table} is empty`);
   }
-  await app.picture("12-deleted");
+  await app.picture("14-deleted");
 });

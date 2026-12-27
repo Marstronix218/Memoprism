@@ -1017,6 +1017,8 @@ export interface ProjectRecord {
   latestHeadline?: string;
   /** Only for suggested projects. */
   suggestionReason?: string;
+  /** Only for suggested projects: the active project this looks like another spelling of. */
+  variantOf?: { id: string; name: string };
 }
 
 /** What the user wrote about a project; never passes through the model. */

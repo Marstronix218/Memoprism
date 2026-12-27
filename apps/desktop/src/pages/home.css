@@ -130,7 +130,7 @@
 .project-draft-main p { overflow-wrap: anywhere; margin: var(--space-1-5) 0 0; color: var(--text-3); font-size: var(--text-sm); line-height: var(--leading-normal); }
 .project-draft-why { display: flex; gap: var(--space-2); }
 .project-draft-why svg { margin-top: 4px; color: var(--orange); }
-.project-draft-actions { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
+.project-draft-actions { display: flex; flex-wrap: wrap; gap: var(--space-1-5); min-width: 0; max-width: 100%; }
 
 @media (hover: hover) and (pointer: fine) {
   .home-card:hover, .project-card:hover { background: var(--surface-hover); }

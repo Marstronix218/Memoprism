@@ -69,7 +69,7 @@ function answer({ messages, response_format }: ChatRequest): string {
   if (schema.properties?.facts) return JSON.stringify(suggestFacts(prompt));
   const value = empty(schema) as Record<string, unknown>;
   if (schema.properties?.profile) {
-    value.profile = { summary: "Has been reading about Kyoto and bread.", interests: [], skills: [], activeProjects: [], patterns: [] };
+    value.profile = { summary: "Has been reading about Kyoto and bread.", interests: [], skills: [], activeProjects: ["Sourdough"], patterns: [] };
   }
   return JSON.stringify(value);
 }

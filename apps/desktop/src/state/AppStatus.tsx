@@ -1,10 +1,12 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useAutoRefresh } from "../hooks/useAutoRefresh";
 import { onResourceCacheClear, useResource } from "../hooks/useResource";
 import { api, PROJECT_COMMAND } from "../lib/api";
 import type { ContextOverview, CaptureState, McpOverview, PauseRequest, ProjectRecord, SettingsData } from "../types";
 
 const CONTEXT_REFRESH_MS = 30_000;
 const CAPTURE_REFRESH_MS = 30_000;
+const PROJECTS_REFRESH_MS = 30_000;
 
 interface AppStatus {
   settings: ReturnType<typeof useResource<SettingsData>>;
@@ -15,7 +17,7 @@ interface AppStatus {
   setCapturePause: (request: PauseRequest) => Promise<void>;
   refreshContext: () => Promise<void>;
   mcp: ReturnType<typeof useResource<McpOverview>>;
-  /** Every project, archived and suggested included; reloads after any registry change. */
+  /** Every project, archived and suggested included; reloads after any registry change and periodically. */
   projects: ReturnType<typeof useResource<ProjectRecord[]>>;
 }
 
@@ -34,6 +36,8 @@ export function AppStatusProvider({ children }: { children: ReactNode }) {
   useEffect(() => onResourceCacheClear((command) => {
     if (command && PROJECT_COMMAND.test(command)) void reloadProjects();
   }), [reloadProjects]);
+  // Activity reaches projects in the background, with no command to react to.
+  useAutoRefresh(() => void reloadProjects(), PROJECTS_REFRESH_MS);
   const { setData: setSettings } = settings;
   const { setData: setContext } = context;
 
