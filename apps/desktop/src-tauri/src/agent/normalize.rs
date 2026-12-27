@@ -2,11 +2,10 @@
 //! sequence of semantic work steps. Only app names, domains, safe locators,
 //! and local thread subjects survive; window and page titles do not.
 
-use std::collections::HashSet;
-
 use url::Url;
 
 use crate::{
+    exclusions::Exclusions,
     models::{ActivityEvent, ActivitySource, Settings},
     prediction::{safe_domain, safe_locator},
     threading::semantic_topics,
@@ -33,18 +32,13 @@ pub(crate) struct SemanticStep {
 /// `events` may be in any order; the result is chronological with consecutive
 /// identical steps merged.
 pub(crate) fn normalize_events(events: &[ActivityEvent], settings: &Settings) -> Vec<SemanticStep> {
-    let excluded_apps = settings
-        .excluded_apps
+    let exclusions = Exclusions::from_settings(settings);
+    let events = events
         .iter()
-        .map(|value| canonical_app_name(value.trim()).to_ascii_lowercase())
-        .collect::<HashSet<_>>();
-    let excluded_domains = settings
-        .excluded_domains
-        .iter()
-        .map(|value| value.trim().trim_start_matches("www.").to_ascii_lowercase())
-        .filter(|value| !value.is_empty())
+        .filter(|event| !exclusions.matches_event(event))
+        .cloned()
         .collect::<Vec<_>>();
-    let topics = semantic_topics(events);
+    let topics = semantic_topics(&events);
     let mut web_times = events
         .iter()
         .filter(|event| is_web_source(event.source))
@@ -54,16 +48,6 @@ pub(crate) fn normalize_events(events: &[ActivityEvent], settings: &Settings) ->
 
     let mut steps = events
         .iter()
-        .filter(|event| {
-            !excluded_apps.contains(&canonical_app_name(&event.app_name).to_ascii_lowercase())
-        })
-        .filter(|event| {
-            event
-                .url
-                .as_deref()
-                .and_then(safe_domain)
-                .is_none_or(|domain| !domain_is_excluded(&domain, &excluded_domains))
-        })
         .filter_map(|event| {
             let thread = event.id.and_then(|id| topics.get(&id)).cloned();
             step_for(event, thread, &web_times)
@@ -181,6 +165,8 @@ fn step_for(
         ActivitySource::EditorHistory => {
             Some(app_step(app, "code", thread, started_at, started_at, 0))
         }
+        // The same editor's saves already stand for that work.
+        ActivitySource::GitCommit => None,
     }
 }
 
@@ -217,12 +203,6 @@ fn overlaps(sorted_times: &[i64], start: i64, end: i64) -> bool {
     sorted_times.get(first).is_some_and(|time| *time <= end)
 }
 
-fn domain_is_excluded(domain: &str, excluded: &[String]) -> bool {
-    excluded
-        .iter()
-        .any(|rule| domain == rule || domain.ends_with(&format!(".{rule}")))
-}
-
 pub(crate) fn canonical_app_name(value: &str) -> &str {
     match value.trim() {
         "Code" => "Visual Studio Code",
@@ -233,7 +213,8 @@ pub(crate) fn canonical_app_name(value: &str) -> &str {
 fn is_noise_app(app: &str) -> bool {
     matches!(
         app.to_ascii_lowercase().as_str(),
-        "" | "knov"
+        "" | "memoprism"
+            | "memoprism-desktop"
             | "appsdesktop"
             | "loginwindow"
             | "dock"
@@ -390,7 +371,7 @@ pub(crate) fn domain_category(domain: &str, path: &str) -> &'static str {
     }
 }
 
-/// Financial, health, government-identity, and credential sites. Knov never
+/// Financial, health, government-identity, and credential sites. Memoprism never
 /// prepares or automates steps on them.
 pub(crate) fn is_sensitive_domain(domain: &str) -> bool {
     [
@@ -564,10 +545,15 @@ pub(crate) mod tests {
             focus(1, 100, "Slack", 60),
             visit(2, 200, "https://app.bank.example/statement"),
             visit(3, 300, "https://docs.rs/serde"),
+            focus(4, 400, "Notes", 60),
         ];
         let settings = Settings {
             excluded_apps: vec!["slack".into()],
             excluded_domains: vec!["bank.example".into()],
+            capture_pause_history: vec![crate::exclusions::PauseSpan {
+                start: 390,
+                end: 500,
+            }],
             ..Settings::default()
         };
         let steps = normalize_events(&events, &settings);

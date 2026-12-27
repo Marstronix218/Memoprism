@@ -1,0 +1,39 @@
+{
+  "id": "returning_after_a_week",
+  "title": "Mobile developer returns to an iOS app after nine days away",
+  "probes": [
+    "context from before the 7-day lookback must still be recalled",
+    "workspace names written without spaces (AtlasMobile) vs the project name",
+    "opening Apple documentation is not reading it",
+    "temporal search after the return only returns today's work"
+  ],
+  "projects": { "profile": ["Atlas Mobile"] },
+  "events": [
+    { "id": "a1", "at_min": -13020, "secs": 1500, "source": "app_focus", "app": "Xcode", "window": "AtlasMobile — PushRegistration.swift", "project": "Atlas Mobile", "session": "week-ago-1" },
+    { "id": "a2", "at_min": -12994, "source": "chrome_history", "app": "Google Chrome", "url": "https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns", "page": "Registering your app with APNs | Apple Developer Documentation", "project": "Atlas Mobile", "session": "week-ago-1" },
+    { "id": "a3", "at_min": -12990, "secs": 600, "source": "app_focus", "app": "Simulator", "window": "iPhone 16 Pro — iOS 18.2", "project": "Atlas Mobile", "session": "week-ago-1" },
+    { "id": "a4", "at_min": -12978, "secs": 900, "source": "app_focus", "app": "Figma", "window": "Atlas Mobile — Onboarding v2 – Figma", "project": "Atlas Mobile", "session": "week-ago-1" },
+    { "id": "a5", "at_min": -11580, "secs": 1800, "source": "app_focus", "app": "Xcode", "window": "AtlasMobile — OnboardingView.swift", "project": "Atlas Mobile", "session": "week-ago-2" },
+    { "id": "a6", "at_min": -11548, "source": "chrome_history", "app": "Google Chrome", "url": "https://github.com/northwind/atlas-mobile/issues/88", "page": "Push permission prompt shows twice on first launch · Issue #88 · northwind/atlas-mobile", "project": "Atlas Mobile", "session": "week-ago-2" },
+    { "id": "a7", "at_min": -11540, "secs": 600, "source": "app_focus", "app": "Xcode", "window": "AtlasMobile — OnboardingViewModel.swift", "project": "Atlas Mobile", "session": "week-ago-2" },
+    { "id": "a8", "at_min": -40, "secs": 420, "source": "app_focus", "app": "Xcode", "window": "AtlasMobile — OnboardingView.swift", "project": "Atlas Mobile", "session": "today" },
+    { "id": "a9", "at_min": -32, "source": "chrome_history", "app": "Google Chrome", "url": "https://github.com/northwind/atlas-mobile/pulls", "page": "Pull requests · northwind/atlas-mobile", "project": "Atlas Mobile", "session": "today" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Atlas Mobile", "tokens": ["PushRegistration.swift"] },
+      { "project": "Atlas Mobile", "tokens": ["shows twice"] },
+      { "project": "Atlas Mobile", "tokens": ["Onboarding v2"] }
+    ],
+    "prohibited": [
+      { "project": "Atlas Mobile", "phrases": ["read the documentation", "abandoned", "shipped", "finished"] }
+    ],
+    "queries": [
+      { "query": "push permission", "project": "Atlas Mobile", "expected": ["Issue #88"] }
+    ],
+    "temporal": [
+      { "query": "atlas-mobile pull requests", "project": "Atlas Mobile", "since_min": -120, "expected": ["Pull requests"], "forbidden": ["Issue #88"] }
+    ],
+    "brief": { "project": "Atlas Mobile", "sections": ["Where you left off", "Open items"], "budget_tokens": 300 }
+  }
+}

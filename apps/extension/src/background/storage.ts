@@ -21,7 +21,8 @@ export async function loadConfig(): Promise<ExtensionConfig> {
   return {
     ...DEFAULT_CONFIG,
     ...stored,
-    excludedDomains: normalizeDomains(stored?.excludedDomains ?? [])
+    excludedDomains: normalizeDomains(stored?.excludedDomains ?? []),
+    desktopExcludedDomains: normalizeDomains(stored?.desktopExcludedDomains ?? [])
   };
 }
 
@@ -47,7 +48,7 @@ export async function loadConnection(): Promise<StoredConnection> {
   return (
     (result[CONNECTION_KEY] as StoredConnection | undefined) ?? {
       state: "unpaired",
-      message: "Pair with the Knov Mac app"
+      message: "Pair with the Memoprism Mac app"
     }
   );
 }

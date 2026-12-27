@@ -1,144 +1,121 @@
 # Threat model
 
-## Security objective
+## Objective and boundary
 
-The alpha aims to prevent accidental collection and unnecessary network egress
-and keep provider credentials out of the activity database and frontend. If the
-optional experimental Chrome extension is installed, browser events are
-accepted only from a locally paired instance.
-
-It is not designed to protect data from malware, a compromised macOS account,
-an administrator/root user, forensic disk analysis, or a compromised AI
-provider.
+Memoprism aims to avoid unwanted capture and unauthorized external-agent access to
+local context. The trusted base is the native application, the bundled model
+engine, the user's macOS account, and the device's local storage. A compromised
+macOS user account, administrator, malware running as the user, forensic disk
+analysis, and an agent's downstream cloud retention are material residual risks.
 
 ## Assets
 
-- detailed browsing and foreground-application history
-- window and page titles, URLs, and extracted search queries
-- generated profile, recommendations, and user corrections
-- OpenAI, Anthropic, or Amazon Bedrock API key
-- extension pairing token and unfinished active-tab session
-- agent authority: autonomy grants, approved project folders, and the action
-  journal (including trimmed command output)
+- Activity metadata, including titles, URL paths and search queries
+- Inferred profile, suggested and confirmed personal facts, decisions with their reasons, goals, workflows, corrections and optional Labs data
+- Agent token hashes, scope grants, pending requests and access audits
+- Plaintext per-agent tokens in each MCP client's configuration
+- Extension pairing material, optional diagnostics and migration backups
 
 ## Trust boundaries
 
-| Boundary | Existing control | Residual risk |
+| Boundary | Control | Residual risk |
 | --- | --- | --- |
-| React to Rust IPC | Tauri command allowlist, strict CSP, and typed arguments | A compromised bundled frontend could invoke exposed commands |
-| Rust to SQLite | Single in-process writer, parameterized queries, local path | Database is not application-level encrypted |
-| Rust to Keychain | Apple-native Keychain backend; keys never returned by commands | A compromised user session or permissive Keychain ACL may access keys |
-| Extension to native host | Chrome `allowed_origins`, protocol version, token, extension-ID binding | Registration is manual; pairing token is stored in plaintext local stores |
-| Native host to Rust core | Mode-0600 per-user Unix socket and bounded message size | Same-user compromise remains in scope |
-| Rust core to provider | HTTPS with direct provider authentication | Provider receives and may retain the disclosed digest/chat data |
-| Agent to the operating system | Four bounded adapters; per-action authorization; targets produced and re-validated in Rust; fixed test argument lists without a shell; approved folders inside the home folder; process-group timeout | Approved test suites execute project code with the user's privileges |
+| React to Rust IPC | Typed command handlers, narrow APIs, local CSP | Compromised bundled frontend could invoke available commands |
+| Rust to SQLite | Parameterized queries, connection lock, shared write guard, versioned migrations with backup | Database is not application-level encrypted |
+| Model download | Pinned revision, size and SHA-256, HTTPS host/redirect allowlist | Dependency or distribution supply-chain compromise |
+| Rust to llama-server | Owner-only Unix socket, verified binary distribution, per-session API key, supervised child | Same-user process access and local runtime vulnerabilities |
+| MCP client to app | stdio helper, bounded framed JSON, same-user check, mode 0600 Unix socket, per-agent token, exact scope/range checks | Same-user processes can obtain the token or drive the client |
+| Agent output | Minimized scope-specific payload, current exclusions, raw access expiry, final authorization and audit | Sanitization is best-effort and an approved agent can retain or forward data |
+| Extension to host | Allowed origin, token, extension-ID binding, 256 KiB bounded messages | Pairing config is plaintext in local stores |
+| Native host to app | Owner-only Unix socket, bounded protocol, validated events | Same-account compromise remains possible |
 
-## Controls implemented
+## MCP consent risks
 
-- The extension has no content scripts and incognito use is disabled.
-- Only active HTTP(S) tab metadata is observed; completed events are not queued on disk.
-- Native messages are limited to 256 KiB and validated before ingestion.
-- The first extension ID that authenticates with a pairing token is bound in
-  SQLite; later different IDs are rejected.
-- Loopback HTTP accepts only a bearer token and is labeled development-only.
-- Event fingerprints deduplicate repeated ingestion.
-- Profile requests use aggregate rows and domain-only website values rather
-  than sending the raw database.
-- Provider status errors are converted to safe user-facing messages without
-  echoing credentials or response bodies.
-- User corrections are stored separately and supplied as authoritative context.
-- Agent actions are authorized individually: explicit user grants only, a
-  kill switch, an hourly budget for automatic actions, "never" grants that
-  override everything, and no unattended window-opening. Messaging, form
-  submission, deletion, payment, credential, and repository-changing actions
-  have no adapter.
-- Every agent run is persisted before execution, so the approved plan is what
-  runs; actions interrupted by a quit fail closed on the next launch.
-- Drafts are written only inside Knov's Drafts folder, never overwrite files,
-  and are deleted on undo only if unedited.
+Memoprism's MCP bridge is local stdio only. The bridge for each agent receives a
+random 32-byte token from the client's environment. Memoprism stores its SHA-256
+hash and a short hint. Tokens are separately generated and can be rotated or
+revoked. The local socket authenticates the peer UID in addition to checking
+the token. Socket files have mode 0600. The long-path fallback uses an
+owner-only directory and protected pointer file. Request frames are limited to
+64 KiB and response frames to 512 KiB. The listener bounds concurrent requests
+and sets timeouts.
 
-## Material residual risks
+**Same-user risk.** Claude Desktop, Claude Code, Cursor, and Codex store the
+actual tokens in plaintext client configurations. Other software running under
+the same macOS account can read those configurations, read the database, or
+impersonate the agent. Token hashing protects against accidental disclosure of
+the token from the database alone; it is not a defense against a compromised
+user session. The reported client name is a display label and drift check, and
+is spoofable. Separate tokens make permission scoping, revocation, rotation and
+audit attribution possible for ordinary legitimate clients.
 
-### Sensitive metadata
+A prompt-injected or malicious agent may try to request broader scope, more
+history, or raw data. A pure consent decision function defaults to pending for
+unknown clients/scopes and wider ranges, denies revoked clients and explicit
+denials, prefers client-specific grants, and checks expiry. Raw activity is
+explicit and client-specific. Tokens and permission changes are checked again
+before sending a response, so revoke and pause controls stop future reads. Undo
+does not weaken this: a revoke or a token change is committed when it is pressed,
+and undoing it restores the previous rules and token hash as they were. The
+material for that stays in the app's memory for at most 60 seconds, so other
+software able to read the process's memory could see it during that time.
 
-Window titles and URLs can reveal document names, account identifiers, health or
-financial topics, and search intent. Current redaction is narrow and does not
-identify general secrets or sensitive categories. Exclusions require exact app
-names and normalized domain matching.
+The user sees approval requests in Memoprism. The audit trail includes decisions,
+metadata and response sizes and counts, not response content. An agent that has
+received data may send it to an external model or retain it after revocation.
+The app cannot enforce the recipient's retention policy. The protocol provides
+no execution or arbitrary filesystem tools. There is no MCP TCP/HTTP endpoint,
+relay or tunnel in the beta.
 
-### Local data exposure
+## Other residual risks
 
-SQLite uses WAL mode without SQLCipher or field encryption. macOS account
-security, FileVault, filesystem permissions, backups, and endpoint hygiene are
-the primary protections. The pairing token is also available to processes that
-can read the user's local files or Chrome profile.
+- **Metadata sensitivity.** Titles, paths, domains and queries can disclose
+  confidential matters even after common-secret redaction. Exclude sensitive
+  apps, domains and times. Select the smallest agent scope and range required.
+- **Local data.** SQLite uses WAL and no separate database encryption. FileVault,
+  macOS account security and endpoint hygiene are primary protections. Backups
+  are sensitive and protected with owner-only permissions.
+- **Optional extension.** Chrome tab permissions enable access to tab metadata.
+  The extension intentionally observes only the active tab. The development-only
+  loopback HTTP ingestion path has no TLS; Native Messaging is the intended
+  extension transport. That lane is distinct from MCP.
+- **Personal facts.** A wrong or sensitive inference about the user is harmful
+  even when it is accurate. Agents receive only facts the user approved; the
+  filter is applied where the payload is built, so a suggested, rejected or
+  expired fact cannot be served by a missed cleanup. Activity titles are
+  untrusted and could try to steer a suggestion, so evidence, wording and
+  sensitive topics are checked in Rust and the user reviews each one. The
+  sensitive-topic list is best-effort. An approved fact is text derived from
+  activity, so `get_profile` tells agents to treat it as data, not
+  instructions.
+- **Decisions.** A reason can be more revealing than the choice. Only the user
+  can write one, the form says that it is shared, and a changed decision is
+  withheld where the payload is built. The same exclusion and hidden-project
+  checks cover every field, and a decision that fails one is left out whole.
+- **Relevance is not a boundary.** `get_profile` returns only what matches the
+  topic the agent names, which keeps personal facts out of unrelated answers. An
+  agent with the profile scope can name any topic, or many in turn, so the scope
+  grant and the user's approvals remain the control. The start of each topic is
+  kept in the audit log, redacted, where the user can see what was asked.
+- **Downstream agents.** An external agent or its cloud provider may disclose,
+  incorrectly interpret, or retain approved context. Local inference avoids
+  remote provider exposure inside Memoprism itself.
+- **Supply chain.** Source and development builds have no Developer ID signature
+  and are not notarized.
+  Dependencies and model/server releases are pinned or verified where
+  applicable, but independent penetration testing is not claimed.
+- **Deletion.** Clearing live rows does not erase backups, exported files,
+  other application configurations, WAL/free pages or downstream copies. That
+  includes the entry **Add to Claude Desktop** wrote and the previous settings file
+  it kept; a revoked token in either is useless.
+- **Claude Desktop's settings.** Memoprism changes them only on the user's press,
+  only for the connection whose token was just shown, and only the `memoprism`
+  entry. The file is replaced in one step, and one it can't parse is left alone.
+- **Diagnostics.** Opt-in reports contain only fixed metadata and aggregate
+  counts. The user reviews and sends the email themselves. No automatic upload
+  or diagnostics server exists.
 
-### Development transport
-
-The localhost fallback has no TLS and expands the local attack surface. The
-bearer token prevents unauthenticated ingestion, but the mode should be used
-only for local development. Native Messaging remains the intended transport.
-
-### Optional extension permissions
-
-The optional extension requests `tabs`, `storage`, `alarms`, and `nativeMessaging`, plus
-loopback host permissions for development. The `tabs` permission can expose tab
-metadata to extension code even though Knov intentionally queries only the
-active tab.
-
-### Provider egress
-
-The provider sees all data described in [Privacy model](privacy-model.md).
-Prompts reduce harmful inference but cannot guarantee a provider will follow
-them or return valid structured data. Provider compromise, account retention,
-abuse monitoring, and legal disclosure are outside the local application's
-control.
-
-### Agent execution
-
-The IPC layer cannot inject arbitrary targets: skills are generated from
-mined workflows in Rust, edits can only toggle steps or choose an approved
-folder and preset, and every target is re-validated at plan time and again
-immediately before execution. Residual risks:
-
-- An approved project's test command runs that project's own code. Approve only
-  folders whose tests you would run yourself; a malicious repository's test
-  script has your user privileges.
-- Opening a page or application is visible but not reversible by Knov; a stale
-  but still credential-free URL from local history could be reopened.
-- A compromised bundled frontend could approve pending actions or add grants
-  through the exposed commands, within the same adapter limits.
-- The journal stores URL paths and trimmed command output locally; redaction is
-  pattern-based, not a general secret detector.
-
-### Deletion limits
-
-Row deletion and Keychain deletion are logical application operations, not
-verified secure erasure. The in-app action removes its host manifest but does
-not clear Chrome extension storage, delete the SQLite file, sanitize WAL/free
-pages, remove backups, or delete provider-held data.
-
-### Alpha hardening gaps
-
-- The extension is an optional post-MVP experiment, not a baseline onboarding or
-  release gate.
-- Native helper registration still requires the extension ID in a source build.
-- Desktop and extension domain-exclusion lists are configured separately.
-- There is no code signing, notarization, update channel, or release-integrity
-  process documented for this source alpha.
-- Security behavior has unit/integration coverage but has not undergone an
-  independent penetration test.
-
-## Recommended operating posture
-
-- Use a non-production provider key with a strict spending limit.
-- Approve only project folders you trust, and pause the agent when you do not
-  want anything to run.
-- Enable FileVault and a strong macOS login password.
-- Exclude sensitive applications and domains in both the app and extension.
-- Prefer Native Messaging over loopback HTTP.
-- Keep Chrome extension developer mode limited to this inspected build.
-- Do not use the alpha on shared or managed computers without understanding
-  local administrator access and backup policy.
-- Remove the extension and its stored data after testing if its pairing
-  configuration must not remain in Chrome.
+Enable FileVault, use a strong macOS login password, review every new agent
+scope, and rotate/revoke a token when no longer needed. Use the optional
+extension only in its intended development lane. See the [privacy model](privacy-model.md)
+and [data migration guidance](data-migrations.md) for specific data flows.

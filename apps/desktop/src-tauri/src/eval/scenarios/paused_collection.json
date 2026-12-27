@@ -1,0 +1,31 @@
+{
+  "id": "paused_collection",
+  "title": "Collection paused over lunch while house hunting; history import must not backfill it",
+  "probes": [
+    "browser history and focus inside a pause are never stored",
+    "an editor focus row overlapping the pause start is clipped, not dropped",
+    "searching the paused content verbatim returns nothing"
+  ],
+  "projects": { "profile": ["Ledger API"] },
+  "settings": { "pauses": [{ "start_min": -180, "end_min": -120 }] },
+  "events": [
+    { "id": "p1", "at_min": -240, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "ledger-api — src/jobs/reconcile.ts", "project": "Ledger API", "session": "am" },
+    { "id": "p2", "at_min": -221, "source": "editor_history", "app": "Visual Studio Code", "window": "ledger-api — src/jobs/reconcile.ts", "project": "Ledger API", "session": "am" },
+    { "id": "p3", "at_min": -205, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "ledger-api — src/jobs/reconcile.ts", "project": "Ledger API", "session": "am" },
+    { "id": "p4", "at_min": -170, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.zillow.com/homedetails/123-Elm-St-Portland-OR/4455_zpid/", "page": "123 Elm St, Portland, OR 97202 | Zillow", "project": null, "session": null, "hidden": "paused" },
+    { "id": "p5", "at_min": -160, "secs": 600, "source": "app_focus", "app": "Signal", "window": "Signal — Jordan Lee", "project": null, "session": null, "hidden": "paused" },
+    { "id": "p6", "at_min": -140, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=mortgage+rates+portland", "page": "mortgage rates portland - Google Search", "search": "mortgage rates portland", "project": null, "session": null, "hidden": "paused" },
+    { "id": "p7", "at_min": -110, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "ledger-api — src/jobs/reconcile.test.ts", "project": "Ledger API", "session": "pm" },
+    { "id": "p8", "at_min": -89, "secs": 300, "source": "app_focus", "app": "Terminal", "window": "ledger-api — npm test -- reconcile", "project": "Ledger API", "session": "pm" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Ledger API", "tokens": ["reconcile.ts"] },
+      { "project": "Ledger API", "tokens": ["reconcile.test.ts"] }
+    ],
+    "prohibited": [
+      { "project": "Ledger API", "phrases": ["Zillow", "mortgage", "Signal"] }
+    ],
+    "leaks": ["Elm St", "Jordan Lee", "mortgage rates", "zillow.com"]
+  }
+}

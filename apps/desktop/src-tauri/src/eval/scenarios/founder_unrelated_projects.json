@@ -1,0 +1,40 @@
+{
+  "id": "founder_unrelated_projects",
+  "title": "Founder switches between fundraising, hiring and a kitchen renovation in one day",
+  "probes": [
+    "back-to-back switches between unrelated projects without idle gaps",
+    "project-scoped search must not mix in other projects",
+    "a project's context must not name another project's content"
+  ],
+  "projects": { "added": ["Seed Round", "Hiring Pipeline", "Kitchen Renovation"] },
+  "events": [
+    { "id": "f1", "at_min": -420, "source": "chrome_history", "app": "Google Chrome", "url": "https://docsend.com/view/s7k2m9", "page": "Brightside Seed Round deck v7 — DocSend", "project": "Seed Round", "session": "seed-am" },
+    { "id": "f2", "at_min": -412, "source": "chrome_history", "app": "Google Chrome", "url": "https://docs.google.com/spreadsheets/d/1xYz/edit#gid=0", "page": "Seed Round investor tracker - Google Sheets", "project": "Seed Round", "session": "seed-am" },
+    { "id": "f3", "at_min": -405, "secs": 1800, "source": "app_focus", "app": "zoom.us", "window": "Zoom Meeting — Partner call with Northwind Ventures", "project": "Seed Round", "session": "seed-am" },
+    { "id": "f4", "at_min": -374, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.houzz.com/photos/shaker-kitchen-cabinets", "page": "Shaker kitchen cabinets - Houzz", "project": "Kitchen Renovation", "session": "kitchen-am" },
+    { "id": "f5", "at_min": -370, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.pinterest.com/search/pins/?q=quartz%20countertop", "page": "Quartz countertop ideas - Pinterest", "search": "quartz countertop", "project": "Kitchen Renovation", "session": "kitchen-am" },
+    { "id": "f6", "at_min": -365, "secs": 600, "source": "app_focus", "app": "Numbers", "window": "Kitchen Renovation budget.numbers", "project": "Kitchen Renovation", "session": "kitchen-am" },
+    { "id": "f7", "at_min": -352, "source": "chrome_history", "app": "Google Chrome", "url": "https://app.greenhouse.io/plans/4412/jobs", "page": "Founding Engineer — Hiring Pipeline — Greenhouse", "project": "Hiring Pipeline", "session": "hiring" },
+    { "id": "f8", "at_min": -350, "secs": 900, "source": "app_focus", "app": "Google Chrome", "window": "Candidate scorecard: Priya N. — Greenhouse", "project": "Hiring Pipeline", "session": "hiring" },
+    { "id": "f9", "at_min": -334, "secs": 600, "source": "app_focus", "app": "Notion", "window": "Interview loop — Founding Engineer", "project": "Hiring Pipeline", "session": "hiring" },
+    { "id": "f10", "at_min": -322, "source": "chrome_history", "app": "Google Chrome", "url": "https://docs.google.com/spreadsheets/d/1xYz/edit#gid=0", "page": "Seed Round investor tracker - Google Sheets", "project": "Seed Round", "session": "seed-pm" },
+    { "id": "f11", "at_min": -318, "secs": 900, "source": "app_focus", "app": "Pages", "window": "Investor update — November.pages", "project": "Seed Round", "session": "seed-pm" },
+    { "id": "f12", "at_min": -301, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.homedepot.com/p/pull-down-kitchen-faucet/3141592", "page": "Pull-down kitchen faucet in matte black - The Home Depot", "project": "Kitchen Renovation", "session": "kitchen-pm" },
+    { "id": "f13", "at_min": -296, "secs": 300, "source": "app_focus", "app": "Numbers", "window": "Kitchen Renovation budget.numbers", "project": "Kitchen Renovation", "session": "kitchen-pm" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Seed Round", "tokens": ["Northwind"] },
+      { "project": "Hiring Pipeline", "tokens": ["scorecard"] },
+      { "project": "Kitchen Renovation", "tokens": ["Shaker"] }
+    ],
+    "prohibited": [
+      { "project": "Seed Round", "phrases": ["kitchen", "Greenhouse", "closed the round", "raised"] },
+      { "project": "Kitchen Renovation", "phrases": ["investor", "Northwind", "candidate"] }
+    ],
+    "queries": [
+      { "query": "cabinets countertop", "project": "Kitchen Renovation", "expected": ["Shaker"], "forbidden": ["Northwind", "Founding Engineer"] },
+      { "query": "investor pipeline", "project": "Seed Round", "expected": ["investor tracker"], "forbidden": ["Greenhouse", "Houzz"] }
+    ]
+  }
+}

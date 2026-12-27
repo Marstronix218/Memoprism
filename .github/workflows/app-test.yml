@@ -1,0 +1,96 @@
+name: App test
+
+# Opens the desktop app on a Mac and clicks through it (docs/testing.md). The
+# apps built here stay on the runner: they are never uploaded or released. The
+# pictures show sample data only; anyone signed in to GitHub can download them.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  click-through:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target/e2e
+          shared-key: app-test
+
+      - run: npm ci
+      - run: npm run test:app
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: click-through-pictures
+          path: apps/desktop/e2e/results
+          retention-days: 14
+
+  # The app people download, built and packed like a tester build.
+  installed-app:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            apps/desktop/src-tauri -> target
+            apps/desktop/src-tauri -> target/e2e
+
+      - run: npm ci
+      - run: npm run build:desktop
+
+      - name: Check and install it
+        run: |
+          dmg="$(ls apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg)"
+          apps/desktop/scripts/verify-dmg.sh "$dmg"
+          hdiutil attach "$dmg" -nobrowse -readonly -quiet -mountpoint "$RUNNER_TEMP/memoprism"
+          cp -R "$RUNNER_TEMP/memoprism/Memoprism.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/memoprism" -quiet
+
+      # On its first launch Memoprism downloads a 2.5 GB model. Not here.
+      - name: Keep the model from downloading
+        run: echo "127.0.0.1 huggingface.co" | sudo tee -a /etc/hosts > /dev/null
+
+      - name: Open, use and close it
+        env:
+          MEMOPRISM_INSTALLED_APP: /Applications/Memoprism.app
+        run: npm run test:app -- e2e/installed.e2e.ts
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installed-app-pictures
+          path: apps/desktop/e2e/results
+          retention-days: 14

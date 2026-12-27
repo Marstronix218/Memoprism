@@ -1,6 +1,29 @@
 export type RangeKey = "today" | "7d" | "30d";
+/** One local calendar day, `day:YYYY-MM-DD`. */
+export type DayRange = `day:${string}`;
+export type ActivityRange = RangeKey | DayRange;
 
-export type Provider = "openai" | "anthropic" | "bedrock";
+/** Lifecycle of the on-device model, as reported by `get_model_status`. */
+export type ModelStatus =
+  | { state: "notInstalled" }
+  | { state: "downloading"; detail: { progress: number; bytes: number; total: number } }
+  | { state: "verifying" }
+  | { state: "starting" }
+  | { state: "ready" }
+  | { state: "error"; detail: string };
+
+/** The pinned local model and its download, as reported by `get_model_info`. */
+export interface ModelInfo {
+  name: string;
+  fileName: string;
+  sizeBytes: number;
+  license: string;
+  directory: string;
+  partialBytes: number;
+  installed: boolean;
+  runtimeAvailable: boolean;
+  status: ModelStatus;
+}
 
 export interface UsageSlice {
   name: string;
@@ -22,7 +45,7 @@ export interface ActivityEvent {
   durationSeconds: number;
   modifiedFiles?: string[];
   topic?: string;
-  source: "collector" | "chrome" | "history" | "editor" | "firefox" | "safari";
+  source: "collector" | "chrome" | "history" | "editor" | "commit" | "firefox" | "safari";
 }
 
 export interface ActivityPreview {
@@ -51,7 +74,7 @@ export interface Recommendation {
 }
 
 export interface DashboardData {
-  range: RangeKey;
+  range: ActivityRange;
   trackedSeconds: number;
   focusedSeconds: number;
   activeTopics: ActiveTopic[];
@@ -60,7 +83,31 @@ export interface DashboardData {
   recentActivity: ActivityEvent[];
   insights: TopicInsight[];
   recommendations: Recommendation[];
+  /** Work threads over at least the last seven days, newest evidence first. */
+  threads: WorkThread[];
   generatedAt?: string;
+}
+
+/**
+ * A work stream anchored on a profile project (or a local topic when there are no
+ * projects). "discovered" means a project without qualifying recent evidence.
+ */
+export interface WorkThread {
+  id: string;
+  title: string;
+  summary: string;
+  nextMove: string;
+  status: "active" | "cooling" | "discovered";
+  origin: "project" | "topic";
+  /** Newest first; may be capped, see signalCount. */
+  events: ActivityEvent[];
+  signalCount: number;
+  /** Observed foreground seconds; browser-history and editor durations excluded. */
+  totalSeconds: number;
+  editorSaves: number;
+  lastActiveAt?: string;
+  /** Oldest evidence, even when `events` is capped. */
+  firstActiveAt?: string;
 }
 
 export interface ActiveTopic {
@@ -68,33 +115,139 @@ export interface ActiveTopic {
   count: number;
 }
 
+export type ProjectCorrectionKind = "project_add" | "project_rename" | "project_retire";
+
 export interface ProfileItem {
   id: string;
   label: string;
   description?: string;
   confidence?: number;
   provenance: "observed" | "inferred" | "user";
+  /** Project rows: the user's add, rename or retire correction behind the row. */
+  correctionId?: string;
+  correctionKind?: ProjectCorrectionKind;
+  renamedFrom?: string;
+  aliases?: string[];
 }
 
 export interface ProfileSection {
   id: string;
   title: string;
   items: ProfileItem[];
+  /** Projects section only: projects the user retired, restorable. */
+  retired?: ProfileItem[];
 }
 
 export interface ProfileData {
   summary: string;
   sections: ProfileSection[];
   updatedAt?: string;
+  /** Set by a project correction save, so the change can be undone. */
+  savedCorrectionId?: string;
+  /** Set when adding a retired project restored it. */
+  restoredProject?: string;
+  /** Takes back the removal this follows, for a short time. */
+  undoId?: string;
+}
+
+export type PersonalFactCategory = "interest" | "preference" | "plan" | "skill" | "routine" | "decision";
+/** `expired` is a confirmed plan without recent activity: no longer shared until the user answers "Still true?". `replaced` is a decision the user has changed: kept as history, never shared. */
+export type PersonalFactStatus = "suggested" | "confirmed" | "expired" | "replaced";
+export type PersonalFactAction = "approve" | "edit" | "change" | "reject" | "delete" | "still_true" | "no_longer_true";
+
+/** What only the user can say about a choice. An empty text clears the field. */
+export interface DecisionDetails {
+  reason: string;
+  ruledOut: string;
+  /** A plan's last day, "YYYY-MM-DD", or empty for none; left out for anything else. */
+  endsOn?: string;
+}
+
+/** One activity event a fact cites. Times are Unix seconds. */
+export interface PersonalFactEvidence {
+  eventId: number;
+  at: number;
+  source: "app" | "page" | "search";
+  app: string;
+  title: string | null;
+  site: string | null;
+}
+
+export interface PersonalFact {
+  id: string;
+  text: string;
+  category: PersonalFactCategory;
+  status: PersonalFactStatus;
+  confidence: "low" | "medium" | "high";
+  firstSupportedAt: number;
+  lastSupportedAt: number;
+  confirmedAt: number | null;
+  userEdited: boolean;
+  evidence: PersonalFactEvidence[];
+  /** Cited activity passed its 30-day retention and was deleted. */
+  evidenceExpired: boolean;
+  /** Cited activity is still stored, but current exclusions hide it. */
+  evidenceHidden: boolean;
+  /** Agents allowed to read the profile can see it (false when it names an excluded app). */
+  shared: boolean;
+  /** Why the user chose this and what they decided against, in their words. Never inferred. */
+  reason: string | null;
+  ruledOut: string | null;
+  /** When the user replaced this decision with another. */
+  replacedAt: number | null;
+  /** A plan's last day, "YYYY-MM-DD", when the user gave one. Sharing stops the day after. */
+  endsOn: string | null;
+  /** That day has passed. */
+  ended: boolean;
+}
+
+/** Why a model suggestion was dropped before the user saw it. */
+export type PersonalFactDropReason = "evidence" | "relevance" | "sensitive" | "duplicate" | "limit" | "wording";
+
+export interface PersonalFacts {
+  suggested: PersonalFact[];
+  confirmed: PersonalFact[];
+  /** Plans that ended and approved facts that went quiet, waiting for "Still true?". */
+  needsReview: PersonalFact[];
+  /** Decisions the user has changed, newest first. Never shared. */
+  earlier: PersonalFact[];
+  counts: { approvedUnchanged: number; approvedEdited: number; rejected: number };
+  dropped: Record<PersonalFactDropReason, number>;
+  /** Takes back the No this follows, for a short time. */
+  undoId?: string;
+}
+
+/** A fact or decision as an AI app with the Profile permission could read it. */
+export interface SharedProfileFact {
+  text: string;
+  category: PersonalFactCategory;
+  reason: string | null;
+  ruledOut: string | null;
+}
+
+export interface SharedProfile {
+  facts: SharedProfileFact[];
+  notes: string[];
 }
 
 export interface BrowserProfile {
   id: string;
-  browser: "chrome" | "firefox" | "safari";
+  /** chrome, brave, edge, arc, vivaldi, chromium, firefox or safari */
+  browser: string;
+  /** The browser's app name, e.g. "Brave Browser" */
+  browserName?: string;
   name: string;
   path: string;
   selected: boolean;
   support: "required" | "best-effort" | "unavailable";
+  /** Why an unavailable profile cannot be imported, and what to do about it */
+  note?: string | null;
+  /** Google account photo as a data: URL, when Chrome has one */
+  avatarUrl?: string | null;
+  /** The signed-in account's email, when the browser lists one */
+  account?: string | null;
+  /** Chrome's profile colour (#rrggbb), used behind the initial fallback */
+  color?: string | null;
 }
 
 export interface CollectionStatus {
@@ -104,19 +257,66 @@ export interface CollectionStatus {
   degradedReasons: string[];
 }
 
+/** A recurring excluded period in local time. Days: 0 = Sunday … 6 = Saturday. */
+export interface TimeWindow {
+  days: number[];
+  /** Minutes after midnight, inclusive. */
+  startMinute: number;
+  /** Minutes after midnight, exclusive; not after the start means overnight. */
+  endMinute: number;
+}
+
+export interface CaptureState {
+  state: "capturing" | "paused" | "off";
+  /** Unix seconds for a timed pause; absent for "until I resume". */
+  pausedUntil?: number | null;
+  inExcludedWindow: boolean;
+  label: string;
+}
+
+export type PauseRequest = "1h" | "tomorrow" | "indefinite" | "resume";
+
+export interface ExclusionSpec {
+  apps?: string[];
+  domains?: string[];
+  timeWindows?: TimeWindow[];
+}
+
+export interface PurgeCounts {
+  activityEvents: number;
+  derivedItems: number;
+  total: number;
+}
+
 export interface SettingsData {
-  provider: Provider;
-  hasProviderKey: boolean;
   behavioralGuidanceEnabled: boolean;
   predictionExperimentEnabled: boolean;
   predictionDisplayThreshold: number;
-  agentPaused?: boolean;
-  agentMaxActionsPerHour?: number;
+  agentSharingPaused?: boolean;
+  labsEnabled?: boolean;
+  /** Prototype: summarize focused-window text read through Accessibility. */
+  screenContextEnabled?: boolean;
+  screenContextAllDisplays?: boolean;
+  /** Opt-in: your own commit subjects, branch and changed file names from editor repositories. */
+  gitContextEnabled?: boolean;
+  crashReportingEnabled?: boolean;
+  usageReportingEnabled?: boolean;
   launchAtLogin: boolean;
   selectedBrowserProfileIds: string[];
   excludedApps: string[];
   excludedDomains: string[];
+  excludedTimeWindows: TimeWindow[];
+  captureState?: CaptureState;
   collectionStatus: CollectionStatus;
+}
+
+export interface DiagnosticReport {
+  version: string;
+  platform: string;
+  architecture: string;
+  periodDays: number;
+  crashes: number | null;
+  usage: Record<string, number> | null;
 }
 
 export type PredictionSource = "heuristic" | "provider" | "workflow";
@@ -144,7 +344,7 @@ export interface WorkPrediction {
   evaluationStatus: PredictionEvaluationStatus;
   expiresAt: number;
   observedOutcome?: string;
-  matchScore?: number;
+  matchScore?: number | null;
   userFeedback?: PredictionFeedback;
   evaluatedAt?: number;
   goal?: string;
@@ -161,11 +361,11 @@ export interface PredictionStats {
   matched: number;
   partial: number;
   missed: number;
-  providerTop1Accuracy?: number;
-  baselineTop1Accuracy?: number;
-  workflowTop1Accuracy?: number;
-  highConfidenceAccuracy?: number;
-  userPositiveFeedbackRate?: number;
+  providerTop1Accuracy?: number | null;
+  baselineTop1Accuracy?: number | null;
+  workflowTop1Accuracy?: number | null;
+  highConfidenceAccuracy?: number | null;
+  userPositiveFeedbackRate?: number | null;
   calibration?: CalibrationBin[];
 }
 
@@ -224,38 +424,9 @@ export interface MemoryRecord {
   score?: number;
 }
 
-export interface ContextEconomics {
-  queryId: string;
-  mode: ChatMode;
-  model: string;
-  baselineInputTokens: number;
-  optimizedInputTokens: number;
-  tokensSaved: number;
-  reductionPercent: number;
-  actualInputTokens?: number;
-  outputTokens?: number;
-  latencyMs: number;
-  estimatedCostUsd?: number;
-  memoryCount: number;
-  contextBudgetTokens: number;
-  contextEstimatedTokens: number;
-  contextUnitsConsidered: number;
-  contextUnitsSent: number;
-  contextUnitsOmitted: number;
-  contextDetailLevel: string;
-  providerPreflightInputTokens?: number;
-  cacheReadInputTokens?: number;
-  cacheWriteInputTokens?: number;
-  measurementMethod: string;
-  telemetryStatus: string;
-  baselineContextPreview: string;
-  optimizedContextPreview: string;
-}
-
 export interface ChatRunResult {
   message: ChatMessage;
   retrievedMemories: MemoryRecord[];
-  economics: ContextEconomics;
 }
 
 export interface BootstrapStatus {
@@ -300,274 +471,32 @@ export interface WorkflowStats {
   thread?: string;
 }
 
-export interface OpportunityScore {
-  score: number;
-  frequency: number;
-  timeCost: number;
-  stability: number;
-  executability: number;
-  risk: number;
-  preparableSteps: number;
-  executableSteps: number;
-  estimatedMinutesSavedPerWeek: number;
-  surfaced: boolean;
-  rationale: string[];
-}
-
 export type WorkflowStatus = "discovered" | "confirmed" | "dismissed";
+
+/** A workflow linked to a project: most of its recorded occurrences happened in the project's work sessions. */
+export interface ProjectWorkflow extends Workflow {
+  /** Recorded occurrences that overlap one of the project's sessions. */
+  projectOccurrences: number;
+  /** Occurrences recorded for the workflow (its evidence). */
+  recordedOccurrences: number;
+}
 
 export interface Workflow {
   id: string;
+  /** The user's title, else the local model's, else the rule-based one. */
   title: string;
   generatedTitle: string;
+  titleSource: "user" | "model" | "rule";
+  /** One line from the local model about what the workflow does. */
+  summary: string | null;
   status: WorkflowStatus;
   active: boolean;
   steps: WorkflowStep[];
   stats: WorkflowStats;
   evidence: WorkflowOccurrence[];
-  opportunity: OpportunityScore;
-  skillId?: string;
   firstSeenAt: number;
   lastSeenAt: number;
   updatedAt: number;
-}
-
-export type ActionType = "open_url" | "open_application" | "write_draft" | "run_checks";
-
-export type ActionSpec =
-  | { type: "open_url"; url: string; resolveDomain?: string }
-  | { type: "open_application"; app: string }
-  | { type: "write_draft"; template: string }
-  | { type: "run_checks"; workspaceId: string; preset: string };
-
-export interface SkillStep {
-  id: string;
-  title: string;
-  category: string;
-  action?: ActionSpec;
-  enabled: boolean;
-}
-
-export type TriggerKind = "manual" | "context" | "schedule";
-
-export interface SkillTrigger {
-  kind: TriggerKind;
-  weekday?: number;
-  hour?: number;
-}
-
-export interface SkillStats {
-  runs: number;
-  completed: number;
-  needsAttention: number;
-  failed: number;
-  rolledBack: number;
-  lastRunAt?: number;
-}
-
-export interface Skill {
-  id: string;
-  name: string;
-  description: string;
-  workflowId?: string;
-  thread?: string;
-  trigger: SkillTrigger;
-  onException: "stop" | "continue";
-  steps: SkillStep[];
-  enabled: boolean;
-  createdAt: number;
-  updatedAt: number;
-  lastTriggeredAt?: number;
-  stats: SkillStats;
-}
-
-export interface SkillStepUpdate {
-  id: string;
-  enabled: boolean;
-  workspaceId?: string;
-  checkPreset?: string;
-}
-
-export interface SkillUpdate {
-  id: string;
-  name: string;
-  description?: string;
-  trigger: SkillTrigger;
-  onException: "stop" | "continue";
-  enabled: boolean;
-  steps: SkillStepUpdate[];
-  includeBrief: boolean;
-}
-
-export interface Verification {
-  passed: boolean;
-  checks: string[];
-}
-
-export type ActionStatus =
-  | "awaiting_approval" | "approved" | "running" | "succeeded" | "needs_attention"
-  | "failed" | "rejected" | "blocked" | "skipped" | "rolled_back";
-
-export type ActionDecisionKind = "auto" | "pending" | "approved" | "rejected" | "blocked" | "cancelled";
-
-export interface AgentAction {
-  id: string;
-  runId: string;
-  stepId: string;
-  position: number;
-  actionType: ActionType | string;
-  title: string;
-  riskClass: string;
-  targetLabel: string;
-  rationale: string;
-  scopeKind: "global" | "skill" | "workspace" | string;
-  scopeValue?: string;
-  scopeLabel: string;
-  decision: ActionDecisionKind | string;
-  decisionReason: string;
-  grantId?: string;
-  status: ActionStatus | string;
-  resultSummary?: string;
-  outputExcerpt?: string;
-  preview?: string;
-  verification?: Verification;
-  rollbackAvailable: boolean;
-  canOpen: boolean;
-  createdAt: number;
-  startedAt?: number;
-  finishedAt?: number;
-}
-
-export type RunStatus =
-  | "awaiting_approval" | "ready" | "running" | "completed" | "completed_with_exceptions"
-  | "failed" | "blocked" | "cancelled";
-
-export interface RunState {
-  thread?: string;
-  goal?: string;
-  workflow?: string;
-  recentSteps: string[];
-}
-
-export interface AgentRun {
-  id: string;
-  skillId?: string;
-  title: string;
-  origin: "manual" | "schedule" | "context";
-  status: RunStatus | string;
-  summary: string;
-  state: RunState;
-  manualSteps: string[];
-  onException: string;
-  actions: AgentAction[];
-  createdAt: number;
-  finishedAt?: number;
-}
-
-export interface ActionDecision {
-  actionId: string;
-  approved: boolean;
-  remember: boolean;
-}
-
-export interface AutonomyGrant {
-  id: string;
-  actionType: string;
-  scopeKind: "global" | "skill" | "workspace";
-  scopeValue?: string;
-  scopeLabel: string;
-  mode: "auto" | "ask" | "never";
-  source: string;
-  createdAt: number;
-  expiresAt?: number;
-}
-
-export interface GrantRequest {
-  actionType: string;
-  scopeKind: "global" | "skill" | "workspace";
-  scopeValue?: string;
-  mode: "auto" | "ask" | "never";
-  durationDays?: number;
-}
-
-export interface AutonomyProposal {
-  actionType: string;
-  actionTitle: string;
-  scopeKind: string;
-  scopeValue?: string;
-  scopeLabel: string;
-  approvals: number;
-  message: string;
-}
-
-export interface CheckPreset {
-  id: string;
-  label: string;
-}
-
-export interface ApprovedWorkspace {
-  id: string;
-  label: string;
-  path: string;
-  checkPresets: CheckPreset[];
-  createdAt: number;
-}
-
-export interface DetectedWorkspace {
-  label: string;
-  path: string;
-}
-
-export interface ActionKind {
-  actionType: string;
-  title: string;
-  description: string;
-  riskClass: string;
-  riskLabel: string;
-  defaultPolicy: string;
-  interruptsUser: boolean;
-  rollback: string;
-  available: boolean;
-}
-
-export interface PolicyPreference {
-  actionType: string;
-  actionTitle: string;
-  scopeLabel: string;
-  approvals: number;
-  rejections: number;
-  automatic: number;
-  rolledBack: number;
-  tendency: string;
-}
-
-export interface AgentMetrics {
-  runs: number;
-  finishedRuns: number;
-  completedRuns: number;
-  taskCompletionRate?: number;
-  actionsExecuted: number;
-  verifiedActions: number;
-  verificationRate?: number;
-  approvalAcceptanceRate?: number;
-  rollbackRate?: number;
-  estimatedMinutesSaved: number;
-  activeAutoGrants: number;
-  highRiskActions: number;
-  actionsLast7Days: number;
-}
-
-export interface AutonomyOverview {
-  paused: boolean;
-  maxActionsPerHour: number;
-  autoActionsLastHour: number;
-  catalog: ActionKind[];
-  grants: AutonomyGrant[];
-  proposals: AutonomyProposal[];
-  workspaces: ApprovedWorkspace[];
-  detectedWorkspaces: DetectedWorkspace[];
-  policy: PolicyPreference[];
-  metrics: AgentMetrics;
 }
 
 export interface Goal {
@@ -604,14 +533,12 @@ export interface WorkflowProgress {
   totalSteps: number;
   nextStep: WorkflowStep;
   confidence: number;
-  skillId?: string;
 }
 
 export interface UnresolvedItem {
   kind: "awaiting_approval" | "needs_attention" | "workflow_in_progress" | string;
   title: string;
   detail: string;
-  runId?: string;
   at: number;
 }
 
@@ -626,13 +553,8 @@ export interface WorkState {
   unresolved: UnresolvedItem[];
 }
 
-export interface AgentOverview {
-  paused: boolean;
+export interface ContextOverview {
   state: WorkState;
-  attention: AgentRun[];
-  awaitingCount: number;
-  proposals: AutonomyProposal[];
-  opportunityCount: number;
   workflowCount: number;
 }
 
@@ -710,3 +632,536 @@ export interface InterviewGraph {
 }
 
 export interface GraphRevision { revision: number; timestamp: string; nodes: number; edges: number; }
+
+export type McpClientKind = "claude_desktop" | "claude_code" | "cursor" | "codex" | "other";
+export type McpScope = "profile" | "projects" | "recent_activity" | "search" | "raw_activity" | "project_updates";
+export type McpRange = "1h" | "24h" | "7d" | "30d";
+export type McpDecision = "allow_once" | "allow" | "allow_hour" | "deny" | "always_deny";
+export interface McpGrantInput {
+  scope: McpScope;
+  mode: "allow" | "ask" | "deny";
+  maxRange?: McpRange;
+  includeSearchQueries: boolean;
+  expiresAt?: number;
+}
+export interface McpGrant extends McpGrantInput {
+  id: string;
+  clientId?: string;
+  createdAt: number;
+  revokedAt?: number;
+}
+export interface McpClient {
+  id: string;
+  label: string;
+  kind: McpClientKind;
+  status: "pending" | "approved" | "revoked";
+  tokenHint?: string;
+  reportedName?: string;
+  /** The name it had when the user approved it; a different one needs approval again. */
+  approvedName?: string;
+  lastSeenAt?: number;
+  grants: McpGrant[];
+  /** Project keys this agent may see; null/absent = every project. */
+  projectAllowlist?: string[] | null;
+}
+/** A current project, as offered by the per-agent project control. */
+export interface McpProjectChoice {
+  name: string;
+  /** What an allowlist stores for this project. */
+  key: string;
+  /** `key` and the keys of earlier names, which keep access after a rename. */
+  keys: string[];
+}
+export interface McpRequest {
+  id: string;
+  clientId: string;
+  kind: "connect" | "scope" | "widen" | "raw" | "once";
+  scope?: McpScope;
+  range?: McpRange;
+  tool?: string;
+  status: string;
+  createdAt: number;
+  expiresAt: number;
+}
+export interface McpOverview {
+  globalGrants?: McpGrant[];
+  clients: McpClient[];
+  pending: McpRequest[];
+  projects?: McpProjectChoice[];
+  sharingPaused: boolean;
+  binaryPath?: string;
+  serverRunning: boolean;
+}
+export interface McpClientSetup {
+  client: McpClient;
+  token: string;
+  snippets: Record<McpClientKind, string>;
+  /** Puts back the key this one replaced, for a short time. */
+  undoId?: string;
+}
+export interface McpAuditFilter {
+  clientId?: string;
+  decision?: string;
+  tool?: string;
+  range: "24h" | "7d" | "30d" | "90d";
+  beforeId?: number;
+  limit: number;
+}
+export interface McpAuditEntry {
+  id: number;
+  at: number;
+  clientId?: string;
+  clientLabel: string;
+  reportedName?: string;
+  tool: string;
+  scope?: McpScope;
+  range?: McpRange;
+  queryPreview?: string;
+  decision: string;
+  reason: string;
+  itemCount: number;
+  bytes: number;
+  durationMs: number;
+  /** What it got, as counts by kind; absent when it got nothing or the entry is older. */
+  details?: { kinds: Record<string, number>; projects: string[] };
+  projectNames?: string[];
+  /** Projects involved that no longer exist. */
+  projectsGone?: number;
+}
+
+/** A model summary of a few minutes of focused-window text. */
+export interface ScreenSegment {
+  id: number;
+  startedAt: number;
+  endedAt: number;
+  apps: string[];
+  title: string;
+  summary: string;
+  artifacts: string[];
+  actions: string[];
+}
+
+export interface ScreenContextData {
+  enabled: boolean;
+  allDisplays?: boolean;
+  accessibilityTrusted: boolean;
+  modelReady: boolean;
+  pendingSnapshots: number;
+  /** Unix seconds when the oldest buffered window becomes due, if any. */
+  nextSummaryAt: number | null;
+  segments: ScreenSegment[];
+}
+
+/* Local work search (Now) ------------------------------------------------ */
+/** One thing Memoprism saw that matches a question; `kind` says where it came from. */
+export interface WorkSearchHit {
+  /** activity: an observed window, page or file; screen: an on-device screen summary; memory: Memory. */
+  kind: "activity" | "screen" | "memory";
+  title: string;
+  detail?: string;
+  /** Web URLs only, query strings removed. */
+  url?: string;
+  appName?: string;
+  source?: string;
+  /** ISO 8601 */
+  lastSeenAt?: string;
+  occurrences?: number;
+  /** Memory only: whether the user wrote or confirmed it. */
+  userConfirmed?: boolean;
+  /** Activity only: the `ActivityEvent.id` this was last seen in. */
+  eventId?: string;
+}
+
+export interface WorkSearchResult {
+  query: string;
+  /** Plain-language range searched, e.g. "yesterday", "the last 30 days". */
+  rangeLabel: string;
+  terms: string[];
+  hits: WorkSearchHit[];
+  /** The question named a time and no topic: the hits are what that time held. */
+  wholePeriod?: boolean;
+  /** Activity from the time asked about has been deleted: `all` of it, or only its beginning. */
+  deleted?: { all: boolean; note: string };
+  /** Set when the search was limited to one project (its current name). */
+  project?: string;
+}
+
+/* Project understanding (Rust `intelligence::understanding`) --------------- */
+/* Timestamps in this block are Unix seconds. */
+
+export type MemoryKind =
+  | "objective" | "decision" | "blocker" | "open_question" | "completed"
+  | "finding" | "constraint" | "preference" | "fact";
+/** observed: seen in activity; inferred: Memoprism's validated guess; user_confirmed: from the user; agent_reported: from a connected agent. */
+export type MemoryProvenance = "observed" | "inferred" | "user_confirmed" | "agent_reported";
+export type MemoryCertainty = "low" | "medium" | "high";
+
+export interface ProjectIdentity {
+  /** The Now/Threads thread id of the current name. */
+  id: string;
+  key: string;
+  name: string;
+  /** Earlier names; their history is included. */
+  aliases: string[];
+}
+
+export interface UnderstandingStatement {
+  text: string;
+  basis: "observed" | "inferred";
+  /** Inferred only: when the session it describes started. */
+  at?: number;
+}
+
+export interface UnderstandingItem {
+  id: string;
+  kind: MemoryKind;
+  text: string;
+  provenance: MemoryProvenance;
+  /** objective: current|historical; decision/constraint/preference: current|superseded; blocker/open_question: open|resolved|stale; completed/finding/fact: recorded. */
+  status: string;
+  certainty: MemoryCertainty;
+  reasoning?: string;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string;
+  ruledOut?: string;
+  sourceAgentName?: string;
+  conflictsWith?: string;
+  createdAt: number;
+  lastSupportedAt: number;
+  updatedAt: number;
+  /** Short labels of supporting evidence (app only). */
+  evidence?: string[];
+  /** Supporting activity that current exclusions allow, to open in Activity (app only). */
+  sources?: EvidenceSource[];
+}
+
+export interface EvidenceSource {
+  label: string;
+  at: number;
+}
+
+export interface ProjectProgressItem {
+  text: string;
+  at: number;
+  provenance: MemoryProvenance;
+  sourceAgentName?: string;
+  itemId?: string;
+  sessionId?: string;
+  sources?: EvidenceSource[];
+}
+
+export interface ProjectResource {
+  kind: "file" | "doc" | "site";
+  label: string;
+  /** Relative path for files, domain for pages. */
+  detail?: string;
+  /** Web URL without query string or fragment. */
+  url?: string;
+  count: number;
+  lastAt: number;
+}
+
+export interface ProjectSessionView {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  activeSeconds: number;
+  headline: string;
+  narrative?: string;
+  files: string[];
+  pages: string[];
+  searches: string[];
+}
+
+export interface ProjectEvidenceBasis {
+  sessions: number;
+  events: number;
+  files: number;
+  pages: number;
+  searches: number;
+  screenSummaries: number;
+  memoryItems: number;
+  agentReports: number;
+  samples: string[];
+}
+
+/** What Memoprism understands about one project; absent parts have no supporting data. */
+export interface ProjectUnderstanding {
+  project: ProjectIdentity;
+  lastActiveAt?: number;
+  /** Deterministic recap of the last meaningful session. */
+  recap?: UnderstandingStatement;
+  /** Validated model narrative; always inferred. */
+  narrative?: UnderstandingStatement;
+  objective?: UnderstandingItem;
+  /** Current decisions and constraints, user-confirmed first. */
+  decisions: UnderstandingItem[];
+  open: UnderstandingItem[];
+  /** Open items without support for three weeks (never "abandoned"). */
+  stale: UnderstandingItem[];
+  /** Newest first. */
+  progress: ProjectProgressItem[];
+  resources: ProjectResource[];
+  uncertainties: string[];
+  /** Newest first, at most five. */
+  sessions: ProjectSessionView[];
+  /** Recently resolved, superseded or historical items. */
+  history: UnderstandingItem[];
+  basedOn: ProjectEvidenceBasis;
+  generatedAt: number;
+}
+
+export type BriefSectionId =
+  | "project" | "instructions" | "about" | "knowledge" | "objective" | "current_work" | "recent_progress"
+  | "decisions" | "outstanding" | "resources" | "uncertainties";
+
+export interface BriefSection {
+  id: BriefSectionId;
+  title: string;
+  markdown: string;
+  /** Whether there is anything to say in this section. */
+  available: boolean;
+  /** Whether it is part of the brief's markdown (asked for, available and within budget). */
+  included: boolean;
+}
+
+export interface ProjectBrief {
+  markdown: string;
+  sections: BriefSection[];
+  estimatedTokens: number;
+  budgetTokens: number;
+}
+
+export interface MemoryEvidenceRef {
+  refKind: "event" | "segment" | "session" | "agent_report" | "correction";
+  refId: string;
+  modelDerived: boolean;
+  label: string | null;
+  /** When the activity happened; only for events and screen summaries current exclusions allow. */
+  at?: number | null;
+}
+
+/** One stored project memory item, as the Memory page lists it. */
+export interface ProjectMemoryItem {
+  id: string;
+  projectKey: string;
+  kind: MemoryKind;
+  text: string;
+  provenance: MemoryProvenance;
+  status: string;
+  certainty: MemoryCertainty;
+  reasoning: string | null;
+  sourceAgent: string | null;
+  sourceAgentName: string | null;
+  supersededBy: string | null;
+  resolvedBy: string | null;
+  conflictsWith: string | null;
+  createdAt: number;
+  lastSupportedAt: number;
+  updatedAt: number;
+  userEdited: boolean;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string | null;
+  ruledOut?: string | null;
+  /** When the user changed their mind about it; kept in the app, never sent to an AI app. */
+  changedAt?: number | null;
+  evidence: MemoryEvidenceRef[];
+}
+
+export interface ProjectMemory {
+  project: ProjectIdentity;
+  /** Current items and their history, by kind then most recently supported. */
+  items: ProjectMemoryItem[];
+}
+
+export type ProjectMemoryAction = "confirm" | "edit" | "dispute" | "forget" | "resolve" | "reopen" | "change" | "explain";
+
+/** A report a connected agent sent about a project. */
+export interface AgentProjectReport {
+  id: string;
+  clientId: string;
+  clientName: string;
+  projectKey: string;
+  /** Current project name, when the project still exists. */
+  projectName?: string;
+  receivedAt: number;
+  summary?: string;
+  completed: string[];
+  decisions: string[];
+  openItems: string[];
+  resolved: string[];
+  constraints: string[];
+}
+
+/* Project registry (Rust `project_registry`) -------------------------------- */
+/* Shared contract: docs/project-workspaces-progress.md. Timestamps are Unix seconds. */
+
+export type ProjectStatus = "active" | "archived" | "suggested";
+
+export interface ProjectRecord {
+  /** Stable id (`prj_…`); survives renames. */
+  id: string;
+  name: string;
+  description: string;
+  color?: string;
+  status: ProjectStatus;
+  origin: "user" | "discovered" | "migrated";
+  pinned: boolean;
+  aliases: string[];
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+  /** From work sessions. */
+  lastActiveAt?: number;
+  /** Most recent meaningful session headline. */
+  latestHeadline?: string;
+  /** Only for suggested projects. */
+  suggestionReason?: string;
+  /** Only for suggested projects: the active project this looks like another spelling of. */
+  variantOf?: { id: string; name: string };
+}
+
+/** What the user wrote about a project; never passes through the model. */
+export interface ProjectContext {
+  projectId: string;
+  /** Long-form Markdown. */
+  about: string;
+  objective: string;
+  /** Markdown, delivered to agents as user-authored project instructions. */
+  instructions: string;
+  /** Optimistic concurrency token for `save_project_user_context`. */
+  updatedAt: number;
+}
+
+export type ProjectContextField = "about" | "objective" | "instructions";
+
+export interface ProjectRecordPatch {
+  name?: string;
+  description?: string;
+  color?: string;
+  pinned?: boolean;
+}
+
+export type ResourceKind = "note" | "text" | "file" | "folder" | "url";
+
+/**
+ * A resource the user attached to a project (contract name `ProjectResource`;
+ * renamed here because `ProjectResource` is the understanding's observed resource).
+ */
+export interface ProjectResourceRecord {
+  id: string;
+  projectId: string;
+  kind: ResourceKind;
+  label: string;
+  /** Path or URL (never for note/text). */
+  location?: string;
+  /** imported = text copy stored locally. */
+  mode: "reference" | "imported";
+  status: "ready" | "missing" | "unsupported" | "tooLarge" | "error";
+  error?: string;
+  pinned: boolean;
+  sharedWithAgents: boolean;
+  byteSize?: number;
+  preview?: string;
+  /** Only from get. */
+  content?: string;
+  createdAt: number;
+  updatedAt: number;
+  refreshedAt?: number;
+}
+
+/** What `add_project_resource` takes: typed text, or a path or URL to attach. */
+export type ProjectResourceInput =
+  | { kind: "note" | "text"; label?: string; content: string }
+  | { kind: "file" | "folder"; path: string; label?: string }
+  | { kind: "url"; url: string; label?: string };
+
+export interface ProjectResourcePatch {
+  label?: string;
+  pinned?: boolean;
+  sharedWithAgents?: boolean;
+  /** Notes and pasted text only. */
+  content?: string;
+}
+
+export type AssociationKind = "folder" | "repository" | "domain" | "urlPrefix";
+
+export interface ProjectAssociation {
+  id: string;
+  projectId: string;
+  kind: AssociationKind;
+  value: string;
+  mode: "include" | "exclude";
+  createdAt: number;
+}
+
+export interface MergePreview {
+  source: ProjectRecord;
+  target: ProjectRecord;
+  names: string[];
+  sessions: number;
+  memoryItems: number;
+  resources: number;
+  agentReports: number;
+  conflicts: { field: "objective" | "instructions" | "about"; source: string; target: string }[];
+  agentsGainingAccess: { clientId: string; label: string }[];
+  agentsLosingAccess: { clientId: string; label: string }[];
+}
+
+export type ProjectHistoryKind =
+  | "session" | "decision" | "completed" | "objective" | "blocker" | "resolved"
+  | "agentReport" | "resource" | "created" | "renamed" | "archived" | "restored"
+  | "merged" | "contextEdited";
+
+export interface ProjectHistoryEntry {
+  id: string;
+  at: number;
+  kind: ProjectHistoryKind;
+  title: string;
+  detail?: string;
+  provenance?: string;
+  sessionId?: string;
+  itemId?: string;
+}
+
+export interface ProjectAgentAccess {
+  clientId: string;
+  label: string;
+  kind: string;
+  status: "pending" | "approved" | "revoked";
+  /** approved + `projects` grant + allowlist covers project. */
+  canRead: boolean;
+  /** canRead + active `project_updates` grant. */
+  canReport: boolean;
+  allowlist: "all" | "listed" | "notListed";
+  /** Last `get_project_context` or `report_project_update` call about this project. */
+  lastRequestedAt?: number;
+  /** Why the agent can't read; `needsPermission` = a rule is missing (managed on Agents). */
+  readBlockedBy?: "notApproved" | "sharingPaused" | "archived" | "notActive" | "notListed" | "needsPermission";
+  /** Why the agent can't report while it can read: no `project_updates` rule. */
+  reportBlockedBy?: "needsPermission";
+  /** Widest range the agent may read without asking. */
+  maxRange?: McpRange;
+  /** This agent's approval requests waiting for you. */
+  pendingRequests: McpRequest[];
+}
+
+/** What a connected app would get from the profile for a topic. */
+export interface AgentProfilePreview {
+  clientId: string;
+  allowed: boolean;
+  reason?: string;
+  text: string;
+}
+
+export interface AgentContextPreview {
+  clientId: string;
+  projectId: string;
+  allowed: boolean;
+  reason?: string;
+  range: string;
+  budgetTokens: number;
+  text: string;
+  included: string[];
+  excluded: string[];
+}

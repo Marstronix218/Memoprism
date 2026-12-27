@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./format";
+import { domainFromUrl, formatDuration, formatPercentage, formatRelativeTime, formatTime } from "./format";
 
 describe("formatDuration", () => {
   it("formats durations under one hour as whole minutes", () => {
     expect(formatDuration(3_599)).toBe("59m");
+  });
+
+  it("never shows a few recorded seconds as no time", () => {
+    expect(formatDuration(5)).toBe("<1m");
+    expect(formatDuration(59)).toBe("<1m");
+    expect(formatDuration(60)).toBe("1m");
+    expect(formatDuration(0)).toBe("0m");
   });
 
   it("formats durations over one hour with zero-padded minutes", () => {
@@ -42,5 +49,20 @@ describe("domainFromUrl", () => {
 
   it("returns undefined when no URL is supplied", () => {
     expect(domainFromUrl()).toBeUndefined();
+  });
+});
+
+describe("formatRelativeTime", () => {
+  it("describes how long ago a time was", () => {
+    const now = new Date("2026-12-20T12:00:00.000Z");
+    expect(formatRelativeTime("2026-12-20T11:48:00.000Z", now)).toBe("12 minutes ago");
+    expect(formatRelativeTime("2026-12-20T10:00:00.000Z", now)).toBe("2 hours ago");
+    expect(formatRelativeTime("2026-12-18T12:00:00.000Z", now)).toBe("2 days ago");
+  });
+
+  it("never describes a time as in the future", () => {
+    const now = new Date("2026-12-20T12:00:00.000Z");
+    expect(formatRelativeTime("2026-12-20T12:05:00.000Z", now)).toBe("just now");
+    expect(formatRelativeTime("2026-12-20T11:59:50.000Z", now)).toBe("just now");
   });
 });

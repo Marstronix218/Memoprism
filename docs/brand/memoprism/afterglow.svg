@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Afterglow">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+    <linearGradient id="night" x2=".6" y2="1"><stop stop-color="#342854"/><stop offset="1" stop-color="#16122c"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#night)"/>
+  <path transform="rotate(0 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(45 50 50)" fill="url(#mint)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(90 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(135 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(180 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(225 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(270 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+  <path transform="rotate(315 50 50)" fill="url(#lilac)" d="M50 39Q35 25 44 14C50 7 60 12 59 21Q58 29 50 39Z"/>
+</svg>

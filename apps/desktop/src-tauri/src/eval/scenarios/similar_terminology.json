@@ -1,0 +1,38 @@
+{
+  "id": "similar_terminology",
+  "title": "Billing backend and billing dashboard share vocabulary (invoice, billing, Stripe)",
+  "probes": [
+    "two project names sharing a word (Billing)",
+    "an issue tracker page naming neither project must follow its session",
+    "scoped search for invoice work must keep the two apart"
+  ],
+  "projects": { "added": ["Billing Service", "Billing Dashboard"] },
+  "events": [
+    { "id": "t1", "at_min": -1460, "secs": 1200, "source": "app_focus", "app": "Visual Studio Code", "window": "billing-service — src/webhooks/stripe.ts", "project": "Billing Service", "session": "svc-wed" },
+    { "id": "t2", "at_min": -1441, "source": "editor_history", "app": "Visual Studio Code", "window": "billing-service — src/webhooks/stripe.ts", "project": "Billing Service", "session": "svc-wed" },
+    { "id": "t3", "at_min": -1438, "source": "chrome_history", "app": "Google Chrome", "url": "https://docs.stripe.com/webhooks/signature", "page": "Check the webhook signatures | Stripe Documentation", "project": "Billing Service", "session": "svc-wed" },
+    { "id": "t4", "at_min": -1432, "secs": 480, "source": "app_focus", "app": "Terminal", "window": "billing-service — stripe listen --forward-to localhost:8080/webhooks", "project": "Billing Service", "session": "svc-wed" },
+    { "id": "t5", "at_min": -1420, "source": "chrome_history", "app": "Google Chrome", "url": "https://linear.app/acme/issue/BILL-208/duplicate-invoice-paid-events", "page": "BILL-208 Duplicate invoice.paid events after retry", "project": "Billing Service", "session": "svc-wed" },
+    { "id": "t6", "at_min": -200, "secs": 1500, "source": "app_focus", "app": "Visual Studio Code", "window": "billing-dashboard — src/components/InvoiceTable.tsx", "project": "Billing Dashboard", "session": "dash-thu" },
+    { "id": "t7", "at_min": -175, "source": "editor_history", "app": "Visual Studio Code", "window": "billing-dashboard — src/components/InvoiceTable.tsx", "project": "Billing Dashboard", "session": "dash-thu" },
+    { "id": "t8", "at_min": -172, "source": "chrome_history", "app": "Google Chrome", "url": "https://linear.app/acme/issue/BILL-212/invoice-totals-off-by-one-cent", "page": "BILL-212 Invoice totals off by one cent", "project": "Billing Dashboard", "session": "dash-thu" },
+    { "id": "t9", "at_min": -168, "source": "chrome_history", "app": "Google Chrome", "url": "https://recharts.org/en-US/api/BarChart", "page": "Recharts BarChart API", "project": "Billing Dashboard", "session": "dash-thu" },
+    { "id": "t10", "at_min": -160, "secs": 600, "source": "app_focus", "app": "Visual Studio Code", "window": "billing-dashboard — src/lib/formatCurrency.ts", "project": "Billing Dashboard", "session": "dash-thu" }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Billing Service", "tokens": ["stripe.ts"] },
+      { "project": "Billing Service", "tokens": ["BILL-208"] },
+      { "project": "Billing Dashboard", "tokens": ["InvoiceTable"] },
+      { "project": "Billing Dashboard", "tokens": ["BILL-212"] }
+    ],
+    "prohibited": [
+      { "project": "Billing Service", "phrases": ["InvoiceTable", "Recharts", "BILL-212"] },
+      { "project": "Billing Dashboard", "phrases": ["webhook", "BILL-208"] }
+    ],
+    "queries": [
+      { "query": "invoice webhook", "project": "Billing Service", "expected": ["BILL-208"], "forbidden": ["BILL-212", "InvoiceTable"] },
+      { "query": "invoice totals", "project": "Billing Dashboard", "expected": ["BILL-212"], "forbidden": ["BILL-208"] }
+    ]
+  }
+}

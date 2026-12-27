@@ -1,19 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Knov",
-  "mainBinaryName": "appsdesktop",
-  "version": "0.1.0",
-  "identifier": "com.knov.desktop",
+  "productName": "Memoprism",
+  "mainBinaryName": "memoprism-desktop",
+  "version": "0.1.1",
+  "identifier": "com.memoprism.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run fetch:llama && npm run prepare:mcp-dev && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run fetch:llama && npm run prepare:mcp-sidecar && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Knov",
+        "title": "Memoprism",
         "width": 1180,
         "height": 780,
         "minWidth": 920,
@@ -33,6 +33,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "resources": {
+      "resources/llama/": "llama/"
+    },
+    "category": "Productivity",
+    "macOS": {
+      "minimumSystemVersion": "26.0",
+      "signingIdentity": "-",
+      "entitlements": "./Entitlements.plist"
+    }
   }
 }

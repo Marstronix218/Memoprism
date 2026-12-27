@@ -213,7 +213,6 @@ pub(crate) fn match_progress(
                 total_steps: total as i64,
                 next_step: workflow.steps[matched].clone(),
                 confidence: (confidence * 100.0).round() / 100.0,
-                skill_id: workflow.skill_id.clone(),
             };
             let better = best.as_ref().is_none_or(|(score, length, _)| {
                 confidence > *score || (confidence == *score && matched > *length)
@@ -231,15 +230,17 @@ pub(crate) fn match_progress(
 mod tests {
     use super::*;
     use crate::agent::{
-        models::{OpportunityScore, WorkflowStats, WorkflowStep},
+        models::{WorkflowStats, WorkflowStep},
         workflows::tests::step,
     };
 
     fn workflow(keys: &[&str], completion_rate: f64) -> Workflow {
         Workflow {
             id: "wf-test".into(),
-            title: "Build and test · Knov desktop".into(),
-            generated_title: "Build and test · Knov desktop".into(),
+            title: "Build and test · Memoprism desktop".into(),
+            generated_title: "Build and test · Memoprism desktop".into(),
+            title_source: "rule".into(),
+            summary: None,
             status: "confirmed".into(),
             active: true,
             steps: keys
@@ -260,8 +261,6 @@ mod tests {
                 ..WorkflowStats::default()
             },
             evidence: vec![],
-            opportunity: OpportunityScore::default(),
-            skill_id: Some("skill-1".into()),
             first_seen_at: 0,
             last_seen_at: 0,
             updated_at: 0,
@@ -281,7 +280,7 @@ mod tests {
             .collect::<Vec<_>>();
         let goals = infer_goals(&steps, &HashMap::new());
         assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].title, "Build Knov desktop");
+        assert_eq!(goals[0].title, "Build Memoprism desktop");
         assert_eq!(goals[0].active_days, 3);
         assert!(goals[0].confidence > 0.5 && goals[0].confidence < 1.0);
 
@@ -290,11 +289,11 @@ mod tests {
             goals[0].id.clone(),
             GoalReview {
                 status: "confirmed".into(),
-                user_title: Some("Ship the Knov alpha".into()),
+                user_title: Some("Ship the Memoprism alpha".into()),
             },
         );
         let confirmed = infer_goals(&steps, &reviews);
-        assert_eq!(confirmed[0].title, "Ship the Knov alpha");
+        assert_eq!(confirmed[0].title, "Ship the Memoprism alpha");
         assert_eq!(confirmed[0].confidence, 1.0);
 
         reviews.insert(

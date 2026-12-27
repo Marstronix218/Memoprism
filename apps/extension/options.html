@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Knov Companion Settings</title>
+    <title>Memoprism Companion Settings</title>
     <script type="module" src="/src/options.ts"></script>
   </head>
   <body>
     <main class="options-shell">
       <header class="options-header">
-        <img class="brand-mark" src="/knov-icon.svg" alt="" aria-hidden="true" />
+        <img class="brand-mark" src="/memoprism-icon.svg" alt="" aria-hidden="true" />
         <div>
-          <p class="eyebrow">Knov</p>
-          <h1>Chrome companion settings</h1>
+          <p class="eyebrow">Memoprism</p>
+          <h1>Companion settings</h1>
           <p>
             This extension reads only the active tab URL and title. It never reads
             page contents, form input, or keystrokes.
@@ -25,7 +25,7 @@
           <h2>Local app connection</h2>
           <p class="section-help">
             Native Messaging is the secure default. Copy the pairing token shown
-            by the Knov Mac app to authorize this Chrome profile.
+            by the Memoprism Mac app to authorize this browser profile.
           </p>
 
           <label>
@@ -62,14 +62,14 @@
           </label>
 
           <label>
-            Approved Chrome profile ID
+            Approved browser profile ID
             <input
               id="browser-profile-id"
               name="browserProfileId"
               type="text"
               autocomplete="off"
               spellcheck="false"
-              placeholder="Copy the profile ID from Knov Settings"
+              placeholder="Copy the profile ID from Memoprism Settings"
               required
             />
           </label>
@@ -104,10 +104,10 @@
       </form>
 
       <section class="privacy-note">
-        <h2>What leaves Chrome</h2>
+        <h2>What leaves your browser</h2>
         <p>
           URL, page title, focus start time, and duration are sent to the paired
-          Knov app through Chrome Native Messaging. The extension contains no
+          Memoprism app through Native Messaging. The extension contains no
           content scripts and cannot inspect the page body.
         </p>
       </section>

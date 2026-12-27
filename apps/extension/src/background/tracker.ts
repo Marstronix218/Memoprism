@@ -1,3 +1,4 @@
+import { detectBrowser } from "../shared/browser";
 import { isExcludedUrl } from "../shared/config";
 import type {
   ActivePage,
@@ -58,7 +59,7 @@ export function closeSession(
     id,
     kind: "browser_focus",
     source: "chrome_extension",
-    browser: "chrome",
+    browser: detectBrowser(),
     browserProfileId,
     url: session.url,
     title: session.title,

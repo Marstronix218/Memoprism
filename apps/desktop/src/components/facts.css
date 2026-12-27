@@ -1,0 +1,184 @@
+/*
+ * Facts about you, on Now and About you. Each kind of thing has its own form:
+ * a question is a card, an approved fact a tile, a decision two sides, a note
+ * a sheet, and a guess a dashed chip.
+ */
+.facts-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Shared pieces */
+.fact-tile { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--purple); background: var(--purple-tint); }
+.fact-tools { display: flex; flex: none; align-items: center; gap: var(--space-1); }
+.fact-empty { margin: var(--space-3) 0 0; padding: var(--space-4); border-radius: var(--radius-lg); color: var(--text-3); background: var(--surface-tint); font-size: var(--text-sm); }
+.fact-group.memory-group { margin-top: var(--space-7); }
+.fact-group.memory-group h3, .about-summary.memory-group h3 { margin: 0; color: var(--text); font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.fact-group h3:focus { outline: none; }
+.fact-group-title { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 32px; }
+.fact-group-note { margin: var(--space-1) 0 0; color: var(--text-3); font-size: var(--text-sm); }
+
+/* Evidence drawer: Why this? */
+.fact-drawer { color: var(--text-2); font-size: var(--text-sm); }
+.fact-drawer > summary, .about-projects > summary { display: flex; align-items: center; gap: var(--space-1-5); width: fit-content; border-radius: var(--radius-xs); color: var(--text-3); cursor: pointer; list-style: none; }
+.fact-drawer > summary::-webkit-details-marker, .about-projects > summary::-webkit-details-marker { display: none; }
+.fact-drawer > summary:hover, .about-projects > summary:hover { color: var(--text); }
+.fact-drawer > summary > svg, .about-projects > summary > svg { flex: none; transition: transform var(--duration-base) var(--ease-out); }
+.fact-drawer[open] > summary > svg, .about-projects[open] > summary > svg { transform: rotate(90deg); }
+.fact-drawer > ul:not(.decision-cards) { display: grid; gap: var(--space-3); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.fact-drawer > ul:not(.decision-cards) > li { display: flex; gap: var(--space-2); }
+.fact-drawer li > svg { flex: none; margin-top: 4px; color: var(--blue); }
+.fact-drawer li > div { min-width: 0; overflow-wrap: anywhere; }
+.fact-drawer > ul:not(.decision-cards) small { display: block; color: var(--text-3); font-size: var(--text-xs); }
+.fact-drawer > p { margin: var(--space-3) 0 0; color: var(--text-3); }
+
+/* Questions ----------------------------------------------------------------
+ * Each card is three grid rows: claim, answer, drawer. The first two line up
+ * across a row of cards; the drawer hangs from its own card, so opening one
+ * never stretches its neighbours. The parts paint the surface, not the card.
+ */
+.fact-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(228px, 1fr)); column-gap: var(--space-4); margin: var(--space-4) 0 0; padding: 0; list-style: none; }
+.fact-card { --card: var(--panel); --card-foot: var(--panel-soft); display: grid; grid-row: span 3; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; margin-bottom: var(--space-4); }
+.fact-card-body { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4) var(--space-4) 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--card); }
+.fact-card.is-editing .fact-card-body { grid-row: span 2; padding-bottom: var(--space-4); }
+.fact-card-head { display: flex; align-items: center; gap: var(--space-3); }
+.fact-card-head > div { min-width: 0; line-height: 1.35; }
+.fact-card-head strong { display: block; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.fact-card-head small { display: block; color: var(--text-3); font-size: var(--text-xs); }
+.fact-card-text { margin: var(--space-3) 0 0; color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.fact-card-details { display: grid; gap: var(--space-1); margin: var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.fact-card-actions { display: flex; align-items: center; gap: var(--space-1); margin-top: -1px; padding: var(--space-4); background: var(--card); }
+.fact-card-actions .fact-yes { flex: 1; border-color: transparent; color: var(--accent); background: var(--accent-tint); box-shadow: none; }
+.fact-card-actions .fact-yes:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent); }
+.fact-card > .fact-card-foot { align-self: start; margin-top: -1px; padding: var(--space-2) var(--space-4); border-radius: 0 0 var(--radius-lg) var(--radius-lg); background: var(--card-foot); }
+.fact-card-foot > .now-error { margin: var(--space-1) 0 var(--space-2); }
+.fact-card-foot .fact-drawer[open] { padding-bottom: var(--space-2); }
+
+/* A single question uses the width: the claim beside what it rests on. */
+.fact-card:only-child:not(.is-editing) .fact-card-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(200px, 2fr); align-items: start; gap: var(--space-6); }
+.fact-card:only-child .fact-yes { flex: 0 0 120px; }
+
+/* Still true? is amber and says so. */
+.fact-card.is-stale { --card: color-mix(in srgb, var(--orange) 9%, var(--panel)); --card-foot: color-mix(in srgb, var(--orange) 14%, var(--panel)); }
+.fact-card.is-stale .fact-tile { color: var(--orange); background: var(--orange-tint); }
+.fact-card.is-stale .fact-yes { color: var(--orange); background: var(--orange-tint); }
+.fact-card.is-stale .fact-yes:hover:not(:disabled) { color: var(--accent-ink); background: var(--orange); }
+.fact-stale-tag { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; color: var(--orange); font-size: var(--text-xs); font-weight: var(--weight-semibold); white-space: nowrap; }
+
+/* Evidence at a glance: the days, then the sites and apps. */
+.fact-glance { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-2); margin-top: auto; }
+.fact-card:only-child .fact-glance { margin-top: 0; }
+.fact-glance p, .fact-glance-note { margin: 0; color: var(--text-2); font-size: var(--text-xs); line-height: 1.45; }
+.fact-glance-note { margin-top: auto; }
+.fact-glance-note svg { margin-right: var(--space-1-5); vertical-align: -2px; }
+.fact-days { display: flex; gap: 3px; max-width: 260px; }
+.fact-days i { flex: 1 1 0; height: 10px; border-radius: 2px; background: var(--track); }
+.fact-days i.is-cited { background: var(--blue); }
+.fact-sources { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.fact-sources li { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: 2px var(--space-2); border-radius: var(--radius-pill); color: var(--text-2); background: var(--surface-tint-strong); font-size: var(--text-xs); }
+.fact-sources svg { flex: none; color: var(--blue); }
+.fact-sources span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The optional why, after a Yes */
+.fact-followup { margin-top: var(--space-4); padding: var(--space-5); border-radius: var(--radius-lg); background: var(--panel); }
+.fact-followup-head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.fact-followup-head p { margin: 0; color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; overflow-wrap: anywhere; }
+
+/* Approved facts ----------------------------------------------------------- */
+.fact-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); column-gap: var(--space-3); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.fact-chip { display: grid; grid-row: span 2; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; margin-bottom: var(--space-3); }
+.fact-chip-main { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-2); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--panel); }
+.fact-chip-body { flex: 1; min-width: 0; }
+.fact-chip-text { display: block; color: var(--text); font-size: var(--text-md); font-weight: var(--weight-medium); line-height: 1.4; overflow-wrap: anywhere; }
+.fact-chip-body small { color: var(--text-3); font-size: var(--text-xs); }
+.fact-chip > .fact-card-foot { align-self: start; margin-top: -1px; padding: 0 var(--space-4) var(--space-3) 58px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); background: var(--panel); }
+.fact-chip .fact-edit { margin: var(--space-2) 0 var(--space-3); }
+
+/* Decisions: chosen against ruled out -------------------------------------- */
+.decision-cards { display: grid; gap: var(--space-3); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
+.decision-cards:empty { display: none; }
+.decision-card { min-width: 0; padding: var(--space-4); border-radius: var(--radius-lg); background: var(--panel); }
+.decision-sides { display: grid; gap: var(--space-2); }
+.decision-sides.has-both { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.decision-side { display: flex; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3); border-radius: var(--radius-md); }
+.decision-side > div { min-width: 0; }
+.decision-side small { display: block; font-size: var(--text-xs); font-weight: var(--weight-medium); }
+.decision-mark { display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: var(--radius-pill); }
+.decision-text { color: var(--text); font-size: var(--text-md); font-weight: var(--weight-medium); line-height: 1.4; overflow-wrap: anywhere; }
+.decision-side.is-chosen { background: var(--accent-tint); }
+.is-chosen .decision-mark { color: var(--accent-ink); background: var(--accent); }
+.is-chosen small { color: var(--accent); }
+.decision-side.is-ruled-out { background: var(--surface-sunken); }
+.is-ruled-out .decision-mark { color: var(--text-3); background: var(--track); }
+.is-ruled-out small { color: var(--text-3); }
+.is-ruled-out .decision-text { color: var(--text-3); font-weight: var(--weight-regular); text-decoration-color: var(--line-hover); }
+.decision-reason { margin: var(--space-3) var(--space-3) 0; color: var(--text); font-size: var(--text-md); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+.decision-reason small { color: var(--text-3); font-size: var(--text-sm); }
+.decision-reason q { quotes: "\201C" "\201D"; }
+.decision-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); min-height: 32px; margin: var(--space-2) 0 0 var(--space-3); }
+.decision-foot > small { color: var(--text-3); font-size: var(--text-xs); }
+.decision-card > .fact-card-foot { margin-left: var(--space-3); }
+.decision-card .fact-card-foot .fact-edit { margin: var(--space-3) 0 var(--space-2); }
+.is-earlier .decision-side.is-chosen { background: var(--surface-tint); }
+.is-earlier .is-chosen .decision-mark { color: var(--text-2); background: var(--track); }
+.is-earlier .is-chosen small { color: var(--text-3); }
+.is-earlier .decision-text { color: var(--text-2); }
+
+/* Notes: a sheet with a turned corner, signed by the user ------------------ */
+.note-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
+.note-card { --fold: 22px; position: relative; display: flex; flex-direction: column; min-width: 0; padding: var(--space-4) var(--space-3) var(--space-2) var(--space-5); border-radius: var(--radius-lg); background: var(--surface-raised); clip-path: polygon(0 0, calc(100% - var(--fold)) 0, 100% var(--fold), 100% 100%, 0 100%); }
+.note-card::before { content: ""; position: absolute; top: 0; right: 0; width: var(--fold); height: var(--fold); border-bottom-left-radius: var(--radius-sm); background: var(--line-strong); }
+.note-card strong { padding-right: var(--space-6); color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-medium); line-height: 1.4; overflow-wrap: anywhere; }
+.note-card p { margin: var(--space-1) var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.note-card footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: auto; padding-top: var(--space-3); }
+.note-card footer small { display: inline-flex; align-items: center; gap: var(--space-1-5); color: var(--text-3); font-size: var(--text-xs); }
+
+/* About you: three parts, three sharing rules ------------------------------ */
+.memory-page .header-actions { flex: none; }
+.about-part { margin-top: var(--space-12); }
+.about-part-head { display: flex; align-items: flex-start; gap: var(--space-3); }
+.about-part-head > div { min-width: 0; }
+.about-part-head h2 { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.25; letter-spacing: -.015em; }
+.about-part-head p { margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); }
+.about-part-icon { display: grid; flex: none; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-lg); }
+.about-part-icon.is-waiting { color: var(--text); background: var(--surface-selected); }
+.about-part-icon.is-shared { color: var(--accent-ink); background: var(--accent); }
+.about-part-icon.is-local { color: var(--text-2); background: var(--track); }
+.about-part-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-3) 0 0 56px; }
+
+/* The outline is the boundary: nothing inside it leaves this Mac. */
+.about-part.is-local { padding: var(--space-5); border: 1px solid var(--line-strong); border-radius: 16px; }
+.about-summary.memory-group { margin-top: var(--space-5); padding: var(--space-3) var(--space-4) var(--space-4); border-radius: var(--radius-lg); background: var(--panel); }
+.about-summary > p { margin: var(--space-1) 0 0; max-width: 68ch; color: var(--text); font-size: var(--text-md); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
+.about-summary > p.is-quiet { color: var(--text-3); }
+
+/* Guesses are dashed; what was seen is solid. */
+.learned-key { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-3) 0 0; color: var(--text-3); font-size: var(--text-xs); }
+.learned-key span { display: inline-flex; align-items: center; gap: var(--space-1-5); }
+.learned-group h4 { margin: var(--space-4) 0 var(--space-2); color: var(--text-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.learned-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.learned-chips li { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; min-height: 42px; padding: var(--space-1) var(--space-4) var(--space-1) var(--space-3); border: 1px solid transparent; border-radius: 21px; background: var(--panel-soft); }
+.learned-chips li.is-guess { padding-right: var(--space-1); border: 1px dashed var(--line-hover); background: none; }
+.learned-chips li > svg { flex: none; color: var(--text-3); }
+.learned-chips li > div:not(.fact-tools) { min-width: 0; }
+.learned-chips strong { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.learned-chips p { margin: 0; color: var(--text-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
+
+/* Project memory: links out, not part of the profile */
+.about-projects { margin-top: var(--space-8); }
+.about-projects > summary { color: var(--text-2); font-size: var(--text-md); }
+.about-project-links { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-3) 0; padding: 0; list-style: none; }
+.about-project-links li { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; }
+.about-project-links a { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; max-width: 340px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); color: var(--text); background: var(--panel); }
+.about-project-links a:hover { background: var(--surface-hover); }
+.about-project-links a svg { flex: none; color: var(--text-3); }
+.about-project-links a span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 899px) {
+  .decision-sides.has-both, .fact-card:only-child:not(.is-editing) .fact-card-body { grid-template-columns: minmax(0, 1fr); }
+  .about-part-actions { margin-left: 0; }
+}
+
+@media (max-width: 1100px) {
+  .memory-page .page-header { flex-direction: column; align-items: flex-start; gap: var(--space-4); }
+}
+
+/* On Now, headed like the sections below it. */
+.home-page .home-section-head { padding-bottom: 0; border-bottom: 0; }

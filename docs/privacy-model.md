@@ -1,180 +1,525 @@
 # Privacy model
 
-Knov is local-first, not fully local. Raw activity is stored on the Mac, but
-profile generation, recommendations, prediction generation, connection tests,
-and chat use the user-selected OpenAI, Anthropic, or Amazon Bedrock API.
+Memoprism keeps raw activity and inference on the Mac. The bundled model processes
+profiles, recommendations, chat, and optional Labs features locally. The
+app's MCP consent layer delivers minimized context to agents that you approve.
+Those agents may then transmit the context to their own cloud models.
 
 ## What is collected
 
-The desktop collector can record:
+The collector records foreground applications, active-window titles when the
+user grants Accessibility permission, and timestamps and durations. Selected
+Chrome history can include URL, page title, visit time, and recognized search
+queries. Supported editors contribute metadata-only save signals and safe
+relative Git working-tree paths. Memoprism never opens source files or Local History
+snapshots and filters generated, dependency, hidden, and credential-like paths.
 
-- foreground application name
-- focused window title when Accessibility permission is available
-- session timestamps and duration
-- selected Chrome-history URL, page title, visit time, and recognized search
-  query
-- metadata-only save signals and recent safe Git working-tree paths from
-  supported editor workspaces
+Private browser windows are not recorded: not their title, their screen text or
+the time spent in them. How Memoprism knows depends on the browser:
 
-The optional experimental Chrome extension can record the focused tab's URL,
-title, start/end time, duration, and extension ID. It ignores incognito tabs,
-non-HTTP(S) URLs, and locally excluded domains. The baseline MVP does not
-require the extension; selected Chrome history and foreground app/window data
-come from the desktop app.
+- **Chrome, Brave, Edge, Chromium, Arc, Vivaldi and Opera** are asked through
+  Apple Events whether the window in front is normal or incognito. macOS asks you
+  once per browser to allow this.
+- **Safari and Firefox** mark a private window in its title ("…, Private
+  Browsing"). Safari's mark is known in every language Safari has, Firefox's in
+  English and Japanese. A private Firefox window in another language is not
+  recognized; exclude Firefox if that matters to you.
+- **Zen and Orion** are not known to show it either way.
 
-Knov does not intentionally collect page bodies, DOM content, form input,
-keystrokes, clipboard contents, screenshots, audio, or camera data. The Chrome
-extension has no content scripts. Editor collection does not open source files
-or saved Local History snapshots and excludes hidden, generated, credential,
-certificate, and dependency paths.
+Unless a browser says that a window is normal, Memoprism keeps the time spent in
+the browser but not the window's title or text. That is the case for Zen and
+Orion, for a browser you did not allow Memoprism to ask, and for Arc while any of
+its windows is incognito. Browser history imports are not affected: browsers do
+not write private windows to their history, and pages from normal windows still
+arrive from it for the browsers you picked.
 
-Window titles, page titles, URLs, and search queries can nevertheless contain
-sensitive information. Treat the local database as sensitive.
+Git commits are a separate opt-in (Settings → Recording → Git commits, off by
+default). When on, Memoprism reads only the repositories behind workspaces the
+editor integration already detected, never other folders, and only commits
+whose author email matches that repository's `user.email` (compared in memory,
+never stored). It keeps commits from the last 14 days, at most 50 per
+repository per scan, with one scan every 10 minutes. `git log` runs with
+fixed arguments, without a shell and with a timeout. Each stored commit has
+its author time, sanitized subject, branch and up to 8 repository-relative
+file names that pass the same path filters. Diffs, message bodies, file
+contents, emails and absolute paths are not stored. Commit rows are ordinary
+activity: pauses, app and time exclusions, and excluded sites named in the
+subject apply when they are written, and retention and deletion cover them.
+A commit authored during an earlier pause or period with collection off
+(both are remembered for 100 days) or inside an excluded time window is never
+stored.
+Turning the setting off stops collection; stored commits follow normal
+retention. A commit counts as evidence that a change was committed, never
+that the work was verified or finished.
 
-## What remains local
+The Git evidence boundary is the workspace: a repository is read only when
+its root is the workspace folder itself or the folder directly above it, so a
+workspace inside a larger repository (for example a dotfiles repository in
+the home folder) is skipped. Memoprism runs `/usr/bin/git` when present, with the
+repository's filesystem monitor and hooks turned off, no pager, and no
+external diff or text conversion, so a repository cannot make Memoprism run its
+own programs. It also turns off the SSH command, credential helpers and
+every transport protocol, and disables lazy fetching, so reading a partial
+clone never contacts its remote. Branch names are sanitized like subjects. The branch recorded
+with a commit is the one checked out at scan time (commits reachable from
+`HEAD`), not necessarily the branch the commit was made on.
 
-The following remains in app-owned local storage unless the user exports or
-copies it outside Knov:
+The optional experimental Chrome extension observes only active HTTP(S) tab
+metadata, URL, title, start/end and duration. It ignores incognito tabs and has
+no content scripts. (The foreground collector skips private windows separately,
+as described above.) No screenshots, audio, keystrokes, clipboard, form input,
+DOM, or page bodies are captured.
 
-- detailed activity events and dashboard history
-- complete imported URLs, titles, and extracted search queries
-- generated profile versions, recommendations, and corrections
-- prediction candidates, sanitized state summaries, inferred goals, observed
-  outcomes, evaluation scores, and optional feedback
-- work-agent data: learned workflows (step labels such as app names and
-  domains, timing statistics, and recent occurrences with URL paths but no
-  queries or titles), your workflow and goal reviews, skills, permissions,
-  approved project folders, 10-minute state snapshots, and the action journal
-  (plans, targets, rationale, decisions, verification results, and trimmed
-  command output)
-- agent drafts, written as Markdown files in Knov's own `drafts` folder
-- settings and Chrome pairing state
-- allowlisted alpha outcome events such as setup completion, thread resume/copy,
-  and useful/wrong/not-now feedback; these contain only an event type, local
-  thread identifier, and timestamp
+Titles, URLs and search terms can contain private information. Treat the local
+SQLite database and backups as sensitive.
 
-Provider keys are stored separately in macOS Keychain. The Chrome pairing token
-is stored in SQLite and in the extension's local Chrome storage; it is not a
-provider credential.
+## Control before collection
 
-## What leaves the Mac
+The first-run wizard shows collection details, optional native permission and
+Chrome-profile selection, then asks the user to configure exclusions before
+collection begins. The shared Rust matcher applies to foreground sampling,
+Chrome import and bootstrap, editor metadata and extension ingestion. The
+SQLite activity write path provides a second guard. Chrome history is queried
+read-only from the source database, including committed WAL data. If Chrome
+keeps an exclusive lock on an idle rollback-journal database, Memoprism validates a
+stable in-memory snapshot. Busy WAL databases and changing snapshots are
+retried, with no unfiltered temporary disk copy.
 
-| Action | Data sent directly to provider |
+- App names are compared case-insensitively.
+- Domain exclusions match the domain and its subdomains. Host normalization
+  accounts for www, trailing dots, ports, userinfo and internationalized names.
+- Local weekday windows are start-inclusive and end-exclusive, including
+  overnight windows and daylight-saving changes.
+- Browser titles that name an excluded domain are filtered even without a URL.
+- Pausing capture closes open foreground activity at the pause boundary. While
+  paused, collectors stop and historical backfill cannot add paused intervals.
+  Timed pauses resume automatically. Completed pauses remain recorded long
+  enough to filter subsequent history imports.
+- Turning collection off is recorded the same way: from that moment until it
+  is turned back on, no write path (Git commits, browser history imports, the
+  extension, editors) stores activity, while backfill of earlier activity
+  still works. The span is kept with the pauses for 100 days. A database
+  upgraded while collection was off starts the span at the upgrade, since the
+  earlier switch-off time was never recorded.
+- Desktop domain exclusions and collection policy reach the extension through
+  its authenticated status channel. The extension combines its own excluded
+  domains with the desktop rules and clears open/queued activity on pause.
+
+A new installation starts with password manager apps excluded (the list is in
+`apps/desktop/src/lib/exclusionPresets.json`). Password manager, banking and health
+sites are offered as one-press groups in setup and in Settings, never added
+without the press. Settings that already exist are not changed: someone who set
+Memoprism up earlier sees the same groups and chooses. A group is a list of
+well-known names, so it will not contain every bank or clinic.
+
+An excluded app or site is also kept out of what agents get, so a decision that
+names an excluded password manager is not shared with them. Memory still shows it.
+
+On adding an exclusion the app previews existing matched activity and derived
+workflow/prediction rows, and offers deletion. Otherwise old data remains
+locally available according to its retention window. MCP responses always apply
+current exclusions to retained historical activity and derived text.
+
+## Project understanding (derived data)
+
+Memoprism derives work sessions, session summaries from the local model, and
+project memory (objectives, decisions, open items, progress) from retained
+activity, agent reports and what you confirm or note. These rows stay on the
+Mac and follow the activity they came from:
+
+- **Exclusion added, no purge.** Derived data is hidden at once, before any
+  rebuild: a stored session that links an event the new rule matches (app,
+  site, title, time window or pause), attaches a screen summary the rule
+  blocks, or lies wholly inside excluded time is not shown in the app, briefs,
+  chat or to agents. The same holds for observed, inferred and agent-reported
+  memory that cites such an event, and for anything whose text names an
+  excluded app or site. If the hidden evidence is deleted later (by
+  retention or otherwise), the item is deleted with it rather than shown
+  again. Sessions are rebuilt without the excluded evidence on
+  the next refresh. Items you confirmed stay (they are your statement), unless
+  their text names the exclusion.
+- **Purge.** Deleting matched activity also deletes what was written from it:
+  model summaries of affected sessions, memory of every source except what
+  you confirmed that cites the deleted events or screen summaries (even when
+  other evidence, such as an agent's report of the same thing, remains),
+  memory items of any source and agent report entries that name the excluded
+  app or site, and stored sessions (including older ones outside the rebuild
+  range) whose facts still name it. Removing the exclusion later does not
+  bring that text back.
+- **Delete and forget.** Forgetting or disputing a memory item leaves a
+  tombstone so inference never re-creates it. Tombstones store keyed hashes of
+  the item's words (with a local secret), not the words. Deleting an agent
+  report wipes its content and removes the items only it supported. Both clear
+  Now's conversation so earlier answers citing them disappear. Items derived
+  from your notes change when you edit the note.
+- **Retention and delete-all.** Sessions and memory whose evidence expires are
+  repaired or removed with it. Any memory item you did not confirm that
+  cites an event or screen summary that is deleted, by retention or any
+  other deletion, is deleted too, even when other evidence remains: once
+  the activity is gone Memoprism cannot check it against your exclusions, so it
+  never shows it again. Agent reports follow the same 30-day window as
+  activity; items only they support are removed with them. `Delete
+  everything` clears all of it.
+
+A session summary is stored only if, when the model answers, the session is
+unchanged and every event and screen summary shown to the model still exists
+and passes the current exclusions. Screen summaries are attached to a
+project's session only when one of its own events was in the same app at the
+time and no unrelated interruption in that app overlaps them.
+
+## Facts about you
+
+After a profile refresh, the local model can suggest short personal facts, such
+as "Planning a trip to Tokyo". Nothing new is collected for this: suggestions
+use activity Memoprism already keeps. A suggestion stays on your Mac until you
+approve it.
+
+- **You decide what agents see.** Agents allowed to read your profile get only
+  facts you approved and notes you wrote. Suggestions, facts you rejected, the
+  inferred summary, interests, skills and patterns are never sent to them.
+  Approving a fact shares it with every agent that has the profile scope, with
+  no further prompt.
+- **Checks run in code, not only in the prompt.** Every suggestion must cite
+  real activity on at least two different days, and activity on two of those
+  days must share a distinctive word with the fact or with each other. Wording
+  that directs an agent, such as running commands without asking, is dropped.
+  That is a word list and can miss a rephrased instruction, so read a suggestion
+  before you approve it. There
+  are at most 5 new suggestions a day and 15 waiting.
+- **Sensitive topics are filtered.** Suggestions about health, money, religion,
+  politics, sexuality, relationships or other people are dropped, based on the
+  fact and on the activity it cites. The filter is a list of English and
+  Japanese words and cannot recognize every sensitive detail; your approval is
+  the final check. It does not apply to text you write or confirm yourself.
+- **No means no.** A rejected fact's text and evidence links are deleted. Memoprism
+  keeps keyed hashes of its distinctive words so it does not suggest the same
+  fact, or a reworded one, again. Other facts of the same kind that share those
+  words are held back for 60 days.
+- **Rewording is matched by words, not meaning.** Memoprism recognizes a rejected
+  fact by its distinctive words, so the same idea in entirely different words
+  can still be suggested.
+- **Only you say why.** Activity can show what you compared, never why you chose.
+  After you approve a plan or preference, Memoprism asks once why you chose it and,
+  if you answer, what you decided against. You can skip it. Those two fields hold only
+  your words: the model never reads or writes them, and the database refuses them on a
+  suggestion. The one exception to "never reads" is a question you ask yourself:
+  Ask passes the matching decisions, with their reasons, to the on-device model to
+  answer you. They are shared together with the fact they belong to.
+- **Ask and Search know what you approved.** Both use approved facts, decisions with
+  their reasons and your notes. Search matches words, as for agents. Ask also has the
+  on-device model read your approved facts and decisions and choose the ones that help
+  with the question, so a trip to Kyoto is found when you ask about Japan; if the
+  model can't, it matches words. The model reads them when you start typing a question,
+  so that the answer comes sooner. This happens on your Mac and gives agents nothing
+  more: suggestions stay out, and a plan waiting for "Still true?" is not used as
+  current.
+- **Decisions you enter** under About you are facts in your own words, so the
+  sensitive-topic filter does not apply to them. The on-device model is shown
+  what you chose, so that it does not suggest it again, but never your reason or
+  what you ruled out.
+- **A changed decision stops being shared at once.** **Changed my mind** stores the
+  new decision and moves the old one, with its reason, to **Earlier decisions** on
+  your Mac. Agents never get it, not even as history. An agent that read it
+  before may keep a copy.
+- **Agents get what fits, not everything.** With a topic, an agent gets at most 10
+  approved facts, decisions and notes that match it. Without one it gets at most
+  10 preferences and 10 notes, which can apply to any answer, and how many facts
+  of each kind there are, without their text. Matching compares words on your
+  Mac, without the model, so it can miss a fact that is worded differently or
+  include one that shares a word. It limits what is off topic; it is not a
+  permission. An agent with the profile scope can ask about any topic.
+- **You can check.** **See what an app gets** under About you shows the exact
+  text one connected app would get for a topic. It runs the same permission and
+  matching rules as a real request, and sends, records and approves nothing.
+- **Confirming a guess** under About you turns exactly that text into a
+  confirmed fact, which is shared the same way. Your click is the approval, so the two-day rule does
+  not apply.
+- **Old facts are asked about.** You can give a plan a last day; it stops being
+  shared the day after. A plan with no supporting activity for 30 days, an
+  interest, skill or routine with none for 90 days, and a preference with none for
+  180 days also stop being shared. Each asks "Still true?", and your Yes shares it
+  again. The time counts from the last matching activity or your last Yes,
+  whichever is later. Decisions, and anything but a plan that you gave a reason
+  for, stay until you change or remove them.
+- **Deletion.** Purging activity, or adding an exclusion that matches it, removes
+  every suggestion citing that activity. When activity reaches its 30-day limit,
+  a suggestion stays only while its remaining evidence covers two different
+  days. A confirmed fact is your own statement: it stays when its evidence is
+  gone, unless it names an excluded site, in its text, its reason or what was
+  ruled out. The same holds for decisions, earlier ones included. `Delete
+  everything` clears all facts, decisions, hashes and counts.
+- **Local counts.** About you shows how many suggestions you approved unchanged,
+  approved after editing or rejected, and how many were dropped before you saw
+  them and why. These are numbers only, with no fact text, and are never sent.
+- **Copy my profile** is for AI apps that can't connect. It opens a window with
+  exactly the text that will be copied: the facts and decisions you approved and
+  the notes you wrote, without anything naming an excluded app or site. You can
+  take lines out. Nothing is copied until you press **Copy**, and nothing is sent;
+  what you paste elsewhere is then under that app's terms. macOS clipboard
+  managers may keep a copy.
+
+About you shows this as three parts: **Waiting for you** (not shared), **Shared with
+your AI apps**, and **Only on this Mac**.
+
+## Projects, your context and attached resources
+
+Projects you create, and suggested projects you accept, are stored locally in
+the project registry. Suggested projects (names the local model inferred) are
+used to group your sessions but are never shown to agents until you accept
+them.
+
+- **Your own context is a separate trust category.** The about text, objective
+  and project instructions you write are stored on the project, never sent to
+  the model, and never overwritten by inference. Agents that may read the
+  project receive them labelled as user-authored; instructions are delivered
+  as project guidance below the agent's own system rules and permissions.
+  Lines naming an excluded app or site are left out, and what agents receive
+  gets the same cleaning as other agent text (secrets, email addresses and
+  local paths are redacted); the app shows your text as written.
+- **Resources are private by default.** Notes, pasted text, imported text
+  files, folders and links are attached per project with "Shared with agents"
+  off. Private resources appear in your search and in briefs you prepare, but
+  never in agent context or chat answers; turning sharing on is per resource.
+  Shared excerpts are wrapped and labelled as user-provided documents, never
+  instructions.
+- **Links are never fetched.** A link is stored as an address; Memoprism does
+  not download or preview it.
+- **Files are copied only when you pick them.** Only text types up to 1 MB are
+  imported; others are kept as references. A secrets denylist refuses `.env`
+  files, SSH and other private keys, key stores, credential files (such as
+  `.npmrc`, `.netrc`, `.git-credentials`), password, token, cookie, wallet
+  and seed-phrase files (such as `passwords.txt`, `token.json`, `auth.json`,
+  `logins.json`, `api_key.txt`) and anything in hidden folders such as `.ssh`
+  or `.aws`, checked on the path and on its real target. A file is opened
+  without following links and only if it is a regular file, and its text is
+  scanned before import: one holding a private key, an issued token (GitHub,
+  Anthropic, OpenAI, Slack, AWS, Memoprism) or a password or token assigned
+  a literal value is refused. A note or pasted text holding one stays
+  private: it cannot be shared with agents. **Choose a file** opens the Mac's own
+  window; Memoprism gets the path you pick and nothing else, and the same checks
+  run before anything is imported. Folders are associations used
+  for attribution and are never scanned; a folder or repository matches
+  activity by its full path, by its name alone only when the activity shows
+  no path and no other known folder has that name. Domain associations on
+  public suffixes or broad shared hosts (such as `github.com`,
+  `docs.google.com`, `notion.so`) are refused; use a URL prefix with a path.
+- **Removing a resource** deletes Memoprism's stored copy and removes it from
+  search, briefs and agent context at once. The database runs with SQLite
+  `secure_delete` on, so freed pages are zeroed, and removing a resource or
+  deleting a project then checkpoints and truncates the write-ahead log (best
+  effort). The project history records only the kind ("Added a note",
+  "Removed a file"), never the label or text. The original file is never
+  touched. Pre-migration backups in the `backups` directory
+  ([data migrations](data-migrations.md)) are copies taken before an upgrade:
+  they still contain anything that existed then, including resources removed
+  later, until they are rotated out or you delete them.
+- **Context briefs and previews have no side effects.** A brief is prepared
+  locally and only reaches another tool if you copy it. The agent context
+  preview runs the same authorization code as a real request, but sends
+  nothing, writes no audit row and uses no one-time approval.
+
+- **Project decisions** can hold why you decided and what you ruled out, in your
+  words only. An agent allowed to read the project gets both with the decision.
+  **Changed my mind** stores the new decision and keeps the old one, with its
+  reason, in the project's history on your Mac: agents never get it, and neither
+  new activity nor deleting the new decision brings it back.
+
+## Local processing and network paths
+
+| Activity | Data handling |
 | --- | --- |
-| OpenAI connection test | API key in authorization; request to list models |
-| Anthropic connection test | API key plus a minimal `Reply OK` message |
-| Amazon Bedrock connection test | API key plus a minimal model-specific token-count request |
-| Profile refresh | Aggregated activity digest and all authoritative corrections |
-| Prediction generation (only with a provider key) | Minimized current-work features and a small set of sanitized historical patterns needed to produce candidates |
-| Work agent | Nothing. Workflow mining, goals, planning, permissions, verification, and the journal are local |
-| Chat | Locally retrieved profile facts, query-specific aggregates, bounded conversation, new message, and sanitized evidence from the explicitly selected thread |
-| Workflow interview analysis | Bounded interview answers and workflow state, plus minimized metadata from the explicitly selected thread |
+| Model setup | Starts automatically at launch whenever the model is missing or incomplete, and is disclosed on the first setup screen. HTTPS download from the pinned model repository and allowed CDN redirects. File size and SHA-256 are verified. No activity is included. |
+| Profiles, chat, prediction and discovery | The bundled llama.cpp server receives locally selected context over a Unix socket. No remote inference provider is contacted. |
+| Chrome companion | Authenticated local Native Messaging/Unix socket, or development-only loopback HTTP when explicitly enabled. |
+| Connecting an agent | Local stdio MCP helper forwards requests over the app's owner-only Unix socket. No MCP HTTP listener, tunnel or relay. |
+| Opening a resource | A user-initiated action opens a URL or application. Rendering history does not fetch remote previews. |
+| Feedback | Opens an email draft in the user's mail app. Diagnostics are attached only after the user reviews them. |
 
-The profiling digest includes app names, domain-only website identifiers,
-durations, counts, and window/page-title strings truncated to 180 characters.
-Local redaction removes common credential markers, email-shaped identifiers,
-home-directory paths, and long token-like identifiers before truncation. It is
-not a general sensitive-data detector, so a title may still disclose private
-information.
+Developer tooling also downloads dependencies and the pinned llama.cpp release
+before building. Normal inference requires no API keys. A one-time migration
+attempts to remove legacy provider credentials from macOS Keychain.
 
-Knov does not send the complete activity-events table or complete URLs as
-part of the profile digest. Chat context excludes URL queries/fragments, local
-absolute paths, identifiers, and credential-like values. The full comparison
-baseline and inference-run economics remain local.
-Requests go from the Rust core directly to the selected provider; there is no
-Knov proxy or analytics service. OpenAI requests set `store: false`.
-Provider-side processing and retention remain governed by the selected
-provider's API terms and account settings.
+## What agents can read
 
-Workflow Discovery persists its interview transcript, reviewed workflow, and
-graph revision history locally, unlike ordinary chat. Answers may contain
-business information: submitting an answer for AI analysis sends bounded
-interview context directly to the selected provider. Skip, pause, review, and
-local corrections do not grant execution permissions. Model-derived facts
-remain hypotheses until explicitly reviewed. Removing an interview and
-**Delete everything** remove its app-owned workflow and graph history;
-this does not erase copies already processed by a provider.
+The app stores a SHA-256 hash and a short hint for each separately generated
+agent token. Snippets show plaintext tokens once for configuration in client
+software. **Add to Claude Desktop** writes the token into Claude Desktop's own
+settings file, only when you press it, and saves the previous version of that
+file next to it. Both are readable only by your macOS account. First connection, reported-name changes, new scopes, and wider
+ranges require approval. A deny rule overrides an allow rule. A user can pause
+all agents or revoke a client or rule; final authorization is checked before
+writing a response. See [MCP consent](autonomous-agent.md) for the protocol and
+scope details.
 
-Prediction requests do not contain complete browsing history, full URLs,
-absolute local paths, credentials, excluded activity, or unrelated historical
-events. The raw provider prompt is not stored. Historical retrieval, the
-heuristic baseline, outcome evaluation, aggregate accuracy metrics, and user
-feedback remain local. Disabling the experiment stops new prediction requests;
-pausing collection also suppresses prediction generation.
+| Scope | Typical returned content |
+| --- | --- |
+| profile | Facts and decisions you approved and notes you wrote, only those that fit the topic asked about; never suggestions, changed decisions or the inferred profile |
+| projects | Active projects (only those the agent may see, below), workflow titles and step summaries, goals |
+| recent_activity | Counts and durations by app and domain, editor counts |
+| search | Query-matched aggregates, plus approved facts and your notes only when profile is allowed |
+| raw_activity | Individual event times, app, sanitized title, and sanitized URL; with Git commits on, commit subjects as titles |
+| recent_activity + projects (`get_project_context`) | Per-project sessions, objectives, decisions, open items and completed work with provenance and dates, within the granted range; without projects, nothing project-specific |
 
-The work agent has no network path of its own. Its actions run on this Mac:
-it can open a credential-free web page or an application you have used in the
-workflow, save a draft to its own folder, or run one of eight fixed test
-commands (no shell, no custom arguments) inside a project folder you approved.
-Test commands are your project's own code and may themselves contact the
-network, as they would when you run them. Their output is trimmed, has the home
-path and credential-looking lines removed, and stays in SQLite. Pausing the
-agent stops all of this independently of collection.
+`get_project_context` reads only the range the grant allows: sessions that
+started inside it, and memory last supported inside it. What you confirmed or
+wrote in a note is included regardless of age, as your own statement about
+the project. The most recently active project, and other projects named as
+recently active, are chosen from that range only.
 
-Rendering activity history does not contact recorded websites. Knov uses local
-application icons or letter placeholders, and resource previews remain
-metadata-only links until the user explicitly opens a resource.
+### Which projects an agent can see
 
-## Credentials
+A project appearing on your Now page does not, by itself, make it visible to
+an agent. Each agent can be limited to selected projects (**Edit sharing →
+Projects this agent can see → Only selected projects…**). The default, and
+the state of every agent connected before this setting existed, is **All
+projects**. Choosing no project at all means the agent sees none.
 
-The settings and onboarding interfaces pass a newly entered key to a Rust
-command, which saves it to Keychain service `com.knov.desktop.llm`. Commands
-never return the key to the frontend.
+The limit is enforced by Memoprism for the approved agent identity, never from
+anything in the request:
 
-For source development only, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
-`AWS_BEDROCK_API_KEY` in the native process environment takes precedence over Keychain after a provider has
-been configured. Environment variables do not configure first-run provider
-selection, and Knov does not load `.env` files automatically. Environment
-variables may be visible to other processes with sufficient local privileges
-and should not be used for a distributed alpha build.
+- `get_projects` lists only selected projects (with their earlier names), and
+  leaves out workflows and goals that name a hidden project.
+- `get_project_context` treats a hidden project exactly like an unknown one
+  (same error); the default project and "other recent projects" are chosen
+  from selected projects only.
+- `report_project_update` to a hidden project is refused with the same error
+  as an unknown project, before any one-time approval is used.
+- `get_profile` and `search_context` leave out an approved fact, decision or note
+  naming a hidden project (as whole words), also when only a decision's reason or
+  what was ruled out names it. A fact that describes a hidden project
+  without naming it is still shared.
 
-## Retention
+A selection is stored as project ids, so it follows a renamed project.
+Changes to the project change agent access as follows:
 
-- Normal detailed activity is retained for a rolling 30 days.
-- Imported events from days 31–90 are temporary bootstrap data.
-- Temporary bootstrap data is deleted only after the first profile refresh
-  succeeds. A failed or unavailable provider leaves it in place for retry.
-- Profiles and corrections remain until removed through the app's controls.
-- Predictions, evaluations, and feedback remain local until removed through
-  **Delete everything**.
-- Agent state snapshots follow the 30-day activity window. Agent runs and the
-  action journal are kept for 90 days as an audit trail. Workflow evidence is
-  recomputed from the 30-day window; workflows you confirmed or dismissed keep
-  your decision but lose evidence once they stop recurring. Skills,
-  permissions, approved folders, goal reviews, and drafts remain until you
-  remove them or use **Delete everything**.
-- If installed, the extension does not persist completed activity events. An
-  unfinished active session may exist in Chrome session storage.
+- **Archive**: the project is not served to any agent (read or report) until
+  you restore it; the selection keeps it, so restoring returns the same access.
+- **Merge**: no agent gains the target project. Agents that could read the
+  target but not the source are listed in the merge preview as gaining the
+  source's content, and you confirm before merging. The source is removed
+  from every selection.
+- **Delete**: the project is removed from every selection. A project created
+  later with the same name is new and is shared with no agent until you add it.
+- **Turning reading off** for an agent that sees all projects stores every
+  current project except this one, so the agent's access only narrows;
+  projects created later are not shared until you add them.
 
-Expired normal activity is purged while the app is running, including while
-collection is paused. If the app is not running, purge execution is delayed
-until the next launch.
+The limit covers project-shaped data only. **Recent activity, search and raw
+activity are separate permissions and are not filtered by project**: their
+app, site and title aggregates or events can still show work on a hidden
+project, or activity behind a fact you rejected. Narrow or deny those scopes, or use exclusions, if that matters.
+Changes to an agent's project selection are recorded in the audit log as
+`project_access` with the number of projects, never their names.
 
-## Pause, exclusions, and deletion
+Search queries are included only when the grant permits them. For
+`get_project_context` that also covers search result pages and windows
+("… - Google Search"), memory items citing a search, session headlines
+(rebuilt without "Searched for …"), model summaries of sessions that had
+searches, and screen summaries. Raw URL query
+and fragment details are stripped by default. Text is filtered for common
+credentials, email-shaped tokens and local paths. Redaction is pattern-based and
+cannot reliably detect every private detail. Use exclusions and narrow scopes to
+control what agents receive. Raw access has explicit per-client expiry and a
+1-hour or 24-hour history range. Output is capped at 32 KiB for summary tools
+and 256 KiB for raw activity before framing.
 
-Desktop collection starts disabled and remains disabled until the user resumes
-it from the app. Desktop app exclusions are enforced by the Rust collector and
-ingestion core. If the optional extension is installed, its exclusions and
-pause state are enforced by the extension.
+When an app asks for your profile, the approval window lists the facts, decisions
+and notes it could read at that moment, built by the code that would answer it.
+Showing the list sends nothing and writes no audit row.
 
-The extension checks the desktop collection state before delivery and on its
-regular checkpoint. Events completed during a stale-policy window are discarded,
-not retained for later upload. Configure domain exclusions in both places when
-testing the extension.
+## What agents can write
 
-`Delete everything`:
+Agents can write one thing: a progress report about one of your projects,
+through `report_project_update` and the `project_updates` scope. It is off
+by default and never part of the setup wizard. Only an allow rule you create
+for that specific agent permits it; a rule for all agents can only deny it,
+and read permissions never imply it. Pausing all agents, revoking the agent or
+removing the rule stops it.
 
-- removes app-owned SQLite rows, including agent workflows, skills, runs,
-  permissions, approved folders, goal reviews, and snapshots
-- deletes Knov's agent `drafts` folder
-- resets settings to defaults
-- removes all configured provider credentials from Keychain or reports failure
-- creates a new pairing token
-- removes Knov's per-user Chrome Native Messaging manifest
+Reports are stored locally as agent-reported project memory, attributed to the
+approved agent (not to a name in the report), and never treated as confirmed.
+Report text is redacted, entries naming an excluded app or site are dropped,
+and the project must be one Memoprism already knows and the agent may see. You can review and delete
+reports and the items they created. The agent receives only counts back, and
+the audit log records the call without its contents.
 
-It does not promise forensic or cryptographic erasure. SQLite/WAL pages, APFS
-snapshots, backups, SSD behavior, crash remnants, and provider-held request data
-are outside that guarantee. The database file and Chrome extension storage are
-not removed by the in-app action. Clear the
-extension's site data or remove the extension to delete its pairing
-configuration.
+A report changes only that agent's own items. When it repeats something Memoprism
+observed or inferred, or another agent reported, it is attached to that item
+as supporting evidence only: the item keeps its provenance, source and
+retention, so deleting or excluding the activity behind it still removes it.
+A completion or decision that would resolve or replace such an item is
+stored as conflicting with it (shown as an uncertainty) and changes nothing;
+resolving it is yours to do, as for items you confirmed.
+
+Agent text cannot pose as another source. Markers such as "(confirmed)",
+"[inferred]" or "(reported by …)" are removed from report entries and from
+the agent's name, and briefs and chat context show provenance as a fixed
+tag at the start of a line ("- [reported by Codex] …", "- [confirmed] …",
+"- [inferred] …"; observed lines are unmarked).
+
+Reports are refused while capture is paused, while collection is off, or
+during an excluded time window, with the same error as any rejected report, so the agent learns
+nothing about your schedule.
+
+Each agent may store at most 50 reports per project in 24 hours, and a
+project holds at most 200 active agent-reported items; past either limit the
+report is refused with a stated reason and nothing is stored. Entries count
+against the item limit as they are stored, so one report never passes it:
+entries past the limit are left out and the response says how many and
+which limit applied. Each agent may also create at most 200 items per
+project in 24 hours, counting items later replaced or resolved, so repeated
+rewording cannot grow memory without bound. A report about
+an unknown project fails with the same error as a malformed one. The residual
+signal is that a stored report confirms the project exists; storing one also
+puts it in front of you in the project, and the daily limit bounds such probing.
+
+When a connection is approved, context leaves Memoprism for that agent's process.
+Claude, Cursor and Codex may send it to their cloud models. Their own terms
+apply. Revoking access stops future reads; it cannot recall prior copies.
+
+## Retention and deletion
+
+- Normal detailed activity is kept for a rolling 30 days. Up to 90 days of
+  selected history can be used temporarily for a first profile when the local
+  model is ready. Older bootstrap events are purged on successful profiling.
+  Asked about a time before that, Ask and Search say that its activity was deleted
+  and show only the decisions you saved then.
+- Profiles, confirmed facts, corrections, workflows and other derived documents remain until
+  changed, purged or deleted. Workflow mining follows the recent activity
+  window and preserves user reviews.
+- Agent reports, and memory items only they support, are kept for the same
+  rolling 30 days as activity.
+- The MCP audit log records time, agent, tool, scope, range, decision and counts.
+  For what was shared it also keeps the number of items of each kind and the ids
+  of the projects; names are looked up when the log is shown.
+  Returned response bodies and plaintext tokens are omitted. Audit rows are
+  retained for 90 days, decided requests for 30 days.
+- Diagnostics default to off. Local crash reports contain a timestamp with no
+  panic message, source location, or backtrace. Usage recording, when enabled,
+  stores allowlisted interaction types with no thread identifiers. Shared reports
+  contain only version, platform, architecture, period and aggregate counts.
+- Completed extension events are discarded after a delivery attempt instead of
+  being stored as a persistent queue.
+
+`Delete everything` clears live app-owned SQLite rows including sharing
+permissions and audits, clears crash records and legacy drafts, resets settings,
+rotates the extension pairing token and removes its Native Messaging manifest.
+It also attempts to remove old provider credentials. The action does not clear
+Chrome extension storage or the model file. The model is part of the app and
+has no separate removal control; it lives in the `models/` folder of Memoprism's
+data directory, which uninstalling the app does not delete on its own.
+
+### Undo
+
+Revoking or removing an agent, replacing its token, saying No to a fact, clearing
+your summary, removing a note and hiding a learned item can be undone for a few
+seconds. The change itself is immediate: the agent stops reading and the text
+leaves the database when you press the button, not when the offer ends. What Undo
+needs is held only in Memoprism's memory, for at most 60 seconds, and never written
+to disk; quitting or `Delete everything` drops it. Undoing a revoke restores the
+same rules, never wider ones. Only the hash of an earlier token is held.
+
+Logical deletion does not promise forensic erasure. SQLite/WAL pages, APFS
+snapshots, backups, exported files, and agent-held copies may persist. Database
+migration backups in the protected `backups` directory are described in
+[data migrations](data-migrations.md).

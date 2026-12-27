@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Daybreak">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#lilac)"/>
+  <path fill="#20153d" d="M15 79V21H30L50 44L70 21H85V79H68V48L50 68L32 48V79Z"/>
+  <path fill="#503c89" d="M15 21L32 48V79H15ZM50 44L70 21H85L50 68Z"/>
+  <path fill="#20153d" d="M50 40L63 54L50 69L37 54Z"/>
+  <path fill="url(#mint)" d="M46 10H54V44L60 55L50 65L40 55L46 44Z"/>
+  <path fill="#20153d" d="M50 66L39 85H46ZM50 66L54 85H61Z"/>
+  <path fill="#adfff0" d="M50 44L60 55L50 65Z"/>
+</svg>

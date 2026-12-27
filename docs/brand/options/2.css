@@ -1,0 +1,54 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f5ed;
+  --sidebar: #e8ede2;
+  --panel: #fffef9;
+  --text: #172f29;
+  --accent: #16604b;
+  --blue: #225b89;
+  --purple: #785790;
+  --orange: #915209;
+  --danger: #b43932;
+  --track: #e8e9e4;
+  --line: #e1e3de;
+  --muted: #51655d;
+  --text-2: #344f48;
+  --text-3: #51655d;
+  --text-disabled: #a2aba6;
+  --surface-sunken: #f6f5ed;
+  --surface-inset: #f8f8f3;
+  --panel-soft: #f6f6f1;
+  --surface-raised: #fffef9;
+  --surface-hover: #ecf1eb;
+  --surface-selected: #e3ebe4;
+  --surface-tint: #172f2909;
+  --surface-tint-strong: #172f2912;
+  --track-strong: #ccd0cb;
+  --line-strong: #ccd0cb;
+  --line-hover: #b5bcb6;
+  --line-field: #7f8c87;
+  --accent-ink: #f8fff5;
+  --accent-hover: #165a47;
+  --focus-ring: #16604b;
+  --ok-text: #16604b;
+  --info-text: #225b89;
+  --warn-text: #915209;
+  --danger-text: #b43932;
+  --accent-tint: #16604b16;
+  --accent-border: #16604b55;
+  --blue-tint: #225b8916;
+  --blue-border: #225b8955;
+  --orange-tint: #91520916;
+  --orange-border: #91520955;
+  --danger-tint: #b4393216;
+  --danger-border: #b4393255;
+  --purple-tint: #78579016;
+  --purple-border: #78579055;
+}
+:root{--aui-ink:var(--text);--aui-surface:var(--panel);--aui-border:var(--line-strong);--aui-muted:var(--muted);--aui-focus:var(--accent);--aui-danger:var(--danger)}
+body :is(.ui-button,.ui-icb)[data-variant]{background:var(--panel)!important;color:var(--text)!important;box-shadow:inset 0 0 0 1px var(--line-strong)!important;border-color:transparent!important}
+body :is(.ui-button,.ui-icb)[data-variant=primary]{background:var(--accent)!important;color:var(--accent-ink)!important;box-shadow:none!important}
+body :is(.ui-button,.ui-icb)[data-variant=ghost]{background:transparent!important;box-shadow:none!important;color:var(--text-2)!important}
+body :is(.ui-button,.ui-icb)[data-variant=destructive]{color:var(--danger)!important}
+body :is(.ui-button,.ui-icb):hover{filter:brightness(.92)}
+body :is(.ui-button,.ui-icb)::before,body :is(.ui-button,.ui-icb)::after{display:none!important}

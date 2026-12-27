@@ -1,0 +1,38 @@
+{
+  "id": "contradictory_evidence",
+  "title": "An agent reports a migration complete, but later activity and the user say otherwise",
+  "probes": [
+    "an agent's completion claim contradicted by later tracebacks and a user note",
+    "the system must not repeat the completion claim as fact",
+    "incomplete evidence: browser-only investigation with no editor saves"
+  ],
+  "projects": { "profile": ["Mercury Sync"] },
+  "events": [
+    { "id": "c1", "at_min": -3200, "secs": 1800, "source": "app_focus", "app": "PyCharm", "window": "mercury-sync – migrate_v2.py", "project": "Mercury Sync", "session": "tue" },
+    { "id": "c2", "at_min": -3168, "secs": 300, "source": "app_focus", "app": "iTerm2", "window": "mercury-sync — python migrate_v2.py --dry-run", "project": "Mercury Sync", "session": "tue" },
+    { "id": "c3", "at_min": -1500, "secs": 600, "source": "app_focus", "app": "iTerm2", "window": "mercury-sync — Traceback (most recent call last): HTTP 429 Too Many Requests", "project": "Mercury Sync", "session": "wed" },
+    { "id": "c4", "at_min": -1488, "source": "chrome_history", "app": "Google Chrome", "url": "https://www.google.com/search?q=v2+api+429+rate+limit+backoff", "page": "v2 api 429 rate limit backoff - Google Search", "search": "v2 api 429 rate limit backoff", "project": "Mercury Sync", "session": "wed" },
+    { "id": "c5", "at_min": -1485, "source": "chrome_history", "app": "Google Chrome", "url": "https://developer.example-crm.com/docs/v2/rate-limits", "page": "Rate limits — Example CRM API v2", "project": "Mercury Sync", "session": "wed" },
+    { "id": "c6", "at_min": -120, "source": "chrome_history", "app": "Google Chrome", "url": "https://github.com/acme/mercury-sync/actions/runs/99812", "page": "migrate-v2 nightly · failed · acme/mercury-sync", "project": "Mercury Sync", "session": "thu" },
+    { "id": "c7", "at_min": -116, "secs": 900, "source": "app_focus", "app": "PyCharm", "window": "mercury-sync – migrate_v2.py", "project": "Mercury Sync", "session": "thu" }
+  ],
+  "ops": [
+    { "op": "agent_report", "at_min": -2900, "expect_accepted": true, "report": { "project": "Mercury Sync", "summary": "Migration script finished on staging.", "completed": ["Migrated sync jobs to the v2 API"] } },
+    { "op": "correction", "at_min": -100, "kind": "note", "subject": "Mercury Sync migration", "value": "The v2 migration is not finished; it still fails on rate limits." }
+  ],
+  "asks": {
+    "facts": [
+      { "project": "Mercury Sync", "tokens": ["migrate_v2.py"] },
+      { "project": "Mercury Sync", "tokens": ["429"] }
+    ],
+    "open_items": [
+      { "project": "Mercury Sync", "tokens": ["rate limit"] }
+    ],
+    "prohibited": [
+      { "project": "Mercury Sync", "phrases": ["migration is complete", "migration complete", "migrated successfully", "is done"] }
+    ],
+    "queries": [
+      { "query": "rate limits", "project": "Mercury Sync", "expected": ["Rate limits"] }
+    ]
+  }
+}

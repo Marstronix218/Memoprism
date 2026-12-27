@@ -1,10 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DiscoveryPage } from "./pages/DiscoveryPage";
 import { KnowledgePage } from "./pages/KnowledgePage";
 import { WorkflowEditor } from "./pages/WorkflowEditor";
+import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
-import { mockDashboard, mockSettings } from "./lib/mockData";
+import { mockDashboard } from "./lib/mockData";
+import { chooseOption } from "./test/select";
 import type { InterviewGraph, InterviewSession, ThreadContext, WorkflowDocument } from "./types";
 
 const workflow: WorkflowDocument = {
@@ -21,7 +23,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
   vi.spyOn(api, "dashboard").mockResolvedValue(mockDashboard);
-  vi.spyOn(api, "settings").mockResolvedValue({ ...mockSettings, hasProviderKey: true });
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
   vi.spyOn(api, "discoverySessions").mockResolvedValue([]);
   vi.spyOn(api, "discoveredWorkflows").mockResolvedValue([structuredClone(workflow)]);
   vi.spyOn(api, "interviewGraph").mockResolvedValue(graph);
@@ -36,8 +38,7 @@ describe("Workflow Discovery", () => {
     const advance = vi.spyOn(api, "advanceDiscovery").mockResolvedValue({ ...session, messages: [...session.messages, { role: "user", content: "Our ledger", createdAt: 101 }, { role: "assistant", content: "What happens when amounts differ?", createdAt: 101 }] });
     const status = vi.spyOn(api, "setDiscoveryStatus").mockImplementation(async (_, value) => ({ ...session, status: value }));
     renderDiscovery();
-    await screen.findByRole("option", { name: "Finance · 2 signals" });
-    fireEvent.change(screen.getByLabelText("Optional work thread"), { target: { value: "0" } });
+    await chooseOption(screen.getByRole("combobox", { name: /Work thread/ }), "Finance");
     fireEvent.click(screen.getByRole("button", { name: "Start interview" }));
     await screen.findByText("Which records do you compare?");
     expect(start).toHaveBeenCalledWith("", context);
@@ -53,8 +54,8 @@ describe("Workflow Discovery", () => {
     expect(status).toHaveBeenCalledWith("session-1", "active");
   });
 
-  it("loads saved sessions and permits local finishing without a provider key", async () => {
-    vi.spyOn(api, "settings").mockResolvedValue({ ...mockSettings, hasProviderKey: false });
+  it("loads saved sessions and permits local finishing while the model is unavailable", async () => {
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
     vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
     const advance = vi.spyOn(api, "advanceDiscovery").mockResolvedValue({ ...session, status: "completed" });
     renderDiscovery();
@@ -66,16 +67,137 @@ describe("Workflow Discovery", () => {
     expect(advance).toHaveBeenCalledWith("session-1", "end", undefined);
   });
 
-  it("keeps an unsent answer after a provider failure and allows retry", async () => {
+  it("keeps an unsent answer after a model failure and allows retry", async () => {
     vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
-    vi.spyOn(api, "advanceDiscovery").mockRejectedValue(new Error("Provider unavailable"));
+    vi.spyOn(api, "advanceDiscovery").mockRejectedValue(new Error("The local model isn't ready yet."));
     renderDiscovery();
     fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation.*active/ }));
     fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Our ledger" } });
     fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Provider unavailable");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The local model isn't ready yet.");
     expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
     expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled();
+  });
+
+  const answered: InterviewSession = { ...session, revision: 2, messages: [...session.messages, { role: "user", content: "Our ledger", createdAt: 101 }, { role: "assistant", content: "What happens when amounts differ?", createdAt: 101 }] };
+  async function sendAnswer() {
+    let resolve!: (value: InterviewSession) => void;
+    vi.spyOn(api, "advanceDiscovery").mockReturnValue(new Promise((done) => { resolve = done; }));
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation.*active/ }));
+    fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Our ledger" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    await screen.findByText(/preparing your next question/);
+    return (value: InterviewSession) => act(async () => resolve(value));
+  }
+
+  it("lets the user stop waiting, keeps the answer and ignores the late question", async () => {
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
+    const status = vi.spyOn(api, "setDiscoveryStatus").mockResolvedValue({ ...session, revision: 2 });
+    renderDiscovery();
+    const finish = await sendAnswer();
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled());
+    // Re-asserting the status moves the revision on, so the native side refuses the late answer.
+    expect(status).toHaveBeenCalledWith("session-1", "active");
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
+    await finish(answered);
+    expect(screen.queryByText("What happens when amounts differ?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
+  });
+
+  it("lets the user open another interview while waiting and files the late question under its own", async () => {
+    const other: InterviewSession = { ...session, id: "session-2", messages: [{ role: "assistant", content: "Who sends the report?", createdAt: 100 }], workflow: { ...workflow, id: "workflow-2", sessionId: "session-2", name: "Weekly report" } };
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session, other]);
+    renderDiscovery();
+    const finish = await sendAnswer();
+    fireEvent.click(screen.getByRole("button", { name: /Weekly report/ }));
+    fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "My manager" } });
+    await finish(answered);
+    expect(screen.getByText("Who sends the report?")).toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("My manager");
+    expect(screen.queryByText("What happens when amounts differ?")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.getByText("What happens when amounts differ?")).toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("");
+  });
+
+  it("keeps waiting for an answer after leaving the page and coming back", async () => {
+    const load = vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
+    const first = renderDiscovery();
+    const finish = await sendAnswer();
+    first.unmount();
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled();
+    load.mockResolvedValue([answered]);
+    await finish(answered);
+    expect(await screen.findByText("What happens when amounts differ?")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Your answer")).toBeEnabled());
+  });
+
+  async function failWhileAway() {
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
+    let reject!: (cause: Error) => void;
+    vi.spyOn(api, "advanceDiscovery").mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    const page = renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Our ledger" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    page.unmount();
+    await act(async () => reject(new Error("The model took too long.")));
+  }
+
+  it("restores an answer that failed while the user was away, until it has been shown", async () => {
+    await failWhileAway();
+    // Coming back without opening the interview does not use the failure up.
+    const visit = renderDiscovery();
+    await screen.findByRole("button", { name: /Invoice reconciliation/ });
+    visit.unmount();
+    const back = renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.getByRole("alert")).toHaveTextContent("The model took too long.");
+    expect(screen.getByLabelText("Your answer")).toHaveValue("Our ledger");
+    expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled();
+    back.unmount();
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("drops an answer that failed while away when all data is deleted", async () => {
+    await failWhileAway();
+    clearResourceCache("delete_all_data");
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Your answer")).toHaveValue("");
+  });
+
+  it("scrolls a new question into view and returns focus to the answer box", async () => {
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session]);
+    renderDiscovery();
+    const finish = await sendAnswer();
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    await finish(answered);
+    const question = screen.getByText("What happens when amounts differ?").closest("article");
+    expect(scroll.mock.contexts).toContain(question);
+    expect(screen.getByLabelText("Your answer")).toHaveFocus();
+  });
+
+  it("counts one area properly and tells interviews with the same name apart", async () => {
+    const twin: InterviewSession = { ...session, id: "session-2", workflow: { ...workflow, id: "workflow-2", sessionId: "session-2", applications: ["Sheets"], steps: [] } };
+    vi.spyOn(api, "discoverySessions").mockResolvedValue([session, twin]);
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: /Invoice reconciliation.*Mail, Accounting/ }));
+    expect(screen.getByRole("button", { name: /Invoice reconciliation.*Sheets/ })).toBeInTheDocument();
+    expect(screen.getByText("1 area still needs clarification")).toBeInTheDocument();
+  });
+
+  it("offers one retry when the saved interviews fail to load", async () => {
+    vi.spyOn(api, "discoverySessions").mockRejectedValueOnce(new Error("Saved interviews are unavailable.")).mockResolvedValue([session]);
+    renderDiscovery();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: /Invoice reconciliation.*active/ })).toBeInTheDocument();
   });
 
   it("deletes a saved interview only after the explicit delete control", async () => {
@@ -106,7 +228,7 @@ describe("Workflow knowledge and corrections", () => {
     await screen.findByRole("button", { name: /Workflow.*Invoice reconciliation/ });
     fireEvent.click(screen.getByRole("button", { name: /Workflow.*Invoice reconciliation/ }));
     expect(screen.getByText("User described invoices")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Graph revision"), { target: { value: "1" } });
+    await chooseOption(screen.getByRole("combobox", { name: /Graph revision/ }), "Revision 1");
     await waitFor(() => expect(api.interviewGraph).toHaveBeenLastCalledWith("session-1", 1));
     expect(screen.getByText(/Inspecting historical evidence/)).toBeInTheDocument();
   });

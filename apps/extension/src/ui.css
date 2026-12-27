@@ -1,6 +1,52 @@
 :root {
-  color: #252229;
-  background: #f4f0e8;
+  /* Iris brand palette, shared with the desktop app. */
+  color-scheme: dark;
+  --bg: #10111c;
+  --sidebar: #151626;
+  --panel: #191b2b;
+  --text: #f6f5ff;
+  --accent: #bdaaff;
+  --blue: #79dbd4;
+  --purple: #f5aad9;
+  --orange: #ffc77a;
+  --danger: #ff908e;
+  --track: #2f3140;
+  --line: #363747;
+  --muted: #a4a6c3;
+  --text-2: #c9c9df;
+  --text-3: #a4a6c3;
+  --text-disabled: #717280;
+  --surface-sunken: #10111c;
+  --surface-inset: #202231;
+  --panel-soft: #222433;
+  --surface-raised: #242636;
+  --surface-hover: #26263c;
+  --surface-selected: #2d2c44;
+  --surface-tint: #f6f5ff09;
+  --surface-tint-strong: #f6f5ff12;
+  --track-strong: #4a4b5a;
+  --line-strong: #4a4b5a;
+  --line-hover: #60616f;
+  --line-field: #9393a0;
+  --accent-ink: #20153d;
+  --accent-hover: #c4b3ff;
+  --focus-ring: #bdaaff;
+  --ok-text: #bdaaff;
+  --info-text: #79dbd4;
+  --warn-text: #ffc77a;
+  --danger-text: #ff908e;
+  --accent-tint: #bdaaff16;
+  --accent-border: #bdaaff55;
+  --blue-tint: #79dbd416;
+  --blue-border: #79dbd455;
+  --orange-tint: #ffc77a16;
+  --orange-border: #ffc77a55;
+  --danger-tint: #ff908e16;
+  --danger-border: #ff908e55;
+  --purple-tint: #f5aad916;
+  --purple-border: #f5aad955;
+  color: var(--text);
+  background: var(--bg);
   font-family:
     Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
@@ -13,9 +59,7 @@
 body {
   margin: 0;
   min-width: 340px;
-  background:
-    radial-gradient(circle at top right, rgb(175 200 180 / 35%), transparent 32%),
-    #f4f0e8;
+  background: var(--bg);
 }
 
 button,
@@ -26,6 +70,7 @@ textarea {
 }
 
 button {
+  color: inherit;
   cursor: pointer;
 }
 
@@ -67,7 +112,7 @@ h2 {
 .eyebrow,
 .label {
   margin: 0;
-  color: #706a72;
+  color: var(--text-3);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.1em;
@@ -83,10 +128,10 @@ h2 {
 .current-card,
 .panel,
 .privacy-note {
-  border: 1px solid rgb(50 45 53 / 10%);
+  border: 1px solid var(--line);
   border-radius: 16px;
-  background: rgb(255 253 248 / 88%);
-  box-shadow: 0 8px 24px rgb(38 34 41 / 6%);
+  background: var(--panel);
+  box-shadow: none;
 }
 
 .status-card {
@@ -102,7 +147,7 @@ h2 {
 
 .status-line p {
   margin: 4px 0 14px;
-  color: #706a72;
+  color: var(--text-3);
   font-size: 12px;
 }
 
@@ -112,18 +157,18 @@ h2 {
   flex: 0 0 auto;
   margin-top: 4px;
   border-radius: 50%;
-  background: #b15b35;
-  box-shadow: 0 0 0 4px rgb(177 91 53 / 12%);
+  background: var(--orange);
+  box-shadow: 0 0 0 4px var(--orange-tint);
 }
 
 .status-dot.connected {
-  background: #30775c;
-  box-shadow: 0 0 0 4px rgb(48 119 92 / 12%);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-tint);
 }
 
 .status-dot.paused {
-  background: #74717a;
-  box-shadow: 0 0 0 4px rgb(116 113 122 / 12%);
+  background: var(--text-3);
+  box-shadow: 0 0 0 4px var(--surface-tint);
 }
 
 .primary,
@@ -137,17 +182,17 @@ h2 {
 .primary {
   width: 100%;
   border: 0;
-  color: white;
-  background: #234c3d;
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 
 .primary:hover {
-  background: #193a2e;
+  background: var(--accent-hover);
 }
 
 .secondary {
-  border: 1px solid #c9c2b9;
-  color: #39333c;
+  border: 1px solid var(--line-field);
+  color: var(--text-2);
   background: transparent;
 }
 
@@ -167,7 +212,7 @@ h2 {
 .muted {
   overflow: hidden;
   margin: 0;
-  color: #706a72;
+  color: var(--text-3);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -177,8 +222,8 @@ h2 {
   margin: 10px 0 0;
   padding: 11px;
   border-radius: 10px;
-  color: #71442e;
-  background: #f5dfce;
+  color: var(--warn-text);
+  background: var(--orange-tint);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -188,13 +233,13 @@ footer {
   align-items: center;
   justify-content: space-between;
   margin-top: 14px;
-  color: #706a72;
+  color: var(--text-3);
   font-size: 11px;
 }
 
 .link-button {
   border: 0;
-  color: #234c3d;
+  color: var(--accent);
   background: transparent;
   font-weight: 700;
 }
@@ -212,7 +257,7 @@ footer {
 .options-header p:last-child {
   max-width: 620px;
   margin: 8px 0 0;
-  color: #625d65;
+  color: var(--text-2);
   line-height: 1.55;
 }
 
@@ -224,7 +269,7 @@ footer {
 
 .section-help,
 .privacy-note p {
-  color: #625d65;
+  color: var(--text-2);
   line-height: 1.55;
 }
 
@@ -232,7 +277,7 @@ label {
   display: grid;
   gap: 7px;
   margin-top: 18px;
-  color: #39333c;
+  color: var(--text-2);
   font-size: 13px;
   font-weight: 700;
 }
@@ -241,11 +286,11 @@ input,
 select,
 textarea {
   width: 100%;
-  border: 1px solid #c9c2b9;
+  border: 1px solid var(--line-field);
   border-radius: 10px;
   outline: none;
-  color: #252229;
-  background: #fffdf8;
+  color: var(--text);
+  background: var(--surface-sunken);
 }
 
 input {
@@ -267,8 +312,8 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: #477865;
-  box-shadow: 0 0 0 3px rgb(71 120 101 / 13%);
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 
 .button-row {
@@ -284,16 +329,21 @@ textarea:focus {
 .form-result {
   min-height: 20px;
   margin: 12px 0 0;
-  color: #30775c;
+  color: var(--accent);
   font-size: 13px;
 }
 
 .form-result.error {
-  color: #a34333;
+  color: var(--danger);
 }
 
 code {
   padding: 2px 5px;
   border-radius: 5px;
-  background: #eee8dd;
+  background: var(--surface-inset);
+}
+
+:where(button, a):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
 }

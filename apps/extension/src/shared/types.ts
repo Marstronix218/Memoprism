@@ -1,5 +1,7 @@
+import type { BrowserKey } from "./browser";
+
 export const PROTOCOL_VERSION = 1 as const;
-export const NATIVE_HOST_NAME = "com.knov.companion";
+export const NATIVE_HOST_NAME = "com.memoprism.companion";
 
 export type TransportMode = "native" | "localhost";
 
@@ -16,7 +18,15 @@ export interface ExtensionConfig {
   transport: TransportMode;
   endpoint: string;
   pairingToken: string;
+  /** Sites excluded here, in the extension's own options. */
   excludedDomains: string[];
+  /** Sites excluded in the Memoprism Mac app; merged with `excludedDomains`. */
+  desktopExcludedDomains: string[];
+  /**
+   * False while the Mac app is off, paused, or inside an excluded time
+   * window. Never changes the user's own `collectionEnabled` choice.
+   */
+  desktopCollectionAllowed: boolean;
 }
 
 export interface ActivePage {
@@ -36,7 +46,7 @@ export interface BrowserActivityEvent {
   id: string;
   kind: "browser_focus";
   source: "chrome_extension";
-  browser: "chrome";
+  browser: BrowserKey;
   browserProfileId: string;
   url: string;
   title: string;
@@ -48,6 +58,7 @@ export interface BrowserActivityEvent {
 
 export interface RuntimeStatus {
   collectionEnabled: boolean;
+  pausedByDesktop: boolean;
   connection: ConnectionState;
   connectionMessage: string;
   lastConnectedAt?: string;
@@ -78,6 +89,10 @@ export interface NativeRequest {
   pairingToken: string;
   sentAt: string;
   type: "status" | "events";
+  /** The Memoprism profile this extension is bound to. */
+  browserProfileId?: string;
+  /** The browser this extension runs in. */
+  browser?: BrowserKey;
   payload?: EventBatch;
 }
 
@@ -90,4 +105,7 @@ export interface NativeResponse {
   acceptedEventIds?: string[];
   collectionEnabled?: boolean;
   excludedDomains?: string[];
+  captureState?: "capturing" | "paused" | "off";
+  pausedUntil?: number | null;
+  inExcludedWindow?: boolean;
 }

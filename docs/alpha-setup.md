@@ -1,10 +1,10 @@
-# Alpha setup
+# Source beta setup
 
 ## Supported environment
 
 The tested target is an Apple Silicon Mac running macOS 26 with Google Chrome
-120 or newer. This source alpha is not signed, notarized, or packaged for
-consumer installation.
+120 or newer. This page is for running Memoprism from source. To install a
+packaged build, see the [tester guide](../TESTERS.md).
 
 Install:
 
@@ -36,10 +36,7 @@ npm install
 npm run dev:desktop
 ```
 
-The first launch enables a login item and creates the SQLite database in the
-Tauri application-data directory. Complete the setup wizard with a real provider
-key; the initial profile cannot succeed without one. After onboarding, use the
-sidebar control to resume live desktop collection.
+The first launch creates the SQLite database in the Tauri application-data directory. Collection begins after the user finishes setup. Launch at login is off by default. The wizard guides collection, exclusions, local model download, and connecting an agent.
 
 ### macOS Accessibility
 
@@ -47,32 +44,18 @@ The setup wizard can open:
 
 **System Settings → Privacy & Security → Accessibility**
 
-Allow the running Knov development process when prompted. Without
+Allow the running Memoprism development process when prompted. Without
 Accessibility permission, collection is degraded: the app may identify
 foreground applications, but it cannot reliably read active-window titles.
-Permission does not give Knov a feature for recording keys, screenshots,
+Permission does not give Memoprism a feature for recording keys, screenshots,
 clipboard data, or document bodies.
 
 After changing permission, restart the Tauri app if macOS does not apply it to
 the active development process.
 
-## BYOK provider setup
+## Local model and agent setup
 
-Choose OpenAI or Anthropic in onboarding or Settings and paste an API key. Save
-stores the key in macOS Keychain; **Test connection** makes a direct request to
-the selected provider.
-
-After a provider has been configured through the app, a source-development
-session can override its Keychain credential through the environment:
-
-```sh
-ANTHROPIC_API_KEY="your-key" npm run dev:desktop
-```
-
-An environment value takes precedence over Keychain, but it does not configure
-the initial provider selection by itself. The first-run wizard still requires an
-entered key. Do not commit keys. Knov does not automatically read `.env`
-files.
+Memoprism downloads the pinned Qwen3 4B model on first launch. Memoprism verifies its SHA-256 and launches the bundled local llama.cpp engine. You can continue onboarding without waiting for the model. Follow the [README](../README.md#connect-an-ai-agent) to connect Claude Desktop, Claude Code, Cursor or Codex. No provider credentials are needed.
 
 ## Optional Chrome extension setup
 
@@ -86,7 +69,7 @@ depend on extension installation or pairing.
 From the repository root:
 
 ```sh
-npm run build --workspace @knov/chrome-extension
+npm run build --workspace @memoprism/chrome-extension
 ```
 
 In Chrome:
@@ -105,7 +88,7 @@ installation, in which case the Native Messaging manifest must be regenerated.
 ```sh
 cargo build \
   --manifest-path apps/desktop/src-tauri/Cargo.toml \
-  --bin knov-native-host
+  --bin memoprism-native-host
 ```
 
 ### 3. Register the helper with Chrome
@@ -114,40 +97,40 @@ Run the following from the repository root after replacing the extension ID.
 The Node command writes only Chrome's per-user Native Messaging manifest.
 
 ```sh
-KNOV_REPO="$(pwd)"
-KNOV_EXTENSION_ID="replace-with-the-32-character-id"
-KNOV_HOST="$KNOV_REPO/apps/desktop/src-tauri/target/debug/knov-native-host"
-KNOV_MANIFEST_DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
+MEMOPRISM_REPO="$(pwd)"
+MEMOPRISM_EXTENSION_ID="replace-with-the-32-character-id"
+MEMOPRISM_HOST="$MEMOPRISM_REPO/apps/desktop/src-tauri/target/debug/memoprism-native-host"
+MEMOPRISM_MANIFEST_DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
 
-mkdir -p "$KNOV_MANIFEST_DIR"
+mkdir -p "$MEMOPRISM_MANIFEST_DIR"
 node -e '
 const fs = require("fs");
 const [path, host, extensionId] = process.argv.slice(1);
 fs.writeFileSync(path, JSON.stringify({
-  name: "com.knov.companion",
-  description: "Knov local activity bridge",
+  name: "com.memoprism.companion",
+  description: "Memoprism local activity bridge",
   path: host,
   type: "stdio",
   allowed_origins: [`chrome-extension://${extensionId}/`]
 }, null, 2) + "\n");
 ' \
-  "$KNOV_MANIFEST_DIR/com.knov.companion.json" \
-  "$KNOV_HOST" \
-  "$KNOV_EXTENSION_ID"
+  "$MEMOPRISM_MANIFEST_DIR/com.memoprism.companion.json" \
+  "$MEMOPRISM_HOST" \
+  "$MEMOPRISM_EXTENSION_ID"
 ```
 
 Verify the registration:
 
 ```sh
-test -x "$KNOV_HOST"
+test -x "$MEMOPRISM_HOST"
 node -e '
 const fs = require("fs");
 const path = process.argv[1];
 const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
-if (manifest.name !== "com.knov.companion") process.exit(1);
+if (manifest.name !== "com.memoprism.companion") process.exit(1);
 console.log(manifest.path);
 console.log(manifest.allowed_origins[0]);
-' "$KNOV_MANIFEST_DIR/com.knov.companion.json"
+' "$MEMOPRISM_MANIFEST_DIR/com.memoprism.companion.json"
 ```
 
 Restart Chrome after creating or changing the manifest.
@@ -165,8 +148,8 @@ Keep the Tauri app running so it creates the database and its protected
 per-user Native Messaging socket.
 
 ```sh
-KNOV_DB="$HOME/Library/Application Support/com.knov.desktop/knov.sqlite3"
-sqlite3 "$KNOV_DB" \
+MEMOPRISM_DB="$HOME/Library/Application Support/com.memoprism.desktop/memoprism.sqlite3"
+sqlite3 "$MEMOPRISM_DB" \
   'SELECT pairing_token FROM extension_state WHERE singleton=1;'
 ```
 
@@ -174,7 +157,7 @@ If that path is absent, locate the database without modifying it:
 
 ```sh
 find "$HOME/Library/Application Support" \
-  -name knov.sqlite3 -print
+  -name memoprism.sqlite3 -print
 ```
 
 Open the extension's **Details → Extension options**, leave transport set to
@@ -201,25 +184,22 @@ authentication, but it has no TLS and is not the intended release transport.
 
 ## Optional companion behavior to verify manually
 
-- Pause desktop collection in the app and pause extension collection in the
-  extension popup. These controls are not synchronized in this build.
-- Add sensitive domains to both the desktop and extension exclusion lists.
-  The extension options expose its list; the desktop Rust setting exists, but
-  use the desktop and extension exclusion editors for their respective sources.
+- Pause capture in Memoprism and confirm the extension reports the desktop pause, stops tracking, and resumes automatically on expiry or resume.
+- Add a sensitive domain in desktop Settings and verify the extension merges that exclusion with its own local rules.
 - Closing the development process stops collection and the local bridge.
 - Launch at login is controlled from desktop Settings.
 
 ## Reset and uninstall
 
 The in-app **Delete everything** action removes app-owned database rows, resets
-settings, attempts to remove both provider Keychain entries, and rotates the
-pairing token. It removes Knov's Native Messaging manifest but does not
+settings, attempts to remove legacy provider Keychain entries, and rotates the
+pairing token. It removes Memoprism's Native Messaging manifest but does not
 clear Chrome extension storage.
 
 To remove the manual host registration after stopping Chrome:
 
 ```sh
-rm "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.knov.companion.json"
+rm "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.memoprism.companion.json"
 ```
 
 This removes only that exact manifest. Remove the unpacked extension from

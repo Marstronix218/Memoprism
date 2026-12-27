@@ -1,0 +1,197 @@
+name: Tester build
+
+# Run by hand from the Actions tab. It attaches a DMG to a *draft* GitHub
+# Release, which only people with write access to this repository can see.
+# Publishing the draft is a separate, manual step: this repository is public, so
+# a published DMG can be downloaded by anyone. See docs/releasing.md.
+#
+# There is deliberately no tag trigger. Publishing the draft creates the tag,
+# which would start a second build. The DMG is also never uploaded as a workflow
+# artifact, because any signed-in GitHub user can download those.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tester-build
+
+jobs:
+  build:
+    # Apple Silicon. fetch-llama.sh and the helper's file name are arm64 only.
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Build steps run dependency code; don't leave a write token in git.
+          persist-credentials: false
+
+      - name: Check the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          package="$(jq -r .version apps/desktop/package.json)"
+          crate="$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop/src-tauri/Cargo.toml | head -1)"
+          if [ "$version" != "$package" ] || [ "$version" != "$crate" ]; then
+            echo "::error::Versions differ: tauri.conf.json $version, package.json $package, Cargo.toml $crate."
+            exit 1
+          fi
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          tags="$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')"
+          if grep -qxF "v$version" <<< "$releases"$'\n'"$tags"; then
+            echo "::error::v$version already has a release, a draft or a tag. Raise the version, or delete the old draft."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # All six secrets: Developer ID signed and notarized. None: ad-hoc signed,
+      # and testers approve the app once in System Settings. Some: stop, rather
+      # than quietly send out the wrong kind of build.
+      - name: Choose the signing mode
+        id: signing
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          set=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!name}" ]; then set=$((set + 1)); else missing="$missing $name"; fi
+          done
+          if [ "$set" -eq 6 ]; then
+            echo "mode=developer-id" >> "$GITHUB_OUTPUT"
+            echo "Signing with a Developer ID and notarizing."
+          elif [ "$set" -eq 0 ]; then
+            echo "mode=ad-hoc" >> "$GITHUB_OUTPUT"
+            echo "No Apple secrets; building an ad-hoc signed app."
+          else
+            echo "::error::Some Apple secrets are set but these are missing:$missing"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - run: npm ci
+
+      - name: Test
+        run: |
+          npm run typecheck
+          npm test
+          npm run test:rust
+
+      - name: Fetch the model runtime
+        run: npm run fetch:llama --workspace @memoprism/desktop
+
+      - name: Import the Developer ID certificate
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          certificate="$RUNNER_TEMP/certificate.p12"
+          password="$(openssl rand -hex 16)"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -f pkcs12 -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          rm "$certificate"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+
+      - name: Sign the model runtime
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: apps/desktop/scripts/sign-llama.sh
+
+      - name: Build the app and DMG
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+          SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          # Prefills the Feedback button's recipient. It ends up in the app.
+          MEMOPRISM_FEEDBACK_EMAIL: ${{ vars.MEMOPRISM_FEEDBACK_EMAIL }}
+        run: |
+          # Overrides the ad-hoc "-" in tauri.conf.json, so set it only when real.
+          if [ "$MODE" = developer-id ]; then export APPLE_SIGNING_IDENTITY="$SIGNING_IDENTITY"; fi
+          npm run build:desktop
+
+      - name: Find the DMG
+        id: dmg
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dmg="apps/desktop/src-tauri/target/release/bundle/dmg/Memoprism_${VERSION}_aarch64.dmg"
+          test -f "$dmg"
+          echo "path=$dmg" >> "$GITHUB_OUTPUT"
+
+      # Notarizing the DMG covers everything inside it. A rejected submission
+      # gets no ticket, so stapling fails and the job stops.
+      - name: Notarize
+        if: steps.signing.outputs.mode == 'developer-id'
+        env:
+          DMG: ${{ steps.dmg.outputs.path }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$DMG"
+
+      - name: Check the DMG
+        env:
+          DMG: ${{ steps.dmg.outputs.path }}
+          MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          if [ "$MODE" = developer-id ]; then
+            apps/desktop/scripts/verify-dmg.sh "$DMG" --notarized
+          else
+            apps/desktop/scripts/verify-dmg.sh "$DMG"
+          fi
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DMG: ${{ steps.dmg.outputs.path }}
+          MODE: ${{ steps.signing.outputs.mode }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "Memoprism early access for Apple Silicon Macs on macOS 26 or later."
+            echo
+            echo "1. Open the \`.dmg\` below and drag **Memoprism** into **Applications**."
+            if [ "$MODE" = developer-id ]; then
+              echo "2. Open Memoprism from Applications."
+            else
+              echo "2. Open Memoprism from Applications. macOS will say it can't verify the app: click **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway**."
+            fi
+            echo "3. Follow the four setup steps."
+            echo
+            echo "Read the [tester guide](https://github.com/$GITHUB_REPOSITORY/blob/main/TESTERS.md) first. It covers what Memoprism records and how to remove it."
+            echo
+            echo "SHA-256: \`$(shasum -a 256 "$DMG" | awk '{print $1}')\`"
+          } > "$notes"
+          gh release create "v$VERSION" "$DMG" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --prerelease \
+            --title "Memoprism $VERSION (early access)" --notes-file "$notes"
+          {
+            echo "### Draft release v$VERSION ($MODE signed)"
+            echo
+            echo "Nobody outside this repository can see it yet. Try the DMG on a Mac using the checklist in docs/releasing.md before you share or publish it."
+          } >> "$GITHUB_STEP_SUMMARY"

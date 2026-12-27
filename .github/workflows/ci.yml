@@ -47,4 +47,5 @@ jobs:
       - run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
       - run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features chrome-extension -- -D warnings
+      - run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features e2e -- -D warnings
       - run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
