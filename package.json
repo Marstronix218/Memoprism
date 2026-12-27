@@ -17,6 +17,7 @@
     "typecheck": "npm run typecheck --workspace @memoprism/desktop",
     "typecheck:extension": "npm run typecheck --workspace @memoprism/chrome-extension",
     "test": "npm run test --workspace @memoprism/desktop",
+    "test:app": "npm run test:app --workspace @memoprism/desktop",
     "test:extension": "npm run test --workspace @memoprism/chrome-extension",
     "check:rust": "cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"

@@ -122,6 +122,38 @@ export function takeActivityRows(items: TimelineItem[], activityCount: number): 
   return items;
 }
 
+/**
+ * Milliseconds of an ISO timestamp from a link, or undefined when it isn't one
+ * or its local day hasn't come yet. A date alone is rejected: it names no moment.
+ */
+export function linkedMoment(at: string | undefined, now = new Date()): number | undefined {
+  // An unencoded "+09:00" arrives as " 09:00".
+  const value = at?.trim().replace(" ", "+");
+  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return undefined;
+  const moment = Date.parse(value);
+  if (Number.isNaN(moment) || dayKey(new Date(moment)) > dayKey(now)) return undefined;
+  return moment;
+}
+
+/**
+ * Index of the row nearest a moment, or -1 without rows. A row covers its first
+ * event's start to its newest event's end; of several covering the moment, the
+ * one that started last wins.
+ */
+export function nearestEntryIndex(entries: TimelineEntry[], moment: number): number {
+  let best = -1;
+  let bestDistance = Infinity;
+  entries.forEach(({ event, firstStartedAt }, index) => {
+    const end = Date.parse(event.startedAt) + event.durationSeconds * 1000;
+    const distance = Math.max(Date.parse(firstStartedAt) - moment, moment - end, 0);
+    if (distance < bestDistance) {
+      best = index;
+      bestDistance = distance;
+    }
+  });
+  return best;
+}
+
 /** `YYYY-MM-DD` for a local date. */
 export function dayKey(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, "0");

@@ -554,6 +554,16 @@ impl Sampler {
             if reading.unaddressed_pages || (reading.url.is_none() && is_browser(&identity)) {
                 continue;
             }
+            // Private Firefox and Safari windows are known only by their
+            // title, so a browser window without one is not read either.
+            if is_browser(&identity)
+                && reading
+                    .window_title
+                    .as_deref()
+                    .is_none_or(|title| crate::private_browsing::is_private_title(&identity, title))
+            {
+                continue;
+            }
             let Some((hash, text)) = visible_snapshot(window, &reading, focused_event, &exclusions)
             else {
                 continue;

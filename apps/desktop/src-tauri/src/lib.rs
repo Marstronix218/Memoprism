@@ -8,6 +8,8 @@ mod data_dir;
 mod db;
 mod diagnostics;
 mod discovery;
+#[cfg(feature = "e2e")]
+mod e2e;
 mod error;
 #[cfg(test)]
 mod eval;
@@ -20,11 +22,18 @@ pub mod model;
 mod models;
 mod platform;
 mod prediction;
+mod private_browsing;
+mod project_agents;
+mod project_registry;
+mod project_resources;
+#[cfg(test)]
+mod project_scenarios;
 mod projects;
 mod redaction;
 mod screen_context;
 mod threading;
 mod tray;
+mod undo;
 mod view_cache;
 mod work_threads;
 
@@ -32,18 +41,20 @@ use std::sync::{atomic::AtomicBool, Arc, RwLock};
 
 use commands::AppState;
 use db::Database;
-use model::{
-    llama::{LlamaServerModel, ModelPaths},
-    manifest::default_manifest,
-};
+#[cfg(feature = "e2e")]
+use e2e::model_manifest as default_manifest;
+use model::llama::{LlamaServerModel, ModelPaths};
+#[cfg(not(feature = "e2e"))]
+use model::manifest::default_manifest;
 use platform::RuntimeStatus;
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt;
 
 /// The bundled llama-server: `Contents/Resources/llama/` in Memoprism.app. Debug
 /// builds fall back to the copy `scripts/fetch-llama.sh` put in the source
 /// tree, so `tauri dev` works before resources are copied.
+#[cfg(not(feature = "e2e"))]
 fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
     let bundled = resource_dir.map(|dir| dir.join("llama/llama-server"));
     #[cfg(debug_assertions)]
@@ -51,6 +62,11 @@ fn llama_server_binary(resource_dir: Option<std::path::PathBuf>) -> Option<std::
         Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/llama/llama-server"))
     });
     bundled.filter(|path| path.exists())
+}
+
+#[cfg(feature = "e2e")]
+fn llama_server_binary(_resource_dir: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    e2e::model_server()
 }
 
 /// Gives the webviews of a `MEMOPRISM_DATA_DIR` run (debug only) their own WebKit
@@ -79,18 +95,30 @@ fn isolate_webview_storage(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "e2e")]
+    e2e::require_throwaway_folders();
     let mut context = tauri::generate_context!();
     // Release builds never have an override, so their windows are unchanged.
     if let Some(directory) = data_dir::override_dir() {
         isolate_webview_storage(&mut context.config_mut().app.windows, &directory);
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "e2e")]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
+    let app = builder
+        .menu(app_menu)
         .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .macos_launcher(MacosLauncher::LaunchAgent)
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                close_window(window.app_handle());
+            }
+        })
         .setup(|app| {
             // A debug-only data directory must not change this Mac's login
             // items or Keychain, which belong to the real installation.
@@ -128,7 +156,7 @@ pub fn run() {
             local_model.set_status_listener(move |status| {
                 let _ = events.emit("model-status", status);
             });
-            local_model.start_if_installed();
+            local_model.ensure_installed();
             let mcp = Arc::new(mcp::hub::ConsentHub::new(
                 db.clone(),
                 Arc::new(McpNotifier(app.handle().clone())),
@@ -149,6 +177,7 @@ pub fn run() {
                 prediction_lock: Arc::new(AtomicBool::new(false)),
                 mcp: mcp.clone(),
                 mcp_running,
+                undo: Default::default(),
             };
             platform::start_collector(db.clone(), runtime);
             platform::start_local_metadata_collectors(db.clone());
@@ -165,6 +194,7 @@ pub fn run() {
                 prediction_lock: state.prediction_lock.clone(),
                 mcp: state.mcp.clone(),
                 mcp_running: state.mcp_running,
+                undo: state.undo.clone(),
             }));
 
             app.manage(state);
@@ -200,6 +230,10 @@ pub fn run() {
             commands::open_resource,
             commands::open_application,
             commands::get_profile,
+            commands::get_personal_facts,
+            commands::personal_fact_action,
+            commands::add_personal_decision,
+            commands::confirm_profile_item,
             commands::get_settings,
             commands::get_browser_profiles,
             commands::get_bootstrap_status,
@@ -222,12 +256,11 @@ pub fn run() {
             commands::get_model_status,
             commands::get_model_info,
             commands::download_model,
-            commands::cancel_model_download,
-            commands::delete_model,
             commands::save_settings,
             commands::dismiss_recommendation,
             commands::record_product_event,
             commands::get_diagnostic_report,
+            commands::get_feedback_address,
             commands::open_feedback,
             commands::clear_crash_reports,
             commands::get_predictions_dashboard,
@@ -242,30 +275,118 @@ pub fn run() {
             commands::get_mcp_overview,
             commands::create_mcp_client,
             commands::rotate_mcp_client_token,
+            commands::connect_claude_desktop,
             commands::revoke_mcp_client,
             commands::remove_mcp_client,
+            commands::undo_change,
+            commands::preview_shared_profile,
+            commands::confirm_window_close,
+            commands::quit_app,
             commands::set_mcp_grant,
             commands::set_mcp_project_allowlist,
+            commands::list_projects,
+            commands::get_project,
+            commands::create_project,
+            commands::update_project,
+            commands::set_project_status,
+            commands::accept_project_suggestion,
+            commands::ignore_project_suggestion,
+            commands::delete_project,
+            commands::get_project_user_context,
+            commands::save_project_user_context,
+            commands::list_project_associations,
+            commands::add_project_association,
+            commands::remove_project_association,
+            commands::preview_project_merge,
+            commands::merge_projects,
+            commands::reassign_work_session,
+            commands::get_project_history,
+            commands::list_project_workflows,
+            commands::get_project_agent_access,
+            commands::set_project_agent_read,
+            commands::preview_agent_project_context,
+            commands::preview_agent_profile,
+            commands::choose_project_path,
+            commands::list_project_resources,
+            commands::get_project_resource,
+            commands::add_project_resource,
+            commands::update_project_resource,
+            commands::refresh_project_resource,
+            commands::remove_project_resource,
             commands::revoke_mcp_grant,
             commands::decide_mcp_request,
             commands::get_mcp_audit,
             commands::export_mcp_audit,
             commands::set_agent_sharing_paused,
             commands::chat,
+            commands::prepare_chat,
+            commands::cancel_chat,
+            commands::get_last_recorded_at,
             commands::get_pairing_info,
             commands::install_native_host,
             commands::delete_all_data
         ])
         .build(context)
         .expect("error while building tauri application");
-    app.run(|app, event| {
+    app.run(|app, event| match event {
         // The model server is a separate process; it must not outlive Memoprism.
-        if let RunEvent::Exit = event {
+        RunEvent::Exit => {
             if let Some(state) = app.try_state::<AppState>() {
                 state.local_model.shutdown();
             }
         }
+        // The Dock icon was clicked while the window is closed.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => tray::show_window(app),
+        _ => {}
     });
+}
+
+/// Tauri's standard menu, with the app's own icon in the About box. Without
+/// one, macOS shows a generic icon whenever the app runs outside its bundle.
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem};
+    let menu = Menu::default(app)?;
+    #[cfg(target_os = "macos")]
+    if let Some(first) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        let about = about_metadata(app.package_info());
+        first.remove_at(0)?;
+        first.insert(&PredefinedMenuItem::about(app, None, Some(about))?, 0)?;
+    }
+    Ok(menu)
+}
+
+fn about_metadata(package: &tauri::PackageInfo) -> tauri::menu::AboutMetadata<'static> {
+    tauri::menu::AboutMetadata {
+        name: Some(package.name.clone()),
+        version: Some(package.version.to_string()),
+        icon: Some(tauri::include_image!("icons/128x128@2x.png")),
+        ..Default::default()
+    }
+}
+
+/// Asks the interface to explain what closing the window does.
+const CLOSE_NOTICE_EVENT: &str = "close-notice";
+
+/// The red button and Command-W. Memoprism keeps recording in the menu bar, so
+/// the first time the interface says so before the window goes
+/// (`confirm_window_close`). A second press closes it in any case, so a page
+/// that does not answer can never keep the window open.
+fn close_window(app: &tauri::AppHandle) {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    let seen = app
+        .try_state::<AppState>()
+        .and_then(|state| state.db.settings().ok())
+        .is_some_and(|settings| settings.close_notice_seen);
+    if seen
+        || ASKED.swap(true, std::sync::atomic::Ordering::AcqRel)
+        || app.emit(CLOSE_NOTICE_EVENT, ()).is_err()
+    {
+        tray::hide_window(app);
+    }
 }
 
 /// Native terminal/system shutdown signals follow the same exit path as Quit,
@@ -301,8 +422,8 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
             .0
             .notification()
             .builder()
-            .title("Memoprism agent approval")
-            .body("An agent is requesting access to your context. Open Memoprism to review the request.")
+            .title("An AI app is waiting for your answer")
+            .body("Open Memoprism to see what it asked for and decide.")
             .show();
     }
 }
@@ -311,6 +432,23 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
 mod tests {
     use super::*;
     use tauri::utils::config::WindowConfig;
+
+    #[test]
+    fn the_about_box_shows_the_product_name_and_icon() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // Tauri names the package after `productName`.
+        assert_eq!(config["productName"], "Memoprism");
+        let about = about_metadata(&tauri::PackageInfo {
+            name: config["productName"].as_str().unwrap().into(),
+            version: config["version"].as_str().unwrap().parse().unwrap(),
+            authors: env!("CARGO_PKG_AUTHORS"),
+            description: env!("CARGO_PKG_DESCRIPTION"),
+            crate_name: env!("CARGO_PKG_NAME"),
+        });
+        assert_eq!(about.name.as_deref(), Some("Memoprism"));
+        assert_eq!(about.icon.map(|icon| icon.width()), Some(256));
+    }
 
     #[test]
     fn an_isolated_data_dir_gets_its_own_webview_data_store() {

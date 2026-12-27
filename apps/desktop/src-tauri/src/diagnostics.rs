@@ -164,15 +164,17 @@ pub fn directory(db: &Database) -> PathBuf {
         .join("diagnostics")
 }
 
-fn recipient() -> &'static str {
-    option_env!("MEMOPRISM_FEEDBACK_EMAIL")
-        .filter(|address| {
-            address.matches('@').count() == 1
-                && address
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte))
-        })
-        .unwrap_or("")
+/// The address set when the app was built, if any.
+pub fn recipient() -> Option<&'static str> {
+    usable_address(option_env!("MEMOPRISM_FEEDBACK_EMAIL"))
+}
+fn usable_address(value: Option<&'static str>) -> Option<&'static str> {
+    value.filter(|address| {
+        address.matches('@').count() == 1
+            && address
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte))
+    })
 }
 pub fn mailto(report: Option<&DiagnosticReport>) -> AppResult<String> {
     let subject = if report.is_some() {
@@ -200,7 +202,7 @@ pub fn mailto(report: Option<&DiagnosticReport>) -> AppResult<String> {
     };
     Ok(format!(
         "mailto:{}?subject={}&body={}",
-        recipient(),
+        recipient().unwrap_or(""),
         encode(subject),
         encode(&body)
     ))
@@ -223,6 +225,22 @@ pub fn clear(directory: &Path) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_missing_or_malformed_feedback_address_counts_as_none() {
+        // An unset GitHub variable arrives as an empty string.
+        for value in [
+            None,
+            Some(""),
+            Some("nobody"),
+            Some("a@b.example?cc=x@y.example"),
+        ] {
+            assert_eq!(usable_address(value), None);
+        }
+        assert_eq!(
+            usable_address(Some("hi@app.example")),
+            Some("hi@app.example")
+        );
+    }
     #[test]
     fn diagnostics_off_and_only_allowlisted_aggregate_after_opt_in() {
         let db = Database::in_memory().unwrap();

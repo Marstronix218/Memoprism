@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{Local, TimeZone, Utc};
+use chrono::{Datelike, Local, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,18 +30,23 @@ use crate::{
     capture::CaptureState,
     context::{
         build_baseline_context, build_scoped_context_package, compose_measured_prompt,
-        configured_context_token_budget, configured_request_token_budget,
+        configured_context_token_budget, configured_request_token_budget, package_opening,
         CHAT_OUTPUT_TOKEN_RESERVE,
     },
     db::{Database, PurgeCounts},
     error::{AppError, AppResult},
     exclusions::{self, Exclusions, TimeWindow},
+    intelligence::{
+        asked, period,
+        personal_facts::{self, SharedFact},
+    },
     legacy_keys,
     memory::safe_local_search,
     model::{
+        cancel::{CancelToken, CHATS},
         ensure_ready, is_ready,
         llama::{LlamaServerModel, ModelInfo},
-        tasks, ModelProvider, ModelStatus,
+        tasks, ModelProvider, ModelStatus, OnText,
     },
     models::{
         ChatMessage, DashboardRequest, HistoryRequest, Settings, ThreadContext, UserCorrection,
@@ -54,6 +59,7 @@ use crate::{
     },
     prediction::{self, PredictionDashboard, PredictionHistoryItem},
     threading::semantic_topics,
+    undo::Change,
 };
 
 pub struct AppState {
@@ -66,6 +72,8 @@ pub struct AppState {
     pub prediction_lock: Arc<AtomicBool>,
     pub mcp: Arc<crate::mcp::hub::ConsentHub>,
     pub mcp_running: bool,
+    /// What the last few one-click removals took away.
+    pub undo: crate::undo::UndoStore,
 }
 
 fn acquire_prediction(lock: &Arc<AtomicBool>) -> AppResult<RefreshPermit> {
@@ -160,7 +168,6 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     let editor_workspace_changes =
         editor_workspace_changes_by_app(db, &thread_history, thread_start);
     let palette = ["#bdaaff", "#79dbd4", "#f5aad9", "#ffc77a", "#9393a0"];
-    let behavioral_guidance_enabled = settings.behavioral_guidance_enabled;
     let usage = |values: Vec<crate::models::UsageItem>| {
         values
             .into_iter()
@@ -176,11 +183,17 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
     let recommendations = dashboard
         .recommendations
         .into_iter()
-        .filter(|item| behavioral_guidance_enabled || item.kind != "behavioral")
+        // Break and focus suggestions stored by earlier versions are no longer shown.
+        .filter(|item| item.kind != "behavioral")
+        .map(|mut item| {
+            // Titles and advice may state other numbers ("raise the timeout to
+            // 90 seconds"); only the evidence reports what was measured.
+            item.evidence = plain_measures(&item.evidence);
+            item
+        })
         .collect::<Vec<_>>();
     let threads = dashboard_threads(
         db,
-        &settings,
         &rules,
         end_at,
         &thread_history,
@@ -200,48 +213,56 @@ fn dashboard_to_ui(db: &Database, range: String) -> AppResult<Value> {
             })
         })
         .collect::<Vec<_>>();
+    let covered = match range.as_str() {
+        "today" => "since midnight today",
+        "7d" => "in the last 7 days",
+        "30d" => "in the last 30 days",
+        _ => "on this day",
+    };
     let mut insights = Vec::new();
     if let Some(top) = dashboard.applications.first() {
         insights.push(json!({
             "id":"top-application",
-            "title":"Most active application",
-            "description":format!("{} accounted for {:.1}% of recorded foreground time.",top.key,top.percentage),
-            "metric":format_duration(top.seconds),
-            "evidence":"Observed foreground-session duration in the selected range."
+            "title":"Most used app",
+            "description":format!("{} was in front for {:.1}% of the recorded app time {covered}.",top.key,top.percentage),
+            "metric":format!("{} total",format_duration(top.seconds)),
+            "evidence":"Adds up every time the app was in front in this range."
         }));
     }
-    if let Some(longest) = history.iter().max_by_key(|event| event.duration_seconds) {
+    if let Some((app, seconds)) = &dashboard.longest_session {
         insights.push(json!({
             "id":"longest-focus",
-            "title":"Longest focused session",
-            "description":format!("A {} foreground session was the longest observed session.",longest.app_name),
-            "metric":format_duration(longest.duration_seconds),
-            "evidence":"Observed active-window duration; this does not imply productivity or comprehension."
+            "title":"Longest time in one window",
+            "description":format!("The longest single stretch in one window {covered}, without switching, was in {app}."),
+            "metric":format!("{} in a row",format_duration(*seconds)),
+            "evidence":"One uninterrupted stretch, not a total. It doesn't say how focused or productive you were."
         }));
     }
-    let distinct_pages = history
-        .iter()
-        .filter_map(|event| event.url.as_deref())
-        .collect::<std::collections::HashSet<_>>()
-        .len();
+    let distinct_pages = dashboard.distinct_pages;
     if distinct_pages > 0 {
         insights.push(json!({
             "id":"active-pages",
-            "title":"Active web resources",
-            "description":"Distinct web pages were active in recorded browser sessions.",
-            "metric":format!("{distinct_pages} pages"),
-            "evidence":"Observed distinct URLs only; Memoprism does not claim they were read, watched, or completed."
+            "title":"Web pages opened",
+            "description":format!("Different web pages recorded {covered}, including imported browser history."),
+            "metric":format!("{distinct_pages} page{}",if distinct_pages == 1 { "" } else { "s" }),
+            "evidence":"Counts each address once. Memoprism doesn't know whether a page was read, watched or finished."
         }));
     }
     let topics = ranked_topics(&history, &semantic_topics);
     let recent = select_dashboard_activity(&history, &semantic_topics, &topics);
+    // Topics are counted over the newest events only, up to one history page.
+    let topic_scope = if history.len() >= HISTORY_PAGE_SIZE {
+        format!("among the newest {HISTORY_PAGE_SIZE} items {covered}")
+    } else {
+        covered.to_string()
+    };
     for (topic, count) in topics.iter().take(3) {
         insights.push(json!({
             "id":format!("topic-{}",topic.replace(' ',"-")),
             "title":format!("Likely topic: {topic}"),
-            "description":format!("{count} recorded sessions or pages matched local title/domain signals for this topic."),
+            "description":format!("{count} recorded windows or pages looked related to this topic {topic_scope}."),
             "metric":format!("{count} items"),
-            "evidence":"Cautious local categorization from app names, page titles, and domains; it does not imply reading, watching, completion, or expertise."
+            "evidence":"A guess from app names, page titles and sites. It doesn't mean anything was read, watched or finished."
         }));
     }
     Ok(json!({
@@ -305,7 +326,6 @@ pub(crate) fn paged_history(
 /// 7-day lookback; a wider range only adds older evidence for review.
 pub(crate) fn dashboard_threads(
     db: &Database,
-    settings: &Settings,
     rules: &Exclusions,
     end_at: i64,
     history: &[crate::models::ActivityEvent],
@@ -316,13 +336,7 @@ pub(crate) fn dashboard_threads(
     let semantic_topic =
         |event: &crate::models::ActivityEvent| event.id.and_then(|id| semantic.get(&id));
     let topics = thread_event_topics(history, &semantic, rules);
-    let projects = crate::projects::effective_projects(
-        &db.profile()?.active_projects,
-        &db.corrections()?,
-        &settings.suppressed_profile_items,
-        rules,
-    )
-    .active;
+    let projects = crate::projects::resolved(db)?.active;
     let continuity = recommendations
         .iter()
         .filter(|item| item.kind == "continuity")
@@ -586,14 +600,19 @@ fn activity_history_to_ui(
     query: Option<String>,
 ) -> AppResult<Vec<Value>> {
     let (start_at, end_at) = range_bounds(&range)?;
-    let history = db.history(&HistoryRequest {
-        start_at,
-        end_at,
-        search: query,
-        source: None,
-        limit: Some(1000),
-        offset: None,
-    })?;
+    let history = match query.filter(|query| !query.is_empty()) {
+        // A busy day holds more than one page of events; a link into its
+        // morning must still find them.
+        None => paged_history(db, start_at, end_at, THREAD_HISTORY_CEILING)?,
+        search => db.history(&HistoryRequest {
+            start_at,
+            end_at,
+            search,
+            source: None,
+            limit: Some(1000),
+            offset: None,
+        })?,
+    };
     let semantic_topics = semantic_topics(&history);
     let editor_workspace_changes = editor_workspace_changes_by_app(db, &history, start_at);
     Ok(history
@@ -836,7 +855,8 @@ pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<V
                 "support":if profile.support_level == "unavailable" { "unavailable" } else { "required" },
                 "note":profile.note,
                 "avatarUrl":profile.avatar_url,
-                "color":profile.color
+                "color":profile.color,
+                "account":profile.account
             })
         })
         .collect())
@@ -1178,6 +1198,11 @@ fn save_project_correction_in(
                 "{name} is retired — restore it first."
             )));
         }
+        crate::models::CorrectionKind::ProjectRename => {
+            if let Some(from) = target.as_deref() {
+                crate::project_registry::check_rename_correction(db, from, &name)?;
+            }
+        }
         // Adding a retired project restores it; it is added only if restoring
         // alone does not bring it back.
         crate::models::CorrectionKind::ProjectAdd if !retirements.is_empty() => {
@@ -1222,25 +1247,136 @@ fn save_project_correction_in(
 
 #[tauri::command]
 pub fn remove_profile_correction(id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    let removed = state.mcp.with_policy_write(|| {
+        let removed = state
+            .db
+            .corrections()?
+            .into_iter()
+            .find(|item| item.id == id);
+        state.db.remove_correction(&id)?;
+        Ok(removed)
+    })?;
+    let undo = removed.map(|item| state.undo.keep(Change::Correction(item)));
+    with_undo(profile_to_ui(&state.db)?, undo)
+}
+
+/// `value` with the id that takes the change back.
+fn with_undo(mut value: Value, undo: Option<String>) -> AppResult<Value> {
+    if let Some(id) = undo {
+        value["undoId"] = json!(id);
+    }
+    Ok(value)
+}
+
+/// Takes back one of the last few one-click removals, by the `undoId` its
+/// command returned. Under the policy lock, like the removal.
+#[tauri::command]
+pub fn undo_change(undo_id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let change = state.undo.take(&undo_id)?;
     state
         .mcp
-        .with_policy_write(|| state.db.remove_correction(&id))?;
-    profile_to_ui(&state.db)
+        .with_policy_write(|| crate::undo::restore(&state.db, &change, unix_now()))
 }
 
 #[tauri::command]
 pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.with_policy_write(|| {
-        state.db.update_settings(|settings| {
-            if !settings.suppressed_profile_items.contains(&id) {
-                settings.suppressed_profile_items.push(id);
+    let hidden = state.mcp.with_policy_write(|| {
+        let hidden = state.db.update_settings(|settings| {
+            let new = !settings.suppressed_profile_items.contains(&id);
+            if new {
+                settings.suppressed_profile_items.push(id.clone());
             }
-            Ok(())
+            Ok(new)
         })?;
-        // A dismissed project leaves the agents' allowlists.
-        state.db.mcp_prune_project_allowlists().map(|_| ())
+        // A dismissed suggestion is ignored and a dismissed project
+        // archived; the registry prunes agents' allowlists.
+        state.db.sync_project_registry()?;
+        Ok(hidden)
     })?;
-    profile_to_ui(&state.db)
+    let undo = hidden.then(|| state.undo.keep(Change::Inference(id)));
+    with_undo(profile_to_ui(&state.db)?, undo)
+}
+
+#[tauri::command]
+pub async fn get_personal_facts(
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    let db = state.db.clone();
+    blocking(move || crate::intelligence::personal_facts::view(&db, unix_now())).await
+}
+
+/// The user's answer to one fact or decision (`approve`, `edit`, `change`,
+/// `reject`, `delete`, `still_true`, `no_longer_true`). `reason` and
+/// `ruled_out` are the user's words, for `edit` and `change`; `ends_on` is a
+/// plan's last day ("YYYY-MM-DD", empty for none), for `edit`. Under the policy
+/// lock, so an agent's read never races a removal.
+#[tauri::command]
+pub async fn personal_fact_action(
+    id: String,
+    action: String,
+    text: Option<String>,
+    reason: Option<String>,
+    ruled_out: Option<String>,
+    ends_on: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    let (db, mcp, undo) = (state.db.clone(), state.mcp.clone(), state.undo.clone());
+    blocking(move || {
+        let now = unix_now();
+        let words = personal_facts::Words {
+            text: text.as_deref(),
+            reason: reason.as_deref(),
+            ruled_out: ruled_out.as_deref(),
+            ends_on: ends_on.as_deref(),
+        };
+        let rejected = mcp.with_policy_write(|| {
+            let rejected = match action.as_str() {
+                "reject" => personal_facts::before_rejecting(&db, &id)?,
+                _ => None,
+            };
+            personal_facts::act(&db, &id, &action, words, now)?;
+            Ok(rejected)
+        })?;
+        let mut view = personal_facts::view(&db, now)?;
+        view.undo_id = rejected.map(|fact| undo.keep(Change::Fact(fact)));
+        Ok(view)
+    })
+    .await
+}
+
+/// Stores a decision the user entered: what they chose and, if they said so,
+/// why and what they ruled out.
+#[tauri::command]
+pub async fn add_personal_decision(
+    choice: String,
+    reason: Option<String>,
+    ruled_out: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::intelligence::personal_facts::FactsView> {
+    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    blocking(move || {
+        let now = unix_now();
+        let words = personal_facts::Words {
+            text: Some(&choice),
+            reason: reason.as_deref(),
+            ruled_out: ruled_out.as_deref(),
+            ends_on: None,
+        };
+        mcp.with_policy_write(|| personal_facts::add_decision(&db, words, now))?;
+        personal_facts::view(&db, now)
+    })
+    .await
+}
+
+/// Confirms an inferred interest, skill or pattern as a fact about the user.
+#[tauri::command]
+pub async fn confirm_profile_item(id: String, state: State<'_, AppState>) -> AppResult<Value> {
+    let (db, mcp) = (state.db.clone(), state.mcp.clone());
+    blocking(move || {
+        mcp.with_policy_write(|| personal_facts::confirm_profile_item(&db, &id, unix_now()))?;
+        profile_to_ui(&db)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1251,11 +1387,13 @@ pub fn save_profile_summary(summary: String, state: State<'_, AppState>) -> AppR
         ));
     }
     let mut profile = state.db.profile()?;
-    profile.summary = summary.trim().into();
+    let before = std::mem::replace(&mut profile.summary, summary.trim().into());
     state
         .mcp
         .with_policy_write(|| state.db.update_latest_profile(&profile))?;
-    profile_to_ui(&state.db)
+    let cleared = profile.summary.is_empty() && !before.is_empty();
+    let undo = cleared.then(|| state.undo.keep(Change::Summary(before)));
+    with_undo(profile_to_ui(&state.db)?, undo)
 }
 
 #[tauri::command]
@@ -1274,23 +1412,6 @@ pub fn get_model_info(state: State<'_, AppState>) -> ModelInfo {
 pub fn download_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
     state.local_model.download()?;
     Ok(state.local_model.info())
-}
-
-/// Stops the download and keeps the partial file so it can resume later.
-#[tauri::command]
-pub fn cancel_model_download(state: State<'_, AppState>) -> ModelInfo {
-    state.local_model.cancel_download();
-    state.local_model.info()
-}
-
-#[tauri::command]
-pub async fn delete_model(state: State<'_, AppState>) -> AppResult<ModelInfo> {
-    let model = state.local_model.clone();
-    blocking(move || {
-        model.delete()?;
-        Ok(model.info())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -1458,6 +1579,11 @@ pub fn get_diagnostic_report(
 #[tauri::command]
 pub fn clear_crash_reports(state: State<'_, AppState>) -> AppResult<()> {
     crate::diagnostics::clear(&crate::diagnostics::directory(&state.db))
+}
+/// Where feedback goes, or `None` when this build has no address.
+#[tauri::command]
+pub fn get_feedback_address() -> Option<&'static str> {
+    crate::diagnostics::recipient()
 }
 #[tauri::command]
 pub fn open_feedback(
@@ -1631,8 +1757,9 @@ fn mcp_overview(state: &AppState) -> AppResult<Value> {
                 && grant.expires_at.is_none_or(|at| at > now)
         })
         .collect::<Vec<_>>();
-    // Current projects for the per-agent project control. `key` is what an
-    // allowlist stores; `keys` adds earlier names, which keep access after a rename.
+    // Current projects for the per-agent project control. `id` is what an
+    // allowlist stores (it survives renames); `key`/`keys` are kept for
+    // older views.
     let projects = crate::projects::resolved(&state.db)?
         .active
         .iter()
@@ -1642,7 +1769,7 @@ fn mcp_overview(state: &AppState) -> AppResult<Value> {
                 .map(|name| crate::projects::project_key(name))
                 .filter(|key| !key.is_empty())
                 .collect::<Vec<_>>();
-            json!({"name":project.name,"key":crate::projects::project_key(&project.name),"keys":keys})
+            json!({"id":project.id,"name":project.name,"key":crate::projects::project_key(&project.name),"keys":keys})
         })
         .collect::<Vec<_>>();
     Ok(
@@ -1671,22 +1798,86 @@ pub fn create_mcp_client(
 #[tauri::command]
 pub fn rotate_mcp_client_token(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
     let path = crate::mcp::config::mcp_binary_path()?;
-    let token = state.mcp.rotate_client_token(&client_id)?;
+    let (token, replaced) = state.mcp.rotate_client_token(&client_id)?;
     let client = state
         .db
         .mcp_client(&client_id)?
-        .ok_or_else(|| AppError::InvalidInput("Agent not found".into()))?;
-    Ok(json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}))
+        .ok_or_else(|| AppError::InvalidInput("That AI app is no longer connected.".into()))?;
+    let undo = replaced.map(|token| state.undo.keep(Change::Token(token)));
+    with_undo(
+        json!({"client":client,"token":token,"snippets":crate::mcp::config::snippets(&path,&token)}),
+        undo,
+    )
+}
+/// Adds this connection to Claude Desktop's own settings, on the user's press.
+/// `token` is the one just shown to them; only the app that owns it is set up.
+#[tauri::command]
+pub async fn connect_claude_desktop(
+    client_id: String,
+    token: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking(move || {
+        let client = db.mcp_client(&client_id)?;
+        if !client.is_some_and(|client| client.kind == "claude_desktop")
+            || !db.mcp_token_matches(&client_id, &token)?
+        {
+            return Err(AppError::InvalidInput(
+                "This connection has changed since. Make a new one and try again.".into(),
+            ));
+        }
+        let binary = crate::mcp::config::mcp_binary_path()?;
+        crate::mcp::claude_desktop::connect(&binary, &token)
+    })
+    .await
 }
 #[tauri::command]
 pub fn revoke_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.revoke_client(&client_id)?;
-    mcp_overview(&state)
+    let revoked = state.mcp.revoke_client(&client_id)?;
+    let undo = revoked.map(|client| state.undo.keep(Change::Revoked(client)));
+    with_undo(mcp_overview(&state)?, undo)
 }
 #[tauri::command]
 pub fn remove_mcp_client(client_id: String, state: State<'_, AppState>) -> AppResult<Value> {
-    state.mcp.remove_client(&client_id)?;
-    mcp_overview(&state)
+    let removed = state.mcp.remove_client(&client_id)?;
+    let undo = removed.map(|client| state.undo.keep(Change::Removed(client)));
+    with_undo(mcp_overview(&state)?, undo)
+}
+/// Every fact, decision and note an AI app could get from the profile: this
+/// one, with its project limits, or any without. Local and read-only: nothing
+/// is sent, no request is recorded.
+#[tauri::command]
+pub async fn preview_shared_profile(
+    client_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::mcp::serve::SharedProfile> {
+    let db = state.db.clone();
+    blocking(move || {
+        let client = client_id
+            .map(|id| {
+                db.mcp_client(&id)?
+                    .ok_or_else(|| AppError::InvalidInput("This AI app is no longer here.".into()))
+            })
+            .transpose()?;
+        crate::mcp::serve::shared_profile(&db, client.as_ref(), unix_now())
+    })
+    .await
+}
+/// The user read that closing the window keeps Memoprism running: closes it
+/// now, and without asking from here on.
+#[tauri::command]
+pub fn confirm_window_close(app: tauri::AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    state.db.update_settings(|settings| {
+        settings.close_notice_seen = true;
+        Ok(())
+    })?;
+    crate::tray::hide_window(&app);
+    Ok(())
+}
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
 }
 #[tauri::command]
 pub fn set_mcp_grant(
@@ -1698,7 +1889,8 @@ pub fn set_mcp_grant(
     mcp_overview(&state)
 }
 /// Limits which projects an agent may see: `null` = every project, `[]` =
-/// none, otherwise keys (or names) of current projects.
+/// none, otherwise registry ids (or, for compatibility, names) of active or
+/// archived projects. Stored as ids.
 #[tauri::command]
 pub fn set_mcp_project_allowlist(
     client_id: String,
@@ -1831,6 +2023,8 @@ pub async fn export_mcp_audit(format: String, state: State<'_, AppState>) -> App
                 "itemCount",
                 "bytes",
                 "durationMs",
+                "details",
+                "projectNames",
             ];
             writeln!(file, "{}", columns.join(","))?;
             for row in rows {
@@ -1876,14 +2070,19 @@ pub struct UiChatMessage {
     pub content: String,
 }
 
+/// Answers the last message. `on_text` gets the answer piece by piece while it
+/// is written; what is returned is the whole of it.
 #[tauri::command]
 pub async fn chat(
     messages: Vec<UiChatMessage>,
     mode: Option<String>,
     thread_context: Option<ThreadContext>,
     project: Option<String>,
+    request_id: Option<String>,
+    on_text: tauri::ipc::Channel<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Value> {
+    let running = CHATS.start(request_id);
     let last = messages
         .last()
         .ok_or_else(|| AppError::InvalidInput("A chat message is required.".into()))?;
@@ -1961,16 +2160,40 @@ pub async fn chat(
     }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
+    let approved = {
+        let (db, model) = (state.db.clone(), state.model.clone());
+        let (rules, query) = (rules.clone(), memory_query.clone());
+        let cancel = running.token.clone();
+        blocking(move || {
+            personal_facts::for_question_by_meaning(
+                &db,
+                &rules,
+                &query,
+                MAX_CHAT_FACTS,
+                now,
+                model.as_ref(),
+                &cancel,
+            )
+        })
+        .await?
+    };
+    // It is done by now, unless this question needed no choice of facts.
+    stop_preparing();
+    if running.token.is_cancelled() {
+        return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+    }
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
     let retrieved_memories = chat_memories(
         &state.db,
         &profile,
         &corrections,
+        &approved,
         &memory_query,
         scoped.as_ref(),
     )?;
     let memory_provider = "local-profile";
-    let (activity_start, activity_end) = query_activity_range(&last.content, today_start, now);
+    let span = asked::span(&last.content, today_start, now);
+    let (activity_start, activity_end) = (span.start, span.end);
     let scope_events = match &scoped {
         Some(understanding) => {
             chat_fact_scope(&state.db, understanding, activity_start, activity_end)?
@@ -1984,6 +2207,58 @@ pub async fn chat(
         &rules,
         scope_events.as_ref(),
     )?;
+    let mut asked_evidence = asked::load(
+        &state.db,
+        &rules,
+        &last.content,
+        &crate::db::meaningful_query_terms(&activity_query),
+        &span,
+        now,
+        scope_events.as_ref(),
+    )?;
+    if asked_evidence.app_switches.is_some() {
+        // The order of apps answers it; word matches only distract.
+        activity_facts.clear();
+    }
+    if let Some(understanding) = &scoped {
+        // The project's own understanding carries its decisions.
+        asked_evidence.decided.clear();
+        asked_evidence.screens = project_screens(
+            &state.db,
+            &rules,
+            &understanding.project,
+            &last.content,
+            &span,
+            now,
+        )?;
+    }
+    // "What was I working on yesterday?" has no word to look up: the answer is
+    // what that time held. A selected thread or earlier subject keeps its topic.
+    let asked_period = if span.whole_period
+        && asked_evidence.app_switches.is_none()
+        && period::has_no_topic(&activity_query)
+    {
+        let scope = scoped
+            .as_ref()
+            .zip(scope_events.as_ref())
+            .map(|(understanding, event_ids)| period::Scope {
+                event_ids,
+                project_keys: &understanding.project.keys,
+            });
+        Some(period::load(
+            &state.db,
+            &rules,
+            activity_start,
+            activity_end,
+            scope.as_ref(),
+        )?)
+    } else {
+        None
+    };
+    if asked_period.is_some() && scoped.is_none() {
+        // The period brings its own.
+        asked_evidence.screens.clear();
+    }
     // Scoped answers name files from the project's own sessions (its
     // understanding); the editor's working tree may belong to another project.
     if scoped.is_none() && crate::db::recent_file_activity_intent(&last.content) {
@@ -2016,6 +2291,7 @@ pub async fn chat(
         )
     });
     let optimized_package = build_scoped_context_package(
+        &asked_evidence,
         &retrieved_memories,
         &activity_facts,
         thread_context.as_ref(),
@@ -2023,6 +2299,9 @@ pub async fn chat(
             .as_ref()
             .zip(project_text.as_deref())
             .map(|(understanding, text)| (understanding.project.name.as_str(), text)),
+        asked_period
+            .as_ref()
+            .map(|period| (span.label.as_str(), period)),
         context_budget,
     );
     let optimized_context = &optimized_package.text;
@@ -2033,8 +2312,22 @@ pub async fn chat(
     let (system, question) = (optimized_context.clone(), last.content.clone());
     let model = state.model.clone();
     let started = Instant::now();
-    let completion =
-        blocking(move || tasks::chat(model.as_ref(), &system, &history, &question)).await?;
+    let cancel = running.token.clone();
+    let on_text: OnText = Arc::new(move |piece: &str| {
+        // A window that is gone has nobody left to show the answer to.
+        let _ = on_text.send(piece.to_string());
+    });
+    let completion = blocking(move || {
+        tasks::chat_cancellable(
+            model.as_ref(),
+            &system,
+            &history,
+            &question,
+            &cancel,
+            Some(on_text),
+        )
+    })
+    .await?;
     let latency_ms = started.elapsed().as_millis() as i64;
     let actual_input_tokens = completion.input_tokens.map(i64::from);
     let measurement = provider_scaled_measurement(
@@ -2069,6 +2362,9 @@ pub async fn chat(
         memory_provider: memory_provider.into(),
         measurement_method: measurement.measurement_method,
     };
+    if running.token.is_cancelled() {
+        return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
+    }
     state.db.record_inference_run(&run)?;
     Ok(json!({
         "message":{
@@ -2081,10 +2377,79 @@ pub async fn chat(
     }))
 }
 
+/// The preparation that is running, if any.
+static PREPARING: Mutex<Option<CancelToken>> = Mutex::new(None);
+
+fn stop_preparing() {
+    let preparing = PREPARING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some(cancel) = preparing {
+        cancel.cancel();
+    }
+}
+
+/// Called when the user starts typing a question: the model reads what every
+/// question shares, so that only the question is left to read once it is asked.
+/// Nothing is written or kept, and a failure only means a slower answer.
+#[tauri::command]
+pub async fn prepare_chat(state: State<'_, AppState>) -> AppResult<()> {
+    if !is_ready(state.model.as_ref()) {
+        return Ok(());
+    }
+    let cancel = CancelToken::default();
+    stop_preparing();
+    *PREPARING.lock().unwrap_or_else(|error| error.into_inner()) = Some(cancel.clone());
+    let (db, model) = (state.db.clone(), state.model.clone());
+    blocking(move || {
+        let opening = package_opening(configured_context_token_budget());
+        tasks::prepare_chat(model.as_ref(), &opening, &cancel)?;
+        let rules = Exclusions::from_settings(&db.settings()?);
+        personal_facts::prepare_for_question(&db, &rules, unix_now(), model.as_ref(), &cancel)
+    })
+    .await
+}
+
+/// Stops the chat request the app started as `request_id`: the model stops
+/// working on it and nothing is recorded for it.
+#[tauri::command]
+pub fn cancel_chat(request_id: String) {
+    CHATS.cancel(&request_id);
+}
+
+/// When the newest activity the user may see was last observed (Unix
+/// seconds), in any project or none.
+#[tauri::command]
+pub async fn get_last_recorded_at(state: State<'_, AppState>) -> AppResult<Option<i64>> {
+    let db = state.db.clone();
+    blocking(move || last_recorded_at(&db, unix_now())).await
+}
+
+fn last_recorded_at(db: &Database, now: i64) -> AppResult<Option<i64>> {
+    let rules = Exclusions::from_settings(&db.settings()?);
+    let newest = db.history(&HistoryRequest {
+        start_at: 0,
+        end_at: now,
+        search: None,
+        source: None,
+        limit: Some(1000),
+        offset: None,
+    })?;
+    Ok(newest
+        .iter()
+        .filter(|event| !rules.matches_event(event))
+        .map(|event| exclusions::event_interval(event).1.min(now))
+        .max())
+}
+
 const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
 const MAX_WORK_SEARCH_ACTIVITY_HITS: usize = 12;
-const MAX_WORK_SEARCH_SCREEN_HITS: usize = 4;
 const MAX_WORK_SEARCH_MEMORY_HITS: usize = 4;
+const MAX_WORK_SEARCH_FACT_HITS: usize = 6;
+/// Approved facts and decisions one Ask answer can draw on.
+const MAX_CHAT_FACTS: usize = 6;
+const MAX_CHAT_PROJECT_SCREENS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2105,6 +2470,9 @@ pub struct WorkSearchHit {
     pub occurrences: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_confirmed: Option<bool>,
+    /// The Activity row (`get_activity_history` id) this was last seen in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2114,6 +2482,11 @@ pub struct WorkSearchResult {
     pub range_label: String,
     pub terms: Vec<String>,
     pub hits: Vec<WorkSearchHit>,
+    /// The question named a time and no topic: the hits are what that time held.
+    pub whole_period: bool,
+    /// The question named a time whose activity is past the 30 days kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<crate::intelligence::dates::Deleted>,
     /// The project the search was limited to, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -2179,12 +2552,31 @@ pub(crate) fn search_work_project(
                 "Memoprism does not know a project named \"{project}\"."
             ))
         })?;
-    let hits = search
+    let (today_start, _) = range_bounds("today")?;
+    let span = asked::span(query, today_start, now);
+    if span.clock {
+        // A clock time asks what was in front then, not for its words.
+        let ids = understanding::project_event_ids(db, &search.project, span.start, span.end)?;
+        let seen = asked::load(db, &rules, query, &[], &span, now, Some(&ids))?;
+        return Ok(WorkSearchResult {
+            query: query.into(),
+            range_label: format!("{}, {}", search.project.name, span.label),
+            terms: search.terms,
+            hits: moment_hits(seen.clock.iter().flat_map(|(_, moments)| moments)),
+            whole_period: false,
+            deleted: seen.deleted,
+            project: Some(search.project.name),
+        });
+    }
+    let mut hits = search
         .hits
         .into_iter()
         .map(|hit| {
             let (kind, source) = match hit.kind {
                 "memory" => ("memory", "memory"),
+                // Attached resources are the user's own material: shown
+                // with Memory, marked by their source.
+                "resource" => ("memory", "resource"),
                 "screen" => ("screen", "screen"),
                 "session" => ("activity", "session"),
                 _ => ("activity", "project"),
@@ -2200,25 +2592,32 @@ pub(crate) fn search_work_project(
                 occurrences: Some(hit.occurrences as i64),
                 user_confirmed: (kind == "memory")
                     .then_some(hit.provenance == Provenance::UserConfirmed),
+                event_id: None,
             }
         })
-        .collect();
-    let range = match search.since {
-        Some(since) => format!(
-            "since {}",
-            Local
-                .timestamp_opt(since, 0)
-                .single()
-                .map(|time| time.format("%b %-d, %H:%M").to_string())
-                .unwrap_or_default()
-        ),
-        None => "the last 60 days".into(),
+        .collect::<Vec<_>>();
+    if asked::wants_oldest_first(query) {
+        oldest_hits_first(&mut hits);
+    }
+    let time = |at: i64| {
+        Local
+            .timestamp_opt(at, 0)
+            .single()
+            .map(|time| time.format("%b %-d, %H:%M").to_string())
+            .unwrap_or_default()
+    };
+    let range = match (search.since, search.until) {
+        (Some(since), Some(until)) => format!("{} to {}", time(since), time(until)),
+        (Some(since), None) => format!("since {}", time(since)),
+        (None, _) => "the last 60 days".into(),
     };
     Ok(WorkSearchResult {
         query: query.into(),
         range_label: format!("{}, {range}", search.project.name),
         terms: search.terms,
         hits,
+        whole_period: false,
+        deleted: asked::deleted(db, &span, now)?,
         project: Some(search.project.name),
     })
 }
@@ -2231,11 +2630,41 @@ pub(crate) fn search_work_local(
 ) -> AppResult<WorkSearchResult> {
     let query = checked_search_query(query)?;
     let terms = crate::db::meaningful_query_terms(query);
-    let (start_at, end_at) = query_activity_range(query, today_start, now);
+    let span = asked::span(query, today_start, now);
+    let (start_at, end_at) = (span.start, span.end);
     // A stated time ("yesterday", "since last week") is a filter: only what
     // was seen inside it, and no undated Memory.
-    let states_time = query_range_label(query) != DEFAULT_QUERY_RANGE_LABEL;
+    let states_time = span.stated;
     let exclusions = Exclusions::from_settings(&db.settings()?);
+    let found = asked::load(db, &exclusions, query, &terms, &span, now, None)?;
+    if let Some(switches) = &found.app_switches {
+        return Ok(WorkSearchResult {
+            query: query.into(),
+            range_label: "the last 24 hours".into(),
+            terms,
+            hits: moment_hits(switches),
+            whole_period: false,
+            deleted: None,
+            project: None,
+        });
+    }
+    if span.whole_period {
+        let period = period::load(db, &exclusions, start_at, end_at, None)?;
+        let mut hits = period_hits(&period);
+        hits.extend(found.decided.iter().map(fact_hit));
+        if found.oldest_first {
+            oldest_hits_first(&mut hits);
+        }
+        return Ok(WorkSearchResult {
+            query: query.into(),
+            range_label: span.label,
+            terms: Vec::new(),
+            hits,
+            whole_period: true,
+            deleted: found.deleted,
+            project: None,
+        });
+    }
 
     let mut facts = db.query_activity_facts(query, start_at, end_at, &exclusions)?;
     if states_time {
@@ -2245,10 +2674,17 @@ pub(crate) fn search_work_local(
                 .retain(|item| item.last_seen_at >= start_at && item.last_seen_at <= end_at);
         }
     }
-    let mut hits = activity_hits(&facts);
-
-    let segments = crate::screen_context::segments_between(db, start_at, end_at)?;
-    hits.extend(screen_hits(&segments, &terms, &exclusions));
+    let mut hits = seen_hits(&facts, &found.screens, &terms);
+    if let Some((_, moments)) = &found.clock {
+        // What was in front then, app-only rows included, after word matches.
+        let mut moments = moment_hits(moments);
+        moments.retain(|moment| !hits.iter().any(|hit| hit.event_id == moment.event_id));
+        hits.extend(moments);
+    }
+    hits.extend(found.decided.iter().map(fact_hit));
+    if found.oldest_first {
+        oldest_hits_first(&mut hits);
+    }
 
     let settings = db.settings()?;
     let (mut profile, corrections) = crate::projects::ask_profile(db)?;
@@ -2273,20 +2709,43 @@ pub(crate) fn search_work_local(
         profile.summary.clear();
     }
     if !states_time {
-        let memories = safe_local_search(&profile, &corrections, query, 8);
+        let facts =
+            personal_facts::for_question(db, &exclusions, query, MAX_WORK_SEARCH_FACT_HITS, now)?;
+        hits.extend(facts.iter().map(fact_hit));
+        let mut memories = safe_local_search(&profile, &corrections, query, 8);
+        memories.retain(|memory| !facts.iter().any(|fact| same_text(&fact.text, &memory.text)));
         hits.extend(memory_hits(&memories, &terms, &exclusions));
+        // Resources attached to projects (undated, like Memory).
+        hits.extend(
+            crate::intelligence::understanding::search_resources(db, &exclusions, query)?
+                .into_iter()
+                .map(|hit| WorkSearchHit {
+                    kind: "memory",
+                    title: hit.title,
+                    detail: hit.detail,
+                    url: hit.url,
+                    app_name: None,
+                    source: Some("resource".into()),
+                    last_seen_at: Some(timestamp(hit.at)),
+                    occurrences: None,
+                    user_confirmed: Some(true),
+                    event_id: None,
+                }),
+        );
     }
 
     Ok(WorkSearchResult {
         query: query.into(),
-        range_label: query_range_label(query).into(),
+        range_label: span.label,
         terms,
         hits,
+        whole_period: false,
+        deleted: found.deleted,
         project: None,
     })
 }
 
-const DEFAULT_QUERY_RANGE_LABEL: &str = "the last 30 days";
+pub(crate) const DEFAULT_QUERY_RANGE_LABEL: &str = "the last 30 days";
 
 // ------------------------------------------------------------ project understanding
 
@@ -2324,10 +2783,11 @@ pub async fn get_project_brief(
     project: String,
     sections: Option<Vec<String>>,
     budget_tokens: Option<usize>,
+    resource_ids: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<crate::intelligence::understanding::ProjectBrief>> {
     use crate::intelligence::understanding::{
-        project_understanding, render_brief, Purpose, BRIEF_SECTION_IDS,
+        project_understanding, render_brief, selected_knowledge, Purpose, BRIEF_SECTION_IDS,
     };
     if let Some(unknown) = sections
         .iter()
@@ -2344,14 +2804,26 @@ pub async fn get_project_brief(
     let db = state.db.clone();
     blocking(move || {
         let rules = Exclusions::from_settings(&db.settings()?);
-        Ok(project_understanding(
+        let Some(mut understanding) = project_understanding(
             &db,
             &rules,
             &project,
             Utc::now().timestamp(),
             Purpose::Brief,
         )?
-        .map(|understanding| render_brief(&understanding, sections.as_deref(), budget)))
+        else {
+            return Ok(None);
+        };
+        // The resources the user picked replace the pinned ones.
+        if let Some(ids) = &resource_ids {
+            understanding.knowledge =
+                selected_knowledge(&db, &rules, &understanding.project.project_id, ids)?;
+        }
+        Ok(Some(render_brief(
+            &understanding,
+            sections.as_deref(),
+            budget,
+        )))
     })
     .await
 }
@@ -2364,9 +2836,28 @@ pub async fn project_memory_action(
     item_id: String,
     action: String,
     text: Option<String>,
+    reason: Option<String>,
+    ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<crate::intelligence::memory_store::MemoryItem>> {
-    use crate::intelligence::memory_store::{apply_user_action, UserAction};
+    use crate::intelligence::memory_store::{
+        apply_user_action, change_decision, explain_decision, DecisionWords, UserAction,
+    };
+    let words = DecisionWords { reason, ruled_out };
+    if matches!(action.as_str(), "change" | "explain") {
+        let (db, mcp) = (state.db.clone(), state.mcp.clone());
+        return blocking(move || {
+            let now = Utc::now().timestamp();
+            mcp.with_policy_write(|| match action.as_str() {
+                "change" => {
+                    change_decision(&db, &item_id, text.as_deref().unwrap_or(""), &words, now)
+                        .map(Some)
+                }
+                _ => explain_decision(&db, &item_id, &words, now),
+            })
+        })
+        .await;
+    }
     let action = match action.as_str() {
         "confirm" => UserAction::Confirm,
         "edit" => UserAction::Edit(
@@ -2389,6 +2880,8 @@ pub async fn add_project_memory(
     project: String,
     kind: String,
     text: String,
+    reason: Option<String>,
+    ruled_out: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::memory_store::MemoryItem> {
     use crate::intelligence::{memory_store, understanding};
@@ -2402,7 +2895,14 @@ pub async fn add_project_memory(
                 "Memoprism does not know a project named \"{project}\"."
             ))
         })?;
-        memory_store::add_user_item(&db, &resolved.name, kind, &text, Utc::now().timestamp())
+        memory_store::add_user_item_with(
+            &db,
+            &resolved.name,
+            kind,
+            &text,
+            &memory_store::DecisionWords { reason, ruled_out },
+            Utc::now().timestamp(),
+        )
     })
     .await
 }
@@ -2441,22 +2941,25 @@ pub async fn delete_agent_report(id: String, state: State<'_, AppState>) -> AppR
     blocking(move || crate::intelligence::memory_store::delete_agent_report(&db, &id)).await
 }
 
+/// "7 days" as whole words, so "17 days" is not read as a week.
+pub(crate) fn names_seven_days(query: &str) -> bool {
+    let words = query
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    words.windows(2).any(|pair| pair == ["7", "days"])
+}
+
+/// Whether the question states a time: one `query_activity_range` understands,
+/// or a date.
+pub(crate) fn states_time(query: &str) -> bool {
+    query_range_label(query) != DEFAULT_QUERY_RANGE_LABEL
+        || crate::intelligence::dates::names_time(query)
+}
+
 /// Plain-language name of the range `query_activity_range` picks.
-fn query_range_label(query: &str) -> &'static str {
-    let query = query.to_ascii_lowercase();
-    if query.contains("yesterday") {
-        "yesterday"
-    } else if query.contains("today") {
-        "today"
-    } else if query.contains("this week")
-        || query.contains("past week")
-        || query.contains("last week")
-        || query.contains("7 days")
-    {
-        "the last 7 days"
-    } else {
-        DEFAULT_QUERY_RANGE_LABEL
-    }
+pub(crate) fn query_range_label(query: &str) -> &'static str {
+    query_range(query, 0, 0).2
 }
 
 /// A web URL safe to show: http(s), no userinfo, no query or fragment.
@@ -2481,107 +2984,301 @@ fn url_label(url: &str) -> Option<String> {
     crate::context::safe_detail(&format!("{host}{}", url.path().trim_end_matches('/')), 300)
 }
 
-/// Recent matching items across subjects, one per page or title, newest first.
-fn activity_hits(facts: &[crate::models::QueryActivityFacts]) -> Vec<WorkSearchHit> {
-    let mut hits = Vec::<(i64, String, WorkSearchHit)>::new();
+fn activity_hit(item: &crate::models::RecentActivityItem) -> Option<WorkSearchHit> {
+    let url = item.url.as_deref().and_then(safe_web_url);
+    let app_name = crate::context::safe_detail(&item.app_name, 100);
+    let title = item
+        .title
+        .as_deref()
+        .and_then(|title| crate::context::safe_detail(title, 300))
+        .or_else(|| url.as_deref().and_then(url_label))
+        // Only a row that never had a title is named by its app.
+        .or_else(|| {
+            (item.title.is_none() && item.url.is_none())
+                .then(|| app_name.clone())
+                .flatten()
+        })?;
+    Some(WorkSearchHit {
+        kind: "activity",
+        title,
+        detail: None,
+        url,
+        app_name,
+        source: Some(crate::context::recent_item_source(&item.source).into()),
+        last_seen_at: Some(timestamp(item.last_seen_at)),
+        occurrences: Some(item.occurrences),
+        user_confirmed: None,
+        event_id: item.event_id.map(|id| id.to_string()),
+    })
+}
+
+/// Matching items across subjects, one per page or title, best match to the
+/// query first, then newest.
+fn activity_hits(facts: &[crate::models::QueryActivityFacts], terms: &[String]) -> Vec<RankedHit> {
+    let mut hits = Vec::<(String, RankedHit)>::new();
     for item in facts.iter().flat_map(|facts| &facts.recent_items) {
-        let url = item.url.as_deref().and_then(safe_web_url);
-        let Some(title) = item
-            .title
-            .as_deref()
-            .and_then(|title| crate::context::safe_detail(title, 300))
-            .or_else(|| url.as_deref().and_then(url_label))
-        else {
+        let Some(hit) = activity_hit(item) else {
             continue;
         };
-        let key = match &url {
+        let key = match &hit.url {
             Some(url) => format!("url:{url}"),
-            None => format!("title:{}", title.to_lowercase()),
+            None => format!("title:{}", hit.title.to_lowercase()),
         };
-        if let Some((last_seen, _, existing)) = hits.iter_mut().find(|(_, k, _)| *k == key) {
-            if item.last_seen_at > *last_seen {
-                *last_seen = item.last_seen_at;
-                existing.last_seen_at = Some(timestamp(item.last_seen_at));
+        if let Some((_, existing)) = hits.iter_mut().find(|(k, _)| *k == key) {
+            if item.last_seen_at > existing.at {
+                existing.at = item.last_seen_at;
+                existing.hit.last_seen_at = Some(timestamp(item.last_seen_at));
+                existing.hit.event_id = item.event_id.map(|id| id.to_string());
             }
-            existing.occurrences = existing.occurrences.max(Some(item.occurrences));
+            existing.hit.occurrences = existing.hit.occurrences.max(Some(item.occurrences));
             continue;
         }
         hits.push((
-            item.last_seen_at,
             key,
-            WorkSearchHit {
-                kind: "activity",
-                title,
-                detail: None,
-                url,
-                app_name: crate::context::safe_detail(&item.app_name, 100),
-                source: Some(crate::context::recent_item_source(&item.source).into()),
-                last_seen_at: Some(timestamp(item.last_seen_at)),
-                occurrences: Some(item.occurrences),
-                user_confirmed: None,
+            RankedHit {
+                at: item.last_seen_at,
+                text: crate::db::recent_item_text(item),
+                hit,
             },
         ));
     }
-    hits.sort_by_key(|hit| std::cmp::Reverse(hit.0));
-    hits.into_iter()
-        .take(MAX_WORK_SEARCH_ACTIVITY_HITS)
-        .map(|(_, _, hit)| hit)
+    let mut hits = hits.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>();
+    rank_hits(&mut hits, terms);
+    hits.truncate(MAX_WORK_SEARCH_ACTIVITY_HITS);
+    hits
+}
+
+/// A hit with the text it matched by, which may say more than it shows.
+struct RankedHit {
+    at: i64,
+    text: String,
+    hit: WorkSearchHit,
+}
+
+fn rank_hits(hits: &mut Vec<RankedHit>, terms: &[String]) {
+    let texts = hits.iter().map(|hit| hit.text.clone()).collect::<Vec<_>>();
+    let mut ranked = crate::db::query_relevance(&texts, terms)
+        .into_iter()
+        .zip(std::mem::take(hits))
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .total_cmp(left_score)
+            .then_with(|| right.at.cmp(&left.at))
+    });
+    hits.extend(ranked.into_iter().map(|(_, hit)| hit));
+}
+
+/// Activity and screen summaries in one order, so an exact match on screen
+/// comes before a generic window title.
+fn seen_hits(
+    facts: &[crate::models::QueryActivityFacts],
+    screens: &[crate::screen_context::Segment],
+    terms: &[String],
+) -> Vec<WorkSearchHit> {
+    let mut hits = activity_hits(facts, terms);
+    hits.extend(screens.iter().filter_map(|segment| {
+        Some(RankedHit {
+            at: segment.ended_at,
+            text: asked::segment_text(segment),
+            hit: screen_hit(segment)?,
+        })
+    }));
+    rank_hits(&mut hits, terms);
+    hits.into_iter().map(|hit| hit.hit).collect()
+}
+
+fn screen_hit(segment: &crate::screen_context::Segment) -> Option<WorkSearchHit> {
+    Some(WorkSearchHit {
+        kind: "screen",
+        title: crate::context::safe_detail(&segment.title, 300)?,
+        // The whole summary: the UI shortens it and can show the rest.
+        detail: crate::context::safe_detail(&segment.summary, tasks::SCREEN_SUMMARY_MAX_CHARS),
+        url: None,
+        app_name: segment
+            .apps
+            .first()
+            .and_then(|app| crate::context::safe_detail(app, 100)),
+        source: None,
+        last_seen_at: Some(timestamp(segment.ended_at)),
+        occurrences: None,
+        user_confirmed: None,
+        event_id: None,
+    })
+}
+
+/// Stretches in front as hits; one without a window title is named by its app.
+fn moment_hits<'a>(moments: impl IntoIterator<Item = &'a asked::Moment>) -> Vec<WorkSearchHit> {
+    moments
+        .into_iter()
+        .filter_map(|moment| {
+            let app_name = crate::context::safe_detail(&moment.app_name, 100)?;
+            Some(WorkSearchHit {
+                kind: "activity",
+                title: moment
+                    .title
+                    .as_deref()
+                    .and_then(|title| crate::context::safe_detail(title, 300))
+                    .unwrap_or_else(|| app_name.clone()),
+                detail: None,
+                url: moment.url.as_deref().and_then(safe_web_url),
+                app_name: Some(app_name),
+                source: Some(crate::context::recent_item_source(moment.source.as_str()).into()),
+                last_seen_at: Some(timestamp(moment.ended_at)),
+                occurrences: None,
+                user_confirmed: None,
+                event_id: moment.event_id.map(|id| id.to_string()),
+            })
+        })
         .collect()
 }
 
-/// Screen summaries that contain a query term as a whole word, newest first.
-/// Segments involving an excluded app or site are skipped, by the purge rule.
-fn screen_hits(
-    segments: &[crate::screen_context::Segment],
-    terms: &[String],
-    exclusions: &Exclusions,
-) -> Vec<WorkSearchHit> {
-    if terms.is_empty() {
-        return Vec::new();
-    }
-    let mut matched = segments
+/// Sessions listed ahead of the screen summaries, which describe the work best
+/// but exist only with screen context on: both belong in the first few rows.
+const LEADING_PERIOD_SESSIONS: usize = 2;
+
+/// What a period held: its work sessions, screen summaries, app time and pages.
+fn period_hits(period: &period::Period) -> Vec<WorkSearchHit> {
+    let mut hits = period
+        .sessions
         .iter()
-        .filter(|segment| {
-            let text = format!(
-                "{} {} {} {}",
-                segment.title,
-                segment.summary,
-                segment.artifacts.join(" "),
-                segment.actions.join(" ")
-            );
-            let lowered = text.to_lowercase();
-            !segment.apps.iter().any(|app| exclusions.excludes_app(app))
-                && !exclusions.mentions_excluded(&text)
-                && terms
-                    .iter()
-                    .any(|term| crate::db::metadata_contains_query_term(&lowered, term))
-        })
-        .filter_map(|segment| {
-            Some((
-                segment.ended_at,
-                WorkSearchHit {
-                    kind: "screen",
-                    title: crate::context::safe_detail(&segment.title, 300)?,
-                    detail: crate::context::safe_detail(&segment.summary, 280),
-                    url: None,
-                    app_name: segment
-                        .apps
-                        .first()
-                        .and_then(|app| crate::context::safe_detail(app, 100)),
-                    source: None,
-                    last_seen_at: Some(timestamp(segment.ended_at)),
-                    occurrences: None,
-                    user_confirmed: None,
-                },
-            ))
+        .filter_map(|session| {
+            Some(WorkSearchHit {
+                kind: "activity",
+                title: crate::context::safe_detail(&session.title, 300)?,
+                detail: crate::context::safe_detail(&session.label(), 200),
+                url: None,
+                app_name: None,
+                source: Some("session".into()),
+                last_seen_at: Some(timestamp(session.ended_at)),
+                occurrences: None,
+                user_confirmed: None,
+                event_id: None,
+            })
         })
         .collect::<Vec<_>>();
-    matched.sort_by_key(|hit| std::cmp::Reverse(hit.0));
-    matched
+    if let Some(apps) = period
+        .apps_label()
+        .and_then(|apps| crate::context::safe_detail(&apps, 300))
+    {
+        hits.push(WorkSearchHit {
+            kind: "activity",
+            title: "Apps you used most".into(),
+            detail: Some(apps),
+            url: None,
+            app_name: None,
+            source: Some("apps".into()),
+            last_seen_at: None,
+            occurrences: None,
+            user_confirmed: None,
+            event_id: None,
+        });
+    }
+    let lead = LEADING_PERIOD_SESSIONS.min(hits.len());
+    hits.splice(lead..lead, period.screens.iter().filter_map(screen_hit));
+    hits.extend(period.pages.iter().filter_map(activity_hit));
+    hits
+}
+
+/// Dated hits oldest first; undated ones keep their place at the end.
+fn oldest_hits_first(hits: &mut [WorkSearchHit]) {
+    // `timestamp` writes UTC in one format, so the text sorts by time.
+    hits.sort_by(|left, right| {
+        (left.last_seen_at.is_none(), &left.last_seen_at)
+            .cmp(&(right.last_seen_at.is_none(), &right.last_seen_at))
+    });
+}
+
+/// The project's own screen summaries that fit the question, for its chat.
+/// With a clock time, only those of the project's sessions at that time.
+fn project_screens(
+    db: &Database,
+    rules: &Exclusions,
+    project: &crate::intelligence::understanding::ProjectIdentity,
+    question: &str,
+    span: &asked::Span,
+    now: i64,
+) -> AppResult<Vec<crate::screen_context::Segment>> {
+    if span.clock {
+        let own = crate::intelligence::sessions::sessions_between(db, span.start, span.end)?
+            .into_iter()
+            .filter(|session| {
+                session
+                    .project_key
+                    .as_ref()
+                    .is_some_and(|key| project.keys.contains(key))
+            })
+            .flat_map(|session| session.facts.segment_ids)
+            .collect::<HashSet<_>>();
+        let mut screens = crate::screen_context::segments_between(db, span.start, span.end)?;
+        screens.retain(|segment| {
+            own.contains(&segment.id)
+                && crate::intelligence::evidence::segment_allowed(segment, rules)
+        });
+        // The ones on the asked topic, or whatever that time held.
+        let terms = crate::db::meaningful_query_terms(question);
+        let matching = asked::matching_screens(&screens, &terms, rules);
+        if !matching.is_empty() {
+            screens = matching;
+        }
+        screens.truncate(MAX_CHAT_PROJECT_SCREENS);
+        return Ok(screens);
+    }
+    let search = crate::intelligence::understanding::search_project(
+        db,
+        rules,
+        &project.name,
+        question,
+        now,
+    )?;
+    Ok(search
         .into_iter()
-        .take(MAX_WORK_SEARCH_SCREEN_HITS)
-        .map(|(_, hit)| hit)
-        .collect()
+        .flat_map(|search| search.hits)
+        .filter(|hit| hit.kind == "screen")
+        // The search bounds stated times itself; a recap's week it does not know.
+        .filter(|hit| !span.whole_period || (span.start..=span.end).contains(&hit.at))
+        .take(MAX_CHAT_PROJECT_SCREENS)
+        .map(|hit| crate::screen_context::Segment {
+            id: 0,
+            started_at: hit.at,
+            ended_at: hit.at,
+            apps: hit.app_name.into_iter().collect(),
+            title: hit.title,
+            summary: hit.detail.unwrap_or_default(),
+            artifacts: Vec::new(),
+            actions: Vec::new(),
+        })
+        .collect())
+}
+
+/// A fact or decision the user approved, in their words, with why and what
+/// they ruled out.
+fn fact_hit(fact: &SharedFact) -> WorkSearchHit {
+    WorkSearchHit {
+        kind: "memory",
+        title: fact.text.clone(),
+        detail: fact.details().map(|details| {
+            let mut characters = details.chars();
+            characters
+                .next()
+                .map(|first| first.to_uppercase().chain(characters).collect())
+                .unwrap_or_default()
+        }),
+        url: None,
+        app_name: None,
+        source: Some(
+            if fact.is_decision() {
+                "decision"
+            } else {
+                "fact"
+            }
+            .into(),
+        ),
+        last_seen_at: Some(timestamp(fact.confirmed_at)),
+        occurrences: None,
+        user_confirmed: Some(true),
+        event_id: None,
+    }
 }
 
 /// Memory records that share a query term, in `safe_local_search` order.
@@ -2608,9 +3305,12 @@ fn memory_hits(
                 url: None,
                 app_name: None,
                 source: None,
-                last_seen_at: None,
+                // The profile's guesses carry no time of their own.
+                last_seen_at: (memory.source == "explicit_user")
+                    .then(|| timestamp(memory.created_at)),
                 occurrences: None,
                 user_confirmed: Some(memory.source == "explicit_user"),
+                event_id: None,
             })
         })
         .take(MAX_WORK_SEARCH_MEMORY_HITS)
@@ -2705,6 +3405,7 @@ pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
     let keys_removed = blocking(|| Ok(legacy_keys::purge())).await?;
     let db = state.db.clone();
     let mcp = state.mcp.clone();
+    state.undo.clear();
     let drafts = db
         .path()
         .parent()
@@ -2886,6 +3587,12 @@ pub fn start_scheduler(state: Arc<AppState>) {
         ) {
             eprintln!("work session summarizing did not complete: {error}");
         }
+        // Facts about the user: newer support and quiet plans, model-free.
+        if let Err(error) =
+            crate::intelligence::personal_facts::upkeep(&state.db, Utc::now().timestamp())
+        {
+            eprintln!("personal fact upkeep did not complete: {error}");
+        }
         if let Err(error) = agent::mining_tick(&state.db, Utc::now().timestamp()) {
             eprintln!("workflow mining tick did not complete: {error}");
         }
@@ -2975,12 +3682,7 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             .collect::<Vec<_>>()
     };
     let corrections = db.corrections()?;
-    let resolved = crate::projects::effective_projects(
-        &profile.active_projects,
-        &corrections,
-        suppressed,
-        &Exclusions::from_settings(&settings),
-    );
+    let resolved = crate::projects::resolved(db)?;
     let projects = resolved
         .active
         .iter()
@@ -2999,6 +3701,7 @@ fn profile_to_ui(db: &Database) -> AppResult<Value> {
             });
             json!({
                 "id":id,
+                "projectId":project.id,
                 "label":project.name,
                 "description":project.renamed.as_ref().map(|(_, from)| format!("Renamed from {from}")),
                 "confidence":correction_id.is_none().then_some(0.7),
@@ -3211,20 +3914,64 @@ fn day_bounds(range: &str) -> AppResult<(i64, i64)> {
 }
 
 pub(crate) fn query_activity_range(query: &str, today_start: i64, now: i64) -> (i64, i64) {
+    let (start, end, _) = query_range(query, today_start, now);
+    (start, end)
+}
+
+/// The range a question states and its name, kept together so they agree.
+/// "This week" and "last week" are calendar weeks, "past week" and "7 days"
+/// the 7 days up to now. "Since" runs any of them up to now.
+fn query_range(query: &str, today_start: i64, now: i64) -> (i64, i64, &'static str) {
     let query = query.to_ascii_lowercase();
+    let since = query
+        .split(|character: char| !character.is_alphanumeric())
+        .any(|word| word == "since");
     if query.contains("yesterday") {
-        (today_start - 86_400, today_start.saturating_sub(1))
+        let start = midnight_before(today_start, 1);
+        if since {
+            (start, now, "the time since yesterday")
+        } else {
+            (start, today_start.saturating_sub(1), "yesterday")
+        }
     } else if query.contains("today") {
-        (today_start, now)
-    } else if query.contains("this week")
-        || query.contains("past week")
-        || query.contains("last week")
-        || query.contains("7 days")
-    {
-        (now - 7 * 86_400, now)
+        (today_start, now, "today")
+    } else if query.contains("last week") {
+        let start = week_start(today_start, 1);
+        if query.contains("this week") {
+            (start, now, "last week and this week")
+        } else if since {
+            (start, now, "the time since last week")
+        } else {
+            (start, week_start(today_start, 0) - 1, "last week")
+        }
+    } else if query.contains("this week") {
+        (week_start(today_start, 0), now, "this week")
+    } else if query.contains("past week") || names_seven_days(&query) {
+        (now - 7 * 86_400, now, "the last 7 days")
     } else {
-        (now - 30 * 86_400, now)
+        (now - 30 * 86_400, now, DEFAULT_QUERY_RANGE_LABEL)
     }
+}
+
+/// Local midnight of the Sunday that starts today's week, or one `weeks_back`:
+/// the week the day picker in Activity shows.
+fn week_start(today_start: i64, weeks_back: i64) -> i64 {
+    let weekday = Local
+        .timestamp_opt(today_start, 0)
+        .single()
+        .map_or(0, |today| today.weekday().num_days_from_sunday());
+    midnight_before(today_start, i64::from(weekday) + weeks_back * 7)
+}
+
+/// Local midnight `days` before today's: not always 24 hours a day, since
+/// clocks change.
+fn midnight_before(today_start: i64, days: i64) -> i64 {
+    Local
+        .timestamp_opt(today_start, 0)
+        .single()
+        .and_then(|today| (today.date_naive() - chrono::Duration::days(days)).and_hms_opt(0, 0, 0))
+        .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
+        .map_or(today_start - days * 86_400, |start| start.timestamp())
 }
 
 fn activity_query_text(
@@ -3232,9 +3979,23 @@ fn activity_query_text(
     history: &[ChatMessage],
     thread_context: Option<&ThreadContext>,
 ) -> String {
-    let references_prior_subject = question
-        .split(|character: char| !character.is_alphanumeric())
-        .map(str::to_ascii_lowercase)
+    // "This month" names a time too.
+    let lower = crate::intelligence::dates::without(question).to_ascii_lowercase();
+    let words = |text: &str| {
+        text.split(|character: char| !character.is_alphanumeric())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // In "what was I doing this week?" the phrase names a time. A fragment
+    // ("and how much this week?") still leans on what was said earlier.
+    let stands_alone = words(&lower).iter().any(|word| word == "i");
+    let subject = if stands_alone {
+        lower.replace("this week", " ")
+    } else {
+        lower
+    };
+    let references_prior_subject = words(&subject)
+        .iter()
         .any(|word| matches!(word.as_str(), "it" | "that" | "this" | "them" | "those"));
     let mut parts = vec![memory_query_text(question, thread_context)];
     if references_prior_subject && !crate::db::has_meaningful_activity_subject(question) {
@@ -3437,20 +4198,43 @@ fn chat_project_scope(
         })
 }
 
-/// Approved memories for a chat answer. Scoped to a project, the profile's
+fn same_text(left: &str, right: &str) -> bool {
+    crate::work_threads::normalized_words(left) == crate::work_threads::normalized_words(right)
+}
+
+/// Approved memories for a chat answer: the facts and decisions the user
+/// approved that fit the question, then the user's notes and the inferred
+/// profile. Scoped to a project, the profile's
 /// project list is left out, and so is every memory (profile summary,
-/// interest, pattern or user note) that names another project, current or
+/// interest, pattern, fact or user note) that names another project, current or
 /// retired, by name or earlier name; memories naming no other project stay.
 fn chat_memories(
     db: &Database,
     profile: &crate::models::ProfileDocument,
     corrections: &[UserCorrection],
+    approved: &[SharedFact],
     query: &str,
     scoped: Option<&crate::intelligence::understanding::ProjectUnderstanding>,
 ) -> AppResult<Vec<crate::memory::MemoryRecord>> {
     const LIMIT: usize = 8;
+    // What the user approved leads. The inferred profile can still hold the
+    // item a fact was confirmed from; it is not said twice.
+    let mut memories = approved
+        .iter()
+        .map(crate::memory::approved_fact)
+        .collect::<Vec<_>>();
+    memories.extend(
+        safe_local_search(profile, corrections, query, usize::MAX)
+            .into_iter()
+            .filter(|memory| {
+                !approved
+                    .iter()
+                    .any(|fact| same_text(&fact.text, &memory.text))
+            }),
+    );
     let Some(understanding) = scoped else {
-        return Ok(safe_local_search(profile, corrections, query, LIMIT));
+        memories.truncate(LIMIT);
+        return Ok(memories);
     };
     let own = std::iter::once(&understanding.project.name)
         .chain(&understanding.project.aliases)
@@ -3465,7 +4249,6 @@ fn chat_memories(
         .filter(|name| !own.contains(&crate::projects::project_key(name)))
         .cloned()
         .collect::<Vec<_>>();
-    let mut memories = safe_local_search(profile, corrections, query, usize::MAX);
     memories.retain(|memory| {
         memory.memory_type != "project"
             && !others
@@ -3496,9 +4279,7 @@ fn chat_fact_scope(
     let project = crate::projects::Project {
         name: identity.name.clone(),
         aliases: identity.aliases.clone(),
-        added_by: None,
-        renamed: None,
-        model_name: None,
+        ..Default::default()
     };
     let attributed = crate::work_threads::attribute_events(
         &evidence.events,
@@ -3630,12 +4411,426 @@ fn raw_string_array(values: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn format_duration(seconds: i64) -> String {
-    if seconds >= 3600 {
-        format!("{:.1} hours", seconds as f64 / 3600.0)
-    } else {
-        format!("{} minutes", (seconds / 60).max(1))
+/// Same wording as the UI's `formatDuration`.
+pub(crate) fn format_duration(seconds: i64) -> String {
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
+    match (hours, minutes) {
+        (0, 0) if seconds > 0 => "<1m".into(),
+        (0, _) => format!("{minutes}m"),
+        _ => format!("{hours}h {minutes:02}m"),
     }
+}
+
+/// "1h 27m 10s", "10m": every second kept, empty units left out.
+fn exact_duration(seconds: i64) -> String {
+    [
+        (seconds / 3_600, "h"),
+        (seconds % 3_600 / 60, "m"),
+        (seconds % 60, "s"),
+    ]
+    .iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, unit)| format!("{count}{unit}"))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// Rewrites raw measures a model copied from its input, such as "5,230 seconds"
+/// or "12 spent occurrences", as "1h 27m 10s" and "12 visits", losing nothing.
+fn plain_measures(text: &str) -> String {
+    let mut words = Vec::<String>::new();
+    for word in text.split(' ') {
+        let unit = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let unit_lower = unit.to_lowercase();
+        let visits = match unit_lower.as_str() {
+            "occurrence" => Some("visit"),
+            "occurrences" => Some("visits"),
+            _ => None,
+        };
+        let is_seconds = matches!(unit_lower.as_str(), "seconds" | "secs");
+        // The number before the unit, past a stray "spent".
+        let spent = usize::from(words.last().is_some_and(|last| last == "spent"));
+        let number = words.len().checked_sub(1 + spent).and_then(|at| {
+            let digits = words[at].trim_start_matches(|c: char| !c.is_alphanumeric());
+            let value = digits.replace(',', "").parse::<i64>().ok()?;
+            let prefix = words[at].len() - digits.len();
+            Some((at, words[at][..prefix].to_string(), value))
+        });
+        if let Some(visits) = visits {
+            words.truncate(words.len() - spent);
+            words.push(word.replace(unit, visits));
+        } else if let Some((at, prefix, value)) =
+            number.filter(|(_, _, value)| is_seconds && *value >= 60)
+        {
+            words.truncate(at);
+            words.push(prefix + &word.replace(unit, &exact_duration(value)));
+        } else {
+            words.push(word.to_string());
+        }
+    }
+    words.join(" ")
+}
+
+// ------------------------------------------------------------ project registry
+
+/// Runs a registry change under the MCP policy lock (agents see projects),
+/// off the main thread, and notifies connected agents afterwards.
+async fn project_write<T: Send + 'static>(
+    state: &State<'_, AppState>,
+    work: impl FnOnce(&Database) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let db = state.db.clone();
+    let hub = state.mcp.clone();
+    blocking(move || hub.with_policy_write(|| work(&db))).await
+}
+
+/// Active and suggested projects, and archived ones when asked.
+#[tauri::command]
+pub async fn list_projects(
+    include_archived: Option<bool>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectRecord>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::list_projects(&db, include_archived.unwrap_or(false)))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_project(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::get_project(&db, &project_id)).await
+}
+
+#[tauri::command]
+pub async fn create_project(
+    name: String,
+    description: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::create_project(db, &name, description.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_project(
+    project_id: String,
+    patch: crate::project_registry::ProjectPatch,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::update_project(db, &project_id, &patch)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_project_status(
+    project_id: String,
+    status: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::set_project_status(db, &project_id, &status)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn accept_project_suggestion(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::accept_suggestion(db, &project_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ignore_project_suggestion(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::ignore_suggestion(db, &project_id)
+    })
+    .await
+}
+
+/// Deletes a project; see [`crate::project_registry::delete_project`] for
+/// what `forget_learned` removes. Raw activity is never deleted.
+#[tauri::command]
+pub async fn delete_project(
+    project_id: String,
+    forget_learned: bool,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::delete_project(db, &project_id, forget_learned)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_project_user_context(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectContext> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::get_user_context(&db, &project_id)).await
+}
+
+/// Saves about / objective / instructions. A stale `expected_updated_at`
+/// fails with an error whose message starts with `conflict:`.
+#[tauri::command]
+pub async fn save_project_user_context(
+    project_id: String,
+    patch: crate::project_registry::ContextPatch,
+    expected_updated_at: i64,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectContext> {
+    project_write(&state, move |db| {
+        crate::project_registry::save_user_context(db, &project_id, &patch, expected_updated_at)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_project_associations(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectAssociation>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::list_associations(&db, &project_id)).await
+}
+
+#[tauri::command]
+pub async fn add_project_association(
+    project_id: String,
+    kind: String,
+    value: String,
+    mode: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectAssociation> {
+    project_write(&state, move |db| {
+        crate::project_registry::add_association(
+            db,
+            &project_id,
+            &kind,
+            &value,
+            mode.as_deref().unwrap_or("include"),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_project_association(
+    project_id: String,
+    association_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::remove_association(db, &project_id, &association_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_project_merge(
+    source_id: String,
+    target_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::MergePreview> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::preview_merge(&db, &source_id, &target_id)).await
+}
+
+#[tauri::command]
+pub async fn merge_projects(
+    source_id: String,
+    target_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectRecord> {
+    project_write(&state, move |db| {
+        crate::project_registry::merge_projects(db, &source_id, &target_id)
+    })
+    .await
+}
+
+/// Moves a work session to an active project, or to none (`projectId: null`).
+#[tauri::command]
+pub async fn reassign_work_session(
+    session_id: String,
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_registry::reassign_work_session(db, &session_id, project_id.as_deref())
+    })
+    .await
+}
+
+/// The project's history, newest first, before `before` (all when absent).
+#[tauri::command]
+pub async fn get_project_history(
+    project_id: String,
+    before: Option<i64>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectHistoryEntry>> {
+    let db = state.db.clone();
+    blocking(move || {
+        crate::project_registry::project_history(&db, &project_id, before, limit.unwrap_or(50))
+    })
+    .await
+}
+
+/// The workflows seen during the project's work sessions (read only).
+#[tauri::command]
+pub async fn list_project_workflows(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::ProjectWorkflow>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::project_workflows(&db, &project_id)).await
+}
+
+/// Every connected agent and what it may do with the project.
+#[tauri::command]
+pub async fn get_project_agent_access(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_agents::ProjectAgentAccess>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_agents::agent_access(&db, &project_id)).await
+}
+
+/// Lets one agent read the project or not, through its allowlist.
+#[tauri::command]
+pub async fn set_project_agent_read(
+    project_id: String,
+    client_id: String,
+    allowed: bool,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::ProjectAgentAccess> {
+    project_write(&state, move |db| {
+        crate::project_agents::set_agent_read(db, &project_id, &client_id, allowed)
+    })
+    .await
+}
+
+/// What the agent would receive from `get_project_context`; nothing is sent.
+#[tauri::command]
+pub async fn preview_agent_project_context(
+    project_id: String,
+    client_id: String,
+    task: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::AgentContextPreview> {
+    let db = state.db.clone();
+    blocking(move || {
+        crate::project_agents::preview_context(&db, &project_id, &client_id, task.as_deref())
+    })
+    .await
+}
+
+/// What the agent would receive from `get_profile` for a topic; nothing is sent.
+#[tauri::command]
+pub async fn preview_agent_profile(
+    client_id: String,
+    topic: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_agents::AgentProfilePreview> {
+    let db = state.db.clone();
+    blocking(move || crate::project_agents::preview_profile(&db, &client_id, topic.as_deref()))
+        .await
+}
+
+/// Opens the Mac's own window for choosing a file or folder and returns its
+/// path, or `None` when the user cancels. Nothing is read or attached here.
+#[tauri::command]
+pub async fn choose_project_path(folder: bool) -> AppResult<Option<String>> {
+    blocking(move || crate::platform::choose_path(folder)).await
+}
+
+/// The project's attached resources, without their stored text.
+#[tauri::command]
+pub async fn list_project_resources(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_resources::ProjectResource>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_resources::list_resources(&db, &project_id)).await
+}
+
+/// One resource with its stored text.
+#[tauri::command]
+pub async fn get_project_resource(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    let db = state.db.clone();
+    blocking(move || crate::project_resources::get_resource(&db, &id)).await
+}
+
+/// Attaches a note, pasted text, file (imported as text), folder or link.
+#[tauri::command]
+pub async fn add_project_resource(
+    project_id: String,
+    input: crate::project_resources::ResourceInput,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    // Read the file first; the policy lock is held only for the write.
+    let db = state.db.clone();
+    let prepared =
+        blocking(move || crate::project_resources::prepare_resource(&db, &project_id, input))
+            .await?;
+    project_write(&state, move |db| {
+        crate::project_resources::insert_prepared(db, prepared)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_project_resource(
+    id: String,
+    patch: crate::project_resources::ResourcePatch,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    project_write(&state, move |db| {
+        crate::project_resources::update_resource(db, &id, &patch)
+    })
+    .await
+}
+
+/// Re-imports a file (or checks a folder still exists).
+#[tauri::command]
+pub async fn refresh_project_resource(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    // Read the file first; the policy lock is held only for the write.
+    let db = state.db.clone();
+    let prepared = blocking(move || crate::project_resources::prepare_refresh(&db, &id)).await?;
+    project_write(&state, move |db| {
+        crate::project_resources::apply_refresh(db, prepared)
+    })
+    .await
+}
+
+/// Deletes Memoprism's stored copy; never the original file.
+#[tauri::command]
+pub async fn remove_project_resource(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    project_write(&state, move |db| {
+        crate::project_resources::remove_resource(db, &id)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -3673,6 +4868,7 @@ mod tests {
             source: "chrome_history".into(),
             last_seen_at: at,
             occurrences: 1,
+            event_id: None,
         }
     }
 
@@ -3724,20 +4920,326 @@ mod tests {
         for (query, label) in [
             ("what did I read yesterday about snowflake", "yesterday"),
             ("pricing work today", "today"),
-            ("invoices this week", "the last 7 days"),
+            ("invoices this week", "this week"),
+            ("invoices last week", "last week"),
+            ("invoices since last week", "the time since last week"),
+            ("invoices in the past week", "the last 7 days"),
             ("invoices in the past 7 days", "the last 7 days"),
             ("snowflake pricing", "the last 30 days"),
         ] {
             assert_eq!(query_range_label(query), label);
             let (start, _) = query_activity_range(query, today_start, now);
             let expected = match label {
-                "yesterday" => today_start - 86_400,
+                "this week" => week_start(today_start, 0),
+                "last week" | "the time since last week" => week_start(today_start, 1),
+                "yesterday" => midnight_before(today_start, 1),
                 "today" => today_start,
                 "the last 7 days" => now - 7 * 86_400,
                 _ => now - 30 * 86_400,
             };
             assert_eq!(start, expected, "{query}");
         }
+    }
+
+    /// Runs itself in a time zone that changes its clocks, whatever this
+    /// machine uses.
+    #[test]
+    fn yesterday_starts_at_midnight_after_a_clock_change() {
+        const ZONE: &str = "America/New_York";
+        if std::env::var("TZ").as_deref() != Ok(ZONE) {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "commands::tests::yesterday_starts_at_midnight_after_a_clock_change",
+                    "--exact",
+                ])
+                .env("TZ", ZONE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let midnight = |month: u32, day: u32| {
+            Local
+                .with_ymd_and_hms(2026, month, day, 0, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        // Clocks went forward on March 8 and back on November 1.
+        for (month, day, hours) in [(3, 9, 23), (11, 2, 25)] {
+            let today_start = midnight(month, day);
+            let (start, end) =
+                query_activity_range("What did I do yesterday?", today_start, today_start + 60);
+            assert_eq!(start, midnight(month, day - 1));
+            assert_eq!(end + 1 - start, hours * 3_600);
+        }
+    }
+
+    #[test]
+    fn project_chat_with_a_clock_time_gets_only_the_screens_of_that_time() {
+        let db = Database::in_memory().unwrap();
+        save_projects(&db, &["Ledger API"]);
+        let at = |day: u32, hour: u32, minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let now = at(23, 20, 0);
+        // Later screens of the same session must not push out the asked topic.
+        for minute in 5..10 {
+            db.conn()
+                .execute(
+                    "INSERT INTO screen_segments
+                     (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                     VALUES (?1,?2,'[\"Code\"]','Release notes','Edited notes.','[]','[]','m',?2)",
+                    rusqlite::params![at(23, 15, minute), at(23, 15, minute) + 30],
+                )
+                .unwrap();
+        }
+        for (index, (day, title)) in [(22, "Invoice export old"), (23, "Invoice export new")]
+            .into_iter()
+            .enumerate()
+        {
+            let start = at(day, 15, 0);
+            let (event, _) = focus_event("", start - 60, "Code", "export.rs — Ledger API");
+            let event = ActivityEvent {
+                id: None,
+                ended_at: Some(start + 600),
+                duration_seconds: 660,
+                ..event
+            };
+            db.insert_event(&event, &format!("ledger-{index}")).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO screen_segments
+                     (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                     VALUES (?1,?2,'[\"Code\"]',?3,'Edited the invoice export.','[]','[]','m',?2)",
+                    rusqlite::params![start, start + 300, title],
+                )
+                .unwrap();
+        }
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let rules = Exclusions::default();
+        let scoped = chat_project_scope(&db, &rules, Some("Ledger API"), now)
+            .unwrap()
+            .unwrap();
+        let titles = |question: &str| {
+            let span = asked::span(question, at(23, 0, 0), now);
+            project_screens(&db, &rules, &scoped.project, question, &span, now)
+                .unwrap()
+                .into_iter()
+                .map(|segment| segment.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles("invoice export").len(), 2);
+        assert_eq!(
+            titles("What did I do on the invoice export at 3pm?"),
+            ["Invoice export new"]
+        );
+        assert!(titles("What did I do on the invoice export at 6pm?").is_empty());
+    }
+
+    #[test]
+    fn this_week_and_last_week_are_calendar_weeks_and_the_past_week_rolls() {
+        let at = |day: u32, hour: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, hour, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        // Wednesday, in the week of Sunday, December 20.
+        let (today_start, now) = (at(23, 0), at(23, 15));
+        for (query, expected) in [
+            ("invoices this week", (at(20, 0), now)),
+            ("invoices last week", (at(13, 0), at(20, 0) - 1)),
+            ("this week against last week", (at(13, 0), now)),
+            ("what changed since last week", (at(13, 0), now)),
+            ("what changed since yesterday", (at(22, 0), now)),
+            ("invoices past week", (now - 7 * 86_400, now)),
+            ("invoices in the last 7 days", (now - 7 * 86_400, now)),
+        ] {
+            assert_eq!(
+                query_activity_range(query, today_start, now),
+                expected,
+                "{query}"
+            );
+        }
+        // On a Sunday the week has just begun.
+        assert_eq!(week_start(at(20, 0), 0), at(20, 0));
+    }
+
+    #[test]
+    fn asked_evidence_reaches_search_and_the_model() {
+        let db = Database::in_memory().unwrap();
+        let at = |hour: u32, minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, 23, hour, minute, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let (today_start, now) = (at(0, 0), at(20, 0));
+        let focus = |at: i64, app: &str, title: Option<&str>| ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at + 60),
+            duration_seconds: 60,
+            app_name: app.into(),
+            window_title: title.map(str::to_owned),
+            url: None,
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        };
+        db.insert_event(&focus(at(9, 38), "Finder", None), "finder")
+            .unwrap();
+        db.insert_event(
+            &focus(at(10, 0), "Code", Some("Focus styling notes")),
+            "exact",
+        )
+        .unwrap();
+        // Newer rows that share only one word, more than one subject lists.
+        for index in 0..20 {
+            let title = format!("Focus timer {index}");
+            db.insert_event(
+                &focus(at(12, index), "Clock", Some(&title)),
+                &format!("generic-{index}"),
+            )
+            .unwrap();
+        }
+        let screen = |title: &str, summary: &str, end: i64, app: &str| {
+            let conn = db.conn();
+            conn.execute(
+                "INSERT INTO screen_segments
+                 (started_at,ended_at,apps,title,summary,artifacts,actions,model,created_at)
+                 VALUES (?1,?2,?3,?4,?5,'[]','[]','m',?2)",
+                rusqlite::params![end - 600, end, format!("[\"{app}\"]"), title, summary],
+            )
+            .unwrap();
+        };
+        let summary = format!(
+            "Changed the focus styling of buttons. {}finished.",
+            "Compared several outlines and ".repeat(11)
+        );
+        assert!(summary.chars().count() > 280 && summary.chars().count() <= 400);
+        screen("Reviewed button outlines", &summary, at(9, 0), "Code");
+        screen(
+            "Focus styling in private",
+            "Hidden focus styling.",
+            at(9, 10),
+            "Signal",
+        );
+        let mut settings = db.settings().unwrap();
+        settings.excluded_apps = vec!["Signal".into()];
+        db.save_settings(&settings).unwrap();
+        let rules = Exclusions::from_settings(&settings);
+        let context = |question: &str| {
+            let span = asked::span(question, today_start, now);
+            let terms = crate::db::meaningful_query_terms(question);
+            let found = asked::load(&db, &rules, question, &terms, &span, now, None).unwrap();
+            let facts = db
+                .query_activity_facts(question, span.start, span.end, &rules)
+                .unwrap();
+            build_scoped_context_package(&found, &[], &facts, None, None, None, 2_500).text
+        };
+
+        // Exact matches, on screen or in a title, come before newer generic ones.
+        let question = "What did I change about focus styling?";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        let titles = result
+            .hits
+            .iter()
+            .map(|hit| hit.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            titles[..2],
+            ["Focus styling notes", "Reviewed button outlines"]
+        );
+        assert_eq!(result.hits[1].detail.as_deref(), Some(summary.as_str()));
+        assert!(!titles.contains(&"Focus styling in private"));
+        assert!(result.hits[0].event_id.is_some());
+        for hit in result.hits.iter().filter(|hit| hit.kind != "memory") {
+            let seen = hit.last_seen_at.as_deref().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(seen).is_ok());
+        }
+        let text = context(question);
+        assert!(text.contains("[screen-summary]") && text.contains("Reviewed button outlines"));
+        assert!(text.contains("Never answer that there is no record"));
+        assert!(!text.contains("in private"));
+        assert!(text.contains("Wed, Dec 23, 2026, 09:00"), "{text}");
+        assert!(!text.contains("00Z") && !text.contains("+00:00"));
+
+        // Asked for order, the same evidence runs oldest first.
+        let question = "List focus styling in chronological order";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Reviewed button outlines");
+        assert!(result
+            .hits
+            .windows(2)
+            .all(|pair| pair[0].last_seen_at <= pair[1].last_seen_at));
+        let text = context(question);
+        assert!(text.contains("answer oldest first"));
+        let place = |needle: &str| text.find(needle).expect(needle);
+        assert!(place("Reviewed button outlines") < place("Focus styling notes"));
+        assert!(place("Focus styling notes") < place("Focus timer"));
+
+        // A clock time finds the app-only row; so does the app's name.
+        let result =
+            search_work_local(&db, "What was I doing at 9:38 AM?", today_start, now).unwrap();
+        assert_eq!(result.range_label, "today, 09:23–09:53");
+        assert_eq!(result.hits.len(), 1);
+        assert_eq!(result.hits[0].title, "Finder");
+        assert!(context("What was I doing at 9:38 AM?").contains("app=\"Finder\""));
+        let result = search_work_local(&db, "finder", today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Finder");
+
+        // The previous app is stated, not guessed.
+        db.insert_event(&focus(at(19, 50), "Finder", None), "last")
+            .unwrap();
+        let question = "Which app was I in before this?";
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+        assert_eq!(result.hits[0].title, "Finder");
+        assert!(context(question).contains("[previous-app] app=\"Finder\""));
+
+        // A whole period holds the specific screen work, in order when asked.
+        for (question, label) in [
+            ("Recap my recent work", "the last 7 days"),
+            ("What did I do this week?", "this week"),
+            ("Recap today in chronological order", "today"),
+        ] {
+            let result = search_work_local(&db, question, today_start, now).unwrap();
+            assert!(result.whole_period, "{question}");
+            assert_eq!(result.range_label, label);
+            let screen = result.hits.iter().find(|hit| hit.kind == "screen").unwrap();
+            assert_eq!(screen.detail.as_deref(), Some(summary.as_str()));
+            assert!(result
+                .hits
+                .iter()
+                .all(|hit| hit.title != "Focus styling in private"));
+
+            let span = asked::span(question, today_start, now);
+            let held = period::load(&db, &rules, span.start, span.end, None).unwrap();
+            let found = asked::load(&db, &rules, question, &[], &span, now, None).unwrap();
+            let period = Some((span.label.as_str(), &held));
+            let text =
+                build_scoped_context_package(&found, &[], &[], None, None, period, 2_500).text;
+            assert!(text.contains(&format!("period=\"{label}\"")), "{text}");
+            assert!(text.contains("Reviewed button outlines"));
+            if found.oldest_first {
+                let dated = result
+                    .hits
+                    .iter()
+                    .filter_map(|hit| hit.last_seen_at.as_ref())
+                    .collect::<Vec<_>>();
+                assert!(dated.windows(2).all(|pair| pair[0] <= pair[1]));
+                let screen = text.find("[screen-summary]").unwrap();
+                assert!(screen < text.find("- [page-seen]").unwrap());
+            }
+        }
+        let empty = search_work_local(&db, "What did I do last week?", today_start, now).unwrap();
+        assert!(empty.whole_period && empty.hits.is_empty());
+        assert_eq!(empty.range_label, "last week");
     }
 
     #[test]
@@ -3774,7 +5276,8 @@ mod tests {
             ]),
         ];
 
-        let hits = activity_hits(&facts);
+        let terms = ["snowflake".to_string(), "pricing".to_string()];
+        let hits = seen_hits(&facts, &[], &terms);
 
         let titles = hits
             .iter()
@@ -3785,7 +5288,7 @@ mod tests {
             [
                 "Snowflake pricing",
                 "docs.snowflake.com/warehouses",
-                "Pricing page in [local-path-redacted]"
+                "Pricing page in [local-path-redacted]",
             ]
         );
         assert_eq!(
@@ -3828,14 +5331,137 @@ mod tests {
             ..Default::default()
         });
 
-        let hits = screen_hits(&segments, &terms, &exclusions);
+        let matching = asked::matching_screens(&segments, &terms, &exclusions);
+        let hits = seen_hits(&[], &matching, &terms);
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].kind, "screen");
         assert_eq!(hits[0].title, "Snowflake rollout");
         assert_eq!(hits[0].app_name.as_deref(), Some("Slack"));
         assert_eq!(hits[0].last_seen_at, Some(timestamp(500)));
-        assert!(screen_hits(&segments, &[], &Exclusions::default()).is_empty());
+        assert!(asked::matching_screens(&segments, &[], &Exclusions::default()).is_empty());
+    }
+
+    fn decide(db: &Database, choice: &str, reason: &str, ruled_out: &str) {
+        let words = personal_facts::Words {
+            text: Some(choice),
+            reason: Some(reason),
+            ruled_out: Some(ruled_out),
+            ends_on: None,
+        };
+        personal_facts::add_decision(db, words, unix_now()).unwrap();
+    }
+
+    fn searched(db: &Database, query: &str) -> Vec<WorkSearchHit> {
+        search_work_local(db, query, 0, unix_now()).unwrap().hits
+    }
+
+    #[test]
+    fn search_finds_approved_facts_and_decisions_with_their_reasons_only() {
+        let db = Database::in_memory().unwrap();
+        let now = unix_now();
+        let add = |text: &str, category: &str, status: &str| {
+            personal_facts::insert_for_test(&db, text, category, status, now)
+        };
+        add("Planning a trip to Tokyo", "plan", "confirmed");
+        add("Researching Kyoto temples", "interest", "suggested");
+        decide(&db, "Host on Hetzner", "One predictable bill", "Vercel");
+
+        let trip = searched(&db, "tokyo trip");
+        assert_eq!(trip.len(), 1);
+        assert_eq!(trip[0].title, "Planning a trip to Tokyo");
+        assert_eq!(trip[0].source.as_deref(), Some("fact"));
+        assert_eq!(trip[0].user_confirmed, Some(true));
+
+        // By what was ruled out, and by the reason.
+        for query in ["why not vercel", "predictable bill"] {
+            let hits = searched(&db, query);
+            assert_eq!(hits[0].title, "Host on Hetzner", "{query}");
+            assert_eq!(hits[0].source.as_deref(), Some("decision"));
+            assert_eq!(
+                hits[0].detail.as_deref(),
+                Some("Reason: One predictable bill; ruled out: Vercel")
+            );
+        }
+        // A suggestion is not yet something the user said.
+        assert!(searched(&db, "kyoto temples").is_empty());
+        assert_eq!(searched(&db, "what do you know about me").len(), 2);
+
+        // An excluded app or site named in it hides it, as elsewhere.
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Hetzner".into()];
+            Ok(())
+        })
+        .unwrap();
+        assert!(searched(&db, "why not vercel").is_empty());
+    }
+
+    #[test]
+    fn confirming_an_inferred_item_keeps_it_findable_and_says_it_once() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument {
+                interests: vec!["Fermentation at home".into()],
+                updated_at: 1,
+                ..Default::default()
+            },
+            &[],
+            "2026-12-24",
+            "manual",
+            None,
+        )
+        .unwrap();
+        assert_eq!(searched(&db, "fermentation").len(), 1);
+        let id = stable_profile_id("interests", "Fermentation at home");
+        personal_facts::confirm_profile_item(&db, &id, unix_now()).unwrap();
+        let hits = searched(&db, "fermentation");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].user_confirmed, Some(true));
+
+        // Ask reads the same fact, ahead of the inferred profile.
+        let (profile, corrections) = crate::projects::ask_profile(&db).unwrap();
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        let approved =
+            personal_facts::for_question(&db, &rules, "fermentation", 6, unix_now()).unwrap();
+        let memories =
+            chat_memories(&db, &profile, &corrections, &approved, "fermentation", None).unwrap();
+        assert_eq!(memories[0].source, "approved_by_user");
+        assert_eq!(
+            memories
+                .iter()
+                .filter(|memory| memory.text.contains("Fermentation"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn ask_gets_the_decision_with_why_and_what_was_ruled_out() {
+        let db = Database::in_memory().unwrap();
+        decide(&db, "Host on Hetzner", "One predictable bill", "Vercel");
+        let rules = Exclusions::from_settings(&db.settings().unwrap());
+        let question = "Where did I decide to host the site, and why not Vercel?";
+        let approved = personal_facts::for_question(&db, &rules, question, 6, unix_now()).unwrap();
+        let memories =
+            chat_memories(&db, &Default::default(), &[], &approved, question, None).unwrap();
+        let package = build_scoped_context_package(
+            &Default::default(),
+            &memories,
+            &[],
+            None,
+            None,
+            None,
+            2_000,
+        );
+        assert!(package
+            .text
+            .contains("Host on Hetzner (reason: One predictable bill; ruled out: Vercel)"));
+        // A question about something else does not bring it up.
+        assert!(
+            personal_facts::for_question(&db, &rules, "fix the printer", 6, unix_now())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -3916,6 +5542,91 @@ mod tests {
             search_work_local(&db, &"x".repeat(501), 0, now),
             Err(AppError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn asking_about_yesterday_without_a_topic_returns_what_yesterday_held() {
+        let db = Database::in_memory().unwrap();
+        let today_start = 1_700_000_000;
+        let now = today_start + 36_000;
+        let yesterday = today_start - 40_000;
+        let save = |at: i64, app: &str, title: &str| ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: Some(at + 900),
+            duration_seconds: 900,
+            app_name: app.into(),
+            window_title: Some(title.into()),
+            url: None,
+            page_title: None,
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::AppFocus,
+            is_bootstrap: false,
+        };
+        for (index, event) in [
+            save(yesterday, "Figma", "Onboarding flow"),
+            save(yesterday + 1_000, "Signal", "Secret plans"),
+            save(today_start + 100, "Figma", "Pricing page"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            db.insert_event(event, &format!("period-{index}")).unwrap();
+        }
+        let mut settings = db.settings().unwrap();
+        settings.excluded_apps = vec!["Signal".into()];
+        db.save_settings(&settings).unwrap();
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let question = "What was I working on yesterday?";
+
+        let result = search_work_local(&db, question, today_start, now).unwrap();
+
+        assert!(result.whole_period);
+        assert_eq!(result.range_label, "yesterday");
+        let shown = serde_json::to_string(&result.hits).unwrap();
+        assert!(shown.contains("Onboarding flow"), "{shown}");
+        assert!(shown.contains("Figma 15 min"), "{shown}");
+        for hidden in ["Pricing page", "Signal", "Secret plans"] {
+            assert!(!shown.contains(hidden), "{hidden} in {shown}");
+        }
+
+        // The model gets the same evidence, ahead of the profile.
+        let rules = Exclusions::from_settings(&settings);
+        let (start, end) = query_activity_range(question, today_start, now);
+        let held = period::load(&db, &rules, start, end, None).unwrap();
+        let facts = db
+            .query_activity_facts(question, start, end, &rules)
+            .unwrap();
+        assert_eq!(facts[0].matched_events, 1);
+        let context = build_scoped_context_package(
+            &Default::default(),
+            &[],
+            &facts,
+            None,
+            None,
+            Some(("yesterday", &held)),
+            2_500,
+        )
+        .text;
+        assert!(context.contains("Onboarding flow"), "{context}");
+        assert!(!context.contains("Pricing page") && !context.contains("Secret plans"));
+
+        // A day with nothing in it says so.
+        let empty = search_work_local(&db, question, today_start - 864_000, now).unwrap();
+        assert!(empty.whole_period && empty.hits.is_empty());
+        let held = period::load(&db, &rules, 0, 10, None).unwrap();
+        let context = build_scoped_context_package(
+            &Default::default(),
+            &[],
+            &[],
+            None,
+            None,
+            Some(("yesterday", &held)),
+            2_500,
+        )
+        .text;
+        assert!(context.contains("nothing recorded"));
     }
 
     #[test]
@@ -4138,6 +5849,30 @@ mod tests {
         )
     }
 
+    #[test]
+    fn last_recorded_is_the_newest_event_in_any_project_and_skips_excluded_ones() {
+        let db = Database::in_memory().unwrap();
+        let now = 1_800_000_000;
+        assert_eq!(last_recorded_at(&db, now).unwrap(), None);
+        for (id, at, app) in [
+            ("old", now - 9_000, "Code"),
+            ("newest", now - 1_800, "Preview"),
+            ("hidden", now - 900, "Secret App"),
+        ] {
+            let (event, fingerprint) = focus_event(id, at, app, "Untitled");
+            db.insert_event(&event, &fingerprint).unwrap();
+        }
+        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 300));
+
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Secret App".into()];
+            Ok(())
+        })
+        .unwrap();
+        // No project claims either event; the newest allowed one ended at +600.
+        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 1_200));
+    }
+
     fn save_projects(db: &Database, projects: &[&str]) {
         let profile = crate::models::ProfileDocument {
             active_projects: projects.iter().map(|value| value.to_string()).collect(),
@@ -4213,6 +5948,110 @@ mod tests {
             thread_summary(&ui),
             owned(&[("memoprism", "cooling", 1), ("atlas", "discovered", 1)])
         );
+    }
+
+    #[test]
+    fn suggestions_keep_numbers_that_are_not_measured() {
+        let db = Database::in_memory().unwrap();
+        db.commit_profile_refresh(
+            &crate::models::ProfileDocument::default(),
+            &[crate::models::Recommendation {
+                id: "r1".into(),
+                kind: "workflow".into(),
+                title: "Raise the timeout to 90 seconds".into(),
+                text: "Raise the timeout to 90 seconds in the client.".into(),
+                evidence: "Xcode was in front for 90 seconds.".into(),
+                created_at: unix_now(),
+                dismissed: false,
+                feedback: None,
+            }],
+            "2026-12-21",
+            "manual",
+            None,
+        )
+        .unwrap();
+        let ui = dashboard_to_ui(&db, "today".into()).unwrap();
+        let shown = &ui["recommendations"][0];
+        assert_eq!(shown["title"], "Raise the timeout to 90 seconds");
+        assert_eq!(
+            shown["body"],
+            "Raise the timeout to 90 seconds in the client."
+        );
+        assert_eq!(shown["evidence"], "Xcode was in front for 1m 30s.");
+    }
+
+    #[test]
+    fn suggestions_use_plain_words_for_measures() {
+        assert_eq!(
+            plain_measures("Spent 5,230 seconds in Xcode (12 spent occurrences)."),
+            "Spent 1h 27m 10s in Xcode (12 visits)."
+        );
+        assert_eq!(
+            plain_measures("Terminal had (600 spent seconds), 1 occurrence."),
+            "Terminal had (10m), 1 visit."
+        );
+        // Ordinary text is left alone.
+        for text in ["Fix the 30 seconds timeout", "1980s  design", ""] {
+            assert_eq!(plain_measures(text), text);
+        }
+        assert_eq!(
+            [0, 20, 600, 3_900].map(format_duration),
+            ["0m", "<1m", "10m", "1h 05m"]
+        );
+    }
+
+    #[test]
+    fn attention_numbers_cover_the_whole_range_and_say_so() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        let mut events = (0..1_100)
+            .map(|index| {
+                let mut row = focus_event(
+                    &format!("f{index}"),
+                    now - 60 - index * 10,
+                    "Finder",
+                    "Downloads",
+                );
+                row.0.duration_seconds = 5;
+                row.0.ended_at = Some(row.0.occurred_at + 5);
+                row
+            })
+            .collect::<Vec<_>>();
+        // Older than the newest 1,000 events, and still the longest stretch.
+        let mut longest = focus_event("long", now - 2 * 86_400, "Notes", "Draft");
+        longest.0.duration_seconds = 1_500;
+        longest.0.ended_at = Some(longest.0.occurred_at + 1_500);
+        // A background tab's visit time is not time in front.
+        let mut visit = focus_event("tab", now - 3 * 86_400, "Google Chrome", "Left open");
+        visit.0.source = crate::models::ActivitySource::ChromeHistory;
+        visit.0.url = Some("https://example.com/".into());
+        visit.0.duration_seconds = 30_000;
+        visit.0.ended_at = Some(visit.0.occurred_at + 30_000);
+        events.extend([longest, visit]);
+        db.insert_events(&events).unwrap();
+
+        let ui = dashboard_to_ui(&db, "7d".into()).unwrap();
+        let insight = |id: &str| {
+            ui["insights"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let session = insight("longest-focus");
+        assert_eq!(session["metric"], "25m in a row");
+        let text = session["description"].as_str().unwrap();
+        assert!(text.contains("Notes") && text.contains("in the last 7 days"));
+        assert!(insight("top-application")["metric"]
+            .as_str()
+            .unwrap()
+            .ends_with(" total"));
+        assert_eq!(insight("active-pages")["metric"], "1 page");
+        // The timeline reads past one page of events too.
+        let rows = activity_history_to_ui(&db, "7d".into(), Some(String::new())).unwrap();
+        assert_eq!(rows.len(), 1_102);
     }
 
     #[test]
@@ -4382,7 +6221,18 @@ mod tests {
             save_project_correction_in(&db, kind, name, target, None).unwrap()
         };
         saved("project_rename", "Memoprism", Some("Memoprism alpha"));
-        saved("project_rename", "Memoprism", Some("Memoprism site"));
+        // Renaming onto another project's name used to merge them without a
+        // preview; it is refused now, pointing at Merge.
+        let refused = save_project_correction_in(
+            &db,
+            "project_rename",
+            "Memoprism",
+            Some("Memoprism site"),
+            None,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(refused.contains("Merge"), "{refused}");
         saved("project_add", "Orion", None);
         let retired = saved("project_retire", "Payroll", None);
         let retire_id = retired["savedCorrectionId"].as_str().unwrap().to_string();
@@ -4393,16 +6243,13 @@ mod tests {
             .iter()
             .map(|item| item["label"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(labels, ["Memoprism", "Orion"]);
+        assert_eq!(labels, ["Memoprism", "Memoprism site", "Orion"]);
         assert_eq!(items[0]["provenance"], "user");
         assert_eq!(items[0]["correctionKind"], "project_rename");
         assert_eq!(items[0]["renamedFrom"], "Memoprism alpha");
         assert_eq!(items[0]["description"], "Renamed from Memoprism alpha");
-        assert_eq!(
-            items[0]["aliases"],
-            json!(["Memoprism alpha", "Memoprism site"])
-        );
-        assert_eq!(items[1]["correctionKind"], "project_add");
+        assert_eq!(items[0]["aliases"], json!(["Memoprism alpha"]));
+        assert_eq!(items[2]["correctionKind"], "project_add");
         assert_eq!(section["retired"][0]["label"], "Payroll");
         assert_eq!(section["retired"][0]["correctionId"], retire_id.as_str());
         // Typed corrections live in the project section, notes in their own.
@@ -4416,7 +6263,11 @@ mod tests {
         let threads = thread_summary(&dashboard_to_ui(&db, "today".into()).unwrap());
         assert_eq!(
             threads,
-            owned(&[("orion", "active", 1), ("memoprism", "active", 2)])
+            owned(&[
+                ("orion", "active", 1),
+                ("memoprism", "active", 2),
+                ("memoprism-site", "discovered", 0)
+            ])
         );
 
         // Removing the retirement restores the project.
@@ -4655,18 +6506,27 @@ mod tests {
 
     #[test]
     fn query_activity_range_honors_explicit_recent_scopes() {
-        let now = 10 * 86_400;
-        let today_start = 9 * 86_400;
+        let midnight = |day: u32| {
+            Local
+                .with_ymd_and_hms(2026, 1, day, 0, 0, 0)
+                .unwrap()
+                .timestamp()
+        };
+        let (today_start, now) = (midnight(9), midnight(10));
         assert_eq!(
             query_activity_range("How long did I work today?", today_start, now),
             (today_start, now)
         );
         assert_eq!(
             query_activity_range("What did I do yesterday?", today_start, now),
-            (today_start - 86_400, today_start - 1)
+            (midnight(8), today_start - 1)
         );
         assert_eq!(
-            query_activity_range("How much Snowflake time this week?", today_start, now),
+            query_activity_range(
+                "How much Snowflake time in the past week?",
+                today_start,
+                now
+            ),
             (now - 7 * 86_400, now)
         );
         assert_eq!(
@@ -4691,6 +6551,13 @@ mod tests {
             role: "user".into(),
             content: "Tell me about Snowflake.".into(),
         }];
+        assert_eq!(
+            activity_query_text("What was I working on this week?", &history, None),
+            "What was I working on this week?"
+        );
+        assert!(
+            activity_query_text("And how much this week?", &history, None).contains("Snowflake")
+        );
         assert_eq!(
             activity_query_text("How long have I worked on it?", &history, None),
             "How long have I worked on it? Tell me about Snowflake."
@@ -5120,13 +6987,14 @@ mod tests {
         let question = "What did I do on Alpha Ledger and payments, answers in short?";
 
         // Unscoped, the profile, its project list and every note qualify.
-        let unscoped = chat_memories(&db, &profile, &corrections, question, None).unwrap();
+        let unscoped = chat_memories(&db, &profile, &corrections, &[], question, None).unwrap();
         assert!(unscoped.iter().any(|memory| memory.text.contains("Beta")));
 
         let scoped = chat_project_scope(&db, &rules, Some("Alpha Ledger"), now)
             .unwrap()
             .expect("named project");
-        let memories = chat_memories(&db, &profile, &corrections, question, Some(&scoped)).unwrap();
+        let memories =
+            chat_memories(&db, &profile, &corrections, &[], question, Some(&scoped)).unwrap();
         let texts = memories
             .iter()
             .map(|memory| memory.text.as_str())
@@ -5151,10 +7019,12 @@ mod tests {
         let text = crate::intelligence::understanding::chat_context_text(&scoped, 800);
         // chat() sends no client thread context with a scoped project.
         let package = build_scoped_context_package(
+            &Default::default(),
             &memories,
             &facts,
             None,
             Some((scoped.project.name.as_str(), text.as_str())),
+            None,
             2_500,
         );
         assert!(package.text.contains("Alpha Ledger"));

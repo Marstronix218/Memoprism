@@ -99,7 +99,6 @@ impl BaselinePipeline {
         // No editor workspace scan: it reads the host machine's editors.
         crate::commands::dashboard_threads(
             &world.db,
-            &settings,
             &rules,
             world.now,
             &history,

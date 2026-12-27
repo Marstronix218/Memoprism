@@ -24,12 +24,15 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 use url::Url;
 use uuid::Uuid;
 
+#[cfg(feature = "e2e")]
+use crate::e2e::{active_window, inactive_user_seconds};
 use crate::{
     capture,
     db::Database,
     error::{AppError, AppResult},
     exclusions::{self, Exclusions},
     models::{ActivityEvent, ActivitySource, ChromeProfile, CollectionStatus, Settings},
+    private_browsing::{self, WindowPrivacy},
     screen_context,
 };
 
@@ -320,6 +323,12 @@ fn discover_browser_profiles(
         ChromeProfile {
             selected: settings.selected_chrome_profiles.contains(&id),
             avatar_url: chrome_profile_avatar(&path, metadata),
+            account: metadata
+                .get("user_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|account| !account.is_empty())
+                .map(str::to_string),
             color: chrome_profile_color(metadata),
             id,
             name,
@@ -868,6 +877,7 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
     let Ok(entries) = fs::read_dir(workspace_storage) else {
         return Vec::new();
     };
+    let home = dirs::home_dir();
     let mut workspaces = entries
         .flatten()
         .filter_map(|entry| fs::read(entry.path().join("workspace.json")).ok())
@@ -875,7 +885,7 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
         .filter_map(|index| index.folder)
         .filter_map(|value| Url::parse(&value).ok())
         .filter_map(|url| url.to_file_path().ok())
-        .filter(|path| path.is_dir())
+        .filter(|path| path.is_dir() && is_project_root(path, home.as_deref()))
         .filter_map(|path| {
             let name = path.file_name()?.to_string_lossy().trim().to_string();
             (!name.is_empty()).then_some(EditorWorkspace { name, path })
@@ -890,6 +900,13 @@ fn discover_editor_workspaces(user_data: &Path) -> Vec<EditorWorkspace> {
     });
     workspaces.dedup_by(|left, right| left.path == right.path);
     workspaces
+}
+
+/// Whether an editor workspace folder can stand for a project. The home folder
+/// and its ancestors cannot: opened as a workspace, they would turn every file
+/// under them, editor settings and app data included, into project work.
+fn is_project_root(path: &Path, home: Option<&Path>) -> bool {
+    path.parent().is_some() && !home.is_some_and(|home| home.starts_with(path))
 }
 
 /// Returns recent Git working-tree paths from the editor's most recently active
@@ -943,6 +960,7 @@ fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) ->
     let Ok(entries) = fs::read_dir(user_data.join("workspaceStorage")) else {
         return Vec::new();
     };
+    let home = dirs::home_dir();
     let since_nanos = (since.max(0) as u128).saturating_mul(1_000_000_000);
     let mut workspaces = entries
         .flatten()
@@ -959,7 +977,7 @@ fn active_editor_workspaces(user_data: &Path, since: i64, rules: &Exclusions) ->
                 .ok()?
                 .folder?;
             let path = Url::parse(&folder).ok()?.to_file_path().ok()?;
-            path.is_dir().then_some((activity, path))
+            (path.is_dir() && is_project_root(&path, home.as_deref())).then_some((activity, path))
         })
         .collect::<Vec<_>>();
     workspaces.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
@@ -1025,6 +1043,51 @@ pub(crate) fn open_native_application(_app_name: &str) -> AppResult<std::process
     Err(AppError::InvalidInput(
         "Opening native applications is currently supported only on macOS.".into(),
     ))
+}
+
+/// Shows the Mac's own window for choosing a file or folder. `None` when the
+/// user cancels. The path is only returned: nothing here opens it.
+#[cfg(target_os = "macos")]
+pub(crate) fn choose_path(folder: bool) -> AppResult<Option<String>> {
+    let choose = if folder {
+        "POSIX path of (choose folder with prompt \"Choose a folder for this project\")"
+    } else {
+        "POSIX path of (choose file with prompt \"Choose a file to add to this project\")"
+    };
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", "tell current application to activate", "-e", choose])
+        .output()?;
+    chosen_path(output.status.success(), &output.stdout, &output.stderr)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn choose_path(_folder: bool) -> AppResult<Option<String>> {
+    Err(AppError::InvalidInput(
+        "Type the path instead. Choosing a file is available only on macOS.".into(),
+    ))
+}
+
+/// Reads what the chooser printed: a path, or AppleScript error -128, which
+/// is the user pressing Cancel.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn chosen_path(success: bool, stdout: &[u8], stderr: &[u8]) -> AppResult<Option<String>> {
+    if !success {
+        return if String::from_utf8_lossy(stderr).contains("-128") {
+            Ok(None)
+        } else {
+            Err(AppError::InvalidInput(
+                "The window for choosing didn't open. Type the path instead.".into(),
+            ))
+        };
+    }
+    let printed = String::from_utf8_lossy(stdout);
+    let path = printed.strip_suffix('\n').unwrap_or(&printed);
+    // A folder comes back with a slash at the end.
+    let path = match path.trim_end_matches('/') {
+        "" => path,
+        trimmed => trimmed,
+    };
+    Ok((!path.is_empty()).then(|| path.to_string()))
 }
 
 #[cfg(target_os = "macos")]
@@ -1233,7 +1296,7 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                 }
             }
             match active_window() {
-                Ok(sample) => {
+                Ok(mut sample) => {
                     if let Ok(mut state) = runtime.write() {
                         state.accessibility_available = sample.title.is_some();
                         state.accessibility_message = if sample.title.is_none() {
@@ -1243,6 +1306,20 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         };
                     }
                     let browser_is_covered = extension_covers(&sample.app_name, now);
+                    // A covered browser is not recorded at all, so it is not asked.
+                    let privacy = if browser_is_covered {
+                        WindowPrivacy::Normal
+                    } else {
+                        private_browsing::front_window_privacy(
+                            sample.bundle_id.as_deref(),
+                            sample.title.as_deref(),
+                        )
+                    };
+                    // A browser that cannot say whether its window is private
+                    // keeps its time but not the window's title or text.
+                    if privacy == WindowPrivacy::Unknown {
+                        sample.title = None;
+                    }
                     let pid = sample.pid;
                     foreground_tick(
                         &db,
@@ -1250,15 +1327,19 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
                         &mut current,
                         now,
                         sample,
-                        browser_is_covered,
+                        browser_is_covered || privacy == WindowPrivacy::Private,
                     );
                     // Only an app this tick recorded is read: excluded apps,
-                    // excluded sites and extension-covered browsers leave
-                    // `current` empty.
+                    // excluded sites, private windows and extension-covered
+                    // browsers leave `current` empty.
                     if let Some(active) = current.as_ref() {
-                        screen.observe(&db, &settings, active, pid, now);
+                        if privacy == WindowPrivacy::Normal {
+                            screen.observe(&db, &settings, active, pid, now);
+                        }
                         screen.observe_visible(&db, &settings, active, pid, now, |app| {
-                            is_memoprism_app(app, None) || extension_covers(app, now)
+                            is_memoprism_app(app, None)
+                                || extension_covers(app, now)
+                                || private_browsing::may_have_private_window(app)
                         });
                     }
                 }
@@ -1322,7 +1403,7 @@ pub(crate) fn foreground_tick(
     current: &mut Option<ActivityEvent>,
     now: i64,
     sample: ForegroundSample,
-    chrome_is_covered: bool,
+    skip_window: bool,
 ) {
     let exclusions = Exclusions::from_settings(settings);
     // A pause or excluded window may begin and end between samples. Close the
@@ -1362,7 +1443,7 @@ pub(crate) fn foreground_tick(
             .bundle_id
             .as_deref()
             .is_some_and(|bundle_id| exclusions.excludes_app(bundle_id));
-    if excluded || chrome_is_covered {
+    if excluded || skip_window {
         close_open_event(db, current, now);
         return;
     }
@@ -1383,7 +1464,7 @@ pub(crate) fn foreground_tick(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 fn active_window() -> Result<ForegroundSample, String> {
     let script = r#"tell application "System Events"
 set p to first application process whose frontmost is true
@@ -1435,7 +1516,7 @@ end tell"#;
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "e2e")))]
 fn inactive_user_seconds() -> Option<u64> {
     let output = Command::new("/usr/sbin/ioreg")
         .args(["-c", "IOHIDSystem"])
@@ -1450,12 +1531,12 @@ fn inactive_user_seconds() -> Option<u64> {
     Some(nanoseconds / 1_000_000_000)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "e2e")))]
 fn active_window() -> Result<ForegroundSample, String> {
     Err("Foreground collection is supported on macOS only.".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(feature = "e2e")))]
 fn inactive_user_seconds() -> Option<u64> {
     None
 }
@@ -1906,6 +1987,21 @@ pub(crate) fn nonempty(value: String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_chosen_path_is_read_as_printed_and_cancel_is_nothing() {
+        let path = |out: &str| chosen_path(true, out.as_bytes(), b"").unwrap();
+        assert_eq!(
+            path("/Users/me/My notes.md\n").as_deref(),
+            Some("/Users/me/My notes.md")
+        );
+        assert_eq!(path("/Users/me/code/\n").as_deref(), Some("/Users/me/code"));
+        assert_eq!(path("/\n").as_deref(), Some("/"));
+        assert_eq!(path("\n"), None);
+        let cancelled = b"execution error: User canceled. (-128)";
+        assert_eq!(chosen_path(false, b"", cancelled).unwrap(), None);
+        assert!(chosen_path(false, b"", b"no window server").is_err());
+    }
+
+    #[test]
     fn every_browser_has_its_own_history_files_and_host_folder() {
         use super::{browser_for_profile_id, HistoryFormat};
         let profile = Path::new("/profile");
@@ -1970,8 +2066,8 @@ mod tests {
         std::fs::write(
             root.path().join("Local State"),
             serde_json::json!({"profile":{"info_cache":{
-                "Default":{"name":"Personal"},
-                "Profile 3":{"name":"Work"},
+                "Default":{"name":"Personal","user_name":""},
+                "Profile 3":{"name":"Work","user_name":"me@work.example"},
                 "No History":{"name":"Empty"},
                 "../escape":{"name":"Outside"}
             }}})
@@ -2004,6 +2100,11 @@ mod tests {
                 ("brave:Default", "Personal", false, "Brave Browser"),
                 ("brave:Profile 3", "Work", true, "Brave Browser"),
             ]
+        );
+        let accounts = profiles.iter().map(|p| p.account.as_deref());
+        assert_eq!(
+            accounts.collect::<Vec<_>>(),
+            [None, Some("me@work.example")]
         );
     }
 
@@ -2239,6 +2340,20 @@ mod tests {
         assert_eq!(events[0].duration_seconds, 0);
         assert!(events[0].url.is_none());
         assert!(events[0].search_query.is_none());
+    }
+
+    #[test]
+    fn home_folder_and_its_ancestors_are_not_project_roots() {
+        let home = Path::new("/Users/someone");
+        assert!(is_project_root(
+            Path::new("/Users/someone/Desktop/app"),
+            Some(home)
+        ));
+        assert!(is_project_root(Path::new("/Users/other"), Some(home)));
+        assert!(!is_project_root(home, Some(home)));
+        assert!(!is_project_root(Path::new("/Users"), Some(home)));
+        assert!(!is_project_root(Path::new("/"), Some(home)));
+        assert!(!is_project_root(Path::new("/"), None));
     }
 
     #[test]

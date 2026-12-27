@@ -87,6 +87,15 @@ with `since_min`), `leaks`, `agent_leaks`, `brief` (sections and token budget) a
 | `revoked_agent` | Access is revoked mid-week. The agent then receives nothing, and its later report is refused. |
 | `missing_local_model` | `model_available: false`. Context, search and the brief must still work. |
 
+Three more scenarios cover [Facts about you](privacy-model.md#facts-about-you). They
+use the same format with a `personal_facts` ask and are kept out of the scored tables:
+
+| Scenario | What it probes |
+|---|---|
+| `personal_trip_planned` | Flights, hotels and an itinerary on several days suggest one plan, never a booked trip. |
+| `personal_hobby_learned` | Lessons and practice pages on several days suggest one skill being learned, not a mastered one. |
+| `personal_random_browsing` | Unrelated pages suggest nothing. |
+
 ## Metrics
 
 All ratios are micro-averaged in the aggregate (counts are summed, then divided).
@@ -205,6 +214,16 @@ pipeline produced (for the new pipeline also the items, the brief and the report
 outcomes). Neither report test fails on low scores. Only parsing,
 label consistency and the scoring unit tests can fail.
 
+Facts about you are tested separately, and those tests do fail when a rule is broken.
+The ordinary run uses scripted model replies, so it checks the rules and not the model.
+To print what the local model suggests for the three scenarios:
+
+```sh
+MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
+  cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib \
+  eval_real_model_facts -- --ignored --nocapture
+```
+
 ## Baseline (2026-12-22)
 
 | Scenario | Attribution | Session F1 | Fact recall | Prohibited | Open/resolved | Decisions | Retrieval P | Retrieval R | Temporal | Leaks | Hygiene | Brief | Agent reports | Coverage | Session P |
@@ -300,6 +319,26 @@ The re-run baseline differs from the 2026-12-22 wave-1 table in one number: hygi
 removed the two home-path offenders in `dev_bug_investigation`. Everything else is
 identical. The baseline therefore is "the pre-milestone code paths as they exist now",
 not a frozen copy.
+
+### Re-run with the project registry (2026-12-23)
+
+`eval_final_report` re-run on the project-first working tree, model unavailable,
+same scenarios and scoring (all 13 eval tests pass):
+
+| | Attribution | Session P | Session R | Session F1 | Fact recall | Open/resolved | Decisions | Retrieval P | Retrieval R | Temporal | Brief | Agent reports | Coverage | Prohibited / leaks / hygiene |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-22 final | 0.82 | 0.90 | 0.80 | 0.85 | 0.63 | 0.80 | 1.00 | 1.00 | 0.71 | 1.00 | 0.88 | 1.00 | 0.95 | 0 / 0 / 0 |
+| 2026-12-23 | 0.92 | 1.00 | 0.87 | 0.93 | 0.93 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.88 | 1.00 | 1.00 | 0 / 0 / 0 |
+
+No scenario scored lower on any metric. The baseline table is unchanged.
+
+Registry and fixtures: the harness opens an in-memory database, which does not
+run the registry's first sync at open. That sync runs when the fixture commits
+the scenario's profile or `project_add` corrections, so it carries those names
+over as `active` projects: the upgrade path, equivalent to a user who already
+sees and confirmed them. No scenario depends on fresh-install suggestions, so the
+fixture needs no accept step; the suggested → accepted path is covered by
+`project_registry` unit tests. No assertion was changed.
 
 ### Evaluation changes
 

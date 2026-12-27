@@ -1,0 +1,145 @@
+# Try Memoprism (early access)
+
+Thanks for helping test Memoprism. It's a Mac app that keeps track of what you
+work on across apps and websites, so you can pick up where you left off, and so
+AI agents you approve can know what you're doing without you explaining it again.
+
+This is an early test version. Some things will be rough, and your feedback
+decides what gets built next.
+
+## What you need
+
+- A Mac with Apple Silicon (M1 or later) running macOS 26 or later. It won't
+  open on Intel Macs or older versions of macOS.
+- About 3 GB of free space. On first launch Memoprism starts downloading its
+  on-device AI model (about 2.5 GB) without asking, so use a connection where
+  that's fine.
+- About 10 minutes to set it up.
+
+## Install
+
+1. Open the `.dmg` file and drag **Memoprism** into **Applications**.
+2. Open Memoprism from Applications, not from the `.dmg` window.
+3. If macOS says it can't verify the app, click **Done**. Then open **System
+   Settings → Privacy & Security**, scroll down, and click **Open Anyway** next
+   to Memoprism. You only do this once for each version. Only do it for a copy
+   you got from the person who invited you.
+
+## Set it up
+
+1. **Collection.** See what Memoprism records. Window titles and browser history
+   are optional, but most facts about you come from them. For window titles, turn on Memoprism under **Privacy & Security
+   → Accessibility**. Safari history also needs **Full Disk Access**.
+2. **Exclusions.** Password manager apps are already excluded. Exclude password
+   manager, banking or health websites with one press each, and add any other
+   apps, websites or hours that Memoprism must never record. Do this before you
+   continue: it applies from the first minute. If you set Memoprism up with an
+   earlier version, nothing is added for you, so look under **Settings →
+   Privacy → Exclusions**.
+3. **First project.** Optional. Name what you're working on, or skip it.
+4. **Local model.** The download is already running. You can carry on while it
+   finishes.
+5. **Connect AI app.** Optional. You can connect Claude Desktop, Claude Code,
+   Cursor or Codex now, or later from **AI apps**.
+
+When macOS asks whether Memoprism may control **System Events**, click
+**Allow**. That's how it sees which app is in front.
+
+macOS may ask the same about Chrome, Brave, Edge, Chromium, Arc, Vivaldi or Opera.
+Click **Allow** so Memoprism can tell when a window is private and skip it. If you don't, it records
+time in that browser but no window titles.
+
+**You can close the window.** Memoprism keeps recording in the menu bar at the top
+of your screen, and tells you so the first time. Click its icon to pause, open the
+window again, or choose **Quit Memoprism** to stop it. ⌘Q quits it too. To have it
+start with your Mac, turn on **Settings → Launch at login**.
+
+## What to try
+
+- **After an hour or two of work:** open **Now**. Is the project it shows the one
+  you were on?
+- **When you come back to something:** after lunch, a meeting or a weekend, check
+  **Now** before you start. Did it help you pick up the thread? What was missing?
+- **Ask it something:** on **Now**, try "What have I been working on this week?"
+  Answers need the model to have finished downloading.
+- **If your AI app can't connect** (ChatGPT, for example): press **Copy my profile**
+  under **About you**, check the text and paste it into a chat. Did it help?
+- **If you connected an AI app:** ask it about your current project without
+  explaining the background, and note what you still had to explain.
+- **When it's wrong:** open **About you** and correct it. If you press something by
+  mistake, look for **Undo** at the bottom of the window: it stays for about ten
+  seconds.
+- **Facts about you:** after a few days, **Now** may suggest something like
+  "Planning a trip to Tokyo". Answer **Yes**, **Edit** or **No**, and check **Why
+  this?** if it surprises you. Tell us about suggestions that were wrong or felt
+  too personal. **Settings → Advanced → Feedback report** counts what
+  you approved and rejected, and the suggestions Memoprism dropped before you saw
+  them. Those numbers stay on your Mac, so include them in your feedback if you're happy to.
+- **Decisions:** after some Yes answers, Memoprism asks why you chose it and
+  what you decided against. Skip it whenever you like. In **About you** you can also add a
+  decision yourself, or say **Changed my mind**. If an AI app you connected
+  suggests something you ruled out, or brings up a fact that has nothing to do
+  with your question, tell us what you had asked.
+
+A line or two a day about those moments is the most useful feedback you can give.
+
+## What it records
+
+- **Always, while collection is on:** the app in front, and when and for how
+  long. In VS Code, Cursor and Cortex Code it also notes which files changed,
+  never what's in them.
+- **If you allow it:** window titles, and page addresses, titles and searches from
+  the browser profiles you choose. Setup imports their last 30 days of history,
+  and up to 90 days may be used to build your first profile.
+- **Off unless you turn it on in Settings:** Git commits (subject, branch and file
+  names of your own commits), and **Screen context**, a prototype that reads the
+  text in the window you're using, including the content of pages and documents. It
+  skips password fields and anything you excluded, and deletes the raw text
+  within 2 hours. The summaries stay for 30 days.
+- **Private browsing:** private windows are skipped in Safari, Chrome, Arc, Brave,
+  Edge, Firefox, Vivaldi, Opera and Chromium. In Zen and Orion, Memoprism can't tell
+  which windows are private, so it records the time but no window titles. Firefox
+  private windows are recognized in English and Japanese only.
+- **Never:** screenshots, audio, keystrokes or your clipboard.
+
+Titles and web addresses can contain private details, so use exclusions for
+anything sensitive. If this is a work Mac, check that your employer allows it.
+
+## Where it goes
+
+- Your activity and the AI model stay on your Mac. Detailed activity is normally
+  deleted after 30 days.
+- An AI app never sees a suggested fact about you. If you let it read your
+  profile, it gets only the ones you said **Yes** to, your decisions and notes you
+  wrote, and only those that fit what it asks about. It can still see activity or
+  projects if you allowed those.
+- An AI app sees only what you approve, but it may send that to its own cloud
+  service. You can revoke access in **AI apps**. That stops new reads and can't
+  recall what the app already has.
+- Nothing is reported back automatically. Crash and usage counts are off unless
+  you turn them on, and stay on your Mac until you choose to email them.
+
+The [privacy model](docs/privacy-model.md) has the full detail.
+
+## Send feedback
+
+Click **Feedback** in the sidebar. It opens an email you can edit before you send
+it. If the address is empty, send it to the person who invited you.
+
+## Updates
+
+Memoprism doesn't update itself. For a new version, quit Memoprism, then drag the
+new one into Applications and choose **Replace**. Your data stays. macOS may ask
+you to approve the app again, and to turn it off and on again under
+**Accessibility**.
+
+## Uninstall
+
+1. In **Settings**, turn off **Launch at login**, then click **Delete
+   everything**.
+2. Choose **Quit Memoprism** from the menu bar icon, then drag Memoprism from Applications
+   to the Trash.
+3. In Finder, choose **Go → Go to Folder**, enter
+   `~/Library/Application Support/`, and move the `com.memoprism.desktop` folder
+   to the Trash. It holds the AI model and any backups.
+4. If you connected an agent, remove the `memoprism` entry from its settings.

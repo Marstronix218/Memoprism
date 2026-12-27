@@ -11,6 +11,11 @@ export function percent(value?: number, digits = 0): string {
   return value === undefined || value === null ? "—" : `${(value * 100).toFixed(digits)}%`;
 }
 
+/** "1 step", "3 steps". */
+export function count(value: number, one: string, many = `${one}s`): string {
+  return `${value} ${value === 1 ? one : many}`;
+}
+
 export function minutesLabel(seconds: number): string {
   const minutes = Math.round(seconds / 60);
   if (minutes < 1) return "under a minute";

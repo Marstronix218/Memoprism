@@ -10,6 +10,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rusqlite::{params, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -22,6 +23,28 @@ pub struct GrantInput {
     pub include_search_queries: bool,
     pub expires_at: Option<i64>,
 }
+/// What undoing a revocation restores: the agent's state and the rules that
+/// were in force. Ids only.
+#[derive(Debug, Clone)]
+pub struct RevokedClient {
+    pub id: String,
+    pub status: String,
+    grants: Vec<String>,
+}
+/// A removed agent and its rules, as stored (the token only as its hash).
+#[derive(Debug, Clone)]
+pub struct RemovedClient {
+    client: Vec<Row>,
+    grants: Vec<Row>,
+}
+/// A token that was replaced, as stored: its hash, never the token.
+#[derive(Debug, Clone)]
+pub struct ReplacedToken {
+    pub id: String,
+    hash: String,
+    hint: Option<String>,
+    created_at: Option<i64>,
+}
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuditFilter {
@@ -31,6 +54,17 @@ pub struct AuditFilter {
     pub since: Option<i64>,
     pub before_id: Option<i64>,
     pub limit: Option<usize>,
+}
+/// What an allowed request got: how many entries of each kind and which
+/// projects. Counts and ids only, never the content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditDetails {
+    #[serde(default)]
+    pub kinds: BTreeMap<String, u32>,
+    /// Registry ids: names are looked up when the log is read, so a deleted
+    /// project leaves no name behind here.
+    #[serde(default)]
+    pub projects: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +85,20 @@ pub struct AuditRow {
     pub item_count: u32,
     pub bytes: u32,
     pub duration_ms: u64,
+    /// Registry id of the project a project tool call was about (the
+    /// project served or reported on, or the one asked for); `None` for
+    /// other tools and when the reference resolved to no project the agent
+    /// may see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// `None` on requests that got nothing and on rows written before this
+    /// was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<AuditDetails>,
+    /// Current names of the projects involved. Set when reading.
+    pub project_names: Vec<String>,
+    /// How many of those projects no longer exist. Set when reading.
+    pub projects_gone: u32,
 }
 fn decode<T: DeserializeOwned>(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<T> {
     let value: String = row.get(index)?;
@@ -216,7 +264,7 @@ impl Database {
             || label.chars().count() > 80
             || !["claude_desktop", "claude_code", "cursor", "codex", "other"].contains(&kind)
         {
-            return Err(invalid("Choose a valid agent type and label."));
+            return Err(invalid("Choose an AI app and give it a name."));
         }
         let token = token()?;
         let hash = token_hash(&token);
@@ -285,9 +333,25 @@ impl Database {
         )?;
         Ok(())
     }
-    pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<()> {
+    /// Stops an agent's access. Returns what it takes to give it back, or
+    /// `None` when it was already revoked.
+    pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<Option<RevokedClient>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let status = tx
+            .query_row(
+                "SELECT status FROM mcp_clients WHERE id=?1 AND status<>'revoked'",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        let grants = tx
+            .prepare("SELECT id FROM mcp_grants WHERE client_id=?1 AND revoked_at IS NULL")?
+            .query_map([id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if status.is_none() {
+            return Ok(None);
+        }
         tx.execute(
             "UPDATE mcp_clients SET status='revoked',revoked_at=?2 WHERE id=?1",
             params![id, now],
@@ -298,40 +362,85 @@ impl Database {
         )?;
         tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
         tx.commit()?;
+        Ok(status.map(|status| RevokedClient {
+            id: id.into(),
+            status,
+            grants,
+        }))
+    }
+    /// Gives a just revoked agent back the access it had, and no more.
+    /// Requests it had waiting stay cancelled.
+    pub fn mcp_restore_revoked_client(&self, client: &RevokedClient) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(
+            "UPDATE mcp_clients SET status=?2,revoked_at=NULL WHERE id=?1 AND status='revoked'",
+            params![client.id, client.status],
+        )? != 1
+        {
+            return Err(invalid("This AI app is no longer here."));
+        }
+        for grant in &client.grants {
+            tx.execute(
+                "UPDATE mcp_grants SET revoked_at=NULL WHERE id=?1 AND client_id=?2",
+                params![grant, client.id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// The hash of the token an agent uses now, to put back after
+    /// [`Self::mcp_rotate_token`].
+    pub fn mcp_current_token(&self, id: &str) -> AppResult<Option<ReplacedToken>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT token_hash,token_hint,token_created_at FROM mcp_clients
+                 WHERE id=?1 AND token_hash IS NOT NULL",
+                [id],
+                |row| {
+                    Ok(ReplacedToken {
+                        id: id.into(),
+                        hash: row.get(0)?,
+                        hint: row.get(1)?,
+                        created_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+    /// Whether `token` is the one agent `id` uses now.
+    pub fn mcp_token_matches(&self, id: &str, token: &str) -> AppResult<bool> {
+        Ok(self
+            .mcp_current_token(id)?
+            .is_some_and(|current| current.hash == token_hash(token)))
+    }
+    /// Puts the earlier token back; the one that replaced it stops working.
+    pub fn mcp_restore_token(&self, token: &ReplacedToken) -> AppResult<()> {
+        if self.conn().execute(
+            "UPDATE mcp_clients SET token_hash=?2,token_hint=?3,token_created_at=?4
+             WHERE id=?1 AND status<>'revoked'",
+            params![token.id, token.hash, token.hint, token.created_at],
+        )? != 1
+        {
+            return Err(invalid("This AI app is no longer here."));
+        }
         Ok(())
     }
     /// Sets which projects an agent may see: `None` = every project (the
-    /// default), an empty list = none. Each entry must name a current
-    /// effective project; it is stored as that project's key. The change is
-    /// recorded in the audit log as metadata (mode and count, no names).
+    /// default), an empty list = none. Each entry is a registry project id
+    /// (or, for compatibility, a current name) of an active or archived
+    /// project; it is stored as the project's id. The change is recorded in
+    /// the audit log as metadata (mode and count, no names).
     pub fn mcp_set_project_allowlist(
         &self,
         id: &str,
         projects: Option<&[String]>,
         now: i64,
     ) -> AppResult<Option<Vec<String>>> {
-        let keys = match projects {
-            None => None,
-            Some(projects) => {
-                let current = crate::projects::resolved(self)?
-                    .active
-                    .iter()
-                    .map(|project| crate::projects::project_key(&project.name))
-                    .filter(|key| !key.is_empty())
-                    .collect::<Vec<_>>();
-                let mut keys: Vec<String> = Vec::new();
-                for project in projects {
-                    let key = crate::projects::project_key(project);
-                    if !current.contains(&key) {
-                        return Err(invalid("Choose projects from your current project list."));
-                    }
-                    if !keys.contains(&key) {
-                        keys.push(key);
-                    }
-                }
-                Some(keys)
-            }
-        };
+        let keys = projects
+            .map(|projects| crate::project_registry::allowlist_ids(self, projects))
+            .transpose()?;
         let json = keys.as_ref().map(serde_json::to_string).transpose()?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -353,15 +462,51 @@ impl Database {
         tx.commit()?;
         Ok(keys)
     }
-    /// Drops every allowlist key that no current project has as its name or
-    /// an earlier name. See [`prune_project_allowlists`]. Returns how many
+    /// Drops every allowlist id that is not a current project. See
+    /// [`prune_project_allowlists`]. Returns how many
     /// agents changed.
     pub fn mcp_prune_project_allowlists(&self) -> AppResult<usize> {
         prune_project_allowlists(&self.conn())
     }
-    pub fn mcp_remove_client(&self, id: &str) -> AppResult<()> {
-        self.conn()
-            .execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+    /// Removes an agent with its rules and requests, and returns them.
+    pub fn mcp_remove_client(&self, id: &str) -> AppResult<Option<RemovedClient>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let removed = RemovedClient {
+            client: rows(&tx, "mcp_clients", "id", id)?,
+            grants: rows(&tx, "mcp_grants", "client_id", id)?,
+        };
+        tx.execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
+        tx.commit()?;
+        Ok((!removed.client.is_empty()).then_some(removed))
+    }
+    /// Puts a just removed agent and its rules back as they were. Requests it
+    /// had waiting are gone.
+    pub fn mcp_restore_removed_client(&self, removed: &RemovedClient) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (table, rows) in [
+            ("mcp_clients", &removed.client),
+            ("mcp_grants", &removed.grants),
+        ] {
+            for row in rows {
+                let columns = row
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>();
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {table}({}) VALUES({})",
+                        columns.join(","),
+                        vec!["?"; columns.len()].join(",")
+                    ),
+                    rusqlite::params_from_iter(row.iter().map(|(_, value)| value)),
+                )?;
+            }
+        }
+        // A project deleted meanwhile must not come back into its list.
+        prune_project_allowlists(&tx)?;
+        tx.commit()?;
         Ok(())
     }
     pub fn mcp_requests(&self) -> AppResult<Vec<RequestView>> {
@@ -417,7 +562,7 @@ impl Database {
             client_row,
         )?;
         if client.status == "revoked" {
-            return Err(invalid("This agent was revoked."));
+            return Err(invalid("This AI app was revoked."));
         }
         if request.kind == RequestKind::Connect {
             if decision != "allow" && decision != "deny" {
@@ -425,7 +570,7 @@ impl Database {
             }
             if decision == "allow" {
                 if client.token_hint.is_none() || client.reported_name.is_none() {
-                    return Err(invalid("Set up this agent with a token first."));
+                    return Err(invalid("Set up this AI app first."));
                 }
                 tx.execute("UPDATE mcp_clients SET status='approved',approved_at=?2,approved_name=reported_name WHERE id=?1",params![client.id,now])?;
             }
@@ -464,13 +609,91 @@ impl Database {
         Ok(())
     }
     pub fn mcp_append_audit(&self, row: &AuditRow) -> AppResult<()> {
-        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms])?;
+        self.conn().execute("INSERT INTO mcp_audit(at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id,details) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",params![row.at,row.client_id,row.client_label,row.reported_name,row.tool,row.scope,row.range,row.query_preview,row.decision,row.reason,row.grant_id,row.request_id,row.item_count,row.bytes,row.duration_ms,row.project_id,row.details.as_ref().map(serde_json::to_string).transpose()?])?;
         Ok(())
     }
     pub fn mcp_audit(&self, filter: &AuditFilter) -> AppResult<Vec<AuditRow>> {
-        Ok(self.conn().prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?}))?.collect::<Result<Vec<_>,_>>()?)
+        let conn = self.conn();
+        let mut rows = conn.prepare("SELECT id,at,client_id,client_label,reported_name,tool,scope,range,query_preview,decision,reason,grant_id,request_id,item_count,bytes,duration_ms,project_id,details FROM mcp_audit WHERE (?1 IS NULL OR client_id=?1) AND (?2 IS NULL OR decision=?2) AND (?3 IS NULL OR tool=?3) AND (?4 IS NULL OR at>=?4) AND (?5 IS NULL OR id<?5) ORDER BY id DESC LIMIT ?6")?.query_map(params![filter.client_id,filter.decision,filter.tool,filter.since,filter.before_id,filter.limit.unwrap_or(200).clamp(1,200) as i64],|r|Ok(AuditRow{id:r.get(0)?,at:r.get(1)?,client_id:r.get(2)?,client_label:r.get(3)?,reported_name:r.get(4)?,tool:r.get(5)?,scope:r.get(6)?,range:r.get(7)?,query_preview:r.get(8)?,decision:r.get(9)?,reason:r.get(10)?,grant_id:r.get(11)?,request_id:r.get(12)?,item_count:r.get(13)?,bytes:r.get(14)?,duration_ms:r.get(15)?,project_id:r.get(16)?,details:r.get::<_,Option<String>>(17)?.and_then(|json|serde_json::from_str(&json).ok()),project_names:vec![],projects_gone:0}))?.collect::<Result<Vec<_>,_>>()?;
+        let projects = conn
+            .prepare("SELECT id,name,status,merged_into FROM projects")?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    (
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ),
+                ))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        // A merged project lives on in the one it was merged into.
+        let surviving = |id: &String| {
+            let mut id = id.clone();
+            let mut seen = BTreeSet::new();
+            while seen.insert(id.clone()) {
+                match projects.get(&id) {
+                    Some((_, status, Some(target))) if status == "merged" => id.clone_from(target),
+                    _ => break,
+                }
+            }
+            id
+        };
+        for row in &mut rows {
+            let listed = row.details.iter().flat_map(|details| &details.projects);
+            let ids = row
+                .project_id
+                .iter()
+                .chain(listed)
+                .map(surviving)
+                .collect::<BTreeSet<_>>();
+            for id in ids {
+                match projects.get(&id) {
+                    Some((name, status, _)) if status == "active" || status == "archived" => {
+                        row.project_names.push(name.clone())
+                    }
+                    _ => row.projects_gone += 1,
+                }
+            }
+        }
+        Ok(rows)
+    }
+    /// When `client_id` last called a project tool about `project_id`
+    /// (whatever the decision), from the audit log.
+    pub fn mcp_last_project_request(
+        &self,
+        client_id: &str,
+        project_id: &str,
+    ) -> AppResult<Option<i64>> {
+        Ok(self.conn().query_row(
+            "SELECT MAX(at) FROM mcp_audit WHERE project_id=?1 AND client_id=?2
+               AND tool IN ('get_project_context','report_project_update')",
+            params![project_id, client_id],
+            |row| row.get(0),
+        )?)
     }
 }
+type Row = Vec<(String, rusqlite::types::Value)>;
+
+/// Every column of the rows of `table` where `column` is `id`.
+fn rows(conn: &rusqlite::Connection, table: &str, column: &str, id: &str) -> AppResult<Vec<Row>> {
+    let mut statement = conn.prepare(&format!("SELECT * FROM {table} WHERE {column}=?1"))?;
+    let names = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let rows = statement.query_map([id], |row| {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Ok((name.clone(), row.get(index)?)))
+            .collect::<rusqlite::Result<Row>>()
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 fn put_grant(
     conn: &rusqlite::Connection,
     client_id: Option<&str>,
@@ -492,7 +715,7 @@ fn put_grant(
         }
         if input.mode != "deny" && (client_id.is_none() || source == "wizard") {
             return Err(invalid(
-                "Project updates are allowed only for one agent, after you choose to.",
+                "Progress reports are allowed for one AI app at a time, after you choose to.",
             ));
         }
     }
@@ -508,50 +731,12 @@ fn put_grant(
     Ok(id)
 }
 
-/// Drops every allowlist key that no current project has as its name or an
-/// earlier name. Such a key already matches nothing; keeping it would let a
-/// later project with the same name (re-inferred, re-added) be shared without
-/// the user choosing it. Runs on `conn`, so a correction save or profile
-/// refresh prunes in its own transaction, before the change is visible. Not
-/// audited: it only removes keys that grant nothing. Returns how many agents
-/// changed.
+/// Drops every allowlist id that is no longer an active or archived project
+/// (deleted, merged away, ignored). Keeping it would grant nothing. Runs on
+/// `conn`, so a registry change prunes in its own transaction. Not audited:
+/// it only removes ids that grant nothing. Returns how many agents changed.
 pub(crate) fn prune_project_allowlists(conn: &rusqlite::Connection) -> AppResult<usize> {
-    let current = crate::projects::resolved_in(conn)?
-        .active
-        .iter()
-        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
-        .map(|name| crate::projects::project_key(name))
-        .filter(|key| !key.is_empty())
-        .collect::<std::collections::HashSet<_>>();
-    let stored = conn
-        .prepare(
-            "SELECT id,project_allowlist FROM mcp_clients WHERE project_allowlist IS NOT NULL",
-        )?
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut changed = 0;
-    for (id, json) in stored {
-        // An unreadable allowlist already fails closed (no projects).
-        let Ok(keys) = serde_json::from_str::<Vec<String>>(&json) else {
-            continue;
-        };
-        let kept = keys
-            .iter()
-            .filter(|key| current.contains(*key))
-            .cloned()
-            .collect::<Vec<_>>();
-        if kept.len() == keys.len() {
-            continue;
-        }
-        // Only if the list is still the one read, so a concurrent save wins.
-        changed += conn.execute(
-            "UPDATE mcp_clients SET project_allowlist=?2 WHERE id=?1 AND project_allowlist=?3",
-            params![id, serde_json::to_string(&kept)?, json],
-        )?;
-    }
-    Ok(changed)
+    crate::project_registry::prune_allowlists_in(conn)
 }
 
 #[cfg(test)]
@@ -804,6 +989,166 @@ mod tests {
         assert!(db.mcp_requests().unwrap().is_empty());
     }
     #[test]
+    fn a_revoked_agent_reads_nothing_until_undo_gives_back_the_same_access() {
+        let db = Database::in_memory().unwrap();
+        let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        connect(&db, &client);
+        db.mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        db.mcp_put_grant(Some(&client.id), &profile("ask"), "user", NOW + 1)
+            .unwrap();
+        let allowed = || {
+            let client = db.mcp_lookup_token(&token).unwrap();
+            super::super::consent::evaluate(
+                client.as_ref(),
+                "codex",
+                &ask(Scope::Profile),
+                &db.mcp_grants().unwrap(),
+                &[],
+                false,
+                NOW + 5,
+            )
+        };
+        let before = format!("{:?}", allowed());
+        let revoked = db.mcp_revoke_client(&client.id, NOW + 2).unwrap().unwrap();
+        assert!(db.mcp_grants().unwrap().is_empty());
+        assert_ne!(format!("{:?}", allowed()), before);
+        // A second press has nothing to take back.
+        assert!(db.mcp_revoke_client(&client.id, NOW + 3).unwrap().is_none());
+
+        db.mcp_restore_revoked_client(&revoked).unwrap();
+        assert_eq!(format!("{:?}", allowed()), before);
+        // Only the rule in force came back, not the one it had replaced.
+        let grants = db.mcp_grants().unwrap();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].mode, "ask");
+        assert!(db.mcp_restore_revoked_client(&revoked).is_err());
+    }
+    #[test]
+    fn undoing_a_new_token_puts_the_earlier_one_back() {
+        let db = Database::in_memory().unwrap();
+        let (client, old) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        let replaced = db.mcp_current_token(&client.id).unwrap().unwrap();
+        let new = db.mcp_rotate_token(&client.id, NOW + 1).unwrap();
+        assert!(db.mcp_lookup_token(&old).unwrap().is_none());
+        db.mcp_restore_token(&replaced).unwrap();
+        assert!(db.mcp_lookup_token(&new).unwrap().is_none());
+        let restored = db.mcp_lookup_token(&old).unwrap().unwrap();
+        assert_eq!(restored.token_hint, client.token_hint);
+    }
+    #[test]
+    fn a_removed_agent_comes_back_with_its_rules_and_project_limits() {
+        let db = Database::in_memory().unwrap();
+        let (client, token) = db.mcp_create_client("codex", "Codex", None, NOW).unwrap();
+        connect(&db, &client);
+        db.mcp_put_grant(Some(&client.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        db.mcp_set_project_allowlist(&client.id, Some(&[]), NOW)
+            .unwrap();
+        let before = format!("{:?}", db.mcp_clients().unwrap());
+        let removed = db.mcp_remove_client(&client.id).unwrap().unwrap();
+        assert!(db.mcp_clients().unwrap().is_empty() && db.mcp_grants().unwrap().is_empty());
+        assert!(db.mcp_lookup_token(&token).unwrap().is_none());
+        db.mcp_restore_removed_client(&removed).unwrap();
+        assert_eq!(format!("{:?}", db.mcp_clients().unwrap()), before);
+        // Seeing no project is a limit, and it holds.
+        assert_eq!(
+            db.mcp_clients().unwrap()[0].project_allowlist,
+            Some(Vec::new())
+        );
+        assert!(db.mcp_remove_client("unknown").unwrap().is_none());
+    }
+    #[test]
+    fn audit_details_name_current_projects_and_count_deleted_ones() {
+        let db = Database::in_memory().unwrap();
+        let project = crate::project_registry::create_project(&db, "Atlas", None).unwrap();
+        let mut row = AuditRow {
+            id: 0,
+            at: NOW,
+            client_id: None,
+            client_label: "Codex".into(),
+            reported_name: None,
+            tool: "get_projects".into(),
+            scope: Some("projects".into()),
+            range: None,
+            query_preview: None,
+            decision: "allowed".into(),
+            reason: "granted".into(),
+            grant_id: None,
+            request_id: None,
+            item_count: 2,
+            bytes: 10,
+            duration_ms: 0,
+            project_id: Some(project.id.clone()),
+            details: Some(AuditDetails {
+                kinds: BTreeMap::from([("projects".into(), 2)]),
+                projects: vec![project.id, "prj_deleted".into()],
+            }),
+            project_names: vec![],
+            projects_gone: 0,
+        };
+        db.mcp_append_audit(&row).unwrap();
+        // A row from before details were recorded.
+        row.details = None;
+        row.project_id = None;
+        db.mcp_append_audit(&row).unwrap();
+        let rows = db.mcp_audit(&AuditFilter::default()).unwrap();
+        assert_eq!(rows[1].project_names, ["Atlas"]);
+        assert_eq!(rows[1].projects_gone, 1);
+        assert_eq!(rows[1].details.as_ref().unwrap().kinds["projects"], 2);
+        assert!(rows[0].details.is_none() && rows[0].project_names.is_empty());
+    }
+    #[test]
+    fn audit_rows_of_a_merged_project_name_the_one_that_survives() {
+        let db = Database::in_memory().unwrap();
+        let project = |name: &str| {
+            crate::project_registry::create_project(&db, name, None)
+                .unwrap()
+                .id
+        };
+        let (first, second, last) = (project("Atlas"), project("Borealis"), project("Cygnus"));
+        crate::project_registry::merge_projects(&db, &first, &second).unwrap();
+        crate::project_registry::merge_projects(&db, &second, &last).unwrap();
+        let row = AuditRow {
+            id: 0,
+            at: NOW,
+            client_id: None,
+            client_label: "Codex".into(),
+            reported_name: None,
+            tool: "get_projects".into(),
+            scope: Some("projects".into()),
+            range: None,
+            query_preview: None,
+            decision: "allowed".into(),
+            reason: "granted".into(),
+            grant_id: None,
+            request_id: None,
+            item_count: 3,
+            bytes: 10,
+            duration_ms: 0,
+            project_id: Some(first.clone()),
+            details: Some(AuditDetails {
+                kinds: BTreeMap::new(),
+                projects: vec![first.clone(), second.clone(), last],
+            }),
+            project_names: vec![],
+            projects_gone: 0,
+        };
+        db.mcp_append_audit(&row).unwrap();
+        let read = || db.mcp_audit(&AuditFilter::default()).unwrap().remove(0);
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert_eq!(read().projects_gone, 0);
+        // A cycle ends instead of hanging.
+        db.conn()
+            .execute(
+                "UPDATE projects SET merged_into=?2 WHERE id=?1",
+                [&second, &first],
+            )
+            .unwrap();
+        assert_eq!(read().project_names, ["Cygnus"]);
+        assert!(read().projects_gone > 0);
+    }
+    #[test]
     fn audit_filters_paginate_retention_and_delete_all() {
         let db = Database::in_memory().unwrap();
         let client = client(&db);
@@ -830,6 +1175,10 @@ mod tests {
                 item_count: 0,
                 bytes: 0,
                 duration_ms: 0,
+                project_id: None,
+                details: None,
+                project_names: vec![],
+                projects_gone: 0,
             })
             .unwrap();
         }

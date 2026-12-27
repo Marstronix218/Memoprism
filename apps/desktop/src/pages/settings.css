@@ -1,0 +1,200 @@
+/*
+ * Settings. Three parts, each with its own icon; inside them, rows that share one
+ * right edge for every control. Several of these components also render in setup and
+ * the sidebar, so everything here is scoped to .settings-page.
+ */
+.settings-page { max-width: 920px; }
+.settings-page .page-header { margin-bottom: var(--space-4); }
+.settings-page .settings-grid { display: block; }
+
+/* Jump list: stays in reach on a long page */
+.settings-jump { position: sticky; top: 0; z-index: 15; display: flex; gap: var(--space-1); margin: 0 calc(var(--space-2) * -1); padding: var(--space-2); background: var(--bg); }
+.main-stage:has(.demo-banner) .settings-jump { top: 32px; }
+.settings-jump button { display: inline-flex; align-items: center; gap: var(--space-1-5); min-height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md); color: var(--text-3); background: none; cursor: pointer; font-size: var(--text-sm); font-weight: var(--weight-medium); transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.settings-jump button:hover { color: var(--text); background: var(--surface-tint); }
+.settings-jump button[aria-current] { color: var(--text); background: var(--surface-selected); }
+.settings-jump button[aria-current] svg { color: var(--accent); }
+
+/* Parts */
+.settings-part { margin-top: var(--space-6); }
+.settings-part + .settings-part { margin-top: var(--space-16); }
+.settings-part-head { display: flex; align-items: center; gap: var(--space-3); }
+.settings-part-head > span { display: grid; flex: none; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-lg); }
+.settings-part-head h2 { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.25; letter-spacing: -.015em; scroll-margin-top: 104px; }
+.settings-part-head h2:focus:not(:focus-visible) { outline: none; }
+.is-recording > .settings-part-head > span { color: var(--blue); background: color-mix(in srgb, var(--blue) 18%, transparent); }
+.is-privacy > .settings-part-head > span { color: var(--accent-ink); background: var(--accent); }
+.is-advanced > .settings-part-head > span { color: var(--text-2); background: var(--track); }
+
+/* A card is a heading on the page, then its rows */
+.settings-page .settings-card { margin-top: var(--space-8); padding: 0; container: settings-card / inline-size; }
+.settings-page .settings-part-head + .settings-card { margin-top: var(--space-5); }
+.settings-page .settings-heading { gap: var(--space-2); margin-bottom: var(--space-3); }
+.settings-page .settings-heading > div { place-items: start center; width: 20px; height: auto; padding-top: 4px; color: var(--text-3); background: none; }
+.settings-page .settings-heading > span { min-width: 0; }
+.settings-page .settings-heading strong { font-weight: var(--weight-semibold); }
+.settings-page .settings-heading p { max-width: 78ch; margin-top: 2px; }
+
+/* Rows: text on the left, the control at one right edge */
+.settings-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overflow: hidden; border-radius: var(--radius-lg); }
+.settings-row, .settings-page .toggle-row.ui-sw .ui-sw__row { display: flex; align-items: center; gap: var(--space-3) var(--space-6); min-height: 64px; padding: var(--space-3) var(--space-5); background: var(--panel); }
+.settings-page .toggle-row { display: block; min-height: 0; border: 0; }
+.settings-page .toggle-row.ui-sw .ui-sw__row { width: 100%; transition: background-color var(--duration-fast) ease; }
+.settings-page .toggle-row.ui-sw:not([data-disabled]) .ui-sw__row:hover { background: color-mix(in srgb, var(--text) 3%, var(--panel)); }
+.settings-page .toggle-row .ui-sw__label, .settings-row > div > strong { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); line-height: 1.45; }
+.settings-page .toggle-row .ui-sw__desc, .settings-row p { max-width: 74ch; margin: 0; color: var(--text-3); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.settings-page .toggle-row .ui-sw__desc { margin-top: 1px; }
+.settings-row > :is(div:first-child, svg + div, p) { flex: 1; min-width: 0; }
+.settings-row > svg { color: var(--text-3); }
+.settings-page .settings-card > :is(.settings-row, .toggle-row) { overflow: hidden; border-radius: var(--radius-lg); }
+/* An off switch keeps a light thumb: it must not look like part of the track. */
+.settings-page .ui-sw:not(:has(:checked)) { --ui-sw-thumb: var(--text); }
+.settings-row-actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-2); }
+
+.settings-page .capture-controls { flex: none; max-width: 100%; }
+.settings-page .capture-controls .full { width: auto; }
+.settings-page .capture-controls .sidebar-error { font-size: var(--text-xs); }
+.settings-page .pause-options > span { display: none; }
+.settings-page .pause-options button { min-height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md); color: var(--text); background: var(--surface-selected); font-weight: var(--weight-medium); }
+.settings-page .pause-options button:not(:disabled):hover { background: var(--track-strong); }
+
+/* The second Screen context switch hangs from the first */
+.settings-linked { display: grid; gap: 2px; }
+.settings-follows { position: relative; }
+.settings-follows > svg { position: absolute; z-index: 1; top: 13px; left: calc(var(--space-5) + 2px); color: var(--text-3); }
+.settings-page .settings-follows .toggle-row.ui-sw .ui-sw__row { padding-left: calc(var(--space-5) + 30px); }
+/* Unavailable, but its text says what would be read, so it stays readable. */
+.settings-page .toggle-row.ui-sw[data-disabled] .ui-sw__row { opacity: 1; }
+.settings-page .toggle-row.ui-sw[data-disabled] .ui-sw__label { color: var(--text-3); }
+.settings-page .toggle-row.ui-sw[data-disabled] .ui-sw__track { opacity: .4; }
+
+/* Permission: a state, then what to do about it */
+.settings-permission { flex-wrap: wrap; background: color-mix(in srgb, var(--orange) 10%, var(--panel)); }
+.settings-permission.is-granted { background: var(--panel); }
+.settings-permission > div:first-of-type { flex: 1 1 320px; }
+.settings-permission-state { display: flex; align-items: center; gap: var(--space-3); }
+.settings-permission-state > span { display: inline-flex; align-items: center; gap: var(--space-1-5); color: var(--orange); font-size: 14px; font-weight: var(--weight-medium); white-space: nowrap; }
+.is-granted .settings-permission-state > span { color: var(--blue); }
+.settings-permission > p.settings-permission-reason { flex: 1 0 100%; margin-top: calc(var(--space-2) * -1); color: var(--text-2); }
+.settings-note { align-items: flex-start; }
+.settings-note > svg { margin-top: 2px; color: var(--blue); }
+.settings-row.settings-note { gap: var(--space-3); }
+.settings-note p { color: var(--text-2); }
+
+/* Browser profiles */
+.settings-page .browser-groups { gap: 2px; overflow: hidden; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.settings-page .browser-group { border: 0; border-radius: 0; background: var(--panel); }
+.settings-page .browser-group-header { min-height: 52px; padding: var(--space-1) var(--space-5) var(--space-1) var(--space-3); }
+.settings-page .browser-group-toggle { flex-wrap: wrap; }
+.settings-page .browser-group-name { overflow-wrap: anywhere; font-weight: var(--weight-medium); }
+.settings-page .browser-group-profiles { padding: 0 var(--space-5) var(--space-4); }
+.settings-page .browser-group-profiles .ui-chk { --ui-chk-surface: var(--panel-soft); --ui-chk-card-shadow: none; --ui-chk-card-shadow-hover: none; --ui-chk-card-shadow-on: none; }
+/* An unavailable profile says what to do about it, so only its box dims. */
+.settings-page .browser-group-profiles .ui-chk[data-disabled] .ui-chk__row { opacity: 1; }
+.settings-page .browser-group-profiles .ui-chk[data-disabled] :is(.ui-chk__label, .ui-chk__desc) { color: var(--text-3); }
+.settings-page .browser-group-profiles .ui-chk[data-disabled] .ui-chk__box { opacity: .5; }
+.settings-page .missing-profiles { border: 0; }
+.settings-page .settings-card > .settings-reimport { margin-top: 2px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.settings-page [aria-busy] ~ :is(.missing-profiles, .success-message, .error-message) + .settings-reimport { border-radius: var(--radius-lg); }
+.settings-page :is(.success-message, .error-message) { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.settings-page .success-message { align-items: flex-start; gap: var(--space-1-5); }
+.settings-page .success-message svg { margin-top: 3px; }
+
+/* Exclusions ------------------------------------------------------------------- */
+.settings-page .exclusions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.settings-page .exclusions > * { grid-column: 1 / -1; min-width: 0; }
+.settings-page .exclusions-promise { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--accent-tint); font-size: var(--text-sm); }
+.settings-page .exclusions-promise svg { color: var(--accent); }
+.settings-page .exclusion-group { align-content: start; gap: var(--space-3); padding: var(--space-4); border: 0; border-radius: var(--radius-lg); background: var(--panel); }
+.settings-page .exclusion-group h3 { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.settings-page .exclusion-group h3 svg { color: var(--text-3); }
+.settings-page .exclusion-group .status-detail { margin: 0; font-size: 14px; }
+.settings-page .exclusion-group:is([aria-labelledby="excluded-apps-heading"], [aria-labelledby="excluded-sites-heading"]) { grid-column: span 1; }
+
+/* Suggested groups: tiles in two rows, so an open one never stretches its neighbour */
+.settings-page .exclusion-group[aria-labelledby="excluded-groups-heading"] { padding: var(--space-2) 0 0; background: none; }
+.settings-page .exclusion-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
+.settings-page .exclusion-presets li { align-items: stretch; --tile: var(--panel); --foot: var(--panel-soft); display: grid; grid-row: span 2; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-bottom: var(--space-3); padding: 0; border: 0; }
+.settings-page .exclusion-presets li.is-on { --tile: color-mix(in srgb, var(--accent) 12%, var(--panel)); --foot: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+.exclusion-tile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: start; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--tile); }
+.exclusion-tile-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: var(--radius-md); color: var(--text-2); background: var(--track); }
+.is-on .exclusion-tile-icon { color: var(--accent); background: var(--accent-tint); }
+.settings-page .exclusion-tile strong { font-weight: var(--weight-semibold); line-height: 1.35; }
+.settings-page .exclusion-tile p { grid-column: 1 / -1; margin: 0; padding-right: var(--space-1); line-height: 1.45; }
+.settings-page .is-on .exclusion-tile .ui-button { color: var(--accent); }
+.exclusion-tile-covers { align-self: start; margin-top: -1px; padding: var(--space-2) var(--space-4); border-radius: 0 0 var(--radius-lg) var(--radius-lg); color: var(--text-3); background: var(--foot); font-size: var(--text-xs); }
+.exclusion-tile-covers summary { display: flex; align-items: center; gap: var(--space-1-5); width: fit-content; border-radius: var(--radius-xs); cursor: pointer; list-style: none; }
+.exclusion-tile-covers summary::-webkit-details-marker { display: none; }
+.exclusion-tile-covers summary:hover { color: var(--text); }
+.exclusion-tile-covers summary svg { transition: transform var(--duration-base) var(--ease-out); }
+.exclusion-tile-covers[open] summary svg { transform: rotate(90deg); }
+.settings-page .exclusion-tile-covers p { margin: var(--space-2) 0 var(--space-1); color: var(--text-2); line-height: var(--leading-normal); overflow-wrap: anywhere; }
+
+/* Chips and compact forms */
+.settings-page :is(.exclusion-chips, .exclusion-windows) { display: flex; }
+.settings-page :is(.exclusion-chips, .exclusion-windows) li { max-width: 100%; padding: 3px 3px 3px var(--space-3); border: 0; border-radius: 14px; background: var(--surface-selected); font-size: 14px; }
+.settings-page :is(.exclusion-chips, .exclusion-windows) li span { min-width: 0; overflow-wrap: anywhere; }
+.settings-page :is(.exclusion-chips, .exclusion-windows) button { flex: none; }
+.settings-page .exclusion-suggestions button { max-width: 100%; text-align: left; overflow-wrap: anywhere; border-radius: 14px; }
+.settings-page :is(.exclusion-add, .window-times) .ui-button { --h: 36px; --px: 12px; --fs: 14px; }
+.settings-page .window-form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-2) var(--space-4); }
+.settings-page .window-form .ui-tgl { --ui-tgl-h: 32px; --ui-tgl-px: 9px; --ui-tgl-fs: 14px; grid-column: 1; }
+.settings-page .window-form > .field-hint { grid-column: 1; }
+.settings-page .window-times { grid-column: 2; grid-row: 1; flex-wrap: nowrap; }
+.settings-page .window-times .ui-tpk { width: 148px; }
+/* Saving is answered beside whatever was pressed, wherever that is in the list. */
+.settings-page .exclusions > :is(.success-message, .error-message, .status-detail) { position: sticky; bottom: var(--space-4); z-index: 5; display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); background: var(--surface-raised); font-size: 14px; }
+
+.settings-link { justify-content: space-between; font-weight: var(--weight-medium); transition: background-color var(--duration-fast) ease; }
+.settings-link:hover { background: var(--surface-raised); }
+.settings-link:hover svg { color: var(--text); }
+
+/* Delete everything */
+.settings-page .settings-danger { display: flex; align-items: center; gap: var(--space-4) var(--space-6); margin-top: var(--space-12); padding: var(--space-5); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--danger) 10%, var(--panel)); container: none; }
+.settings-page .settings-danger .settings-heading { flex: 1; min-width: 0; margin: 0; }
+.settings-page .settings-danger .settings-heading > div { color: var(--danger); }
+.settings-page .settings-danger .settings-heading p { color: var(--text-2); }
+.settings-page .settings-danger .ui-button { color: var(--bg); background: var(--danger); }
+.settings-page .settings-danger .ui-button:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 86%, var(--text)); }
+
+/* Advanced */
+.settings-page .model-state { gap: var(--space-3); }
+.settings-page .model-state p { color: var(--text); font-size: var(--text-sm); }
+.settings-page .model-state p + p { color: var(--text-3); }
+.settings-page .model-state.is-error :is(svg, p[role]) { color: var(--danger-text); }
+.settings-page .fact-counts { margin-top: 2px; padding: var(--space-4) var(--space-5); border-radius: var(--radius-lg); background: var(--panel); }
+.settings-page .settings-rows + .fact-counts { margin-top: var(--space-3); }
+.settings-page .fact-counts h3 { margin: 0; color: var(--text); font-weight: var(--weight-medium); }
+
+.settings-page .prediction-settings > * { max-width: 100%; }
+.settings-page :is(.prediction-disabled, .calibration, .prediction-history) { border: 0; border-radius: var(--radius-lg); background: var(--panel); }
+.settings-page .prediction-disabled { padding: var(--space-3) var(--space-5); }
+.settings-page .prediction-disabled strong { font-size: var(--text-sm); }
+.settings-page .prediction-debug-heading { padding: 0; border: 0; }
+.settings-page .prediction-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; border: 0; border-radius: var(--radius-lg); background: none; }
+.settings-page .prediction-stats > span { padding: var(--space-3) var(--space-4); background: var(--panel); }
+.settings-page .calibration { padding: var(--space-4); }
+.settings-page .prediction-history-row { grid-template-columns: 66px minmax(150px, 1fr) 76px 72px 50px 68px 66px; min-width: 700px; border: 0; }
+.settings-page .prediction-history-row.heading { background: var(--panel-soft); }
+.settings-page .prediction-history-row strong { overflow: visible; white-space: normal; overflow-wrap: anywhere; font-weight: var(--weight-medium); }
+.settings-page .settings-card .status-detail { font-size: 14px; }
+
+@container settings-card (max-width: 619px) {
+  .settings-row:has(> .capture-controls), .settings-row:has(> .settings-row-actions), .settings-reimport { flex-wrap: wrap; }
+  .settings-row:has(> .capture-controls) > div:first-child, .settings-row:has(> .settings-row-actions) > p, .settings-row.settings-reimport > p { flex: 1 0 100%; }
+  .settings-permission > p.settings-permission-reason { margin-top: 0; }
+  .settings-page .exclusions { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .exclusion-group:is([aria-labelledby="excluded-apps-heading"], [aria-labelledby="excluded-sites-heading"]) { grid-column: 1; }
+  .settings-page .window-form { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .window-times { grid-column: 1; grid-row: auto; }
+}
+@container settings-card (max-width: 519px) {
+  .settings-page .exclusion-presets { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 799px) {
+  .settings-page .settings-danger { flex-wrap: wrap; }
+  .settings-page .settings-danger .settings-heading { flex: 1 0 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-jump button, .settings-link, .exclusion-tile-covers summary svg, .settings-page .toggle-row.ui-sw .ui-sw__row { transition: none; }
+}

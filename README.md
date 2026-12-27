@@ -10,11 +10,26 @@ page titles, timestamps, durations, and supported editor metadata. You can
 exclude apps, sites, and recurring time windows before collection, pause from
 the menu bar, inspect your history, and revoke an agent's access at any time.
 
-## Screenshots
+Memoprism also gets to know you. It suggests short facts, such as "Planning a trip
+to Tokyo", and you answer yes or no. Only a yes, a decision you saved or a note
+you wrote is ever shared with an agent. Ask and Search on your Mac use them too.
 
-These screenshots use sample data from Memoprism’s browser preview.
+Work is organized around projects. Create a project (or accept one Memoprism
+suggests from your activity), write its description, objective and
+instructions, and attach notes, text files, folders or links. Each project
+page shows where you left off, decisions, open items and history, lets you
+search and ask within the project, and prepares an editable context brief you
+copy into a new AI session. Attached resources stay private unless you share
+them with agents, links are never fetched, and you choose per project which
+agents may read it.
 
-![Memoprism’s Now view shows an ask/search input, where you left off on the current project, and a context brief for your AI](docs/screenshots/now.png)
+Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
+
+## Memoprism screenshots
+
+Both views show sample data from the browser preview.
+
+![Memoprism’s Now view shows the current project, recent decisions, and open questions](docs/screenshots/now.png)
 
 <details>
 <summary>View the Activity timeline</summary>
@@ -33,7 +48,10 @@ Requirements:
 - Google Chrome for optional selected-profile browser history
 - Approximately 2.5 GB for the default model, plus application/build space
 
-Upgrading from Hushprism or Knov? Transfer your local data ([Hushprism](docs/data-migrations.md#upgrading-from-hushprism), [Knov](docs/data-migrations.md#upgrading-from-knov)) before first launch.
+**Hushprism is now Memoprism.** To keep your history and settings, follow the
+migration guide for [Hushprism](docs/data-migrations.md#upgrading-from-hushprism)
+or [Knov](docs/data-migrations.md#upgrading-from-knov) before launching Memoprism
+for the first time.
 
 ```sh
 git clone https://github.com/Marstronix218/Memoprism.git
@@ -54,22 +72,31 @@ npm run build:desktop
 open apps/desktop/src-tauri/target/release/bundle/macos
 ```
 
-Move `Memoprism.app` into Applications. This is a source beta. Signing,
-notarization, and automatic updates are deferred.
+Move `Memoprism.app` into Applications. Local builds are ad-hoc signed. To make a
+DMG for testers, optionally signed and notarized, see
+[tester builds](docs/releasing.md). Automatic updates are deferred.
 
 ## First-time setup
 
 1. **Collection.** Review the captured fields, optionally grant Accessibility
-   permission for window titles, and select any Chrome profiles to import.
-   App tracking works without Accessibility or Chrome history.
-2. **Exclusions.** Add apps, domains, and local-time weekday windows that
-   Memoprism must never record. You can also purge existing matching activity.
-3. **Local model.** Download the model to enable profiles and the local
+   permission for window titles, and select any browser profiles to import.
+   App tracking works without either, but most facts about you come from window
+   titles and browser history.
+2. **Exclusions.** Password manager apps start excluded. Exclude password
+   manager, banking or health sites with one press each, and add your own apps,
+   domains, and local-time weekday windows that Memoprism must never record. You
+   can also purge existing matching activity.
+3. **First project.** Optional. Name what you are working on, or skip it.
+4. **Local model.** Download the model to enable profiles and the local
    chat on the Now page. The app shows download progress and verifies
    the model file before loading it. You can continue setup during download.
-4. **Connect agent.** Connect an agent now or later from the Agents page.
-   Review the scopes and approve its first connection in Memoprism. Finish setup
-   to start collection and import authorized Chrome history.
+5. **Connect AI app.** Connect an AI app now or later from the AI apps page.
+   Review what it can read and approve its first connection in Memoprism. Finish setup
+   to start collection and import authorized browser history.
+
+Closing the window keeps Memoprism recording in the menu bar, and the app says so
+the first time. Choose **Quit Memoprism** from the menu bar icon, or press ⌘Q, to
+stop it.
 
 ### Local model
 
@@ -77,31 +104,46 @@ The bundled inference engine is llama.cpp `llama-server` b13545 using Metal.
 The default model is Qwen3 4B Instruct 2507 Q4_K_M (Apache-2.0, approximately
 2.5 GB). Its exact revision and SHA-256 are pinned in
 [`model/manifest.rs`](apps/desktop/src-tauri/src/model/manifest.rs). Downloads
-resume after interruption and are verified before use. You can download, check
-status, retry, or remove the model under **Settings → Local model**.
+resume after interruption and are verified before use. The model is built in:
+Memoprism downloads it on first launch without asking, and resumes or repairs it
+on later launches. **Settings** shows its status and a retry button only while it
+isn't ready.
 
 Memoprism sends inference requests to the bundled model over a Unix socket. The
 model is stopped when Memoprism exits. Collection, exclusions, context sharing, and
 workflow mining work without a downloaded model. Profile refresh and local
 chat require a ready model.
 
-## Connect an AI agent
+## Connect an AI app
 
 Memoprism supports MCP over stdio with Claude Desktop, Claude Code, Cursor, and
-OpenAI Codex. Start Memoprism and open **Agents → Connect an agent**. Choose a
-client, give it a label, select its initial scopes, and copy the generated
-configuration. The token is shown once. Keep it private and use a separate
-configuration for each agent.
+OpenAI Codex. Start Memoprism and open **AI apps → Connect an AI app**. Choose the
+app, give it a name and select what it can read. For Claude Desktop, press
+**Add to Claude Desktop**. For the others, copy the generated configuration. The
+private key in it is shown once. Keep it to yourself and use a separate
+configuration for each app.
+
+ChatGPT and other apps that can't connect can still use what you approved:
+press **Copy my profile** under **About you** or **AI apps**, check the text, and
+paste it into your chat. **See what an app gets**, also under **About you**, shows
+the exact text a connected app would get for a topic, without sending it.
 
 The snippets below illustrate the configuration format. Use the actual absolute
-binary path and token generated by Memoprism. The app copies snippets and never
-edits another application's configuration automatically.
+binary path and token generated by Memoprism. Apart from Claude Desktop's
+settings, and only when you press the button, the app never edits another
+application's configuration.
 
 ### Claude Desktop
 
-Add the `memoprism` entry to the `mcpServers` object in
+Press **Add to Claude Desktop**, then quit Claude Desktop and open it again.
+Memoprism adds one entry to Claude Desktop's settings, keeps everything else in
+the file, and saves the previous version next to it as
+`claude_desktop_config.before-memoprism.json`. If the file isn't in the expected
+form, nothing changes.
+
+To do it by hand, add the `memoprism` entry to the `mcpServers` object in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, preserving
-existing entries. Restart Claude Desktop.
+existing entries, and restart Claude Desktop.
 
 ```json
 {
@@ -166,14 +208,20 @@ ranges prompt for approval in Memoprism.
 An agent limited to some projects (**Edit sharing → Projects this agent can
 see**) reads only those projects in every tool: activity tools return only
 activity attributed to them (no unassigned activity), text naming any other
-project is left out, and the profile summary is not shared.
+project is left out.
+
+`get_profile` returns only facts and decisions you approved and notes you wrote,
+listed in **About you** under **Shared with your AI apps**. The agent names a topic and gets up to 10 that match;
+without a topic it gets only your preferences and notes, and a count of the
+rest. Suggestions, decisions you have changed and the inferred profile stay on
+your Mac.
 
 Raw activity requires explicit time-boxed approval. Project updates are off
 until you allow them for one agent; reports are stored as agent-reported, never
 as confirmed. Search queries are excluded
-unless specifically allowed. In **Agents**, edit or revoke sharing rules,
-rotate tokens, pause all agents, or filter and export access audit records.
-Capture pause and agent sharing pause are independent.
+unless specifically allowed. In **AI apps**, edit or revoke sharing rules,
+make a new key, pause all AI apps, or filter and export the record of what they
+asked for. Pausing capture and pausing sharing are independent.
 
 What you share goes to the connected agent and may leave your Mac through that
 agent's cloud model. Revocation stops future reads. Copies already received by
@@ -186,10 +234,14 @@ remote transports, tunnels and relays are deferred.
   Both the sidebar and menu bar reflect the state.
 - Exclude apps, domains plus subdomains, and recurring local-time windows.
   On adding a rule, choose whether to purge previous matches.
-- View history and make authoritative profile corrections. Detailed activity
+- Undo, for a few seconds, after revoking or removing an AI app, making it a
+  new key, saying No to a fact, clearing your summary, removing a note or hiding
+  something Memoprism learned. The change takes effect at once either way.
+- View history and add notes about you that always win over a guess. Detailed activity
   is normally retained for 30 days. A first profile may temporarily use up to
   90 days of selected Chrome history.
-- Discovery and Predictions are available under **Settings → Labs**.
+- Workflows, Workflow Discovery and Predictions are unfinished. Turn on
+  **Settings → Advanced → Labs** to see them.
 - Crash and usage reporting default to off. If enabled, diagnostics are kept
   locally. Review the report and choose **Open email draft** to share it.
   The app never sends reports automatically. The Feedback button opens a draft
@@ -225,6 +277,7 @@ cargo clippy --manifest-path "$M" --all-targets --features chrome-extension -- -
 cargo test --manifest-path "$M"
 npm run typecheck
 npm test
+npm run test:app   # opens the desktop app and clicks through it, on made-up data
 npm run build
 npm run typecheck:extension
 npm run test:extension

@@ -49,7 +49,8 @@ execution tables.
 | Tool | Scope | Notes |
 | --- | --- | --- |
 | `get_capabilities` | connection approval | Current rule per scope and the tool list |
-| `get_profile`, `get_projects` | profile, projects | Rangeless |
+| `get_profile` | profile | `{query?}`, rangeless; only what matches the query |
+| `get_projects` | projects | Rangeless |
 | `get_recent_activity`, `search_context` | recent_activity, search | 24h, 7d or 30d |
 | `get_raw_activity` | raw_activity | 1h or 24h, client-specific expiring rule |
 | `get_project_context` | recent_activity (range), then projects | `{project?, range?, query?}`, default 7d |
@@ -85,7 +86,7 @@ matches nothing. Such a stale key is also deleted from every agent's list
 after each save) and when a restricted agent's call finds one, so a later
 project that reuses the name is not shared without the user selecting it
 again. Pruning only removes keys that grant nothing, so it is not audited.
-The Agents page shows any stale key it still receives as "no longer a
+The AI apps page shows any stale key it still receives as "no longer a
 project" instead of counting it.
 
 "Hidden" below means every project name Memoprism knows that the allowlist does
@@ -106,17 +107,27 @@ because the two cannot be told apart.
 | `get_project_context` | Hidden projects do not exist for the call: naming one gives the unknown-project error; the default project and `otherRecentProjects` come from covered projects only |
 | `report_project_update` | A hidden project is rejected with the same message as an unknown one, before a one-time approval is consumed |
 | `get_recent_activity`, `search_context`, `get_raw_activity` | Only events that work sessions attribute to a covered project (direct or contextual, as for project context) and to no other project's session; unassigned activity is excluded; an event whose app, title, URL or search query names a hidden project is dropped. Aggregates, matches and search memories are computed from what is left |
-| `get_profile`, `search_context` (memories) | Profile projects are the covered ones; interests, skills, patterns and notes naming a hidden project are dropped; `summary` is always `""` |
+| `get_profile`, `search_context` (memories) | Approved facts, decisions and notes naming a hidden project in any field are dropped |
 
-The profile summary is one model-written paragraph about all of the user's
-work, so it can describe a hidden project without naming it; an agent with an
-allowlist gets an empty summary (the field stays, so the response shape is
-unchanged). The scope checks are unchanged: `get_project_context` is still
+`get_profile` returns `facts` (text, category and confirmation date), `decisions`
+(choice, confirmation date, and `reason` and `ruledOut` when the user gave them),
+`notes` and `selection`: only what the user approved or wrote, for every agent.
+
+- With `query` (2 to 200 characters), up to 10 entries that match it, best first.
+- Without one, or with one that names no topic ("what do you know about me"), up
+  to 10 confirmed preferences and 10 notes. These can apply to any answer.
+- `selection` says which of the two it was (`basis`: `query` or `general`), how
+  many entries were left out (`notShown`) and what to do next. The general
+  answer adds counts by kind (`confirmedByKind`), never the text left out.
+
+A decision the user has changed is never returned. It no longer
+returns `summary`, `interests`, `skills`, `patterns` or `preferences`. The
+`search_context` memories follow the same rule and no longer include project
+names; use the project tools for those. The scope checks are unchanged: `get_project_context` is still
 approved as `recent_activity`, and the approval dialog names it "project
 context" and says that recent activity also covers activity summaries. With
 an allowlist that grant reveals only the covered projects' activity. Agents
-without an allowlist get exactly what they got before. The tool catalog and
-MCP schemas are unchanged.
+without an allowlist are not filtered by project.
 
 ### Agent reports (write scope)
 
@@ -164,7 +175,7 @@ rangeless and off by default:
 
 ## UI
 
-The Agents page displays client connection status, scope rules and ranges
+The AI apps page displays client connection status, scope rules and ranges
 (including project updates, which never appear in the setup wizard), the
 per-agent project selection,
 last-access time, audit filtering/export, token rotation, and one-click
@@ -172,6 +183,7 @@ revocation. The app shows pending requests in its own approval modal, menu bar,
 and macOS notifications. Capture pause only affects new capture; the separate
 **Pause all agents** control stops sharing.
 
-Client configurations contain a readable token. Copy the snippet only to the
+Client configurations contain a readable token. **Add to Claude Desktop** writes it
+to Claude Desktop's settings on the user's press; elsewhere, copy the snippet only to the
 intended client and keep the token private. Refer to the [threat model](threat-model.md)
 for same-account and downstream-retention risks.

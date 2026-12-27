@@ -287,6 +287,209 @@ WHERE key='settings' AND CASE
   ELSE COALESCE(json_extract(value,'$.collectionEnabled'),0)=0
     AND json_extract(value,'$.collectionOffSince') IS NULL
   END;";
+/// v18: the project registry. Each project gets a stable id; every name key
+/// (current name, earlier names, model names) belongs to at most one project
+/// through `project_names`. Downstream tables stay keyed by `project_key`
+/// and resolve through it. Schema only: the rows are filled by
+/// `project_registry::sync_in` after migrations, never here. Re-run by
+/// schema repair (every statement is `IF NOT EXISTS`).
+const MIGRATION_PROJECT_REGISTRY: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY CHECK(id LIKE 'prj_%'),
+  name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 120),
+  description TEXT NOT NULL DEFAULT '',
+  about TEXT NOT NULL DEFAULT '',
+  objective TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  color TEXT,
+  status TEXT NOT NULL CHECK(status IN ('active','archived','suggested','ignored','merged')),
+  origin TEXT NOT NULL CHECK(origin IN ('user','discovered','migrated')),
+  pinned INTEGER NOT NULL DEFAULT 0,
+  merged_into TEXT,
+  suggestion_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  archived_at INTEGER,
+  context_updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS projects_status_idx ON projects(status);
+CREATE TABLE IF NOT EXISTS project_names (
+  key TEXT PRIMARY KEY CHECK(length(key) > 0),
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  display TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('name','alias','model','merged')),
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS project_names_project_idx ON project_names(project_id);
+CREATE TABLE IF NOT EXISTS project_associations (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('folder','repository','domain','urlPrefix')),
+  value TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('include','exclude')),
+  created_at INTEGER NOT NULL,
+  UNIQUE(project_id, kind, value, mode)
+);
+CREATE INDEX IF NOT EXISTS project_associations_project_idx ON project_associations(project_id);
+CREATE TABLE IF NOT EXISTS project_resources (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('note','text','file','folder','url')),
+  label TEXT NOT NULL,
+  location TEXT,
+  mode TEXT NOT NULL CHECK(mode IN ('reference','imported')),
+  content TEXT,
+  content_hash TEXT,
+  byte_size INTEGER,
+  status TEXT NOT NULL DEFAULT 'ready'
+    CHECK(status IN ('ready','missing','unsupported','tooLarge','error')),
+  error TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  shared_with_agents INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  refreshed_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS project_resources_project_idx ON project_resources(project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS project_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('created','renamed','archived','restored','merged','contextEdited')),
+  title TEXT NOT NULL,
+  detail TEXT
+);
+CREATE INDEX IF NOT EXISTS project_events_project_idx ON project_events(project_id, at DESC);
+CREATE TABLE IF NOT EXISTS work_session_overrides (
+  session_id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL
+);
+"#;
+/// v19: the audit log records which registry project a project tool call
+/// (`get_project_context`, `report_project_update`) was about, so a project
+/// page can show when each agent last asked for it. NULL for other tools and
+/// for rows written before. Schema repair adds the column to a table
+/// recreated by [`MIGRATION_MCP_CONSENT`].
+const MIGRATION_MCP_AUDIT_PROJECT: &str = "ALTER TABLE mcp_audit ADD COLUMN project_id TEXT;
+CREATE INDEX IF NOT EXISTS mcp_audit_project_idx ON mcp_audit(project_id, client_id, at DESC) WHERE project_id IS NOT NULL;";
+/// v20: `project_events` may log `resource` (added and removed project
+/// resources, for History). v21: a folder resource remembers the association
+/// it created, removed with it. Schema repair re-applies each when missing.
+const MIGRATION_PROJECT_RESOURCES_EVENTS: &str = r#"
+CREATE TABLE project_events_next (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('created','renamed','archived','restored','merged','contextEdited','resource')),
+  title TEXT NOT NULL,
+  detail TEXT
+);
+INSERT INTO project_events_next(id,project_id,at,kind,title,detail)
+  SELECT id,project_id,at,kind,title,detail FROM project_events;
+DROP TABLE project_events;
+ALTER TABLE project_events_next RENAME TO project_events;
+CREATE INDEX IF NOT EXISTS project_events_project_idx ON project_events(project_id, at DESC);
+"#;
+const MIGRATION_PROJECT_RESOURCES_ASSOCIATION: &str =
+    "ALTER TABLE project_resources ADD COLUMN association_id TEXT;";
+/// v22: short facts about the user, kept apart from project memory because
+/// they belong to no project. Evidence links name activity events by id. A
+/// rejected fact keeps its dates and category but not its text or evidence;
+/// `personal_fact_tombstones` holds keyed hashes of its words. Counters are
+/// numbers only: the daily limit, review outcomes and why suggestions were
+/// dropped. Schema repair re-creates the tables when missing.
+const MIGRATION_PERSONAL_FACTS: &str = r#"
+CREATE TABLE IF NOT EXISTS personal_facts (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  category TEXT NOT NULL CHECK(category IN ('interest','preference','plan','skill','routine')),
+  status TEXT NOT NULL CHECK(status IN ('suggested','confirmed','rejected','expired')),
+  confidence TEXT NOT NULL CHECK(confidence IN ('low','medium','high')),
+  origin TEXT NOT NULL CHECK(origin IN ('suggestion','profile')),
+  first_supported_at INTEGER NOT NULL,
+  last_supported_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  confirmed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  user_edited INTEGER NOT NULL DEFAULT 0 CHECK(user_edited IN (0,1)),
+  CHECK(status<>'rejected' OR text='')
+);
+CREATE INDEX IF NOT EXISTS personal_facts_status_idx ON personal_facts(status, created_at DESC);
+CREATE TABLE IF NOT EXISTS personal_fact_evidence (
+  fact_id TEXT NOT NULL REFERENCES personal_facts(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL,
+  PRIMARY KEY(fact_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS personal_fact_evidence_event_idx ON personal_fact_evidence(event_id);
+CREATE TABLE IF NOT EXISTS personal_fact_tombstones (
+  words TEXT NOT NULL,
+  category TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(words, category)
+);
+CREATE TABLE IF NOT EXISTS personal_fact_counters (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
+"#;
+/// v23: decisions. Rebuilds `personal_facts` so a confirmed fact can also hold
+/// why the user chose it (`reason`) and what they decided against
+/// (`ruled_out`), admits decisions the user enters themselves, and keeps a
+/// changed decision as `replaced`. The checks refuse a reason on a suggestion.
+/// Every fact and evidence link is copied unchanged. Evidence is rebuilt and
+/// dropped first because dropping the facts would cascade into it. Schema
+/// repair re-applies it when the columns are missing.
+const MIGRATION_PERSONAL_DECISIONS: &str = r#"
+CREATE TABLE personal_facts_next (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  category TEXT NOT NULL CHECK(category IN ('interest','preference','plan','skill','routine','decision')),
+  status TEXT NOT NULL CHECK(status IN ('suggested','confirmed','rejected','expired','replaced')),
+  confidence TEXT NOT NULL CHECK(confidence IN ('low','medium','high')),
+  origin TEXT NOT NULL CHECK(origin IN ('suggestion','profile','user')),
+  first_supported_at INTEGER NOT NULL,
+  last_supported_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  confirmed_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  user_edited INTEGER NOT NULL DEFAULT 0 CHECK(user_edited IN (0,1)),
+  reason TEXT,
+  ruled_out TEXT,
+  CHECK(status<>'rejected' OR text=''),
+  CHECK(status NOT IN ('suggested','rejected')
+        OR (category<>'decision' AND reason IS NULL AND ruled_out IS NULL))
+);
+INSERT INTO personal_facts_next(id,text,category,status,confidence,origin,first_supported_at,
+    last_supported_at,created_at,confirmed_at,updated_at,user_edited)
+  SELECT id,text,category,status,confidence,origin,first_supported_at,
+    last_supported_at,created_at,confirmed_at,updated_at,user_edited FROM personal_facts;
+CREATE TABLE personal_fact_evidence_next (
+  fact_id TEXT NOT NULL REFERENCES personal_facts_next(id) ON DELETE CASCADE,
+  event_id INTEGER NOT NULL,
+  PRIMARY KEY(fact_id, event_id)
+);
+INSERT INTO personal_fact_evidence_next(fact_id,event_id)
+  SELECT fact_id,event_id FROM personal_fact_evidence
+  WHERE fact_id IN (SELECT id FROM personal_facts_next);
+DROP TABLE personal_fact_evidence;
+DROP TABLE personal_facts;
+ALTER TABLE personal_facts_next RENAME TO personal_facts;
+ALTER TABLE personal_fact_evidence_next RENAME TO personal_fact_evidence;
+CREATE INDEX IF NOT EXISTS personal_facts_status_idx ON personal_facts(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS personal_fact_evidence_event_idx ON personal_fact_evidence(event_id);
+"#;
+/// v24: what only the user can say about a project decision: why, what they
+/// ruled out, and when they changed their mind about it. A table of its own,
+/// so no existing row is rewritten, and an item's row goes when the item does.
+const MIGRATION_PROJECT_DECISION_DETAILS: &str = r#"
+CREATE TABLE IF NOT EXISTS project_decision_details (
+  item_id TEXT PRIMARY KEY REFERENCES project_memory_items(id) ON DELETE CASCADE,
+  reason TEXT,
+  ruled_out TEXT,
+  changed_at INTEGER
+);
+"#;
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -310,6 +513,15 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
   updated_at INTEGER NOT NULL
 );
 "#;
+
+/// What an allowed request got: counts by kind and project ids, never
+/// content. Rows written before this have none. Only `repair_schema` adds it,
+/// so it isn't in `MIGRATIONS`.
+const MCP_AUDIT_DETAILS: &str = "ALTER TABLE mcp_audit ADD COLUMN details TEXT;";
+
+/// The last local day of a plan, as "YYYY-MM-DD", when the user gave one. Only
+/// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
+const PERSONAL_FACT_END: &str = "ALTER TABLE personal_facts ADD COLUMN ends_on TEXT;";
 
 pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
@@ -570,6 +782,13 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_MCP_PROJECT_UPDATES,
     MIGRATION_MCP_PROJECT_ALLOWLIST,
     MIGRATION_COLLECTION_OFF_SINCE,
+    MIGRATION_PROJECT_REGISTRY,
+    MIGRATION_MCP_AUDIT_PROJECT,
+    MIGRATION_PROJECT_RESOURCES_EVENTS,
+    MIGRATION_PROJECT_RESOURCES_ASSOCIATION,
+    MIGRATION_PERSONAL_FACTS,
+    MIGRATION_PERSONAL_DECISIONS,
+    MIGRATION_PROJECT_DECISION_DETAILS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -634,8 +853,25 @@ pub struct Database {
 }
 
 impl Database {
+    /// Opens (and migrates) the database, then brings the project registry
+    /// up to date. Both the app and the MCP helper open it this way, so they
+    /// read the same registry. A failed registry sync is logged and does not
+    /// block startup: the stored registry stays readable.
     pub fn open(path: impl AsRef<Path>) -> AppResult<Self> {
-        Self::open_with_migrations(path, MIGRATIONS)
+        let db = Self::open_with_migrations(path, MIGRATIONS)?;
+        if let Err(error) = db.sync_project_registry() {
+            eprintln!("project registry sync failed: {error}");
+        }
+        Ok(db)
+    }
+
+    /// Runs [`crate::project_registry::sync_in`] in its own transaction.
+    pub fn sync_project_registry(&self) -> AppResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        crate::project_registry::sync_in(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn open_with_migrations(path: impl AsRef<Path>, migrations: &[&str]) -> AppResult<Self> {
@@ -656,6 +892,9 @@ impl Database {
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
+        // Deleted rows are overwritten with zeros, so removed notes and
+        // imported files do not linger in free pages of the file.
+        connection.pragma_update(None, "secure_delete", "ON")?;
         let db = Self {
             connection: Mutex::new(connection),
             path,
@@ -663,6 +902,14 @@ impl Database {
         db.migrate(migrations)?;
         db.ensure_defaults()?;
         Ok(db)
+    }
+
+    /// Best effort: folds the write-ahead log into the database and empties
+    /// it, so pages of just-deleted content do not remain in the `-wal` file.
+    pub(crate) fn checkpoint_truncate(&self) {
+        let _ = self
+            .conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 
     #[cfg(test)]
@@ -734,7 +981,50 @@ impl Database {
         if !allowlist {
             conn.execute_batch(MIGRATION_MCP_PROJECT_ALLOWLIST)?;
         }
+        let audit_project = conn
+            .prepare("SELECT 1 FROM pragma_table_info('mcp_audit') WHERE name='project_id'")?
+            .exists([])?;
+        if !audit_project {
+            conn.execute_batch(MIGRATION_MCP_AUDIT_PROJECT)?;
+        }
+        let audit_details = conn
+            .prepare("SELECT 1 FROM pragma_table_info('mcp_audit') WHERE name='details'")?
+            .exists([])?;
+        if !audit_details {
+            conn.execute_batch(MCP_AUDIT_DETAILS)?;
+        }
         conn.execute_batch(SCHEMA_REPAIR)?;
+        conn.execute_batch(MIGRATION_PROJECT_REGISTRY)?;
+        let resource_events = conn
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='project_events' AND sql LIKE '%''resource''%'",
+            )?
+            .exists([])?;
+        if !resource_events {
+            conn.execute_batch(MIGRATION_PROJECT_RESOURCES_EVENTS)?;
+        }
+        let resource_association = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('project_resources') WHERE name='association_id'",
+            )?
+            .exists([])?;
+        if !resource_association {
+            conn.execute_batch(MIGRATION_PROJECT_RESOURCES_ASSOCIATION)?;
+        }
+        conn.execute_batch(MIGRATION_PERSONAL_FACTS)?;
+        let decisions = conn
+            .prepare("SELECT 1 FROM pragma_table_info('personal_facts') WHERE name='reason'")?
+            .exists([])?;
+        if !decisions {
+            conn.execute_batch(MIGRATION_PERSONAL_DECISIONS)?;
+        }
+        let fact_end = conn
+            .prepare("SELECT 1 FROM pragma_table_info('personal_facts') WHERE name='ends_on'")?
+            .exists([])?;
+        if !fact_end {
+            conn.execute_batch(PERSONAL_FACT_END)?;
+        }
+        conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -790,7 +1080,7 @@ impl Database {
 
     fn ensure_defaults(&self) -> AppResult<()> {
         if self.get_setting::<Settings>("settings")?.is_none() {
-            self.set_setting("settings", &Settings::default())?;
+            self.set_setting("settings", &Settings::for_new_installation())?;
         }
         Ok(())
     }
@@ -825,7 +1115,11 @@ impl Database {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> AppResult<()> {
-        self.set_setting("settings", settings)
+        self.set_setting("settings", settings)?;
+        crate::intelligence::personal_facts::drop_excluded(
+            &self.conn(),
+            &Exclusions::from_settings(settings),
+        )
     }
 
     /// Read-modify-write of the settings document under the connection lock,
@@ -836,10 +1130,32 @@ impl Database {
         &self,
         change: impl FnOnce(&mut Settings) -> AppResult<R>,
     ) -> AppResult<R> {
-        let conn = self.conn();
+        let mut conn = self.conn();
         let mut settings = read_settings(&conn)?;
+        let before = settings.clone();
         let result = change(&mut settings)?;
-        write_settings(&conn, &settings)?;
+        let dismissed = settings.suppressed_profile_items != before.suppressed_profile_items;
+        let excluded = settings.excluded_apps != before.excluded_apps
+            || settings.excluded_domains != before.excluded_domains
+            || settings.excluded_time_windows != before.excluded_time_windows;
+        if !dismissed && !excluded {
+            write_settings(&conn, &settings)?;
+            return Ok(result);
+        }
+        let tx = conn.transaction()?;
+        write_settings(&tx, &settings)?;
+        if dismissed {
+            // A dismissed model project changes the registry in the same transaction.
+            crate::project_registry::sync_in(&tx)?;
+        }
+        if excluded {
+            // A suggested fact from activity excluded now is gone for good.
+            crate::intelligence::personal_facts::drop_excluded(
+                &tx,
+                &Exclusions::from_settings(&settings),
+            )?;
+        }
+        tx.commit()?;
         Ok(result)
     }
 
@@ -1015,9 +1331,23 @@ impl Database {
                 .zip(&shares.site)
                 .map(|(event, seconds)| (event.url.as_deref().and_then(url_domain), *seconds)),
         );
+        // Only foreground windows: a browser's own visit times keep running
+        // for background tabs.
+        let longest_session = events
+            .iter()
+            .filter(|event| event.source == ActivitySource::AppFocus && event.duration_seconds > 0)
+            .max_by_key(|event| event.duration_seconds)
+            .map(|event| (event.app_name.clone(), event.duration_seconds));
+        let distinct_pages = events
+            .iter()
+            .filter_map(|event| event.url.as_deref())
+            .collect::<HashSet<_>>()
+            .len();
         Ok(Dashboard {
             total_seconds: total,
             focused_seconds: focused,
+            longest_session,
+            distinct_pages,
             applications,
             websites,
             recommendations: self.recommendations(false)?,
@@ -1025,13 +1355,14 @@ impl Database {
     }
 
     pub fn purge_expired(&self, now: i64, include_bootstrap: bool) -> AppResult<usize> {
-        let cutoff = now - 30 * 86_400;
+        let cutoff = now - crate::intelligence::dates::ACTIVITY_DAYS * 86_400;
         let sql = if include_bootstrap {
             "DELETE FROM activity_events WHERE occurred_at < ?1"
         } else {
             "DELETE FROM activity_events WHERE occurred_at < ?1 AND is_bootstrap=0"
         };
         let conn = self.conn();
+        crate::intelligence::personal_facts::before_expiry(&conn, cutoff)?;
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
@@ -1064,7 +1395,9 @@ impl Database {
 
     /// Saves a note; a note with the same subject is updated in place.
     pub fn upsert_correction(&self, correction: &UserCorrection) -> AppResult<()> {
-        self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO user_corrections(id,kind,subject,target,value,created_at,updated_at)
              VALUES(?1,'note',?2,NULL,?3,?4,?5)
              ON CONFLICT(kind,subject) WHERE kind <> 'project_rename'
@@ -1077,6 +1410,9 @@ impl Database {
                 correction.updated_at
             ],
         )?;
+        // A note can say a project ended; the registry applies it once.
+        crate::project_registry::sync_in(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1114,7 +1450,7 @@ impl Database {
         )?;
         // A retired, renamed-over or replaced project name leaves the agents'
         // allowlists before the change is visible, so it can never come back.
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1129,7 +1465,7 @@ impl Database {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM user_corrections WHERE id=?1", [id])?;
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1178,6 +1514,7 @@ impl Database {
             )?;
         }
         if let Some(cutoff) = bootstrap_cutoff {
+            crate::intelligence::personal_facts::before_expiry(&tx, cutoff)?;
             let deleted = tx.execute(
                 "DELETE FROM activity_events WHERE is_bootstrap=1 AND occurred_at < ?1",
                 [cutoff],
@@ -1192,7 +1529,7 @@ impl Database {
         write_settings(&tx, &settings)?;
         // Projects the model no longer lists leave the agents' allowlists in
         // the same transaction, before a later refresh could list them again.
-        crate::mcp::store::prune_project_allowlists(&tx)?;
+        crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1249,14 +1586,18 @@ impl Database {
             200,
         )
         .into_iter()
-        .map(|((app, title, url), seconds, occurrences)| {
-            serde_json::json!({
+        .map(|((app, title, url), seconds, visits)| {
+            // The model repeats these names and values in text people read.
+            let mut entry = serde_json::json!({
                 "app": app,
                 "title": redact(&title),
                 "site": domain_only(&url),
-                "seconds": seconds,
-                "occurrences": occurrences
-            })
+                "visits": visits
+            });
+            if seconds > 0 {
+                entry["time"] = crate::commands::format_duration(seconds).into();
+            }
+            entry
         })
         .collect::<Vec<_>>();
         Ok(serde_json::json!({ "activitySummary": entries }))
@@ -1395,10 +1736,11 @@ impl Database {
         scope: Option<&HashSet<i64>>,
     ) -> AppResult<Vec<QueryActivityFacts>> {
         let terms = meaningful_query_terms(query);
-        let searches = if terms.is_empty() && activity_metric_intent(query) {
+        let whole_period = crate::intelligence::period::asks_about_period(query);
+        let searches = if whole_period || (terms.is_empty() && activity_metric_intent(query)) {
             vec![None]
         } else {
-            terms.into_iter().map(Some).collect::<Vec<_>>()
+            terms.iter().cloned().map(Some).collect::<Vec<_>>()
         };
         if searches.is_empty() {
             return Ok(Vec::new());
@@ -1407,23 +1749,7 @@ impl Database {
         let conn = self.conn();
         let mut facts = Vec::new();
         for term in searches {
-            let mut sql = String::from(
-                "SELECT occurred_at,ended_at,duration_seconds,source,
-                        lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
-                              COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
-                              COALESCE(search_query,'')),
-                        COALESCE(app_name,''),window_title,page_title,url,search_query,id
-                 FROM activity_events
-                 WHERE (
-                   (source IN ('app_focus','chrome_extension')
-                    AND occurred_at<=?2
-                    AND MAX(COALESCE(ended_at,occurred_at),
-                            occurred_at + MAX(duration_seconds,0))>=?1)
-                   OR
-                   (source NOT IN ('app_focus','chrome_extension')
-                    AND occurred_at BETWEEN ?1 AND ?2)
-                 )",
-            );
+            let mut sql = String::from(FACT_EVENTS_SQL);
             if term.is_some() {
                 sql.push_str(
                     " AND lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
@@ -1467,6 +1793,11 @@ impl Database {
                 {
                     continue;
                 }
+                let excluded = exclusions.matches_event(&event.to_activity_event());
+                // Totals for everything leave out what is excluded.
+                if term.is_none() && excluded {
+                    continue;
+                }
                 matched_events += 1;
                 // A general time question needs totals, not a page list.
                 let list_item = term.is_some();
@@ -1491,7 +1822,7 @@ impl Database {
                 last_seen_at = last_seen_at.max(reliable_end);
                 // Listed titles obey today's exclusions event by event, by the
                 // same rule as every other read path.
-                if list_item && !exclusions.matches_event(&event.to_activity_event()) {
+                if list_item && !excluded {
                     collect_recent_item(&mut recent_items, &event, reliable_end);
                 }
 
@@ -1547,19 +1878,66 @@ impl Database {
                 historical_reported_seconds: merged_interval_seconds(&mut history_intervals),
                 editor_changes,
                 modified_files: Vec::new(),
-                recent_items: newest_recent_items(recent_items),
+                recent_items: recent_items.into_values().collect(),
                 coverage_start_at: start_at,
                 coverage_end_at: end_at,
             });
         }
-        facts.sort_by(|left, right| {
-            query_subject_priority(&right.subject)
-                .cmp(&query_subject_priority(&left.subject))
-                .then_with(|| right.matched_events.cmp(&left.matched_events))
-                .then_with(|| right.subject.len().cmp(&left.subject.len()))
-        });
+        rank_recent_items(&mut facts, &terms);
         facts.truncate(3);
         Ok(facts)
+    }
+
+    /// Everything seen in `[start_at, end_at]` that the exclusions allow:
+    /// distinct pages and windows, and when each app was in front.
+    pub(crate) fn period_activity(
+        &self,
+        start_at: i64,
+        end_at: i64,
+        exclusions: &Exclusions,
+        scope: Option<&HashSet<i64>>,
+    ) -> AppResult<PeriodActivity> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(FACT_EVENTS_SQL)?;
+        let rows = statement.query_map(params![start_at, end_at], map_fact_event)?;
+        let mut items = HashMap::new();
+        let mut app_intervals = HashMap::<String, Vec<(i64, i64)>>::new();
+        for row in rows {
+            let event = row?;
+            if scope.is_some_and(|scope| !scope.contains(&event.id))
+                || exclusions.matches_event(&event.to_activity_event())
+            {
+                continue;
+            }
+            let ended_at = event
+                .ended_at
+                .unwrap_or(event.occurred_at)
+                .max(
+                    event
+                        .occurred_at
+                        .saturating_add(event.duration_seconds.max(0)),
+                )
+                .min(end_at);
+            let live = matches!(
+                event.source,
+                ActivitySource::AppFocus | ActivitySource::ChromeExtension
+            );
+            let seen_at = if live { ended_at } else { event.occurred_at };
+            // An inbox or a calendar view names no work; its app time counts.
+            if !crate::work_threads::is_navigation_event(&event.to_activity_event()) {
+                collect_recent_item(&mut items, &event, seen_at);
+            }
+            if event.source == ActivitySource::AppFocus {
+                app_intervals
+                    .entry(event.app_name)
+                    .or_default()
+                    .push((event.occurred_at.max(start_at), ended_at));
+            }
+        }
+        Ok(PeriodActivity {
+            items: items.into_values().collect(),
+            app_intervals,
+        })
     }
 
     pub fn record_inference_run(&self, run: &InferenceRun) -> AppResult<()> {
@@ -1650,9 +2028,20 @@ impl Database {
             "work_session_events",
             "work_sessions",
             "project_memory_evidence",
+            "project_decision_details",
             "project_memory_items",
             "project_memory_tombstones",
             "agent_project_reports",
+            "personal_fact_evidence",
+            "personal_facts",
+            "personal_fact_tombstones",
+            "personal_fact_counters",
+            "work_session_overrides",
+            "project_events",
+            "project_resources",
+            "project_associations",
+            "project_names",
+            "projects",
             "intelligence_state",
             "settings",
         ] {
@@ -1828,7 +2217,7 @@ pub(crate) fn read_settings(conn: &Connection) -> AppResult<Settings> {
         .unwrap_or_default())
 }
 
-fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
+pub(crate) fn write_settings(conn: &Connection, settings: &Settings) -> AppResult<()> {
     conn.execute(
         "INSERT INTO settings(key,value) VALUES('settings',?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1976,10 +2365,33 @@ pub(crate) fn map_activity(row: &rusqlite::Row<'_>) -> rusqlite::Result<Activity
         page_title: row.get(7)?,
         search_query: row.get(8)?,
         browser_profile_id: row.get(9)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         is_bootstrap: row.get(11)?,
     })
 }
+
+/// See [`Database::period_activity`].
+pub(crate) struct PeriodActivity {
+    pub items: Vec<RecentActivityItem>,
+    pub app_intervals: HashMap<String, Vec<(i64, i64)>>,
+}
+
+/// Events overlapping `[?1, ?2]`, in [`map_fact_event`]'s column order.
+const FACT_EVENTS_SQL: &str = "SELECT occurred_at,ended_at,duration_seconds,source,
+            lower(COALESCE(app_name,'') || ' ' || COALESCE(window_title,'') || ' ' ||
+                  COALESCE(url,'') || ' ' || COALESCE(page_title,'') || ' ' ||
+                  COALESCE(search_query,'')),
+            COALESCE(app_name,''),window_title,page_title,url,search_query,id
+     FROM activity_events
+     WHERE (
+       (source IN ('app_focus','chrome_extension')
+        AND occurred_at<=?2
+        AND MAX(COALESCE(ended_at,occurred_at),
+                occurred_at + MAX(duration_seconds,0))>=?1)
+       OR
+       (source NOT IN ('app_focus','chrome_extension')
+        AND occurred_at BETWEEN ?1 AND ?2)
+     )";
 
 struct FactEvent {
     id: i64,
@@ -2029,7 +2441,7 @@ fn map_fact_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactEvent> {
         occurred_at: row.get(0)?,
         ended_at: row.get(1)?,
         duration_seconds: row.get(2)?,
-        source: ActivitySource::try_from(source.as_str()).unwrap_or(ActivitySource::AppFocus),
+        source: source.parse().unwrap_or(ActivitySource::AppFocus),
         searchable_text: row.get(4)?,
         app_name: row.get(5)?,
         window_title: row.get(6)?,
@@ -2063,7 +2475,8 @@ fn collect_recent_item(
     let key = match (title.as_deref(), url) {
         (Some(title), _) => format!("title:{}", title.to_lowercase()),
         (None, Some(url)) => format!("url:{url}"),
-        (None, None) => return,
+        // An app without a window title is still something that was in front.
+        (None, None) => format!("app:{}", event.app_name.to_lowercase()),
     };
     let item = items.entry(key).or_insert_with(|| RecentActivityItem {
         title,
@@ -2072,10 +2485,12 @@ fn collect_recent_item(
         source: event.source.as_str().into(),
         last_seen_at: seen_at,
         occurrences: 0,
+        event_id: Some(event.id),
     });
     item.occurrences += 1;
     if seen_at >= item.last_seen_at {
         item.last_seen_at = seen_at;
+        item.event_id = Some(event.id);
         item.app_name.clone_from(&event.app_name);
         item.source = event.source.as_str().into();
         if url.is_some() {
@@ -2084,16 +2499,94 @@ fn collect_recent_item(
     }
 }
 
-fn newest_recent_items(items: HashMap<String, RecentActivityItem>) -> Vec<RecentActivityItem> {
-    let mut items = items.into_values().collect::<Vec<_>>();
-    items.sort_by(|left, right| {
-        right
-            .last_seen_at
-            .cmp(&left.last_seen_at)
-            .then_with(|| left.title.cmp(&right.title))
+/// The text a listed item is matched and ranked by.
+pub(crate) fn recent_item_text(item: &RecentActivityItem) -> String {
+    format!(
+        "{} {} {}",
+        item.app_name,
+        item.title.as_deref().unwrap_or_default(),
+        item.url.as_deref().unwrap_or_default()
+    )
+}
+
+/// How well each text matches the query terms: every matched term counts one,
+/// two terms side by side as in the query count one more, and terms few of the
+/// texts hold break ties, so an exact hit outranks newer generic ones.
+pub(crate) fn query_relevance(texts: &[String], terms: &[String]) -> Vec<f64> {
+    let texts = texts
+        .iter()
+        .map(|text| {
+            let words = text
+                .to_lowercase()
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(" {words} ")
+        })
+        .collect::<Vec<_>>();
+    let held_by = terms
+        .iter()
+        .map(|term| {
+            let word = format!(" {term} ");
+            texts.iter().filter(|text| text.contains(&word)).count()
+        })
+        .collect::<Vec<_>>();
+    texts
+        .iter()
+        .map(|text| {
+            let mut score = 0.0;
+            for (term, held_by) in terms.iter().zip(&held_by) {
+                if text.contains(&format!(" {term} ")) {
+                    score += 1.0 + 0.9 / (*held_by as f64 * terms.len() as f64);
+                }
+            }
+            let phrases = terms
+                .windows(2)
+                .filter(|pair| text.contains(&format!(" {} {} ", pair[0], pair[1])))
+                .count();
+            score + phrases as f64
+        })
+        .collect()
+}
+
+/// Orders the subjects and their items by the best match to the whole query,
+/// then newest, and keeps the first few items of each. Subjects lead with
+/// known products, then the best match.
+fn rank_recent_items(facts: &mut Vec<QueryActivityFacts>, terms: &[String]) {
+    let texts = facts
+        .iter()
+        .flat_map(|facts| &facts.recent_items)
+        .map(recent_item_text)
+        .collect::<Vec<_>>();
+    let mut scores = query_relevance(&texts, terms).into_iter();
+    let mut ranked = std::mem::take(facts)
+        .into_iter()
+        .map(|mut facts| {
+            let mut items = std::mem::take(&mut facts.recent_items)
+                .into_iter()
+                .map(|item| (scores.next().unwrap_or_default(), item))
+                .collect::<Vec<_>>();
+            items.sort_by(|(left_score, left), (right_score, right)| {
+                right_score
+                    .total_cmp(left_score)
+                    .then_with(|| right.last_seen_at.cmp(&left.last_seen_at))
+                    .then_with(|| left.title.cmp(&right.title))
+            });
+            items.truncate(MAX_RECENT_ITEMS_PER_SUBJECT);
+            let best = items.first().map_or(0.0, |(score, _)| *score);
+            facts.recent_items = items.into_iter().map(|(_, item)| item).collect();
+            (best, facts)
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|(left_best, left), (right_best, right)| {
+        query_subject_priority(&right.subject)
+            .cmp(&query_subject_priority(&left.subject))
+            .then_with(|| right_best.total_cmp(left_best))
+            .then_with(|| right.matched_events.cmp(&left.matched_events))
+            .then_with(|| right.subject.len().cmp(&left.subject.len()))
     });
-    items.truncate(MAX_RECENT_ITEMS_PER_SUBJECT);
-    items
+    *facts = ranked.into_iter().map(|(_, facts)| facts).collect();
 }
 
 pub(crate) fn metadata_contains_query_term(text: &str, term: &str) -> bool {
@@ -2114,7 +2607,10 @@ fn query_subject_priority(subject: &str) -> usize {
     ) as usize
 }
 
+/// The words to look for. A date the question names ("on December 3") says when
+/// to look, not what for.
 pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
+    let query = crate::intelligence::dates::without(query);
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     for term in query
@@ -2137,22 +2633,29 @@ pub(crate) fn has_meaningful_activity_subject(query: &str) -> bool {
     !meaningful_query_terms(query).is_empty()
 }
 
-fn is_activity_query_stopword(value: &str) -> bool {
+pub(crate) fn is_activity_query_stopword(value: &str) -> bool {
     matches!(
         value,
         "about"
             | "answer"
             | "activity"
+            | "after"
             | "architecture"
+            | "around"
             | "been"
+            | "before"
+            | "between"
             | "browser"
             | "chrome"
+            | "chronological"
+            | "chronologically"
             | "could"
             | "days"
             | "does"
             | "doing"
             | "done"
             | "during"
+            | "earliest"
             | "first"
             | "file"
             | "files"
@@ -2165,13 +2668,17 @@ fn is_activity_query_stopword(value: &str) -> bool {
             | "last"
             | "long"
             | "many"
+            | "midnight"
             | "minutes"
             | "month"
             | "most"
             | "much"
+            | "noon"
+            | "oldest"
             | "overall"
             | "please"
             | "project"
+            | "recap"
             | "recent"
             | "recently"
             | "change"
@@ -2197,6 +2704,7 @@ fn is_activity_query_stopword(value: &str) -> bool {
             | "today"
             | "total"
             | "tracked"
+            | "until"
             | "touch"
             | "touched"
             | "using"
@@ -2734,6 +3242,18 @@ mod tests {
     }
 
     #[test]
+    fn opened_database_zeroes_deleted_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(directory.path().join("memoprism.sqlite3")).unwrap();
+        let secure: i64 = db
+            .conn()
+            .query_row("PRAGMA secure_delete", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(secure, 1);
+        db.checkpoint_truncate();
+    }
+
+    #[test]
     fn fresh_install_and_current_database_take_no_backup() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memoprism.sqlite3");
@@ -3080,6 +3600,314 @@ mod tests {
     }
 
     #[test]
+    fn project_decision_details_migration_changes_no_existing_item() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        let dump = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            conn.prepare("SELECT * FROM project_memory_items ORDER BY id")
+                .unwrap()
+                .query_map([], |row| (0..18).map(|i| row.get(i)).collect())
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let before = {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..23]).unwrap();
+            let conn = db.conn();
+            conn.execute_batch(
+                "DROP TABLE project_decision_details;
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,reasoning,superseded_by,created_at,last_supported_at,updated_at)
+                 VALUES('a','ledger','decision','Use SQLite','sqlite','user_confirmed','superseded','high',NULL,'b',1,2,3),
+                       ('b','ledger','decision','Use Postgres','postgres','inferred','current','low','Seen',NULL,1,2,3);",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(one("SELECT COUNT(*) FROM project_decision_details"), 0);
+    }
+
+    #[test]
+    fn audit_details_are_added_to_an_existing_log_after_a_backup() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        drop(Database::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE mcp_audit DROP COLUMN details;
+                 INSERT INTO mcp_audit(at,client_label,tool,decision,reason) VALUES(1,'Cursor','get_profile','allowed','granted');",
+            )
+            .unwrap();
+        let db = Database::open(&path).unwrap();
+        let row: (String, Option<String>) = db
+            .conn()
+            .query_row("SELECT tool,details FROM mcp_audit", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("get_profile".into(), None));
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn decisions_migration_keeps_every_fact_and_its_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        build_v9_fixture(&path);
+        drop(Database::open_with_migrations(&path, &MIGRATIONS[..22]).unwrap());
+        for file in backup_files(directory.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        let dump = |conn: &Connection| {
+            let read = |sql: &str, columns: usize| {
+                conn.prepare(sql)
+                    .unwrap()
+                    .query_map([], |row| {
+                        (0..columns)
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            (
+                read(
+                    "SELECT id,text,category,status,confidence,origin,first_supported_at,
+                       last_supported_at,created_at,confirmed_at,updated_at,user_edited
+                     FROM personal_facts ORDER BY id",
+                    12,
+                ),
+                read(
+                    "SELECT fact_id,event_id FROM personal_fact_evidence ORDER BY 1,2",
+                    2,
+                ),
+                read("SELECT * FROM personal_fact_tombstones", 3),
+                read("SELECT * FROM personal_fact_counters", 2),
+            )
+        };
+        let before = {
+            // Exactly v22: schema repair already made the new columns.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE personal_fact_evidence; DROP TABLE personal_facts;")
+                .unwrap();
+            conn.execute_batch(MIGRATION_PERSONAL_FACTS).unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO personal_facts VALUES
+                   ('a','Planning a trip','plan','confirmed','high','suggestion',1,2,3,4,5,1),
+                   ('b','Learning Rust','skill','suggested','low','suggestion',1,2,3,NULL,5,0),
+                   ('c','','interest','rejected','low','suggestion',1,2,3,NULL,5,0),
+                   ('d','Often codes','routine','confirmed','medium','profile',1,2,3,4,5,0),
+                   ('e','Planning a move','plan','expired','low','suggestion',1,2,3,4,5,0);
+                 INSERT INTO personal_fact_evidence VALUES('a',7),('a',8),('b',9),('gone',9);
+                 INSERT INTO personal_fact_tombstones VALUES('h1 h2','plan',1);
+                 INSERT INTO personal_fact_counters VALUES('rejected',3);",
+            )
+            .unwrap();
+            let mut before = dump(&conn);
+            // A link to no fact is the one row not worth keeping.
+            before.1.pop();
+            before
+        };
+        assert_eq!(before.1.len(), 3);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
+        assert_eq!(
+            one("SELECT COUNT(*) FROM personal_facts WHERE reason IS NOT NULL OR ruled_out IS NOT NULL"),
+            0
+        );
+        // Deleting a fact still takes its evidence with it.
+        db.conn()
+            .execute("DELETE FROM personal_facts WHERE id='a'", [])
+            .unwrap();
+        assert_eq!(one("SELECT COUNT(*) FROM personal_fact_evidence"), 1);
+        assert_eq!(one("SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+        // Opening it again changes nothing and needs no backup.
+        let after = dump(&db.conn());
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), after);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_plan_end_is_added_after_a_backup_and_keeps_every_fact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        drop(Database::open(&path).unwrap());
+        let dump = |conn: &Connection| {
+            conn.prepare(
+                "SELECT id,text,category,status,confidence,origin,first_supported_at,
+                   last_supported_at,created_at,confirmed_at,updated_at,user_edited,reason,ruled_out
+                 FROM personal_facts ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                (0..14)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+        };
+        let before = {
+            // As the version before this one left it.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE personal_facts DROP COLUMN ends_on;
+                 INSERT INTO personal_facts VALUES
+                   ('a','Planning a trip','plan','confirmed','high','suggestion',1,2,3,4,5,1,'Spring',NULL),
+                   ('b','Learning Rust','skill','suggested','low','suggestion',1,2,3,NULL,5,0,NULL,NULL),
+                   ('c','','interest','rejected','low','suggestion',1,2,3,NULL,5,0,NULL,NULL),
+                   ('d','Use Postgres','decision','replaced','medium','user',1,2,3,4,5,0,'Known','MySQL');
+                 INSERT INTO personal_fact_evidence VALUES('a',7);",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        assert!(backup_files(directory.path()).is_empty());
+        let db = Database::open(&path).unwrap();
+        assert_eq!(dump(&db.conn()), before);
+        let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            one("SELECT COUNT(*) FROM personal_facts WHERE ends_on IS NOT NULL"),
+            0
+        );
+        assert_eq!(one("SELECT COUNT(*) FROM personal_fact_evidence"), 1);
+        let backups = backup_files(directory.path());
+        assert_eq!(backups.len(), 1);
+        assert_eq!(dump(&Connection::open(&backups[0]).unwrap()), before);
+        // Opening it again changes nothing and needs no backup.
+        drop(db);
+        drop(Database::open(&path).unwrap());
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn personal_facts_migration_backs_up_a_v21_database_and_keeps_every_row() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        build_v9_fixture(&path);
+        {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..21]).unwrap();
+            db.sync_project_registry().unwrap();
+        }
+        for file in backup_files(directory.path()) {
+            std::fs::remove_file(file).unwrap();
+        }
+        {
+            // Exactly v21: schema repair already made the new tables.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE personal_fact_evidence; DROP TABLE personal_facts;
+                 DROP TABLE personal_fact_tombstones; DROP TABLE personal_fact_counters;
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('m1','atlas','decision','Use SQLite','sqlite','observed','current','high',1,1,1);",
+            )
+            .unwrap();
+            let version: usize = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 21);
+        }
+        // Every row of every table, not only counts.
+        let dump = |conn: &Connection| {
+            let tables: Vec<String> = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'
+                       AND name NOT LIKE 'personal_fact%' ORDER BY name",
+                )
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            tables
+                .into_iter()
+                .map(|table| {
+                    let mut statement = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                    let columns = statement.column_count();
+                    let rows = statement
+                        .query_map([], |row| {
+                            (0..columns)
+                                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap();
+                    (table, format!("{rows:?}"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = dump(&Connection::open(&path).unwrap());
+        let db = Database::open(&path).unwrap();
+        let version: usize = db
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len());
+        assert_eq!(dump(&db.conn()), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        for table in [
+            "personal_facts",
+            "personal_fact_evidence",
+            "personal_fact_tombstones",
+            "personal_fact_counters",
+        ] {
+            let count: i64 = db
+                .conn()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        drop(db);
+        drop(Database::open(&path).unwrap());
+        assert_eq!(backup_files(directory.path()).len(), 1);
+    }
+
+    #[test]
+    fn delete_everything_covers_every_table_in_the_schema() {
+        let db = Database::in_memory().unwrap();
+        let source = include_str!("db.rs");
+        let list = source
+            .split_once("pub fn delete_all_local_data")
+            .and_then(|(_, rest)| rest.split_once("] {"))
+            .unwrap()
+            .0;
+        let tables: Vec<String> = db
+            .conn()
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for table in tables {
+            assert!(
+                list.contains(&format!("\"{table}\"")),
+                "{table} is not deleted"
+            );
+        }
+    }
+
+    #[test]
     fn context_intelligence_migration_backs_up_and_keeps_rows() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memoprism.sqlite3");
@@ -3101,7 +3929,6 @@ mod tests {
             "project_memory_evidence",
             "project_memory_tombstones",
             "agent_project_reports",
-            "intelligence_state",
         ] {
             let count: i64 = db
                 .conn()
@@ -3111,6 +3938,23 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0, "{table}");
         }
+        // Opening synced the project registry (its only intelligence state).
+        let state: Vec<String> = db
+            .conn()
+            .prepare("SELECT key FROM intelligence_state ORDER BY key")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            state,
+            [
+                "projects_allowlist_ids_v1",
+                "projects_registry_applied",
+                "projects_registry_v1"
+            ]
+        );
         // Session links and memory evidence cascade with their parent row.
         let conn = db.conn();
         conn.execute_batch(
@@ -4544,7 +5388,7 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
         assert_eq!(settings.collection_off_since, None);
         let (settings, _, _dir) = open(None);
         assert_eq!(settings.collection_off_since, None);
-        assert!(Exclusions::from_settings(&settings).is_empty());
+        assert!(!Exclusions::from_settings(&settings).excludes_timestamp(since));
         // A span already recorded keeps its start.
         let (settings, _, _dir) = open(Some(
             r#"{"collectionEnabled":false,"collectionOffSince":1234}"#,

@@ -173,6 +173,7 @@ fn discover_profiles_in(
             id,
             support_level: "history".into(),
             avatar_url: None,
+            account: None,
             color: None,
             browser: browser.key.into(),
             browser_name: browser.app_name.into(),
@@ -511,7 +512,7 @@ fn be_u32(bytes: &[u8], offset: usize) -> u32 {
 /// SQLite's WAL checksum: 32-bit words in the byte order the WAL's magic
 /// number names, folded into a running pair.
 fn wal_checksum(big_endian: bool, data: &[u8], (mut s0, mut s1): (u32, u32)) -> (u32, u32) {
-    for pair in data.chunks_exact(8) {
+    for pair in data.as_chunks::<8>().0 {
         let word = |at: usize| {
             let bytes = [pair[at], pair[at + 1], pair[at + 2], pair[at + 3]];
             if big_endian {

@@ -106,7 +106,7 @@ impl Database {
                     first_seen_at,last_seen_at,updated_at,model_title,model_summary,model_input
              FROM workflows",
         )?;
-        let rows = statement.query_map([], |row| {
+        let read = |row: &Row<'_>| -> rusqlite::Result<StoredWorkflow> {
             Ok(StoredWorkflow {
                 id: row.get(0)?,
                 generated_title: row.get(1)?,
@@ -123,8 +123,18 @@ impl Database {
                 model_summary: row.get(12)?,
                 model_input: row.get(13)?,
             })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(AppError::from)
+        };
+        // An unreadable row is logged and skipped, so it cannot hide the others.
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, read(row))))?;
+        let mut workflows = Vec::new();
+        for row in rows {
+            let (id, workflow) = row?;
+            match workflow {
+                Ok(workflow) => workflows.push(workflow),
+                Err(error) => eprintln!("workflow {id} could not be read: {error}"),
+            }
+        }
+        Ok(workflows)
     }
 
     /// Records the local model's name for a workflow. When the model's output

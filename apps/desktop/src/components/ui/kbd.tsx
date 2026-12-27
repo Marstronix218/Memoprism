@@ -154,7 +154,7 @@ const css = /* css */ `
   box-shadow: inset 0 0 0 1px var(--ui-kbd-line), inset 0 -1px 0 var(--ui-kbd-depth);
   color: var(--ui-kbd-ink);
   font-family: var(--aui-font, "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   font-style: normal;
   line-height: 1;
@@ -169,7 +169,7 @@ const css = /* css */ `
   --h: 22px;
   --pad: 6px;
   border-radius: calc(var(--aui-radius-sm, 7px) - 1px);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* A combo sits in one chip: ⌘K close together, "Ctrl K" with a small space – left to right even in RTL text, like

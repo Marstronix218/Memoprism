@@ -206,6 +206,17 @@ Requirements are identified as FR-n. Priority is Must (required for MVP), Should
 
 ### 4.6 Optional post-MVP Chrome extension
 
+**Decision — development is paused.** The standalone Mac app is the product
+path. Foreground tracking, optional Accessibility-based screen context, and
+selected-profile history import help users recall what they worked on. The
+companion adds more precise per-tab timing, but requires installation and
+pairing for each profile and ongoing browser compatibility work.
+
+Keep the implementation for compatibility testing. The requirements below
+govern that experiment. Reopen development only if users report a recurring
+recall problem that desktop collection misses and a comparison shows that
+live-tab data materially improves recall.
+
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-37 | Capture the active Chrome tab's URL, title, focus start time, and focus duration while Chrome is the foreground application. | Could |
@@ -413,6 +424,7 @@ The user is told that approved context goes to the connected agent and may leave
 
 | Risk | Impact | Mitigation |
 |---|---|---|
+| Screenpipe already covers desktop recall and agent handoffs. | High — users may have little reason to switch. | Run the [proposed handoff comparison](docs/screenpipe-comparison.md) to test whether editable project memory reduces repeated explanation across agents. |
 | Cold start: profile too thin in the first days to feel valuable. | High — early churn | Generate a useful profile from minimal data; set expectations during onboarding; show value quickly from browser history, which is rich immediately. |
 | Incorrect or creepy inference erodes trust. | High | Express uncertainty; hold back on sensitive topics; make correction and deletion trivial. |
 | Privacy perception: product reads as surveillance. | High — non-adoption | Local-first architecture, transparent onboarding, visible control, honest framing. |
@@ -475,7 +487,7 @@ These are recorded to show direction. None are part of the MVP and none should i
 - **Proactive assistance.** Goal-aware nudges, once the interaction-design problem of avoiding notification fatigue can be addressed responsibly.
 - **Additional MCP transports.** Consider a modular Streamable HTTP transport and ChatGPT Web support later, subject to separate authorization and privacy design. Neither is required for the beta.
 - **Consumer-ready distribution.** Signed and notarized Mac builds, Chrome Web Store publication, automatic updates, and onboarding designed for non-technical users.
-- **Optional live-tab precision.** Productize the implemented Chrome companion only if extension installation, permissions, maintenance, and measured signal quality justify moving it into the supported product path.
+- **Live-tab timing (parked).** Apply the evidence criteria in §4.6 before resuming work on the companion.
 - **Additional platforms and sync.** Adding Intel Mac support if justified, extending to Windows or Linux, and later synchronizing across a user's devices.
 
 **Deliberately excluded.** Capturing in-app content from social media platforms is not a viable direction: their APIs are closed and provide no access to what the user sees or does inside them. The roadmap must not depend on it.

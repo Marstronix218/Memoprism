@@ -18,7 +18,10 @@ pub struct MemoryRecord {
     pub score: Option<f64>,
 }
 
-pub fn approved_profile_memories(
+/// The locally inferred profile and the user's notes as memories, for the
+/// app's own chat and search. Never for agents, which get only what
+/// `intelligence::personal_facts::shared` returns.
+pub fn local_profile_memories(
     profile: &ProfileDocument,
     corrections: &[UserCorrection],
 ) -> Vec<MemoryRecord> {
@@ -52,6 +55,25 @@ pub fn approved_profile_memories(
     values
 }
 
+/// A fact or decision the user approved, for the app's own chat.
+pub(crate) fn approved_fact(
+    fact: &crate::intelligence::personal_facts::SharedFact,
+) -> MemoryRecord {
+    MemoryRecord {
+        score: Some(1.0),
+        ..memory(
+            if fact.is_decision() {
+                "decision"
+            } else {
+                &fact.category
+            },
+            "approved_by_user",
+            &fact.line(),
+            fact.confirmed_at,
+        )
+    }
+}
+
 pub fn safe_local_search(
     profile: &ProfileDocument,
     corrections: &[UserCorrection],
@@ -59,7 +81,7 @@ pub fn safe_local_search(
     limit: usize,
 ) -> Vec<MemoryRecord> {
     let query_terms = terms(query);
-    let mut memories = approved_profile_memories(profile, corrections)
+    let mut memories = local_profile_memories(profile, corrections)
         .into_iter()
         .map(|mut memory| {
             let memory_terms = terms(&memory.text);

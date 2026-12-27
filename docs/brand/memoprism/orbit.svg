@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism — Orbit">
+  <defs>
+    <linearGradient id="lilac" x2=".6" y2="1"><stop stop-color="#e1d8ff"/><stop offset="1" stop-color="#ae94ff"/></linearGradient>
+    <linearGradient id="violet" x2=".6" y2="1"><stop stop-color="#ac91ff"/><stop offset="1" stop-color="#7355d9"/></linearGradient>
+    <linearGradient id="mint" x2=".6" y2="1"><stop stop-color="#adfff0"/><stop offset="1" stop-color="#59cec9"/></linearGradient>
+    <linearGradient id="night" x2=".6" y2="1"><stop stop-color="#342854"/><stop offset="1" stop-color="#16122c"/></linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#night)"/>
+  <g transform="rotate(-36 50 50)" fill="none" stroke-width="10">
+    <ellipse cx="50" cy="50" rx="39" ry="18" stroke="url(#lilac)"/>
+    <ellipse cx="50" cy="50" rx="18" ry="39" stroke="url(#violet)"/>
+    <path d="M11 50A39 18 0 0 1 50 32" stroke="#d8cdff"/>
+  </g>
+  <circle cx="50" cy="50" r="8" fill="url(#mint)"/>
+</svg>

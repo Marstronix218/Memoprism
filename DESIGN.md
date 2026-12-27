@@ -3,11 +3,11 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-22
+- Last refreshed: 2026-12-24
 - Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
 - Evidence reviewed: `README.md`, `memoprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/memoprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
-- Observed product state: the alpha collects foreground activity and selected Chrome metadata, builds a local profile, supports profile corrections and on-device chat, and presents continuity through Now, Threads, evidence rails, reopenable pages and files, and inspectable context briefs. Now also hosts ask/search over past work. Attention analytics remain available as secondary evidence.
-- Design inference: thread reconstruction currently derives from the dashboard's available activity/topic fields. Durable user-reviewed thread identities, merges, and corrections still require a native data model rather than frontend-only derivation.
+- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, continue working, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. About you holds the personal profile, notes and Facts about you: short personal facts Memoprism suggests and the user approves, the only personal inferences agents ever receive, and decisions with the user’s own reason and what they ruled out. Attention analytics remain available as secondary evidence.
+- Design inference: project identity, merges and corrections now live in the native registry; topic threads remain dashboard-derived and appear only as Unassigned work.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
 
 ## Product thesis
@@ -136,8 +136,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### First-run workflow
 
-1. **Understand the boundary:** lead with what Memoprism intentionally does not capture, then explain what it does capture and what can leave the Mac.
-2. **Choose sources:** approve apps/browser profiles and offer sensible default exclusions for password managers, financial, health, and private browsing contexts.
+1. **Say what it is for, then the boundary:** open with the facts Memoprism suggests and the user’s yes or no, then what it records, what it never records and what can leave the Mac. Name every exception (Screen context, the 90-day first read) where the promise is made.
+2. **Choose sources:** say what each permission adds to the profile, and that few facts come without window titles or browser history. Password manager apps start excluded on a new installation; banking, health and password sites are one press each. Existing users’ exclusions never change on their own.
 3. **Choose intelligence and capture:** offer a local model and optional agent connection. Review history import and ongoing capture separately before finishing setup.
 4. **Build first context:** show progressive status and useful raw facts while the first profile is generated instead of blocking on a blank setup screen.
 5. **First reveal:** present 3–5 detected work threads with evidence and ask the user to confirm, rename, merge, or discard them.
@@ -150,6 +150,20 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 3. Ask a question in the input at the top to find something from past work, or copy the **Context for your AI** brief into a new chat.
 4. The full page row opens its named destination, so the user sees the destination before leaving. Keep local evidence available under **What this is based on** and allow private details to be edited out before copying a brief.
 5. Memoprism learns from explicit corrections and later behavior, without treating silence as confirmation.
+
+### Facts about you
+
+1. Memoprism suggests a short fact ("Planning a trip to Tokyo") only when activity on at least two different days supports it.
+2. The user answers **Yes**, **Edit** or **No** on Now or under About you. **Why this?** shows the activity and its dates. Ignoring a suggestion never counts as yes.
+3. Yes shares the fact with agents allowed to read the profile, and the card says so before the user answers.
+4. No is durable: the same fact, or a reworded one, is not suggested again.
+5. An approved fact that went quiet stops being shared and asks **Still true?**: a plan after 30 days without supporting activity, an interest, skill or routine after 90, a preference after 180. A plan also asks the day after the last day the user gave it. Decisions stay until the user changes or removes them.
+6. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
+7. After a Yes to a plan or preference, one optional question asks “Why did you choose this?”, and for a plan also “When does it end?”. Once there is a reason, a second field asks what they decided against. Skills are not asked about, since learning something is rarely a choice between options; a reason can still be added by editing. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
+8. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same shared part. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
+9. Personal decisions are about the user. Decisions about a project stay on that project’s page, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
+10. AI apps get what fits their question, not the whole list, and **See what an app gets** shows the exact text for one app and topic. Ask and Search in the app use the same approved facts and decisions.
+11. Before the first fact, Now says what will appear, when, and what it depends on.
 
 ### Weekly workflow
 
@@ -164,30 +178,34 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 2. Evidence shows source type, timestamp, and exact included metadata.
 3. The user can correct, exclude source, forget item, or lower its scope to one project.
 4. Corrections are visibly durable and never silently overwritten by regeneration.
+5. A one-press removal (revoke, remove, rotate, No, clear, delete, hide) happens at once and offers **Undo** for about ten seconds. Sharing stops immediately; Undo restores it.
+6. Closing the window keeps recording. The app says so the first time, with **Quit Memoprism** in the same dialog and always in the menu bar.
 
 ## Information architecture
 
 - Primary navigation:
   - **Now** — use and retrieve current context: where you left off, ask/search, and a brief for your AI
-  - **Agents** — which agents can access your context, scopes, approvals, and audit
-  - **Memory** — inspect and correct what Memoprism understands, with provenance
-  - **Workflows** — repeated work Memoprism noticed and automation opportunities
-  - **Threads** — explore projects and history reconstructed from behavior
+  - **About you** — the profile, second in the sidebar, in three parts with one sharing rule each: Waiting for you (not shared), Shared with your AI apps, Only on this Mac
+  - **Search** — one box that lists what matches and answers when the local model is ready
+  - **Projects** — each project’s page, with everything Memoprism knows about it
+  - **AI apps** — which apps are connected, what each can read, and what they asked for
   - **Activity** — raw observations, plus the Attention tab for suggestions and patterns
-  - **Settings** — capture, privacy, extension, retention, deletion
+  - **Settings** — grouped into Recording, Privacy and Advanced
+  - **Labs** (off by default) — Workflows, Workflow Discovery and Predictions
 - Core routes/screens:
   - Replace current **Overview** with **Now**.
   - Fold the standalone **Assistant** and **Ask** page into Now. `#/ask` and `#/assistant` redirect to Now. Chat is an action on context, not the product’s separate destination.
-  - Rename **Profile** to **Memory** and organize it by projects, preferences, working style, and user-authored truths.
+  - The profile is called **About you**. Project memory stays on each project’s About tab; About you links to it, folded.
   - Keep Activity as the factual ledger rather than the home experience.
 - Content hierarchy on Now:
   1. Quiet status line: capture state, context freshness, which agents can use your context, pending agent requests
-  2. Recent work: a one-line project switcher with recency and a link to Threads
+  2. Is this right about you?: up to 3 facts to answer, first while any wait and hidden when none do
   3. Ask/search input. Project selection adds context to the answer. Search covers all projects. Asking opens a chat; the project summary folds below it until the chat is cleared.
-  4. Where you left off
-  5. Context for your AI
-  6. Likely next, Labs only
-- Suggestions and patterns live in Activity → Attention. Thread cards live in Threads. “Refresh understanding” lives in the Memory header.
+  4. Continue working
+  5. Before the first fact: what will appear, when, and what it depends on
+  6. Needs your attention and recently remembered
+  7. Likely next, Labs only
+- Recommendations and patterns live in Activity → Attention. Suggested facts are the one exception on Now, because nothing is shared until the user answers and the question is quick to settle. Thread cards live in Threads. “Refresh understanding” lives in the About you header.
 
 ## Design principles
 
@@ -205,12 +223,12 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 ## Visual language
 
 - Iris uses midnight (#10111c) with lavender (#bdaaff) for actions, focus and selection. Use mint (#79dbd4) for evidence, amber for uncertainty and coral for risk.
-- The Memoprism icon pairs a dark K with a mint joint on a lavender tile. Use the monochrome K in the macOS menu bar. The master artwork lives in `apps/desktop/public/memoprism-icon.svg`.
+- The Memoprism icon pairs a folded midnight-purple M with a faceted mint diamond on a lavender tile. Use the monochrome M in the macOS menu bar. The master artwork lives in `apps/desktop/public/memoprism-icon.svg`.
 - Typography: use a strong editorial display face only for large moments if licensing and bundle size permit; otherwise use the native system family with more generous body sizes. Minimum routine body text should be 13–14 px in the desktop UI; current 8–11 px metadata is too small for a product built on trust and close reading.
 - Spacing/layout rhythm: 8 px base, 16–24 px card spacing, 32–48 px section spacing. Reduce the number of simultaneously bordered boxes.
 - Shape/radius/elevation: 12–16 px surfaces, hairline borders, shallow layered elevation, one luminous focal surface per view.
 - Motion: use slow, purposeful transitions for thread formation, evidence expansion, and resume state. Avoid ambient pulsing except for the capture-status indicator. Respect reduced motion.
-- Imagery/iconography: use the H mark and simple line icons. Introduce a restrained “context constellation” motif—resources and sessions connected around a thread—but never obscure chronology or evidence.
+- Imagery/iconography: use the folded M mark and simple line icons. Introduce a restrained “context constellation” motif—resources and sessions connected around a thread—but never obscure chronology or evidence.
 - Data visualization: default to project threads, temporal bands, and evidence trails. App/site charts move to a secondary Attention view.
 
 ### Signature Now composition
@@ -232,11 +250,17 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - ContextScopePicker
   - ContextBrief (section checkboxes, editable text, Copy, Undo edits)
   - MemoryClaim with observed/inferred/user-authored states
+  - Facts about you: the review card on Now (Yes, Edit, No, Why this?) the optional why question after a Yes, and About you with suggested, confirmed and Still true? facts, decisions and earlier decisions
+  - Copy my profile: for AI apps that can’t connect; shows exactly what will be copied, lets the user trim it, and copies on their press
   - FirstRevealReview for confirm/rename/merge/discard
+  - Approval dialog: one sentence naming the app and what it wants, the facts it could read, one highlighted button (the narrowest answer)
+  - UndoBar: at the bottom of the window, up to three offers, held open while the pointer or focus is on it
   - PrivacyBoundary strip showing Local facts → Minimized digest → Approved agent
 - Variants and states:
   - Thread: active, cooling, stalled, completed, unknown
   - Claim: observed, inferred, user-authored, corrected, disputed
+  - Fact: suggested, confirmed, still true?, removed
+  - Decision: current, earlier (changed), removed
   - Context packet: built-in assistant, clipboard, MCP/API destination (future)
   - Evidence: locally available, excluded, expired, unavailable
 - Token/component ownership: extend `apps/desktop/src/App.css` variables initially; do not add a second design-system dependency during alpha validation.
@@ -259,7 +283,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 - Loading: show which local sources are being aggregated and allow Activity/Settings access while synthesis runs.
 - Empty: offer a useful path—start collection, select a thread manually, or ask about existing raw activity—rather than “nothing here.”
-- Error: distinguish local collection, extension connection, provider, and inference failures with recovery actions.
+- Error: say in plain words what happened and what to do, never the technical text (`lib/errors.ts`), with **Try again** wherever a view could not load.
 - Success: show the generated context packet or opened resource and preserve an undoable recent action where appropriate.
 - Disabled: explain why an action is unavailable and whether raw local data is still present.
 - Offline/slow network: raw timeline, thread browsing, corrections, and existing memories remain usable; mark model-backed synthesis as waiting rather than failed. Without the on-device model, ask/search still returns results with a note.
@@ -276,7 +300,12 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Microcopy rules:
   - State evidence and uncertainty directly: “Likely related because…”
   - Pair every capture statement with its boundary: “Window titles on; screenshots never captured.”
+  - Suggest facts as something the user seems to be doing, never as something they finished, bought or read. Never suggest facts about health, money, religion, politics, sexuality, relationships or other people.
+  - Ask why, never state why. A reason appears only in the user’s words.
+  - Show suggestion quality as plain local counts, never as a score or percentage.
   - Prefer action language: “Resume this thread” over “Recommendation.”
+  - Use the user’s words on screen: AI app (not agent), what it can read (not context or scope), Memoprism’s guess (not inferred), Seen in your activity (not observed), key (not token), 7 days (not 7d). Code, routes and the MCP interface keep their own names.
+  - Suggestions are about the work. No break, rest or focus advice.
 
 ## Implementation constraints
 

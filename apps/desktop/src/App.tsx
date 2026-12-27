@@ -1,42 +1,47 @@
 import {
   Activity,
-  Archive,
   ArrowUpRight,
   BarChart3,
-  Brain,
   Check,
   ChevronRight,
-  CircleUserRound,
+  CircleCheck,
+  CircleDot,
   Clock3,
-  Command,
+  CornerDownRight,
   Eye,
   FileCode2,
   FlaskConical,
+  FolderOpen,
+  GitCommitHorizontal,
+  Globe2,
   Inbox,
-  Layers3,
+  Info,
   LayoutDashboard,
+  Lightbulb,
   LockKeyhole,
   Pause,
-  Pencil,
-  Plus,
-  RefreshCw,
   ScanText,
   Search,
   Settings,
   Share2,
+  ShieldAlert,
   ShieldCheck,
-  Sparkles,
+  SlidersHorizontal,
+  Telescope,
   Trash2,
+  UserRound,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import "./pages/projects.css";
+import "./pages/activity.css";
+import "./pages/settings.css";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Checkbox } from "@/components/ui/checkbox";
 import { BrowserProfileGroups, type BrowserGroup } from "@/components/BrowserProfileGroups";
-import { IconButton } from "@/components/ui/icon-button";
 import { Kbd } from "@/components/ui/kbd";
 import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
@@ -50,15 +55,15 @@ import {
   errorMessage,
   Modal,
   PageHeader,
-  PanelHeader,
   RangePicker,
   ResourceState,
   Segmented,
   SettingsHeading,
   Toggle,
 } from "./components/ui";
-import { clearResourceCache, useResource } from "./hooks/useResource";
-import { LocalModelCard, ModelSetupStep } from "./components/LocalModel";
+import { useResource } from "./hooks/useResource";
+import { useAutoRefresh } from "./hooks/useAutoRefresh";
+import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { DayPicker } from "./components/DayPicker";
 import { api, isDesktopRuntime } from "./lib/api";
 import { percent } from "./lib/agentFormat";
@@ -66,6 +71,8 @@ import { domainFromUrl, formatDuration, formatPercentage, formatTime } from "./l
 import {
   collapseRepeatedEvents,
   mergeScreenSegments,
+  linkedMoment,
+  nearestEntryIndex,
   rangeStartSeconds,
   dayKey,
   segmentMatches,
@@ -79,7 +86,17 @@ import { KnowledgePage } from "./pages/KnowledgePage";
 import { NowPage, requestAskFocus } from "./pages/NowPage";
 import { ActivityLogo } from "./components/ActivityLogo";
 import { formatPredictionTime } from "./components/PredictionSection";
-import { ProjectMemorySection, ThreadRecapLine } from "./components/ProjectMemory";
+import { ThreadRecapLine } from "./components/ProjectMemory";
+import { AlertDialog } from "@/components/ui/dialog";
+import { CloseNotice } from "./components/CloseNotice";
+import { UndoBar } from "./components/UndoBar";
+import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
+import { SidebarProjects } from "./components/projects/SidebarProjects";
+import { ProfilePage } from "./pages/ProfilePage";
+import { ProjectsPage } from "./pages/ProjectsPage";
+import { ProjectWorkspace } from "./pages/ProjectWorkspace";
+import { SearchPage } from "./pages/SearchPage";
+import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseActivityRoute, parseProjectRoute, parseSearchRoute, projectHref } from "./lib/routes";
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
@@ -88,9 +105,6 @@ import type {
   BrowserProfile,
   DashboardData,
   McpClientSetup,
-  ProfileData,
-  ProfileItem,
-  ProfileSection,
   RangeKey,
   ActivityRange,
   ScreenSegment,
@@ -102,25 +116,35 @@ import type {
 } from "./types";
 
 // Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
-// point, to what Memoprism knows (most refined → raw), to tools, Labs and settings.
+// point and the profile, to the user's projects, to what is shared, Labs and settings.
+// The Projects entry renders as the sidebar's project list; ⌘4 opens All projects.
 const navigation = [
   { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
-  { to: "/agents", label: "Agents", icon: Share2, group: "Home" },
-  { to: "/profile", label: "Memory", icon: Brain, group: "What Memoprism knows" },
-  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "What Memoprism knows" },
-  { to: "/threads", label: "Threads", icon: Layers3, group: "What Memoprism knows" },
-  { to: "/activity", label: "Activity", icon: Activity, group: "What Memoprism knows" },
+  { to: "/profile", label: "About you", icon: UserRound, group: "Home" },
+  { to: "/search", label: "Search", icon: Search, group: "Home" },
+  { to: "/projects", label: "Projects", icon: FolderOpen, group: "Projects" },
+  { to: "/agents", label: "AI apps", icon: Share2, group: "Context" },
+  { to: "/activity", label: "Activity", icon: Activity, group: "Context" },
+  { to: "/workflows", label: "Workflows", icon: WorkflowIcon, group: "Labs", labs: true },
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
-const UNLABELED_GROUPS = new Set(["Home", "System"]);
-const LABS_ROUTES = new Set(["/discovery", "/knowledge"]);
+const UNLABELED_GROUPS = new Set(["Home", "Context", "System"]);
+const LABS_ROUTES = new Set(["/workflows", "/discovery", "/knowledge"]);
 
 function visibleNavigation(labs: boolean) {
   return navigation.filter((item) => labs || !item.labs);
 }
 
+/** The window itself scrolls, so a new page or setup step would start where the last one was left. */
+function useScrollToTop(place: string | number) {
+  useLayoutEffect(() => {
+    document.documentElement.scrollTop = 0;
+  }, [place]);
+}
+
 const ACTIVITY_PAGE_SIZE = 100;
+const TIMELINE_REFRESH_MS = 30_000;
 
 function App() {
   const [setupComplete, setSetupComplete] = useState(
@@ -146,8 +170,10 @@ function App() {
   );
 }
 
-function AppShell({ route }: { route: string }) {
+function AppShell({ route: hashRoute }: { route: HashRoute }) {
+  const { route, pending, leave, stay } = hashRoute;
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
   const commands = useCommands();
   const { settings } = useAppStatus();
   const labs = settings.data?.labsEnabled ?? false;
@@ -171,46 +197,88 @@ function AppShell({ route }: { route: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [labs]);
 
-  const page = {
+  useEffect(() => {
+    const open = () => setCreatingProject(true);
+    window.addEventListener(CREATE_PROJECT_EVENT, open);
+    return () => window.removeEventListener(CREATE_PROJECT_EVENT, open);
+  }, []);
+
+  const projectRoute = parseProjectRoute(route);
+  const searchRoute = parseSearchRoute(route);
+  const activityRoute = parseActivityRoute(route);
+  const path = searchRoute ? "/search" : activityRoute ? "/activity" : route;
+  useScrollToTop(path);
+  const page = projectRoute ? <ProjectWorkspace key={projectRoute.projectId} projectId={projectRoute.projectId} tab={projectRoute.tab} /> : {
     "/dashboard": <NowPage />,
-    "/threads": <ThreadsPage />,
+    "/search": <SearchPage query={searchRoute?.query} projectId={searchRoute?.projectId} />,
+    "/projects": <ProjectsPage unassigned={<UnassignedWork />} />,
     "/workflows": <WorkflowsPage />,
     "/discovery": <DiscoveryPage threadContexts={(dashboard) => deriveThreads(dashboard).map(makeThreadContext)} />,
     "/knowledge": <KnowledgePage />,
     "/agents": <AgentsPage />,
-    "/activity": <ActivityPage />,
+    "/activity": <ActivityPage at={activityRoute?.at} />,
     "/profile": <ProfilePage />,
     "/settings": <SettingsPage />,
-  }[route];
+  }[path];
 
   return (
     <div className="app-shell">
-      <Sidebar route={route} onOpenPalette={() => setPaletteOpen(true)} />
+      <Sidebar route={path} onOpenPalette={() => setPaletteOpen(true)} />
       <main className="main-stage" id="main">
         {!isDesktopRuntime() && <div className="demo-banner">Browser preview · sample data · controls do not change your Mac</div>}
-        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Enable Labs in Settings to use Workflow Discovery." /> : page}
+        {LABS_ROUTES.has(route) && !labs ? <EmptyState title="Labs is off" detail="Turn on Labs in Settings, under Advanced, to use this." /> : page}
       </main>
-      <McpApprovals />
+      <McpApprovals listed={path === "/agents"} />
+      <UndoBar />
+      <CloseNotice />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
+      {creatingProject && <CreateProjectDialog onClose={() => setCreatingProject(false)} />}
+      <AlertDialog
+        open={pending !== undefined}
+        onOpenChange={(open) => { if (!open) stay(); }}
+        title="Discard unsaved changes?"
+        description="You have edits on this project that haven't been saved. Leaving now discards them."
+        confirmLabel="Discard changes"
+        cancelLabel="Keep editing"
+        danger
+        onConfirm={leave}
+        onCancel={stay}
+      />
     </div>
   );
 }
 
 function useCommands(): PaletteCommand[] {
-  const { settings, setCollectionEnabled, setCapturePause, refreshContext } = useAppStatus();
+  const { settings, setCollectionEnabled, setCapturePause, refreshContext, projects } = useAppStatus();
   const collecting = settings.data?.collectionStatus.enabled ?? false;
   const captureMode = useCaptureSummary().mode;
+  const activeProjects = useMemo(() => (projects.data ?? []).filter((project) => project.status === "active"), [projects.data]);
   return useMemo(() => [
     ...navigation.filter((item) => item.to !== "/discovery" || settings.data?.labsEnabled).map((item, index) => ({
       id: `go-${item.label.toLowerCase()}`,
-      label: `Go to ${item.label}`,
+      label: item.to === "/projects" ? "All projects" : `Go to ${item.label}`,
       group: "Navigate",
-      hint: `⌘${index + 1}`,
+      hint: index < 9 ? `⌘${index + 1}` : undefined,
+      keywords: item.to === "/projects" ? "projects list archived suggested unassigned threads" : undefined,
       run: () => { window.location.hash = item.to; },
     })),
     {
+      id: "create-project",
+      label: "Create project",
+      group: "Projects",
+      keywords: "new add project",
+      run: () => requestCreateProject(),
+    },
+    ...activeProjects.map((project) => ({
+      id: `project-${project.id}`,
+      label: `Go to project: ${project.name}`,
+      group: "Projects",
+      keywords: project.aliases.join(" "),
+      run: () => { window.location.hash = projectHref(project.id); },
+    })),
+    {
       id: "ask",
-      label: "Ask about your context",
+      label: "Ask about your work",
       group: "Context",
       keywords: "chat question ai search find",
       run: () => {
@@ -238,42 +306,78 @@ function useCommands(): PaletteCommand[] {
       keywords: "pause recording stop break",
       run: () => setCapturePause("1h"),
     }]),
-    {
+    ...(settings.data?.labsEnabled ? [{
       id: "rescan",
       label: "Rescan workflows",
-      group: "Context",
+      group: "Labs",
       keywords: "mine discover patterns",
       run: async () => {
         await api.rescanWorkflows();
         await refreshContext();
         window.location.hash = "/workflows";
       },
-    },
-  ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled]);
+    }] : []),
+  ], [collecting, captureMode, setCollectionEnabled, setCapturePause, refreshContext, settings.data?.labsEnabled, activeProjects]);
 }
 
 // Knowledge has no sidebar entry (it is a tab inside Workflow Discovery) but stays routable.
 const validRoutes = new Set([...navigation.map(({ to }) => to), ...LABS_ROUTES]);
+/** Old routes that now live elsewhere: Threads became All projects. */
+const REDIRECTS: Record<string, string> = { "/threads": "/projects" };
 
 function routeFromHash(): string {
   const candidate = window.location.hash.slice(1);
-  return validRoutes.has(candidate) ? candidate : "/dashboard";
+  if (REDIRECTS[candidate]) return REDIRECTS[candidate];
+  // Search keeps its query and project scope (#/search?q=…&project=…).
+  if (parseSearchRoute(candidate)) return candidate;
+  // Activity keeps the moment a link points at (#/activity?at=…).
+  if (parseActivityRoute(candidate)) return candidate;
+  return validRoutes.has(candidate) || isProjectRoute(candidate) ? candidate : "/dashboard";
 }
 
-function useHashRoute(): string {
+interface HashRoute {
+  route: string;
+  /** A route the user tried to open while edits were unsaved. */
+  pending?: string;
+  leave: () => void;
+  stay: () => void;
+}
+
+function useHashRoute(): HashRoute {
   const [route, setRoute] = useState(routeFromHash);
+  const [pending, setPending] = useState<string>();
+  const current = useRef(route);
+  current.current = route;
 
   useEffect(() => {
-    const syncRoute = () => setRoute(routeFromHash());
+    const syncRoute = () => {
+      const next = routeFromHash();
+      if (next !== current.current && hasUnsavedChanges()) {
+        // Put the address back and ask first; replaceState fires no hashchange.
+        window.history.replaceState(null, "", `#${current.current}`);
+        setPending(next);
+        return;
+      }
+      if (window.location.hash.slice(1) !== next) window.history.replaceState(null, "", `#${next}`);
+      setRoute(next);
+    };
     window.addEventListener("hashchange", syncRoute);
-    // Ask now lives in Now; old #/ask and #/assistant links land there too.
-    if (!validRoutes.has(window.location.hash.slice(1))) {
-      window.history.replaceState(null, "", "#/dashboard");
+    // Ask now lives in Now; old #/ask and #/assistant links land there too, and #/threads opens All projects.
+    if (window.location.hash.slice(1) !== routeFromHash()) {
+      window.history.replaceState(null, "", `#${routeFromHash()}`);
     }
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
 
-  return route;
+  const leave = useCallback(() => {
+    if (pending === undefined) return;
+    discardUnsavedChanges();
+    setPending(undefined);
+    window.location.hash = pending;
+  }, [pending]);
+  const stay = useCallback(() => setPending(undefined), []);
+
+  return { route, pending, leave, stay };
 }
 
 function SetupWizard({ onComplete }: { onComplete: () => void }) {
@@ -282,21 +386,52 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [collectionEnabled, setCollectionEnabled] = useState(true);
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState("");
+  const [titlesGranted, setTitlesGranted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
   const [connect, setConnect] = useState(false);
   const [setup, setSetup] = useState<McpClientSetup>();
+  const [projectName, setProjectName] = useState("");
+  const [projectDescription, setProjectDescription] = useState("");
+  const [projectError, setProjectError] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [firstProject, setFirstProject] = useState<string>();
   const { settings, mcp, setCollectionEnabled: saveCollectionChoice } = useAppStatus();
   const browsers = useResource(() => api.browserProfiles(), []);
+  const titlesAllowed = titlesGranted || (settings.data?.collectionStatus.accessibilityGranted ?? false);
 
-  const steps = ["Collection", "Exclusions", "Local model", "Connect agent"];
+  useScrollToTop(step);
+
+  const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect AI app"];
+  const PROJECT_STEP = 2;
+
+  // Optional: a project the user names now; Skip moves on without one.
+  const createFirstProject = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!projectName.trim()) {
+      setProjectError("Give the project a name, or skip this step.");
+      return;
+    }
+    setCreatingProject(true);
+    setProjectError("");
+    try {
+      const project = await api.createProject(projectName.trim(), projectDescription.trim() || undefined);
+      setFirstProject(project.name);
+      setStep(PROJECT_STEP + 1);
+    } catch (cause) {
+      setProjectError(errorMessage(cause));
+    } finally {
+      setCreatingProject(false);
+    }
+  };
 
   const requestPermission = async () => {
     setPermissionBusy(true);
     setPermissionMessage("");
     try {
       const granted = await api.requestAccessibility();
+      setTitlesGranted(granted);
       setPermissionMessage(granted
         ? "Window title access is enabled."
         : "Enable Memoprism in macOS System Settings to include window titles. You can also continue with app names only.");
@@ -340,21 +475,24 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         </div>
         {step === 0 && <div className="setup-content">
           <div className="setup-icon"><ShieldCheck size={30} /></div>
-          <h1>Your context, on your terms.</h1>
-          <p>Memoprism never records screenshots, audio, keystrokes or page contents. It can use app names, times and durations to help you resume work. You choose whether to include window titles and browser history.</p>
+          <h1>Memoprism gets to know you. You decide what it shares.</h1>
+          <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile.</p>
+          <h2>What it records</h2>
+          <p>App names, times and durations, on this Mac. Never screenshots, audio, keystrokes or your clipboard. Never the contents of pages or documents either, unless you turn on Screen context in Settings.</p>
+          <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
           <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Accessibility permission lets Memoprism read the title of the focused window. App tracking works without this permission.</p>
+          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Memoprism uses it only for titles, unless you turn on Screen context later: that also reads the text in your windows. Without the permission, Memoprism still records which apps you use.</p>
           <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
           {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
           <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
-          <p>Select profiles to import their last 30 days of history. You can leave these unselected.</p>
+          <p>The pages you visited can bring your first facts sooner. Memoprism reads up to 90 days of history to build your first profile, then keeps only the last 30. You can leave these unselected.</p>
           <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-groups">
             <BrowserProfileGroups
               profiles={profiles}
               selected={selectedProfiles}
               onChange={(next) => setSelectedProfiles(next)}
               renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
-              renderDescription={(profile) => profile.support === "required" || profile.note ? undefined : profile.support}
+              renderDescription={(profile) => profile.note ? undefined : SUPPORT_WORDS[profile.support]}
             />
           </div>}</ResourceState>
         </div>}
@@ -362,18 +500,34 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
           <h1>Choose what stays out.</h1>
           <ResourceState {...settings}>{(value) => <ExclusionsSettings settings={value} onSaved={settings.setData} />}</ResourceState>
         </div>}
-        {step === 2 && <ModelSetupStep />}
-        {step === 3 && <div className="setup-content narrow">
+        {step === PROJECT_STEP && <div className="setup-content narrow">
+          <div className="setup-icon"><FolderOpen size={30} /></div>
+          <h1>Create your first project.</h1>
+          <p>A project keeps related work together, so you can pick it back up and give an AI the background it needs. Memoprism also suggests projects as it notices your work.</p>
+          {firstProject ? (
+            <p className="setup-permission-note" role="status"><Check size={14} aria-hidden="true" /> Created {firstProject}. You'll find it under Projects.</p>
+          ) : (
+            <form id="setup-project-form" className="stack-form" noValidate onSubmit={(event) => void createFirstProject(event)}>
+              <TextField label="Project name" maxLength={PROJECT_NAME_LIMIT} value={projectName} onChange={(event) => { setProjectName(event.target.value); setProjectError(""); }} placeholder="Thesis, Client portal, Home renovation…" />
+              <TextArea label="What are you working on?" optional maxLength={PROJECT_DESCRIPTION_LIMIT} minRows={2} value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} hint="A sentence or two. You can add more later." />
+              {projectError && <p className="error-message" role="alert">{projectError}</p>}
+            </form>
+          )}
+          <p className="setup-skip">Optional. You can create projects any time.</p>
+        </div>}
+        {step === 3 && <ModelSetupStep />}
+        {step === 4 && <div className="setup-content narrow">
           <div className="setup-icon"><Inbox size={30} /></div>
-          <h1>Connect an AI agent.</h1>
-          <p>Choose which context Claude Desktop, Claude Code, Cursor or Codex may read. Every agent needs your approval to connect, and you can revoke access at any time.</p>
-          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an agent</Button>
-          <p className="setup-skip">Optional. You can connect one later from Agents.</p>
+          <h1>Connect an AI app.</h1>
+          <p>Choose what Claude Desktop, Claude Code, Cursor or Codex may read. Every AI app needs your approval to connect, and you can revoke access at any time.</p>
+          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an AI app</Button>
+          <p className="setup-skip">Optional. You can connect one later from AI apps.</p>
           <div className="setup-review">
-            <h2>Ready for your first thread</h2>
+            <h2>Ready to start</h2>
             <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
-            <Checkbox label="Start collecting app activity" description="Build context as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
-            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, you’ll see related work grouped into threads." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
+            {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
+            <Checkbox label="Start collecting app activity" description="Memoprism learns as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
+            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, Memoprism links it to your projects and suggests new ones." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
           </div>
           {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
           {message && <p className="error-message" role="alert">{message}</p>}
@@ -381,7 +535,12 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         <footer className="setup-footer">
           <Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</Button>
           <span>{step + 1} of {steps.length}</span>
-          {step < steps.length - 1
+          {step === PROJECT_STEP && !firstProject
+            ? <div className="setup-footer-actions">
+                <Button variant="ghost" disabled={creatingProject} onClick={() => { setProjectError(""); setStep((value) => value + 1); }}>Skip</Button>
+                <Button type="submit" form="setup-project-form" variant="primary" disabled={creatingProject} loading={creatingProject}>Create project</Button>
+              </div>
+            : step < steps.length - 1
             ? <Button variant="primary" disabled={step === 1 && !settings.data} iconRight={<ChevronRight size={15} />} onClick={() => setStep((value) => value + 1)}>Continue</Button>
             : <Button variant="primary" disabled={busy} loading={busy} icon={<Check size={15} />} onClick={() => void finish()}>Finish setup</Button>}
         </footer>
@@ -389,6 +548,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
       {connect && <ConnectWizard onClose={() => setConnect(false)} onCreated={(value) => { setSetup(value); setConnect(false); void mcp.reload(); }} />}
       {setup && <SetupSnippet setup={setup} onClose={() => setSetup(undefined)} />}
       <McpApprovals />
+      <CloseNotice />
     </div>
   );
 }
@@ -406,19 +566,19 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
         <LogoMark />
         <div>
           <div className="brand-name">Memoprism <span className="beta-badge">Beta</span></div>
-          <div className="brand-caption">Your context, your rules.</div>
+          <div className="brand-caption">Gets to know you, privately.</div>
         </div>
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary navigation">
-        {groups.map((group) => (
+        {groups.map((group) => group === "Projects" ? <SidebarProjects key={group} route={route} /> : (
           <div className="nav-group" key={group}>
             {!UNLABELED_GROUPS.has(group) && <span className="nav-group-label">{group}</span>}
             {items.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
               <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={activeRoute === to ? "page" : undefined}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{label}</span>
-                {badges[to] !== undefined && <span className="nav-badge" title="Agent requests waiting">{badges[to]}</span>}
+                {badges[to] !== undefined && <span className="nav-badge" title="Requests waiting for you">{badges[to]}</span>}
               </a>
             ))}
           </div>
@@ -428,7 +588,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       <div className="sidebar-spacer" />
 
       <button type="button" className="palette-hint" onClick={onOpenPalette}>
-        <Command size={14} aria-hidden="true" /> <span>Command menu</span> <Kbd keys={["mod", "K"]} />
+        <span>Command menu</span> <Kbd keys={["mod", "K"]} />
       </button>
 
       <SidebarCaptureCard />
@@ -474,32 +634,38 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
 
   if (visible.length === 0 && insights.length === 0) return null;
   return (
-    <section className="recommendation-section" aria-label="Suggestions">
-      <div className="section-title-row">
-        <div><div className="eyebrow">Suggestions</div><h2>From your recent activity</h2></div>
-        <small>Cautious inferences, not conclusions · dismiss anything that doesn’t fit</small>
+    <section className="attention-suggestions" aria-label="Suggestions">
+      <div className="attention-block-head">
+        <h3>From your recent activity</h3>
+        <small>Guesses, not conclusions · dismiss anything that doesn’t fit</small>
       </div>
-      <div className="recommendation-grid">
+      <div className="suggestion-cards">
         {visible.map((recommendation) => (
-          <article className={`recommendation-card ${recommendation.kind}`} key={recommendation.id}>
-            <div className="recommendation-top">
-              <span><Sparkles size={13} />{recommendation.kind === "continuity" ? "Next step" : "Break & focus"}</span>
-              <button disabled={pendingId === recommendation.id} aria-label={`Dismiss ${recommendation.title}`} title="Dismiss" onClick={() => void dismiss(recommendation)}><X size={15} /></button>
+          <article className="suggestion-card" key={recommendation.id}>
+            <div className="suggestion-body">
+              <div className="suggestion-kind">
+                <span className="suggestion-icon" aria-hidden="true"><Lightbulb size={16} /></span>
+                <span>Next step</span>
+                <button type="button" className="suggestion-dismiss" disabled={pendingId === recommendation.id} aria-label={`Dismiss ${recommendation.title}`} title="Dismiss" onClick={() => void dismiss(recommendation)}><X size={15} aria-hidden="true" /></button>
+              </div>
+              <h4>{recommendation.title}</h4>
+              <p>{recommendation.body}</p>
+              <Button variant="ghost" size="sm" className="suggestion-feedback" disabled={pendingId === recommendation.id} onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</Button>
             </div>
-            <h3>{recommendation.title}</h3>
-            <p>{recommendation.body}</p>
-            <details><summary>Why Memoprism suggested this</summary><p>{recommendation.evidence}</p></details>
-            <button disabled={pendingId === recommendation.id} className="recommendation-feedback" onClick={() => void dismiss(recommendation, "not-relevant")}>Not relevant</button>
+            <details className="suggestion-why"><summary><ChevronRight size={14} aria-hidden="true" />Why Memoprism suggested this</summary><p>{recommendation.evidence}</p></details>
           </article>
         ))}
         {insights.map((insight) => (
-          <article className="recommendation-card pattern" key={insight.id}>
-            <div className="recommendation-top">
-              <span><BarChart3 size={13} />Pattern · {insight.metric}</span>
+          <article className="suggestion-card is-pattern" key={insight.id}>
+            <div className="suggestion-body">
+              <div className="suggestion-kind">
+                <span className="suggestion-icon" aria-hidden="true"><BarChart3 size={16} /></span>
+                <span>Pattern · {insight.metric}</span>
+              </div>
+              <h4>{insight.title}</h4>
+              <p>{insight.description}</p>
             </div>
-            <h3>{insight.title}</h3>
-            <p>{insight.description}</p>
-            <details><summary>Why Memoprism noticed this</summary><p>{insight.evidence}</p></details>
+            <details className="suggestion-why"><summary><ChevronRight size={14} aria-hidden="true" />Why Memoprism noticed this</summary><p>{insight.evidence}</p></details>
           </article>
         ))}
       </div>
@@ -508,47 +674,35 @@ function SuggestionSection({ recommendations, insights }: { recommendations: Rec
   );
 }
 
-function UsageBars({ items }: { items: UsageSlice[] }) {
-  return (
-    <div className="usage-list">
-      {items.map((item) => (
-        <div className="usage-row" key={item.name}>
-          <div className="usage-meta">
-            <span>{item.name}</span>
-            <small>{item.detail}</small>
-          </div>
-          <div className="usage-track"><span style={{ width: `${item.percentage}%`, backgroundColor: item.color }} /></div>
-          <strong>{formatPercentage(item.percentage)}</strong>
-          <time>{formatDuration(item.seconds)}</time>
-        </div>
-      ))}
-    </div>
-  );
-}
+const USAGE_SHOWN = 8;
+/** The backend sends at most this many rows; shares are still of the whole total. */
+const USAGE_LIMIT = 25;
 
-function DonutSummary({ items }: { items: UsageSlice[] }) {
-  const gradient = items
-    .reduce<{ stop: number; segments: string[] }>(
-      (acc, item) => {
-        const start = acc.stop;
-        acc.stop += item.percentage;
-        acc.segments.push(`${item.color} ${start}% ${acc.stop}%`);
-        return acc;
-      },
-      { stop: 0, segments: [] },
-    )
-    .segments.join(", ");
+/** Time per app or site, longest first. One hue: the length and the numbers carry the meaning. */
+function UsageBars({ title, subtitle, items, kind }: { title: string; subtitle: string; items: UsageSlice[]; kind: "app" | "site" }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, USAGE_SHOWN);
   return (
-    <div className="donut-layout">
-      <div className="donut" style={{ background: `conic-gradient(${gradient})` }}>
-        <div><strong>{items.length - 1}</strong><span>top sites</span></div>
-      </div>
-      <div className="legend">
-        {items.map((item) => (
-          <div key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><strong>{formatPercentage(item.percentage)}</strong></div>
-        ))}
-      </div>
-    </div>
+    <section className={`usage-card is-${kind}`} aria-label={title}>
+      <h3>{title}</h3>
+      <p>{subtitle}</p>
+      {items.length ? (
+        <ul className="usage-bars">
+          {shown.map((item) => (
+            <li key={item.name}>
+              <span className="usage-name">{item.name}{item.detail && <small>{item.detail}</small>}</span>
+              <strong>{formatDuration(item.seconds)}</strong>
+              <span className="usage-share">{formatPercentage(item.percentage)}</span>
+              <span className="usage-bar" aria-hidden="true"><i style={{ width: `${item.percentage}%` }} /></span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="usage-none">No time recorded for these dates.</p>}
+      {items.length > USAGE_SHOWN && (
+        <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${items.length - USAGE_SHOWN} more`}</Button>
+      )}
+      {all && items.length >= USAGE_LIMIT && <p className="usage-limit">Only the {USAGE_LIMIT} with the most time are listed.</p>}
+    </section>
   );
 }
 
@@ -557,7 +711,7 @@ function EvidenceRail({ events }: { events: ActivityEvent[] }) {
     <div className="evidence-rail">
       <EditorChangeSummary events={events} />
       <details open>
-        <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Observed locally</small><ChevronRight size={15} /></summary>
+        <summary className="evidence-heading"><Eye size={16} /><span>Why this thread?</span><small>Seen on this Mac</small><ChevronRight size={15} /></summary>
         {events.length ? events.slice(0, 4).map((event, index) => {
           const appContext = codeActivityContext(event, events);
           return (
@@ -571,181 +725,161 @@ function EvidenceRail({ events }: { events: ActivityEvent[] }) {
               <time>{activityMeasure(event)}</time>
             </article>
           );
-        }) : <p className="evidence-empty">This topic is inferred from aggregate signals; no detailed event is available in this range.</p>}
+        }) : <p className="evidence-empty">This topic is Memoprism's guess from several signals. There is no single moment to show for these dates.</p>}
       </details>
     </div>
   );
 }
 
-function ThreadCard({ thread, selected = false, onSelect }: { thread: WorkThread; selected?: boolean; onSelect: () => void }) {
-  return (
-    <button className={`thread-card${selected ? " selected" : ""}`} aria-pressed={selected} onClick={onSelect}>
-      <span className="thread-card-top"><span className={`thread-state ${thread.status}`} />{thread.status === "discovered" ? "needs review" : thread.status}<small>{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"}</small></span>
-      <strong>{thread.title}</strong>
-      <p>{thread.summary}</p>
-      <span className="thread-meta"><span>{thread.signalCount} signal{thread.signalCount === 1 ? "" : "s"}</span><span>{threadMeasure(thread)}</span><ChevronRight size={15} /></span>
-    </button>
-  );
-}
-
-interface ThreadNotice { text: string; undoId?: string }
-
-/** What a thread marked "needs review" means, and the ways to settle it. */
-function ThreadReview({ thread, onChanged }: { thread: WorkThread; onChanged: (notice: ThreadNotice) => void }) {
-  const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(thread.title);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  const run = async (work: () => Promise<ProfileData>, text: string, undoable: boolean) => {
-    setBusy(true);
-    setError("");
-    try {
-      const profile = await work();
-      clearResourceCache("save_project_correction");
-      setRenaming(false);
-      onChanged({ text, undoId: undoable ? profile.savedCorrectionId : undefined });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (thread.origin === "topic") {
-    return (
-      <div className="thread-review" aria-label="Why this needs review">
-        <strong>Why “needs review”?</strong>
-        <p>This topic only shows up in activity older than 7 days. Nothing needs fixing: if you return to it, it becomes active again; otherwise it drops off this list on its own.</p>
-      </div>
-    );
-  }
-
-  const seen = thread.lastActiveAt
-    ? `Memoprism last saw matching activity ${formatTime(thread.lastActiveAt)}, but not enough in the last 7 days to call it active.`
-    : "Memoprism found this project in your profile, but no activity matching its name.";
+/** What a topic marked "needs review" means; nothing needs fixing. */
+function ThreadReview() {
   return (
     <div className="thread-review" aria-label="Why this needs review">
       <strong>Why “needs review”?</strong>
-      <p>{seen} Pick whichever fits:</p>
-      <ul>
-        <li><b>Still working on it?</b> Nothing to do. It becomes active as soon as Memoprism sees matching work.</li>
-        <li><b>Your windows and files call it something else?</b> Rename it so Memoprism can match the activity.</li>
-        <li><b>Finished or not yours?</b> Retire it. You can restore it later in Memory.</li>
-      </ul>
-      {renaming ? (
-        <form className="stack-form" onSubmit={(event) => { event.preventDefault(); void run(() => api.saveProjectCorrection("project_rename", name, thread.title), `Renamed ${thread.title} to ${name.trim()}.`, true); }}>
-          <TextField label="New project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
-          <div className="inline-actions">
-            <Button variant="secondary" size="sm" onClick={() => setRenaming(false)}>Cancel</Button>
-            <Button type="submit" variant="primary" size="sm" disabled={busy}>Save name</Button>
-          </div>
-        </form>
-      ) : (
-        <div className="inline-actions">
-          <Button variant="secondary" size="sm" icon={<Pencil size={15} />} disabled={busy} onClick={() => { setName(thread.title); setRenaming(true); }}>Rename</Button>
-          <Button variant="secondary" size="sm" icon={<Archive size={15} />} disabled={busy} onClick={() => void run(() => api.saveProjectCorrection("project_retire", thread.title), `Retired ${thread.title}.`, true)}>Retire project</Button>
-        </div>
-      )}
-      {error && <p className="error-message" role="alert">{error}</p>}
+      <p>This topic only shows up in activity older than 7 days. Nothing needs fixing: if you return to it, it becomes active again; otherwise it drops off this list on its own.</p>
     </div>
   );
 }
 
-function ThreadsPage() {
+/**
+ * All projects' "Unassigned work": local topic threads that belong to no project,
+ * with their evidence. Topic threads carry no work-session id, so there is no
+ * "Assign to project" here until the backend exposes one.
+ */
+function UnassignedWork() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
-  const [notice, setNotice] = useState<ThreadNotice>();
-  const changed = (next: ThreadNotice) => {
-    setNotice(next);
-    void resource.reload();
-  };
-  const undo = async (id: string) => {
-    try {
-      await api.removeCorrection(id);
-      clearResourceCache("remove_profile_correction");
-      setNotice({ text: "Undone." });
-      void resource.reload();
-    } catch (cause) {
-      setNotice({ text: errorMessage(cause) });
-    }
-  };
+  const allThreads = resource.data ? deriveThreads(resource.data) : [];
+  const threads = allThreads.filter((thread) => thread.origin === "topic");
+  // Topics are only built while there is no active project (work_threads.rs), so
+  // an empty list never means that everything belongs to a project.
+  const hasProjects = allThreads.some((thread) => thread.origin === "project");
   return (
-    <div className="page threads-page">
-      <PageHeader eyebrow="Reconstructed work" title="Your threads" description="Memoprism groups related activity into provisional work streams. Review the evidence before treating an inference as intent." actions={<RangePicker value={range} onChange={setRange} />} />
-      {notice && (
-        <p className="refresh-status" role="status">
-          {notice.text}
-          {notice.undoId && <> <Button variant="secondary" size="sm" onClick={() => void undo(notice.undoId!)}>Undo</Button></>}
-        </p>
-      )}
+    <section className="projects-section unassigned-work" aria-labelledby="unassigned-title">
+      <div className="projects-section-head">
+        <div>
+          <h2 id="unassigned-title">Unassigned work</h2>
+          <p>Activity Memoprism grouped by topic, outside any project. These are guesses: check what's behind one before relying on it.</p>
+        </div>
+        {/* Topics always look back at least 7 days, so there is no "Today" here. */}
+        <Segmented label="Date range" value={range} onChange={setRange} options={[{ value: "7d", label: "7 days" }, { value: "30d", label: "30 days" }]} />
+      </div>
       <ResourceState {...resource}>
-        {(data) => {
-          const threads = deriveThreads(data);
-          const selected = threads.find((thread) => thread.id === selectedId);
-          return (
-            <div className="threads-layout">
-              <section className="threads-list" aria-label="Work threads">
-                {threads.map((thread) => <ThreadCard key={thread.id} thread={thread} selected={thread.id === selectedId} onSelect={() => setSelectedId(thread.id)} />)}
-              </section>
-              <aside className="thread-detail">
-                {selected ? (
-                  <>
-                    <div className="eyebrow">Thread evidence</div>
-                    <h2>{selected.title}</h2>
-                    <ThreadRecapLine thread={selected} />
-                    {selected.status === "discovered"
-                      ? <ThreadReview key={selected.id} thread={selected} onChanged={changed} />
-                      : <div className="next-move"><Sparkles size={17} /><span><small>Suggested next move</small><strong>{selected.nextMove}</strong></span></div>}
-                    <EvidenceRail events={selected.events} />
-                    {selected.status !== "discovered" && <a className="primary-button large" href="#/dashboard" onClick={() => localStorage.setItem("memoprism.selected-thread", selected.id)}>Continue in Now <ArrowUpRight size={17} /></a>}
-                  </>
-                ) : <EmptyState title="Choose a thread" detail="Select a thread to inspect the local evidence and suggested next move." />}
-              </aside>
-            </div>
-          );
-        }}
+        {() => threads.length ? (
+          <ul className="unassigned-list">
+            {threads.map((thread) => {
+              const open = thread.id === selectedId;
+              return (
+                <li key={thread.id} className={open ? "is-open" : undefined}>
+                  <button type="button" className="unassigned-row" aria-expanded={open} onClick={() => setSelectedId(open ? undefined : thread.id)}>
+                    <ChevronRight size={15} aria-hidden="true" className="unassigned-chevron" />
+                    <span className="unassigned-title">{thread.title}</span>
+                    <span className="unassigned-meta">
+                      {thread.status === "discovered" ? "needs review · " : ""}{thread.lastActiveAt ? formatTime(thread.lastActiveAt) : "No activity seen"} · {threadMeasure(thread)}
+                    </span>
+                  </button>
+                  {open && (
+                    <div className="unassigned-detail">
+                      <ThreadRecapLine thread={thread} />
+                      {thread.status === "discovered" && <ThreadReview />}
+                      <EvidenceRail events={thread.events} />
+                      {thread.status !== "discovered" && <a className="now-link" href="#/dashboard" onClick={() => localStorage.setItem("memoprism.selected-thread", thread.id)}>Continue in Now <ArrowUpRight size={14} aria-hidden="true" /></a>}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="projects-empty">
+            {hasProjects
+              ? "Memoprism only lists topics here while you have no active projects. Some activity may still not belong to one. "
+              : `No topic had enough activity in the last ${range === "7d" ? 7 : 30} days to list here. `}
+            <a className="now-link" href="#/activity">See everything recorded</a>
+          </p>
+        )}
       </ResourceState>
-    </div>
+    </section>
   );
 }
 
-function ActivityPage() {
+const RANGE_WORDS: Partial<Record<ActivityRange, string>> = { today: "since midnight today", "7d": "in the last 7 days", "30d": "in the last 30 days" };
+
+/** `at`: an ISO timestamp from a link; its local day opens at the nearest row. */
+function ActivityPage({ at }: { at?: string }) {
+  const linked = useMemo(() => linkedMoment(at), [at]);
   // The timeline shows one local day at a time; only Attention sums over longer spans.
-  const [range, setRange] = useState<ActivityRange>("today");
-  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const todayKey = dayKey(new Date());
+  const dayRange = (day: string): ActivityRange => (day === todayKey ? "today" : `day:${day}`);
+  const [range, setRange] = useState<ActivityRange>(() => (linked === undefined ? "today" : dayRange(dayKey(new Date(linked)))));
+  const [attentionRange, setAttentionRange] = useState<RangeKey>("today");
   const selectedDay = range === "today" ? todayKey : range.slice(4);
-  const pickDay = (day: string) => setRange(day === todayKey ? "today" : `day:${day}`);
+  /** The linked moment still to show; picking another day drops it. */
+  const [focusAt, setFocusAt] = useState<number>();
+  const pickDay = (day: string) => {
+    setFocusAt(undefined);
+    setRange(dayRange(day));
+  };
   const [tab, setTab] = useState<"timeline" | "attention" | "screen">("timeline");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(ACTIVITY_PAGE_SIZE);
-  const resource = useResource(() => api.activity(range, query), [range]);
+  useLayoutEffect(() => {
+    setFocusAt(linked);
+    if (linked === undefined) return;
+    setTab("timeline");
+    setQuery("");
+    setRange(dayRange(dayKey(new Date(linked))));
+    // A new link applies once; later day changes are the user's.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linked]);
+  // Results carry the day they were asked for, so one day's rows never show under another's date.
+  const resource = useResource(async () => ({ day: selectedDay, events: await api.activity(range) }), [range, selectedDay]);
+  const events = resource.data?.day === selectedDay ? resource.data.events : undefined;
   const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
-    () => resource.data?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
-    [resource.data, query],
+    () => events?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
+    [events, query],
   );
-  const screen = useResource(() => api.screenContext(range), [range]);
+  const screen = useResource(async () => ({ day: selectedDay, segments: (await api.screenContext(range)).segments }), [range, selectedDay]);
+  const daySegments = screen.data?.day === selectedDay ? screen.data.segments : undefined;
+  // The collectors keep writing in the background; keep the open timeline current.
+  useAutoRefresh(() => {
+    void resource.reload();
+    void screen.reload();
+  }, TIMELINE_REFRESH_MS, tab === "timeline");
   const entries = useMemo(() => collapseRepeatedEvents(filtered ?? []), [filtered]);
   const items = useMemo(() => {
     const since = rangeStartSeconds(range);
-    const segments = (screen.data?.segments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
+    const segments = (daySegments ?? []).filter((segment) => segment.endedAt >= since && segmentMatches(segment, query));
     return mergeScreenSegments(entries, segments);
-  }, [entries, screen.data, range, query]);
+  }, [entries, daySegments, range, query]);
   useEffect(() => setVisibleCount(ACTIVITY_PAGE_SIZE), [range, query]);
-  const visibleItems = takeActivityRows(items, visibleCount);
-  const shownRows = Math.min(visibleCount, entries.length);
+  const focusIndex = focusAt !== undefined && !query && dayKey(new Date(focusAt)) === selectedDay ? nearestEntryIndex(entries, focusAt) : -1;
+  const focusId = entries[focusIndex]?.event.id;
+  // Enough pages to include the linked row.
+  const rowLimit = Math.max(visibleCount, Math.ceil((focusIndex + 1) / ACTIVITY_PAGE_SIZE) * ACTIVITY_PAGE_SIZE);
+  const visibleItems = takeActivityRows(items, rowLimit);
+  const shownRows = Math.min(rowLimit, entries.length);
+  const scrolledTo = useRef<number>(undefined);
+  // Summaries load on their own and push rows down, so scroll once they are in.
+  const settled = daySegments !== undefined || (screen.error !== undefined && !screen.loading);
+  useEffect(() => {
+    if (focusAt === undefined) scrolledTo.current = undefined;
+    if (focusAt === undefined || focusId === undefined || !settled || tab !== "timeline" || scrolledTo.current === focusAt) return;
+    scrolledTo.current = focusAt;
+    document.querySelector(".activity-row.is-linked")?.scrollIntoView({ block: "center" });
+  }, [focusAt, focusId, settled, tab]);
   const hasMore = shownRows < entries.length;
   return (
-    <div className="page">
+    <div className="page activity-page">
       <PageHeader
-        eyebrow="Observed activity"
+        eyebrow="What was recorded"
         title="Your local timeline"
-        description="Exactly what Memoprism recorded—no hidden content, no reconstructed stories."
+        description="The apps, pages and file saves Memoprism recorded. Cards marked Screen context are summaries written on this Mac, so check them against the rows below."
         actions={tab === "timeline" ? <DayPicker value={selectedDay} onChange={pickDay} /> : tab === "attention" ? <RangePicker value={attentionRange} onChange={setAttentionRange} /> : undefined}
       />
-      <div className="activity-tabs">
+      <div className="activity-views">
         <Segmented
           label="Activity view"
           value={tab}
@@ -757,14 +891,14 @@ function ActivityPage() {
         <ScreenContextView />
       ) : tab === "attention" ? (
         <section className="attention-view" aria-label="Attention summary">
-          <div className="attention-heading"><h2><BarChart3 size={17} aria-hidden="true" /> Attention summary</h2><small>Where observed time went · not a productivity score</small></div>
+          <div className="attention-title"><h2>Attention summary</h2><small>{summary.data ? `Where your time went ${RANGE_WORDS[summary.data.range] ?? ""} · ` : ""}not a productivity score</small></div>
           <ResourceState {...summary}>
             {(data) => (
               <>
               <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
-              <div className="attention-grid">
-                <section className="panel"><PanelHeader title="Application attention" subtitle="Observed foreground usage" /><UsageBars items={data.appUsage} /></section>
-                <section className="panel"><PanelHeader title="Web attention" subtitle="Active and imported browser activity" /><DonutSummary items={data.siteUsage} /></section>
+              <div className="usage-cards">
+                <UsageBars kind="app" title="Application attention" subtitle="Total time each app was in front, and its share of all app time" items={data.appUsage} />
+                <UsageBars kind="site" title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" items={data.siteUsage} />
               </div>
               </>
             )}
@@ -772,20 +906,25 @@ function ActivityPage() {
         </section>
       ) : (
         <>
-          <div className="toolbar">
-            <TextField className="search-field" prefix={<Search size={16} aria-hidden="true" />} aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" />
-            <span className="fact-badge"><LockKeyhole size={14} /> Stored locally for 30 days</span>
+          <div className="activity-tools">
+            <TextField className="activity-filter" prefix={<Search size={16} aria-hidden="true" />} aria-label="Filter activity" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter apps, pages, or topics" />
+            <span className="activity-kept"><LockKeyhole size={14} aria-hidden="true" /> Stored locally for 30 days</span>
           </div>
-          <section className="panel activity-panel">
-            <EditorChangeSummary events={filtered ?? []} />
-            <ResourceState {...resource}>
+          <section className="activity-day">
+            <SavedFiles events={filtered ?? []} />
+            <ResourceState data={events} error={resource.error} loading={resource.loading || !resource.error} reload={resource.reload}>
               {() => (
                 <>
-                  <ActivityList items={visibleItems} events={filtered ?? []} />
+                  {entries.some(({ event }) => event.source === "history") && (
+                    <p className="history-note"><Info size={14} aria-hidden="true" /><span>Times on “history” rows come from your browser: how long a page stayed open, even in the background. Visits over 12 hours, or with no time from the browser, show “visited”.</span></p>
+                  )}
+                  {!events?.length && !items.length && !query
+                    ? <EmptyState title="Nothing recorded on this day" detail="Memoprism keeps activity for 30 days, so older days are empty." />
+                    : <ActivityList items={visibleItems} events={filtered ?? []} linkedId={focusId} />}
                   {hasMore && (
-                    <div className="activity-load-more">
+                    <div className="activity-more">
                       <span>Showing {shownRows} of {entries.length} rows</span>
-                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount((count) => count + ACTIVITY_PAGE_SIZE)}>
+                      <Button variant="secondary" size="sm" onClick={() => setVisibleCount(rowLimit + ACTIVITY_PAGE_SIZE)}>
                         Show more
                       </Button>
                     </div>
@@ -800,47 +939,50 @@ function ActivityPage() {
   );
 }
 
-/** A screen summary over the timeline rows that started inside its window. */
+/** A screen summary over the timeline rows that started inside its window. The model wrote it, so it says so. */
 function ScreenSummaryRow({ segment }: { segment: ScreenSegment }) {
   const from = formatTime(new Date(segment.startedAt * 1000).toISOString());
   const to = formatTime(new Date(segment.endedAt * 1000).toISOString());
   return (
-    <article className="screen-span-header" aria-label={`Screen context ${from}–${to}`}>
-      <div className="screen-span-body">
-        <header>
-          <ScanText size={14} aria-hidden="true" />
-          <strong>{segment.title}</strong>
-          <small>Screen context · {from}–{to}</small>
-        </header>
+    <article className="summary-row" aria-label={`Screen context ${from}–${to}`}>
+      <time>{to}</time>
+      <span className="moment-node is-summary" aria-hidden="true"><ScanText size={15} /></span>
+      <div className="summary-card">
+        <small className="summary-kind">Screen context · {from}–{to}</small>
+        <strong>{segment.title}</strong>
         <p>{segment.summary}</p>
         {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
+        <small className="summary-author">Summary written by the model on this Mac</small>
       </div>
     </article>
   );
 }
 
-function ActivityRow({ entry, events }: { entry: TimelineEntry; events: ActivityEvent[] }) {
+function ActivityRow({ entry, events, linked = false, hourStart = false }: { entry: TimelineEntry; events: ActivityEvent[]; linked?: boolean; hourStart?: boolean }) {
   const { event, count, durationSeconds, firstStartedAt } = entry;
   const appContext = codeActivityContext(event, events);
   const firstTime = formatTime(firstStartedAt);
   const lastTime = formatTime(event.startedAt);
+  const path = editorFilePath(event);
+  const form = event.source === "editor" ? " is-save" : event.source === "commit" ? " is-commit" : "";
   return (
-    <article className="activity-row">
+    <article className={`activity-row${form}${hourStart ? " is-hour" : ""}${linked ? " is-linked" : ""}`} aria-current={linked || undefined}>
       <time title={count > 1 ? `${count} recorded events, ${firstTime}–${lastTime}` : undefined}>{lastTime}</time>
-      <div className="timeline-marker" />
-      <ActivityLogo event={event} />
-      <div className="activity-copy">
-        <div>
-          <strong>{editorFilePath(event) || event.pageTitle || event.windowTitle || event.appName}</strong>
+      {event.source === "editor" || event.source === "commit"
+        ? <span className="moment-node" aria-hidden="true">{event.source === "editor" ? <FileCode2 size={15} /> : <GitCommitHorizontal size={15} />}</span>
+        : <ActivityLogo event={event} />}
+      <div className="moment-copy">
+        <strong>{path || event.pageTitle || event.windowTitle || event.appName}</strong>
+        <p>
           <span title={appContext?.title}>{event.appName}{appContext ? ` · ${appContext.label}` : ""}</span>
-        </div>
-        <p>{activitySubtitle(event)}</p>
+          <span>{activitySubtitle(event)}</span>
+        </p>
       </div>
-      <span className={`source-tag ${event.source}`}>
+      <span className="moment-source">
         {event.source === "editor" ? "file save" : event.source === "commit" ? "Commit" : event.source}
-        {count > 1 && <span className="repeat-count" aria-label={`${count} recorded events`}> ×{count}</span>}
+        {count > 1 && <span className="moment-repeat" aria-label={`${count} recorded events`}> ×{count}</span>}
       </span>
-      <strong className="duration">{activityMeasure({ ...event, durationSeconds })}</strong>
+      <span className="moment-measure">{activityMeasure({ ...event, durationSeconds })}</span>
     </article>
   );
 }
@@ -861,17 +1003,31 @@ function groupTimelineItems(items: TimelineItem[]): ActivityGroup[] {
   return groups;
 }
 
-function ActivityList({ items, events, compact = false }: { items: TimelineItem[]; events: ActivityEvent[]; compact?: boolean }) {
+/** The first row of each hour, whose time stands out as the marker for scanning. */
+function hourStarts(items: TimelineItem[]): Set<string> {
+  const starts = new Set<string>();
+  let last: string | undefined;
+  for (const item of items) {
+    if (item.kind !== "activity") continue;
+    const at = new Date(item.entry.event.startedAt);
+    const hour = `${dayKey(at)} ${at.getHours()}`;
+    if (hour !== last) starts.add(item.entry.event.id);
+    last = hour;
+  }
+  return starts;
+}
+
+function ActivityList({ items, events, linkedId }: { items: TimelineItem[]; events: ActivityEvent[]; linkedId?: string }) {
   if (!items.length) return <EmptyState title="No matching activity" detail="Try a broader filter or another time range." />;
+  const hours = hourStarts(items);
+  const row = (entry: TimelineEntry) => <ActivityRow key={entry.event.id} entry={entry} events={events} linked={entry.event.id === linkedId} hourStart={hours.has(entry.event.id)} />;
   return (
-    <div className={`activity-list ${compact ? "compact" : ""}`}>
+    <div className="activity-rail">
       {groupTimelineItems(items).map((group) =>
-        group.kind === "row" ? (
-          <ActivityRow key={group.entry.event.id} entry={group.entry} events={events} />
-        ) : (
-          <section className="screen-span" key={`screen-${group.segment.id}`}>
+        group.kind === "row" ? row(group.entry) : (
+          <section className="summary-span" key={`screen-${group.segment.id}`}>
             <ScreenSummaryRow segment={group.segment} />
-            {group.entries.map((entry) => <ActivityRow key={entry.event.id} entry={entry} events={events} />)}
+            {group.entries.map(row)}
           </section>
         ),
       )}
@@ -1014,8 +1170,38 @@ function EditorChangeSummary({ events }: { events: ActivityEvent[] }) {
   );
 }
 
+/** The day's file saves in one line; the files themselves open below it. The timeline has a row for each save. */
+function SavedFiles({ events }: { events: ActivityEvent[] }) {
+  const files = summarizeEditorChanges(events);
+  if (!files.length) return null;
+  const saveCount = files.reduce((total, file) => total + file.saves, 0);
+  return (
+    <section className="saved-files" aria-label="Saved files">
+      <span className="saved-files-icon" aria-hidden="true"><FileCode2 size={17} /></span>
+      <div>
+        <p className="saved-files-line"><strong>Saved files</strong><span>{files.length} file{files.length === 1 ? "" : "s"} · {saveCount} save{saveCount === 1 ? "" : "s"}</span></p>
+        <p>File paths and save times only. Memoprism does not read code or compute line diffs.</p>
+        <details>
+          <summary><ChevronRight size={14} aria-hidden="true" />{files.length === 1 ? "Show the file" : "Show files"}</summary>
+          <ul>
+            {files.slice(0, 6).map((file) => (
+              <li key={file.path}>
+                <code>{file.path}</code>
+                <small>{file.saves} save{file.saves === 1 ? "" : "s"} · {formatTime(file.lastSavedAt)}</small>
+              </li>
+            ))}
+          </ul>
+          {files.length > 6 && <small>+{files.length - 6} more file{files.length - 6 === 1 ? "" : "s"}</small>}
+        </details>
+      </div>
+    </section>
+  );
+}
+
 function activityMeasure(event: ActivityEvent): string {
   if (event.source === "commit") return "committed";
+  // The browser gave no usable time for this visit.
+  if (event.source === "history" && event.durationSeconds === 0) return "visited";
   return event.source === "editor" ? "saved" : formatDuration(event.durationSeconds);
 }
 
@@ -1025,266 +1211,56 @@ function threadMeasure(thread: WorkThread): string {
     : formatDuration(thread.totalSeconds);
 }
 
-function ProfilePage() {
-  const resource = useResource(() => api.profile(), [], "profile");
-  const [showForm, setShowForm] = useState(false);
-  const [label, setLabel] = useState("");
-  const [description, setDescription] = useState("");
-  const [editingId, setEditingId] = useState<string>();
-  const [summaryDraft, setSummaryDraft] = useState("");
-  const [showSummaryForm, setShowSummaryForm] = useState(false);
-  const [error, setError] = useState("");
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshMessage, setRefreshMessage] = useState("");
+/** What the macOS permission is used for right now. It allows more than titles, so say what Memoprism reads. */
+function accessibilityUse(settings: SettingsData): string {
+  if (!settings.screenContextEnabled) return "Used only to read window titles. If you turn on Screen context, it's also used to read the text in your windows.";
+  return `Used to read window titles and, because Screen context is on, the text in the window you're using${settings.screenContextAllDisplays ? " and in the window each other display shows" : ""}.`;
+}
 
-  // Re-derives projects and the summary with the on-device model; corrections stay authoritative.
-  const refresh = async () => {
-    setRefreshing(true);
-    setRefreshMessage("Updating what Memoprism understands…");
-    try {
-      await api.refreshProfile();
-      await resource.reload();
-      setRefreshMessage("Updated from recent activity.");
-    } catch (cause) {
-      setRefreshMessage(errorMessage(cause));
-    } finally {
-      setRefreshing(false);
-    }
+const SETTINGS_GROUPS = [
+  { id: "recording", title: "Recording", icon: CircleDot },
+  { id: "privacy", title: "Privacy", icon: ShieldCheck },
+  { id: "advanced", title: "Advanced", icon: SlidersHorizontal },
+] as const;
+type SettingsGroupId = (typeof SETTINGS_GROUPS)[number]["id"];
+const settingsGroupId = (id: SettingsGroupId) => `settings-${id}`;
+
+/** Jumps within the page. Buttons, not #links: the hash is the app's route. */
+function SettingsJump() {
+  const [current, setCurrent] = useState<SettingsGroupId>("recording");
+  useEffect(() => {
+    const follow = () => {
+      const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+      const passed = SETTINGS_GROUPS.filter(({ id }) => (document.getElementById(settingsGroupId(id))?.getBoundingClientRect().top ?? Infinity) < 160);
+      setCurrent(window.scrollY > 0 && atEnd ? "advanced" : passed[passed.length - 1]?.id ?? "recording");
+    };
+    window.addEventListener("scroll", follow, { passive: true });
+    return () => window.removeEventListener("scroll", follow);
+  }, []);
+  const jump = (id: SettingsGroupId) => {
+    const heading = document.getElementById(settingsGroupId(id));
+    heading?.scrollIntoView({ block: "start" });
+    heading?.focus({ preventScroll: true });
+    setCurrent(id);
   };
-
-  const mutate = (work: Promise<ProfileData>) => {
-    setError("");
-    void work.then(resource.setData).catch((cause) => setError(errorMessage(cause)));
-  };
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    setFormError("");
-    try {
-      const profile = editingId
-        ? await api.saveCorrection(label, description || undefined, editingId)
-        : await api.saveCorrection(label, description || undefined);
-      resource.setData(profile);
-      setLabel("");
-      setDescription("");
-      setEditingId(undefined);
-      setShowForm(false);
-    } catch (cause) {
-      setFormError(errorMessage(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   return (
-    <div className="page">
-      <PageHeader
-        eyebrow="Reviewable memory"
-        title="What Memoprism remembers"
-        description="Profile facts and authoritative corrections are stored and retrieved locally. Raw activity stays on this Mac."
-        actions={(
-          <div className="inline-actions">
-            <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => { setEditingId(undefined); setLabel(""); setDescription(""); setShowForm(true); }}>Add correction</Button>
-          </div>
-        )}
-      />
-      {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <ResourceState {...resource}>
-        {(profile) => (
-          <div className="profile-layout">
-            <section className="profile-summary">
-              <div className="profile-avatar"><CircleUserRound size={34} /></div>
-              <div><span>Current understanding</span><p>{profile.summary || "No generated summary is currently saved."}</p></div>
-              <div className="inline-actions">
-                <Button variant="secondary" size="sm" onClick={() => { setSummaryDraft(profile.summary); setShowSummaryForm(true); }}>Edit summary</Button>
-                {profile.summary && <Button variant="secondary" size="sm" onClick={() => mutate(api.saveProfileSummary(""))}>Clear</Button>}
-              </div>
-            </section>
-            <div className="profile-sections">
-              {profile.sections.map((section) => section.id === "projects" ? (
-                <ProjectSection key={section.id} section={section} onSaved={resource.setData} />
-              ) : (
-                <section className="panel profile-section" key={section.id}>
-                  <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
-                  <div className="profile-items">
-                    {section.items.map((item) => (
-                      <article key={item.id}>
-                        <div>
-                          <strong>{item.label}</strong>
-                          {item.description && <p>{item.description}</p>}
-                        </div>
-                        <span className={`provenance ${item.provenance}`}>
-                          {item.provenance === "user" ? <LockKeyhole size={13} /> : item.provenance === "observed" ? <Eye size={13} /> : <Sparkles size={13} />}
-                          {item.provenance}
-                        </span>
-                        {item.provenance === "user" && (
-                          <div className="row-actions">
-                            <IconButton variant="secondary" size="sm" label="Edit correction" icon={<Settings size={15} />} onClick={() => { setEditingId(item.id); setLabel(item.label); setDescription(item.description ?? ""); setShowForm(true); }} />
-                            <IconButton variant="secondary" size="sm" label="Remove correction" icon={<Trash2 size={15} />} onClick={() => mutate(api.removeCorrection(item.id))} />
-                          </div>
-                        )}
-                        {item.provenance === "inferred" && (
-                          <IconButton variant="secondary" size="sm" label="Hide inference" icon={<X size={15} />} onClick={() => mutate(api.dismissInference(item.id))} />
-                        )}
-                      </article>
-                    ))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          </div>
-        )}
-      </ResourceState>
-      <ProjectMemorySection />
-      {showForm && (
-        <Modal title={editingId ? "Edit authoritative correction" : "Add authoritative correction"} onClose={() => setShowForm(false)}>
-          <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <TextField label="What should Memoprism know?" required value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Privacy is more important to me than adding features" />
-            <TextArea label="Optional context" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="This will always override automatic inference." />
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save as truth</Button></div>
-          </form>
-        </Modal>
-      )}
-      {showSummaryForm && (
-        <Modal title="Edit profile summary" onClose={() => setShowSummaryForm(false)}>
-          <form className="stack-form" onSubmit={(event) => {
-            event.preventDefault();
-            setFormError("");
-            void api.saveProfileSummary(summaryDraft).then((profile) => {
-              resource.setData(profile);
-              setShowSummaryForm(false);
-            }).catch((cause) => setFormError(errorMessage(cause)));
-          }}>
-            <TextArea label="Summary" maxLength={600} value={summaryDraft} onChange={(event) => setSummaryDraft(event.target.value)} />
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setShowSummaryForm(false)}>Cancel</Button><Button type="submit" variant="primary">Save summary</Button></div>
-          </form>
-        </Modal>
-      )}
-    </div>
+    <nav className="settings-jump" aria-label="Settings sections">
+      {SETTINGS_GROUPS.map(({ id, title, icon: Icon }) => (
+        <button key={id} type="button" aria-current={current === id || undefined} onClick={() => jump(id)}><Icon size={15} aria-hidden="true" />{title}</button>
+      ))}
+    </nav>
   );
 }
 
-type ProjectForm =
-  | { mode: "add" }
-  | { mode: "rename"; target: string }
-  | { mode: "edit"; item: ProfileItem };
-
-/** Memory's "Active projects": add, rename, retire, and restore retired projects. */
-function ProjectSection({ section, onSaved }: { section: ProfileSection; onSaved: (profile: ProfileData) => void }) {
-  const [form, setForm] = useState<ProjectForm>();
-  const [name, setName] = useState("");
-  const [formError, setFormError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ text: string; undoId?: string }>();
-  const retired = section.retired ?? [];
-
-  const run = async (work: Promise<ProfileData>, text?: string, undoable = false) => {
-    try {
-      const profile = await work;
-      onSaved(profile);
-      setMessage(text ? { text, undoId: undoable ? profile.savedCorrectionId : undefined } : undefined);
-      return true;
-    } catch (cause) {
-      setMessage({ text: errorMessage(cause) });
-      return false;
-    }
-  };
-  const open = (next: ProjectForm, initial = "") => {
-    setForm(next);
-    setName(initial);
-    setFormError("");
-  };
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!form) return;
-    setSaving(true);
-    setFormError("");
-    try {
-      const profile = form.mode === "add"
-        ? await api.saveProjectCorrection("project_add", name)
-        : form.mode === "rename"
-          ? await api.saveProjectCorrection("project_rename", name, form.target)
-          : form.item.correctionKind === "project_rename"
-            ? await api.saveProjectCorrection("project_rename", name, form.item.renamedFrom, form.item.correctionId)
-            : await api.saveProjectCorrection("project_add", name, undefined, form.item.correctionId);
-      onSaved(profile);
-      setMessage(profile.restoredProject ? { text: `${profile.restoredProject} was retired, so Memoprism restored it.` } : undefined);
-      setForm(undefined);
-    } catch (cause) {
-      setFormError(errorMessage(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-
+function SettingsGroup({ id, children }: { id: SettingsGroupId; children: ReactNode }) {
+  const { title, icon: Icon } = SETTINGS_GROUPS.find((group) => group.id === id)!;
   return (
-    <section className="panel profile-section">
-      <PanelHeader title={section.title} subtitle={`${section.items.length} item${section.items.length === 1 ? "" : "s"}`} />
-      <div className="profile-items">
-        {section.items.map((item) => (
-          <article key={item.id}>
-            <div>
-              <strong>{item.label}</strong>
-              {item.description && <p>{item.description}</p>}
-            </div>
-            <span className={`provenance ${item.provenance}`}>
-              {item.provenance === "user" ? <LockKeyhole size={13} /> : <Sparkles size={13} />}
-              {item.provenance}
-            </span>
-            <div className="row-actions">
-              <IconButton variant="secondary" size="sm" label={`Rename ${item.label}`} title="Rename" icon={<Pencil size={15} />} onClick={() => open({ mode: "rename", target: item.label }, item.label)} />
-              <IconButton variant="secondary" size="sm" label={`Retire ${item.label}`} title="Retire" icon={<Archive size={15} />} onClick={() => void run(api.saveProjectCorrection("project_retire", item.label), `Retired ${item.label}.`, true)} />
-              {item.correctionId ? (
-                <>
-                  <IconButton variant="secondary" size="sm" label={`Edit ${item.label}`} title="Edit" icon={<Settings size={15} />} onClick={() => open({ mode: "edit", item }, item.label)} />
-                  <IconButton variant="secondary" size="sm" label={`Remove correction for ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => void run(api.removeCorrection(item.correctionId!), `Removed your change to ${item.label}.`)} />
-                </>
-              ) : (
-                <IconButton variant="secondary" size="sm" label={`Hide ${item.label}`} title="Hide inference" icon={<X size={15} />} onClick={() => void run(api.dismissInference(item.id))} />
-              )}
-            </div>
-          </article>
-        ))}
+    <section className={`settings-part is-${id}`} aria-labelledby={settingsGroupId(id)}>
+      <div className="settings-part-head">
+        <span aria-hidden="true"><Icon size={20} /></span>
+        <h2 id={settingsGroupId(id)} tabIndex={-1}>{title}</h2>
       </div>
-      {message && (
-        <p className="refresh-status" role="status">
-          {message.text}
-          {message.undoId && <> <Button variant="secondary" size="sm" onClick={() => void run(api.removeCorrection(message.undoId!), "Restored.")}>Undo</Button></>}
-        </p>
-      )}
-      <div className="inline-actions">
-        <Button variant="secondary" icon={<Plus size={16} />} onClick={() => open({ mode: "add" })}>Add project</Button>
-      </div>
-      {retired.length > 0 && (
-        <details>
-          <summary>Retired ({retired.length})</summary>
-          <div className="profile-items">
-            {retired.map((item) => (
-              <article key={item.id}>
-                <div><strong>{item.label}</strong></div>
-                <span className="provenance user"><LockKeyhole size={13} />user</span>
-                <Button variant="secondary" size="sm" aria-label={`Restore ${item.label}`} onClick={() => void run(api.removeCorrection(item.correctionId ?? item.id), `Restored ${item.label}.`)}>Restore</Button>
-              </article>
-            ))}
-          </div>
-        </details>
-      )}
-      {form && (
-        <Modal title={form.mode === "add" ? "Add project" : form.mode === "rename" ? `Rename ${form.target}` : `Edit ${form.item.label}`} onClose={() => setForm(undefined)}>
-          <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <TextField label="Project name" required maxLength={120} value={name} onChange={(event) => setName(event.target.value)} />
-            {formError && <p className="error-message" role="alert">{formError}</p>}
-            <div className="modal-actions"><Button variant="secondary" onClick={() => setForm(undefined)}>Cancel</Button><Button type="submit" variant="primary" disabled={saving}>Save project</Button></div>
-          </form>
-        </Modal>
-      )}
+      {children}
     </section>
   );
 }
@@ -1336,104 +1312,126 @@ function SettingsPage() {
       setHistoryImportMessage("Browser history imported.");
     } catch (cause) {
       setHistoryImportError(true);
-      setHistoryImportMessage(cause instanceof Error ? cause.message : String(cause));
+      setHistoryImportMessage(errorMessage(cause));
     } finally {
       setHistoryImporting(false);
     }
   };
 
   return (
-    <div className="page">
-      <PageHeader eyebrow="Control & transparency" title="Settings" description="Every permission, data source, and external request remains visible and reversible." />
+    <div className="page settings-page">
+      <PageHeader eyebrow="Your choices" title="Settings" description="What Memoprism records, what stays private, and the rest." />
       <ResourceState {...resource}>
         {(settings) => (
           <div className="settings-grid">
-            <LocalModelCard />
-            <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
-
-            <section className="panel settings-card">
-              <SettingsHeading icon={<Eye />} title="Collection" detail="Foreground app, window title, selected browser history, and editor workspace-change metadata." />
-              <Toggle label="Collection active" detail="Collect local foreground activity and backfill selected browser and editor metadata." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
-              <div className="permission-row capture-pause-row">
-                <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
-                <CapturePauseControls />
-              </div>
-              <Toggle label="Behavioral guidance" detail="Break and focus suggestions; work-continuity guidance stays on." checked={settings.behavioralGuidanceEnabled} onChange={(behavioralGuidanceEnabled) => void patch({ behavioralGuidanceEnabled })} />
-              <Toggle label="Launch at login" detail="Resume local collection after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
-              <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
-              <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
-              <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
-              <div className="permission-row">
-                <div><strong>Accessibility permission</strong><p>Required only for active window titles.</p></div>
-                <span className={settings.collectionStatus.accessibilityGranted ? "status-ok" : "status-warn"}>{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
-                {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
-              </div>
-              {settings.collectionStatus.degradedReasons.map((reason) => <p className="status-detail" key={reason}>{reason}</p>)}
-              <p className="status-detail">While collection is active, Memoprism backfills new visits from selected browser profiles and reads metadata-only Local History indexes and Git working-tree paths from VS Code, Cursor, and Cortex Code workspaces. It never opens saved code snapshots or source contents.</p>
-              {settings.collectionStatus.dataPath && <p className="status-detail">Local database: {settings.collectionStatus.dataPath}</p>}
-            </section>
-
-            <section className="panel settings-card">
-              <SettingsHeading icon={<Inbox />} title="Agents" detail="Control the context connected agents may read." />
-              <a className="ghost-button" href="#/agents">Sharing permissions and audit log <ChevronRight size={14} /></a>
-              <Toggle label="Labs" detail="Show experimental Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
-            </section>
-
-            {settings.labsEnabled && <PredictionSettings
-              enabled={settings.predictionExperimentEnabled}
-              collectionEnabled={settings.collectionStatus.enabled}
-              onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
-            />}
-
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<BarChart3 />} title="Browser profiles" detail="Select local Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari profiles for history import and continuous backfill." />
-              <ResourceState {...browsers}>
-                {(profiles) => (
-                  <>
-                    <BrowserProfileList
-                      profiles={profiles}
-                      savedIds={settings.selectedBrowserProfileIds}
-                      onSaved={(selectedBrowserProfileIds) => resource.setData({ ...settings, selectedBrowserProfileIds })}
-                    />
-                    <div className="inline-actions">
-                      <Button
-                        variant="secondary"
-                        disabled={historyImporting || settings.selectedBrowserProfileIds.length === 0}
-                        loading={historyImporting}
-                        icon={<Clock3 size={15} />}
-                        onClick={() => void reimportHistory()}
-                      >
-                        {historyImporting ? "Re-importing…" : "Re-import browser history"}
-                      </Button>
+            <SettingsJump />
+            <SettingsGroup id="recording">
+              <section className="settings-card">
+                <SettingsHeading icon={<Eye />} title="What gets recorded" detail={`App names, window titles, times, and the browser history you choose.${settings.screenContextEnabled ? " Screen context also keeps summaries of the text in your windows." : ""} It all stays on this Mac.`} />
+                <div className="settings-rows">
+                  <Toggle label="Record activity" detail="The app in front, its window title, and new visits from the browsers you chose." checked={settings.collectionStatus.enabled} onChange={(enabled) => void guard(() => setCollectionEnabled(enabled))} />
+                  <div className="settings-row">
+                    <div><strong>Pause capture</strong><p>Same choices as the menu bar. “Until tomorrow” resumes at 06:00.</p></div>
+                    <CapturePauseControls />
+                  </div>
+                  <Toggle label="Launch at login" detail="Start recording again after you sign in." checked={settings.launchAtLogin} onChange={(launchAtLogin) => void patch({ launchAtLogin })} />
+                  <div className="settings-linked">
+                    <Toggle label="Screen context (prototype)" detail="Read the text of the focused window through Accessibility and have the local model summarize it every 10 minutes. No video or images; password fields and excluded apps are never read, and raw text is deleted after summarizing." checked={settings.screenContextEnabled ?? false} onChange={(screenContextEnabled) => void patch({ screenContextEnabled })} />
+                    <div className="settings-follows">
+                      <CornerDownRight size={16} aria-hidden="true" />
+                      <Toggle label="Screen context: all displays" detail="Also read the window each other display shows, every 30 seconds, marked as visible but not focused. Anything left open on a second monitor is read, so use exclusions for apps like chat or mail." checked={settings.screenContextAllDisplays ?? false} disabled={!settings.screenContextEnabled} onChange={(screenContextAllDisplays) => void patch({ screenContextAllDisplays })} />
                     </div>
-                    <p className="status-detail">Manual re-import reads the last 30 days and rebuilds your profile. While collection is active, new visits are also backfilled approximately every 30 seconds. Foreground app time still comes from live local collection because browser history durations are not reliable screen-time data.</p>
-                    {historyImportMessage && (
-                      <p className={historyImportError ? "error-message" : "success-message"}>
-                        {!historyImportError && <Check size={14} />}
-                        {historyImportMessage}
-                      </p>
-                    )}
-                  </>
-                )}
-              </ResourceState>
-            </section>
+                  </div>
+                  <Toggle label="Git commits" detail="Read commit subjects, branch and changed file names from Git repositories your editor already has open. No diffs or file contents. Only your own commits from the last 14 days, checked every 10 minutes; turning it off stops collection, and stored commits follow normal retention and deletion." checked={settings.gitContextEnabled ?? false} onChange={(gitContextEnabled) => void patch({ gitContextEnabled })} />
+                  <div className={`settings-row settings-permission${settings.collectionStatus.accessibilityGranted ? " is-granted" : ""}`}>
+                    <div><strong>Accessibility permission</strong><p>{accessibilityUse(settings)}</p></div>
+                    <div className="settings-permission-state">
+                      <span>{settings.collectionStatus.accessibilityGranted ? <CircleCheck size={16} aria-hidden="true" /> : <ShieldAlert size={16} aria-hidden="true" />}{settings.collectionStatus.accessibilityGranted ? "Granted" : "Not granted"}</span>
+                      {!settings.collectionStatus.accessibilityGranted && <Button variant="secondary" size="sm" onClick={() => void api.requestAccessibility()}>Open prompt</Button>}
+                    </div>
+                    {settings.collectionStatus.degradedReasons.map((reason) => <p className="settings-permission-reason" key={reason}>{reason}</p>)}
+                  </div>
+                  <div className="settings-row settings-note">
+                    <FileCode2 size={17} aria-hidden="true" />
+                    <p>While recording is on, Memoprism also notes which files you saved in VS Code, Cursor and Cortex Code, and which files changed in Git. It never opens the files themselves.</p>
+                  </div>
+                </div>
+              </section>
 
-            <section className="panel settings-card full-width">
-              <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Checked before anything is written: in live collection, browser history import, editor activity, and the browser extension." />
-              <ExclusionsSettings settings={settings} onSaved={resource.setData} />
-            </section>
+              <section className="settings-card">
+                <SettingsHeading icon={<Globe2 />} title="Browser profiles" detail="Choose which browsers Memoprism reads page visits from: Chrome, Brave, Edge, Arc, Vivaldi, Chromium, Firefox or Safari." />
+                <ResourceState {...browsers}>
+                  {(profiles) => (
+                    <>
+                      <BrowserProfileList
+                        profiles={profiles}
+                        savedIds={settings.selectedBrowserProfileIds}
+                        onSaved={(selectedBrowserProfileIds) => resource.setData({ ...settings, selectedBrowserProfileIds })}
+                      />
+                      <div className="settings-row settings-reimport">
+                        <p>Re-importing reads the last 30 days and updates what Memoprism knows about you. While recording is on, new visits are added about every 30 seconds.</p>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={historyImporting || settings.selectedBrowserProfileIds.length === 0}
+                          loading={historyImporting}
+                          icon={<Clock3 size={15} />}
+                          onClick={() => void reimportHistory()}
+                        >
+                          {historyImporting ? "Re-importing…" : "Re-import browser history"}
+                        </Button>
+                      </div>
+                      {historyImportMessage && (
+                        <p className={historyImportError ? "error-message" : "success-message"} role={historyImportError ? "alert" : "status"}>
+                          {!historyImportError && <Check size={14} />}
+                          {historyImportMessage}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </ResourceState>
+              </section>
+            </SettingsGroup>
 
-            <section className="panel settings-card full-width danger-card">
-              <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes local activity, profiles, corrections, recommendations, telemetry, settings, and any API keys earlier versions stored in Keychain." />
-              <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
-            </section>
-            {settingsError && <p className="notice error full-width" role="alert">{settingsError}</p>}
+            <SettingsGroup id="privacy">
+              <section className="settings-card">
+                <SettingsHeading icon={<ShieldCheck />} title="Exclusions" detail="Apps, sites and times Memoprism never records. Checked before anything is saved." />
+                <ExclusionsSettings tiles settings={settings} onSaved={resource.setData} />
+              </section>
+
+              <section className="settings-card">
+                <SettingsHeading icon={<Inbox />} title="AI apps" detail="Choose what each connected app may read." />
+                <a className="settings-row settings-link" href="#/agents">What AI apps can read, and what they asked for <ChevronRight size={16} aria-hidden="true" /></a>
+              </section>
+
+              <section className="settings-card settings-danger">
+                <SettingsHeading icon={<Trash2 />} title="Delete local Memoprism data" detail="Permanently removes everything Memoprism stored: your activity, profile, facts, decisions, notes, projects and settings, and any API keys earlier versions stored in Keychain." />
+                <Button variant="destructive" onClick={() => setConfirmDelete(true)}>Delete everything</Button>
+              </section>
+            </SettingsGroup>
+
+            <SettingsGroup id="advanced">
+              <ModelStatusPanel />
+              <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
+
+              <section className="settings-card">
+                <SettingsHeading icon={<FlaskConical />} title="Experiments" detail="Unfinished features. They can change or disappear." />
+                <Toggle label="Labs" detail="Show unfinished features: Workflows, Workflow Discovery and Predictions." checked={settings.labsEnabled ?? false} onChange={(labsEnabled) => void patch({ labsEnabled })} />
+              </section>
+
+              {settings.labsEnabled && <PredictionSettings
+                enabled={settings.predictionExperimentEnabled}
+                collectionEnabled={settings.collectionStatus.enabled}
+                onToggle={(predictionExperimentEnabled) => patch({ predictionExperimentEnabled })}
+              />}
+            </SettingsGroup>
+            {settingsError && <p className="notice error full-width settings-error" role="alert">{settingsError}</p>}
           </div>
         )}
       </ResourceState>
       {confirmDelete && (
         <Modal title="Delete everything?" onClose={() => setConfirmDelete(false)}>
-          <p className="modal-copy">This cannot be undone from within Memoprism. Local app data, learned workflows, sharing permissions, the agent audit log, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
+          <p className="modal-copy">This cannot be undone from within Memoprism. Local app data, learned workflows, sharing permissions, the record of what AI apps asked for, legacy drafts, and any API keys earlier versions stored in Keychain will be removed.</p>
           {deleteError && <p className="error-message" role="alert">{deleteError}</p>}
           <div className="modal-actions"><Button variant="secondary" disabled={deleting} onClick={() => setConfirmDelete(false)}>Cancel</Button><Button variant="destructive" disabled={deleting} loading={deleting} icon={deleting ? <Trash2 size={14} /> : undefined} onClick={() => void deleteEverything()}>Delete permanently</Button></div>
         </Modal>
@@ -1442,8 +1440,9 @@ function SettingsPage() {
   );
 }
 
-function formatAccuracy(value?: number): string {
-  return value === undefined ? "—" : formatPercentage(value * 100);
+/** Rust sends null for a rate with nothing to measure. */
+function formatAccuracy(value?: number | null): string {
+  return value == null ? "No data yet" : formatPercentage(value * 100);
 }
 
 function PredictionSettings({
@@ -1468,15 +1467,15 @@ function PredictionSettings({
       await Promise.all([dashboard.reload(), history.reload()]);
       setMessage("Prediction set generated and stored locally.");
     } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : "Could not generate predictions.");
+      setMessage(errorMessage(cause));
     } finally {
       setGenerating(false);
     }
   };
 
   return (
-    <section className="panel settings-card full-width prediction-settings">
-      <SettingsHeading icon={<Sparkles />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
+    <section className="settings-card prediction-settings">
+      <SettingsHeading icon={<Telescope />} title="Prediction experiment" detail="Opt in to local shadow-mode predictions of likely next work. Default is off." />
       <Toggle
         label="Prediction experiment"
         detail="Creates predictions at a limited cadence while collection is active. Model-based candidates use the on-device model when it is ready. Memoprism never acts automatically."
@@ -1495,7 +1494,7 @@ function PredictionSettings({
         </div>
       ) : (
         <div className="inline-actions">
-          <Button variant="secondary" disabled={generating} loading={generating} icon={<Sparkles size={15} />} onClick={() => void generate()}>
+          <Button variant="secondary" disabled={generating} loading={generating} icon={<Telescope size={15} />} onClick={() => void generate()}>
             {generating ? "Generating…" : "Generate now"}
           </Button>
         </div>
@@ -1509,7 +1508,7 @@ function PredictionSettings({
       {dashboard.loading || history.loading ? (
         <div className="prediction-inline-state"><Spinner size={16} /> Loading local prediction history…</div>
       ) : dashboard.error || history.error ? (
-        <div className="prediction-inline-state prediction-error">Couldn’t load prediction history: {dashboard.error || history.error}</div>
+        <div className="prediction-inline-state prediction-error">Couldn’t load prediction history: {dashboard.error || history.error} <Button variant="secondary" size="sm" onClick={() => { void dashboard.reload(); void history.reload(); }}>Try again</Button></div>
       ) : dashboard.data && history.data ? (
         <>
           <div className="prediction-stats" aria-label="Prediction statistics">
@@ -1553,13 +1552,14 @@ function PredictionSettings({
                   <strong>{prediction.intent}</strong>
                   <span>{Math.round(prediction.confidence * 100)}%</span>
                   <span>{prediction.evaluationStatus}</span>
-                  <span>{prediction.matchScore === undefined ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
+                  <span>{prediction.matchScore == null ? "—" : formatPercentage(prediction.matchScore * 100)}</span>
                   <span>{prediction.source}</span>
                   <span>{prediction.userFeedback ?? "—"}</span>
                 </div>
               ))}
             </div>
           ) : <p className="status-detail">No prediction records yet.</p>}
+          {history.data.length > 8 && <p className="status-detail">Only the newest 8 are listed.</p>}
         </>
       ) : null}
     </section>
@@ -1578,6 +1578,9 @@ function ProfileAvatar({ profile }: { profile: BrowserProfile }) {
     </span>
   );
 }
+
+/** Only what limits a profile is worth saying. */
+const SUPPORT_WORDS: Partial<Record<BrowserProfile["support"], string>> = { "best-effort": "May miss some pages", unavailable: "Not available" };
 
 function BrowserProfileList({
   profiles,
@@ -1631,13 +1634,12 @@ function BrowserProfileList({
           selected={selected}
           disabled={saving}
           onChange={change}
-          renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name} <span className={`support-badge ${profile.support}`}>{profile.support}</span></span>}
-          renderDescription={(profile) => <>{profile.path}<code className="profile-id">ID: {profile.id}</code></>}
+          renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}{SUPPORT_WORDS[profile.support] && <span className="support-badge">{SUPPORT_WORDS[profile.support]}</span>}</span>}
         />
       </div>
       {missing.length > 0 && (
         <div className="missing-profiles" role="note">
-          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser ({missing.join(", ")}). Memoprism skips {missing.length === 1 ? "it" : "them"}.</span>
+          <span>{missing.length === 1 ? "A previously selected profile" : `${missing.length} previously selected profiles`} no longer exist{missing.length === 1 ? "s" : ""} in their browser. Memoprism skips {missing.length === 1 ? "it" : "them"}.</span>
           {selected.length > 0 && (
             <Button variant="secondary" size="sm" disabled={saving} onClick={() => void save(selected, "Removed profiles that no longer exist in their browser.")}>Clear missing</Button>
           )}

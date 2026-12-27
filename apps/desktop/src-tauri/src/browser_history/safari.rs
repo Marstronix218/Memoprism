@@ -163,6 +163,7 @@ pub fn discover_profiles(
                 path: path.to_string_lossy().into_owned(),
                 support_level: support_level.into(),
                 avatar_url: None,
+                account: None,
                 color: None,
                 browser: browser.key.into(),
                 browser_name: browser.app_name.into(),

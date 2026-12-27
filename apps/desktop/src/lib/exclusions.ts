@@ -1,4 +1,33 @@
-import type { TimeWindow } from "../types";
+import type { SettingsData, TimeWindow } from "../types";
+import presets from "./exclusionPresets.json";
+
+/**
+ * A group of apps and sites to exclude in one step. The app reads the same
+ * file for what a new installation starts with.
+ */
+export interface ExclusionPreset {
+  id: string;
+  label: string;
+  detail: string;
+  apps: string[];
+  sites: string[];
+}
+
+export const EXCLUSION_PRESETS: ExclusionPreset[] = presets;
+
+const lower = (value: string) => value.toLowerCase();
+
+/** Whether everything in the group is excluded. */
+export function presetIsOn(preset: ExclusionPreset, settings: Pick<SettingsData, "excludedApps" | "excludedDomains">): boolean {
+  const apps = new Set(settings.excludedApps.map(lower));
+  const sites = new Set(settings.excludedDomains.map(lower));
+  return preset.apps.every((app) => apps.has(lower(app))) && preset.sites.every((site) => sites.has(lower(site)));
+}
+
+/** Apps excluded by bundle id are shown by name. */
+export function appLabel(app: string): string {
+  return app === "com.apple.Passwords" ? "Passwords" : app;
+}
 
 /** Display order Monday first; values follow `Date.getDay()` (0 = Sunday). */
 export const WEEKDAYS: { value: number; short: string; long: string }[] = [
@@ -29,7 +58,8 @@ export function normalizeSiteInput(value: string): string | null {
     let host = url.hostname.replace(/\.+$/, "");
     if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
     host = host.replace(/^www\./, "");
-    return host || null;
+    // Some engines escape a space or symbol in the host instead of refusing it; the app refuses it.
+    return host && !host.includes("%") ? host : null;
   } catch {
     return null;
   }
@@ -54,7 +84,7 @@ export function isOvernight(window: Pick<TimeWindow, "startMinute" | "endMinute"
   return window.endMinute <= window.startMinute;
 }
 
-function describeDays(days: number[]): string {
+export function describeDays(days: number[]): string {
   const ordered = WEEKDAYS.filter((day) => days.includes(day.value));
   if (ordered.length === 7) return "Every day";
   const key = ordered.map((day) => day.value).join(",");

@@ -41,6 +41,9 @@ pub enum WireOutcome {
         content: Value,
         items: u32,
         truncated: bool,
+        /// Ids of the projects the content names, for the audit log. Never sent.
+        #[serde(skip)]
+        projects: Vec<String>,
     },
     Pending {
         request_id: String,
@@ -96,6 +99,19 @@ pub fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T, cap: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_ids_for_the_audit_log_are_never_sent() {
+        let outcome = WireOutcome::Ok {
+            content: serde_json::json!({"data":{}}),
+            items: 0,
+            truncated: false,
+            projects: vec!["prj_1".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({"status":"ok","content":{"data":{}},"items":0,"truncated":false})
+        );
+    }
     #[test]
     fn frames_are_bounded_and_round_trip() {
         let mut bytes = Vec::new();

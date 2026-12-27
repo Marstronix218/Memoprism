@@ -6,13 +6,14 @@
 //! as a `llama-server` child process bound to loopback ([`llama`]). The only
 //! network request in the app is the one-time model download ([`download`]).
 
+pub mod cancel;
 pub mod download;
 pub mod llama;
 pub mod manifest;
 pub mod tasks;
 pub mod unix_http;
 
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -108,13 +109,41 @@ pub struct Completion {
 /// Required to call [`ModelProvider::complete`]. Only this module can create
 /// one, so every model call outside it goes through [`tasks`], which enforces
 /// the locality and context-window rules first. Implementors receive it as a
-/// parameter and need not create it.
-#[derive(Debug)]
-pub struct ModelAccess(());
+/// parameter and need not create it. It carries the caller's way to stop the
+/// request and to follow it.
+pub struct ModelAccess {
+    cancel: cancel::CancelToken,
+    on_text: Option<OnText>,
+}
+
+/// Gets each piece of an answer as the model writes it. It is for showing
+/// progress: a provider that cannot write in pieces never calls it, and the
+/// [`Completion`] is always the whole answer.
+pub type OnText = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl ModelAccess {
     pub(in crate::model) fn new() -> Self {
-        Self(())
+        Self::cancellable(cancel::CancelToken::default())
+    }
+
+    pub(in crate::model) fn cancellable(cancel: cancel::CancelToken) -> Self {
+        Self {
+            cancel,
+            on_text: None,
+        }
+    }
+
+    pub(in crate::model) fn followed_by(mut self, on_text: Option<OnText>) -> Self {
+        self.on_text = on_text;
+        self
+    }
+
+    pub(in crate::model) fn cancel_token(&self) -> &cancel::CancelToken {
+        &self.cancel
+    }
+
+    pub(crate) fn on_text(&self) -> Option<&OnText> {
+        self.on_text.as_ref()
     }
 }
 

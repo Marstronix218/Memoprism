@@ -8,10 +8,14 @@
 //! on [`intelligence::IntelligencePipeline`] next to a fresh baseline run. See
 //! `docs/evaluation.md`.
 
+mod ask_speed;
 mod baseline;
+mod date_questions;
 mod harness;
 mod intelligence;
 mod metrics;
+mod personal_facts;
+mod question_facts;
 mod real_model;
 mod scenario;
 mod smoke_seed;

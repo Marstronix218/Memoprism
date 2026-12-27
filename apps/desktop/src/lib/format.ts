@@ -3,7 +3,7 @@ import { formatDistance } from "date-fns";
 export function formatDuration(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3600);
   const minutes = Math.floor((totalSeconds % 3600) / 60);
-  if (hours === 0) return `${minutes}m`;
+  if (hours === 0) return minutes === 0 && totalSeconds > 0 ? "<1m" : `${minutes}m`;
   return `${hours}h ${minutes.toString().padStart(2, "0")}m`;
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ScanText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
@@ -25,8 +25,11 @@ export function SegmentCard({ segment, open, onToggle }: { segment: ScreenSegmen
     <article className="screen-segment" data-open={open || undefined}>
       <button type="button" className="screen-segment-toggle" aria-expanded={open} aria-controls={panelId} onClick={onToggle}>
         <ChevronDown size={16} aria-hidden="true" className="screen-segment-chevron" />
-        <strong>{segment.title}</strong>
-        <small>{at(segment.startedAt)}–{at(segment.endedAt)} · {segment.apps.join(", ")}</small>
+        <span className="screen-segment-copy">
+          <small className="screen-segment-author"><ScanText size={14} aria-hidden="true" />Summary written by the model on this Mac</small>
+          <strong>{segment.title}</strong>
+          <small>{at(segment.startedAt)}–{at(segment.endedAt)} · {segment.apps.join(", ")}</small>
+        </span>
       </button>
       {open && (
         <div className="screen-segment-details" id={panelId}>
@@ -34,7 +37,7 @@ export function SegmentCard({ segment, open, onToggle }: { segment: ScreenSegmen
           {segment.actions.length > 0 && <ul>{segment.actions.map((action) => <li key={action}>{action}</li>)}</ul>}
           {segment.artifacts.length > 0 && (
             <div className="screen-segment-artifacts">
-              {segment.artifacts.map((artifact) => <span className="fact-badge" key={artifact}>{artifact}</span>)}
+              {segment.artifacts.map((artifact) => <span key={artifact}>{artifact}</span>)}
             </div>
           )}
         </div>
@@ -75,7 +78,7 @@ export function ScreenContextView() {
     }
   };
   return (
-    <section className="panel activity-panel" aria-label="Screen context">
+    <section className="screen-view" aria-label="Screen context">
       <ResourceState {...resource}>
         {(data) => {
           if (!data.enabled) {
@@ -83,8 +86,8 @@ export function ScreenContextView() {
           }
           return (
             <>
-              <div className="toolbar">
-                <span className="fact-badge" title="Raw text is kept at most 2 hours and deleted once summarized.">
+              <div className="screen-tools">
+                <span className="screen-state" title="Raw text is kept at most 2 hours and deleted once summarized.">
                   {screenContextStatus(data)}
                 </span>
                 <div className="screen-toolbar-actions">

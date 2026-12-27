@@ -11,7 +11,7 @@ analysis, and an agent's downstream cloud retention are material residual risks.
 ## Assets
 
 - Activity metadata, including titles, URL paths and search queries
-- Inferred profile, goals, workflows, corrections and optional Labs data
+- Inferred profile, suggested and confirmed personal facts, decisions with their reasons, goals, workflows, corrections and optional Labs data
 - Agent token hashes, scope grants, pending requests and access audits
 - Plaintext per-agent tokens in each MCP client's configuration
 - Extension pairing material, optional diagnostics and migration backups
@@ -54,7 +54,11 @@ history, or raw data. A pure consent decision function defaults to pending for
 unknown clients/scopes and wider ranges, denies revoked clients and explicit
 denials, prefers client-specific grants, and checks expiry. Raw activity is
 explicit and client-specific. Tokens and permission changes are checked again
-before sending a response, so revoke and pause controls stop future reads.
+before sending a response, so revoke and pause controls stop future reads. Undo
+does not weaken this: a revoke or a token change is committed when it is pressed,
+and undoing it restores the previous rules and token hash as they were. The
+material for that stays in the app's memory for at most 60 seconds, so other
+software able to read the process's memory could see it during that time.
 
 The user sees approval requests in Memoprism. The audit trail includes decisions,
 metadata and response sizes and counts, not response content. An agent that has
@@ -75,14 +79,38 @@ relay or tunnel in the beta.
   The extension intentionally observes only the active tab. The development-only
   loopback HTTP ingestion path has no TLS; Native Messaging is the intended
   extension transport. That lane is distinct from MCP.
+- **Personal facts.** A wrong or sensitive inference about the user is harmful
+  even when it is accurate. Agents receive only facts the user approved; the
+  filter is applied where the payload is built, so a suggested, rejected or
+  expired fact cannot be served by a missed cleanup. Activity titles are
+  untrusted and could try to steer a suggestion, so evidence, wording and
+  sensitive topics are checked in Rust and the user reviews each one. The
+  sensitive-topic list is best-effort. An approved fact is text derived from
+  activity, so `get_profile` tells agents to treat it as data, not
+  instructions.
+- **Decisions.** A reason can be more revealing than the choice. Only the user
+  can write one, the form says that it is shared, and a changed decision is
+  withheld where the payload is built. The same exclusion and hidden-project
+  checks cover every field, and a decision that fails one is left out whole.
+- **Relevance is not a boundary.** `get_profile` returns only what matches the
+  topic the agent names, which keeps personal facts out of unrelated answers. An
+  agent with the profile scope can name any topic, or many in turn, so the scope
+  grant and the user's approvals remain the control. The start of each topic is
+  kept in the audit log, redacted, where the user can see what was asked.
 - **Downstream agents.** An external agent or its cloud provider may disclose,
   incorrectly interpret, or retain approved context. Local inference avoids
   remote provider exposure inside Memoprism itself.
-- **Supply chain.** Source/development builds are not signed or notarized.
+- **Supply chain.** Source and development builds have no Developer ID signature
+  and are not notarized.
   Dependencies and model/server releases are pinned or verified where
   applicable, but independent penetration testing is not claimed.
 - **Deletion.** Clearing live rows does not erase backups, exported files,
-  other application configurations, WAL/free pages or downstream copies.
+  other application configurations, WAL/free pages or downstream copies. That
+  includes the entry **Add to Claude Desktop** wrote and the previous settings file
+  it kept; a revoked token in either is useless.
+- **Claude Desktop's settings.** Memoprism changes them only on the user's press,
+  only for the connection whose token was just shown, and only the `memoprism`
+  entry. The file is replaced in one step, and one it can't parse is left alone.
 - **Diagnostics.** Opt-in reports contain only fixed metadata and aggregate
   counts. The user reviews and sends the email themselves. No automatic upload
   or diagnostics server exists.

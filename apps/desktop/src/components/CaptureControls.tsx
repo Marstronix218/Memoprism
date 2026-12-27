@@ -88,31 +88,35 @@ const CAPTURE_EXPANDED_KEY = "memoprism.sidebar.capture-expanded";
 export function SidebarCaptureCard() {
   const capture = useCaptureSummary();
   const [expanded, setExpanded] = useState(() => localStorage.getItem(CAPTURE_EXPANDED_KEY) === "true");
+  // Paused or off: the one thing to do is resume, so its button is already there.
+  const stopped = capture.mode === "paused" || capture.mode === "off";
+  const open = expanded || stopped;
   const toggle = () => {
+    if (stopped) return;
     const next = !expanded;
     setExpanded(next);
     localStorage.setItem(CAPTURE_EXPANDED_KEY, String(next));
   };
   return (
-    <div className={`capture-card ${capture.mode === "capturing" ? "live" : "paused"}${expanded ? " expanded" : ""}`}>
-      {/* The whole row toggles; the chevron button carries keyboard and screen reader access. */}
+    <div className={`capture-card ${capture.mode === "capturing" ? "live" : "paused"}${open ? " expanded" : ""}`}>
+      {/* The whole row toggles; the Pause button carries keyboard and screen reader access. */}
       <div className="capture-summary" title={capture.detail} onClick={toggle}>
         <span className="capture-status" role="status" aria-label="Capture status">
           <span className="pulse-dot" />
           <span>{capture.label}</span>
         </span>
-        <button
+        {!stopped && <button
           type="button"
           className="capture-toggle"
           aria-expanded={expanded}
           aria-controls="sidebar-capture-options"
-          aria-label={expanded ? "Hide capture options" : "Show capture options"}
+          aria-label={expanded ? "Hide pause choices" : "Show pause choices"}
           onClick={(event) => { event.stopPropagation(); toggle(); }}
         >
-          <ChevronDown size={14} aria-hidden="true" />
-        </button>
+          <span aria-hidden="true">Pause</span><ChevronDown size={14} aria-hidden="true" />
+        </button>}
       </div>
-      {expanded && (
+      {open && (
         <div id="sidebar-capture-options" className="capture-options">
           <p>{capture.detail}</p>
           <CapturePauseControls compact />

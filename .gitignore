@@ -16,3 +16,6 @@ apps/desktop/src-tauri/gen/schemas/
 
 # llama-server fetched by apps/desktop/scripts/fetch-llama.sh
 apps/desktop/src-tauri/resources/llama/
+
+# Pictures and logs from the click-through test
+apps/desktop/e2e/results/

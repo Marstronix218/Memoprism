@@ -1,14 +1,21 @@
-import { Check, MoreHorizontal, Plus, Trash2 } from "lucide-react";
-import { FormEvent, useId, useState } from "react";
+import {
+  BookMarked, Bot, Check, ChevronRight, CircleCheck, CircleHelp, Eye, GitCompareArrows, Heart, Lightbulb, MoreHorizontal, OctagonAlert, Pin, Plus,
+  Ruler, Signpost, Target, Trash2, UserCheck, X, type LucideIcon,
+} from "lucide-react";
+import { FormEvent, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "./ui";
+import { DetailFields, FactForm } from "./PersonalFacts";
 import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { formatRelativeTime } from "../lib/format";
+import { activityHref } from "../lib/routes";
 import type {
   AgentProjectReport,
+  DecisionDetails,
+  EvidenceSource,
   MemoryKind,
   MemoryProvenance,
   ProjectMemory,
@@ -16,6 +23,7 @@ import type {
   ProjectMemoryItem,
   WorkThread,
 } from "../types";
+import "./projects/project-tabs.css";
 
 /** Unix seconds as the relative phrase the rest of the app uses ("12 minutes ago"). */
 export function relativeSeconds(seconds: number, now = new Date()): string {
@@ -25,10 +33,10 @@ export function relativeSeconds(seconds: number, now = new Date()): string {
 /** Where a memory item came from, in words: Observed, Inferred, You confirmed, Reported by <agent>. */
 export function provenanceWords(provenance: MemoryProvenance, agentName?: string | null): string {
   switch (provenance) {
-    case "observed": return "Observed";
-    case "inferred": return "Inferred";
+    case "observed": return "Seen in your activity";
+    case "inferred": return "Memoprism's guess";
     case "user_confirmed": return "You confirmed";
-    case "agent_reported": return `Reported by ${agentName || "an agent"}`;
+    case "agent_reported": return `Reported by ${agentName || "an AI app"}`;
   }
 }
 
@@ -38,7 +46,7 @@ export function provenanceWords(provenance: MemoryProvenance, agentName?: string
  */
 export function claimMark(provenance: MemoryProvenance, agentName?: string | null): string | undefined {
   if (provenance === "inferred") return "Memoprism's guess";
-  if (provenance === "agent_reported") return `reported by ${agentName || "an agent"}`;
+  if (provenance === "agent_reported") return `reported by ${agentName || "an AI app"}`;
   return undefined;
 }
 
@@ -51,11 +59,61 @@ export interface CorrectableItem {
   text: string;
   status: string;
   provenance: MemoryProvenance;
+  /** The user's own reason for a decision, and what they ruled out. */
+  reason?: string | null;
+  ruledOut?: string | null;
+}
+
+/** Why it was decided and what was ruled out: the user's words, else Memoprism's guess at why. */
+export function DecisionWhy({ item }: { item: Pick<CorrectableItem, "reason" | "ruledOut"> & { reasoning?: string | null } }) {
+  const why = item.reason ?? item.reasoning;
+  if (!why && !item.ruledOut) return null;
+  return (
+    <p className="fact-details">
+      {why && <span>Why: {why}</span>}
+      {item.ruledOut && <span>Ruled out: {item.ruledOut}</span>}
+    </p>
+  );
+}
+
+/** Links that open the activity behind a guess at its time. Activity the current exclusions hide has no entry here. */
+export function EvidenceLinks({ sources = [] }: { sources?: EvidenceSource[] }) {
+  if (!sources.length) return null;
+  return (
+    <small className="evidence-links">
+      Based on{" "}
+      {sources.map((source, index) => (
+        <span key={`${source.at}-${source.label}`}>
+          {index > 0 && ", "}
+          <a className="now-link" href={activityHref(new Date(source.at * 1000).toISOString())} title="See in Activity">{source.label}</a>
+        </span>
+      ))}
+    </small>
+  );
+}
+
+/**
+ * Where the keyboard goes when a correction removed the control it was on: this
+ * row, else the next or previous one, else the section's heading. The page never scrolls.
+ */
+function focusAfterCorrection(root: HTMLElement | null): () => void {
+  const row = root?.closest("li");
+  const section = row?.closest("section");
+  const rows = [row, row?.nextElementSibling, row?.previousElementSibling];
+  return () => {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    const nearRow = rows.find((item) => item?.isConnected);
+    const near = nearRow?.querySelector<HTMLElement>(".memory-more") ?? nearRow?.querySelector<HTMLElement>("a, button");
+    const heading = section?.querySelector<HTMLElement>("h2");
+    if (!near && heading) heading.tabIndex = -1;
+    (near ?? heading)?.focus({ preventScroll: true });
+  };
 }
 
 /**
  * Compact corrections for one memory item: a "more" button that reveals
- * That's right, Edit, Resolved/Reopen, Not right and Forget in place.
+ * That's right, Edit, Resolved/Reopen, Not right and Forget in place. A current
+ * decision can also be changed for a new one, or be given a reason.
  * `onChanged` runs after the backend accepted the change, so the caller can refresh.
  */
 export function MemoryActions({ item, onChanged, hide = [] }: {
@@ -66,20 +124,26 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
 }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState<"change" | "explain">();
   const [draft, setDraft] = useState(item.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const groupId = useId();
+  const root = useRef<HTMLDivElement>(null);
   const short = item.text.length > 60 ? `${item.text.slice(0, 57)}…` : item.text;
 
-  const run = async (action: ProjectMemoryAction, text?: string) => {
+  const run = async (action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
     setBusy(true);
     setError("");
+    const restoreFocus = focusAfterCorrection(root.current);
     try {
-      await api.projectMemoryAction(item.id, action, text);
+      await (details ? api.projectMemoryAction(item.id, action, text, details) : api.projectMemoryAction(item.id, action, text));
       setEditing(false);
+      setForm(undefined);
       setOpen(false);
       await onChanged(action);
+      // The list without the item renders first.
+      setTimeout(restoreFocus, 0);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -98,12 +162,13 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
   if (item.id.startsWith("note:")) {
     return (
       <div className="memory-actions">
-        <a className="now-link" href="#/profile" title="This comes from your note in Memory">Edit note</a>
+        <a className="now-link" href="#/profile" title="This comes from your note under About you">Edit note</a>
       </div>
     );
   }
 
   const openKind = OPEN_KINDS.has(item.kind);
+  const decision = item.kind === "decision" && item.status === "current";
   const actions: { action: ProjectMemoryAction; label: string }[] = [
     ...(item.provenance !== "user_confirmed" && item.status !== "disputed" ? [{ action: "confirm" as const, label: "That's right" }] : []),
     ...(openKind && (item.status === "open" || item.status === "stale") ? [{ action: "resolve" as const, label: "Mark resolved" }] : []),
@@ -114,7 +179,7 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
   ].filter((entry) => !hide.includes(entry.action));
 
   return (
-    <div className="memory-actions">
+    <div className="memory-actions" ref={root}>
       <button
         type="button"
         className="memory-more"
@@ -122,11 +187,24 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
         title="Correct this"
         aria-expanded={open}
         aria-controls={groupId}
-        onClick={() => { setOpen((value) => !value); setEditing(false); setError(""); }}
+        onClick={() => { setOpen((value) => !value); setEditing(false); setForm(undefined); setError(""); }}
       >
         <MoreHorizontal size={15} aria-hidden="true" />
       </button>
-      {open && (
+      {open && form === "change" && (
+        <FactForm
+          label="What did you decide instead?"
+          initial={{ text: "", details: { reason: "", ruledOut: "" } }}
+          submitLabel="Save new decision"
+          busy={busy}
+          onSubmit={(text, details) => void run("change", text, details)}
+          onCancel={() => setForm(undefined)}
+        />
+      )}
+      {open && form === "explain" && (
+        <ExplainForm item={item} busy={busy} onSubmit={(details) => void run("explain", undefined, details)} onCancel={() => setForm(undefined)} />
+      )}
+      {open && !form && (
         editing ? (
           <form id={groupId} className="memory-edit" onSubmit={submitEdit}>
             <TextField
@@ -148,6 +226,8 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
               <button key={action} type="button" className="now-link" disabled={busy} onClick={() => void run(action)}>{label}</button>
             ))}
             <button type="button" className="now-link" disabled={busy} onClick={() => { setDraft(item.text); setEditing(true); }}>Edit</button>
+            {decision && <button type="button" className="now-link" disabled={busy} onClick={() => setForm("explain")}>{item.reason || item.ruledOut ? "Edit why" : "Add why"}</button>}
+            {decision && <button type="button" className="now-link" disabled={busy} onClick={() => setForm("change")}>Changed my mind</button>}
             {actions.slice(1).map(({ action, label }) => (
               <button key={`${action}-${label}`} type="button" className="now-link" disabled={busy} onClick={() => void run(action)}>{label}</button>
             ))}
@@ -156,6 +236,25 @@ export function MemoryActions({ item, onChanged, hide = [] }: {
       )}
       {error && <p className="now-error" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** Why a decision was made and what was ruled out. Starts from the user's own words only. */
+function ExplainForm({ item, busy, onSubmit, onCancel }: { item: CorrectableItem; busy: boolean; onSubmit: (details: DecisionDetails) => void; onCancel: () => void }) {
+  const [details, setDetails] = useState<DecisionDetails>({ reason: item.reason ?? "", ruledOut: item.ruledOut ?? "" });
+  return (
+    <form
+      className="fact-edit has-details"
+      aria-label="Why you decided this"
+      onSubmit={(event) => { event.preventDefault(); onSubmit({ reason: details.reason.trim(), ruledOut: details.ruledOut.trim() }); }}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onCancel(); } }}
+    >
+      <DetailFields autoFocus details={details} onChange={setDetails} />
+      <div className="fact-form-actions">
+        <Button type="submit" size="sm" variant="primary" disabled={busy}>Save</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </form>
   );
 }
 
@@ -187,6 +286,20 @@ const KIND_LABELS: Record<MemoryKind, string> = {
   fact: "Fact",
 };
 
+const KIND_ICONS: Record<MemoryKind, LucideIcon> = {
+  objective: Target,
+  decision: Signpost,
+  blocker: OctagonAlert,
+  open_question: CircleHelp,
+  constraint: Ruler,
+  preference: Heart,
+  completed: CircleCheck,
+  finding: Lightbulb,
+  fact: Pin,
+};
+
+const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
+
 const HISTORY_STATUS: Record<string, string> = {
   historical: "Earlier objective",
   superseded: "Superseded",
@@ -195,28 +308,57 @@ const HISTORY_STATUS: Record<string, string> = {
   disputed: "You said not right",
 };
 
-interface MemoryGroup { title: string; items: ProjectMemoryItem[] }
+/** How a group is drawn: one statement, chosen / ruled out cards, icon tiles, or a dated trail. */
+type MemoryForm = "statement" | "decision" | "tile" | "trail";
+interface MemoryGroup { title: string; form: MemoryForm; items: ProjectMemoryItem[] }
 
 function groupItems(items: ProjectMemoryItem[]): { groups: MemoryGroup[]; history: ProjectMemoryItem[] } {
   const take = (kinds: MemoryKind[], statuses: string[]) => items.filter((item) => kinds.includes(item.kind) && statuses.includes(item.status));
   const groups: MemoryGroup[] = [
-    { title: "Current objective", items: take(["objective"], ["current"]) },
-    { title: "Decisions", items: take(["decision"], ["current"]) },
-    { title: "Open items", items: take(["blocker", "open_question"], ["open"]) },
-    { title: "Constraints", items: take(["constraint", "preference"], ["current"]) },
-    { title: "Progress and findings", items: take(["completed", "finding", "fact"], ["recorded"]) },
+    { title: "Current objective", form: "statement", items: take(["objective"], ["current"]) },
+    { title: "Decisions", form: "decision", items: take(["decision"], ["current"]) },
+    { title: "Open items", form: "tile", items: take(["blocker", "open_question"], ["open"]) },
+    { title: "Constraints", form: "tile", items: take(["constraint", "preference"], ["current"]) },
+    { title: "Progress and findings", form: "trail", items: take(["completed", "finding", "fact"], ["recorded"]) },
   ];
   const shown = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
   return { groups: groups.filter((group) => group.items.length), history: items.filter((item) => !shown.has(item.id)) };
 }
 
-/** Memory's "Projects": what Memoprism keeps about each project, with where every item came from. */
-export function ProjectMemorySection() {
-  const memory = useResource(() => api.projectMemory(), [], "project-memory");
+/** One registry project, for a section scoped to it: its id and every name its older records may use. */
+export interface ScopedProject {
+  id: string;
+  name: string;
+  /** Current name and aliases. */
+  names: string[];
+}
+
+/**
+ * What Memoprism keeps about each project, with where every item came from.
+ * With `project`, only that project's memory and agent reports (a project's Context tab).
+ */
+export function ProjectMemorySection({ project }: { project?: ScopedProject } = {}) {
+  const memory = useResource(() => api.projectMemory(project?.id), [project?.id], project ? `project-memory:${project.id}` : "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
   const refresh = async () => {
     await Promise.all([memory.reload(), reports.reload()]);
   };
+
+  if (project) {
+    const keys = new Set(project.names.map((name) => name.trim().toLowerCase()));
+    const scopedReports = {
+      ...reports,
+      data: reports.data?.filter((report) => keys.has(report.projectKey.trim().toLowerCase()) || (report.projectName !== undefined && keys.has(report.projectName.trim().toLowerCase()))),
+    };
+    // Scoped to one project, the backend answers with one entry or none.
+    const entry = memory.data && (memory.data[0] ?? { project: { id: project.id, key: project.name.toLowerCase(), name: project.name, aliases: [] }, items: [] });
+    return (
+      <div className="project-memory">
+        <ScopedMemory entry={entry} memory={memory} onChanged={refresh} />
+        <AgentReports resource={scopedReports} onChanged={refresh} title="Updates from AI apps" />
+      </div>
+    );
+  }
 
   return (
     <div className="project-memory">
@@ -227,7 +369,7 @@ export function ProjectMemorySection() {
             <p>Objectives, decisions and open items Memoprism keeps per project. Each says where it came from; correct anything that's wrong.</p>
           </div>
         </div>
-        {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Retry</Button></p>}
+        {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
         {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
         {memory.data && (memory.data.length
           ? memory.data.map((entry) => <ProjectMemoryCard key={entry.project.key} entry={entry} onChanged={refresh} />)
@@ -238,55 +380,185 @@ export function ProjectMemorySection() {
   );
 }
 
+/** "What Memoprism has learned" on a project's About tab. */
+function ScopedMemory({ entry, memory, onChanged }: {
+  entry: ProjectMemory | null | undefined;
+  memory: Pick<ReturnType<typeof useResource<ProjectMemory[]>>, "error" | "loading" | "data" | "reload">;
+  onChanged: () => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <section className="about-tab-part" aria-labelledby="project-learned-title">
+      <div className="about-tab-part-head">
+        <span className="about-part-icon is-local" aria-hidden="true"><BookMarked size={20} /></span>
+        <div>
+          <h2 id="project-learned-title">What Memoprism has learned</h2>
+          <p>Objectives, decisions and open items Memoprism keeps for this project. Each says where it came from; correct anything that's wrong.</p>
+        </div>
+        {entry && !adding && <AddButton name={entry.project.name} onClick={() => setAdding(true)} />}
+      </div>
+      {memory.error && <p className="notice error" role="alert">{memory.error} <Button variant="secondary" size="sm" onClick={() => void memory.reload()}>Try again</Button></p>}
+      {memory.loading && !memory.data && <p className="field-hint" role="status">Loading project memory…</p>}
+      {entry && (
+        <article className="project-memory-card is-bare" aria-label={`${entry.project.name} memory`}>
+          <MemoryBody entry={entry} adding={adding} onAdding={setAdding} onChanged={onChanged} />
+        </article>
+      )}
+    </section>
+  );
+}
+
+function AddButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return <Button variant="secondary" size="sm" icon={<Plus size={15} />} aria-label={`Add to ${name}`} onClick={onClick}>Add</Button>;
+}
+
 function ProjectMemoryCard({ entry, onChanged }: { entry: ProjectMemory; onChanged: () => Promise<void> }) {
-  const { groups, history } = groupItems(entry.items);
   const [adding, setAdding] = useState(false);
   const headingId = useId();
   return (
     <article className="project-memory-card" aria-labelledby={headingId}>
       <header>
         <h3 id={headingId}>{entry.project.name}</h3>
-        {!adding && <Button variant="secondary" size="sm" icon={<Plus size={15} />} aria-label={`Add to ${entry.project.name}`} onClick={() => setAdding(true)}>Add</Button>}
+        {!adding && <AddButton name={entry.project.name} onClick={() => setAdding(true)} />}
       </header>
-      {adding && <AddMemoryForm project={entry.project.id} name={entry.project.name} onDone={async (added) => { setAdding(false); if (added) await onChanged(); }} />}
-      {groups.length === 0 && !adding && <p className="field-hint">Nothing kept for this project yet.</p>}
-      {groups.map((group) => (
-        <div key={group.title} className="project-memory-group">
-          <h4>{group.title}</h4>
-          <ul>{group.items.map((item) => <MemoryRow key={item.id} item={item} onChanged={onChanged} />)}</ul>
-        </div>
-      ))}
-      {history.length > 0 && (
-        <details className="project-memory-history">
-          <summary>History ({history.length})</summary>
-          <ul>{history.map((item) => <MemoryRow key={item.id} item={item} onChanged={onChanged} historical />)}</ul>
-        </details>
-      )}
+      <MemoryBody entry={entry} adding={adding} onAdding={setAdding} onChanged={onChanged} />
     </article>
   );
 }
 
-function MemoryRow({ item, onChanged, historical = false }: { item: ProjectMemoryItem; onChanged: () => Promise<void>; historical?: boolean }) {
-  const words = provenanceWords(item.provenance, item.sourceAgentName);
-  const badge = item.provenance === "user_confirmed" ? "user" : item.provenance === "agent_reported" ? "agent" : item.provenance;
-  const meta = [
-    historical ? KIND_LABELS[item.kind] : item.kind === "blocker" ? "Blocker" : undefined,
-    historical ? HISTORY_STATUS[item.status] ?? item.status : undefined,
-    `last seen ${relativeSeconds(item.lastSupportedAt)}`,
-  ].filter(Boolean).join(" · ");
+const ACTIVE_STATUSES = new Set(["current", "open", "recorded", "stale"]);
+
+/** How settled a decision is, from who says so: only the user's own word is a plain "Chosen". */
+export function decisionLabel(provenance: MemoryProvenance): string {
+  return provenance === "user_confirmed" ? "Chosen" : provenance === "agent_reported" ? "Reported choice" : "Likely chosen";
+}
+
+interface Conflict { text?: string; kind?: MemoryKind }
+
+/** What an item disagrees with, unless that other item is already settled. */
+export function conflictOf(item: ProjectMemoryItem, items: ProjectMemoryItem[]): Conflict | undefined {
+  if (!item.conflictsWith || !ACTIVE_STATUSES.has(item.status)) return undefined;
+  const other = items.find(({ id }) => id === item.conflictsWith);
+  return other && !ACTIVE_STATUSES.has(other.status) ? undefined : { text: other?.text, kind: other?.kind };
+}
+
+/** What to do about it. Something reported done against an open item is not a contradiction: resolving settles it. */
+function conflictAdvice(item: ProjectMemoryItem, other: Conflict): string {
+  return item.kind === "completed" && (other.kind === "blocker" || other.kind === "open_question")
+    ? "If it's done, mark the other one resolved. If it isn't, mark this Not right."
+    : "Keep the one that's right and mark the other Not right.";
+}
+
+function MemoryBody({ entry, adding, onAdding, onChanged }: { entry: ProjectMemory; adding: boolean; onAdding: (adding: boolean) => void; onChanged: () => Promise<void> }) {
+  const { groups, history } = groupItems(entry.items);
   return (
-    <li className="project-memory-item">
-      <div>
-        <strong>{item.text}</strong>
-        {item.reasoning && <p>Because {item.reasoning.replace(/^because\s+/i, "")}</p>}
-        <small>{meta}</small>
+    <>
+      {adding && <AddMemoryForm project={entry.project.id} name={entry.project.name} onDone={async (added) => { onAdding(false); if (added) await onChanged(); }} />}
+      {groups.length === 0 && !adding && <p className="fact-empty">Nothing kept for this project yet.</p>}
+      {groups.map((group) => (
+        <div key={group.title} className="project-memory-group">
+          <h4>{group.title}</h4>
+          <ul className={`memory-form is-${group.form}`}>
+            {group.items.map((item) => <MemoryEntry key={item.id} item={item} form={group.form} conflict={conflictOf(item, entry.items)} onChanged={onChanged} />)}
+          </ul>
+        </div>
+      ))}
+      {history.length > 0 && (
+        <details className="project-memory-history">
+          <summary><ChevronRight size={15} aria-hidden="true" />History ({history.length})</summary>
+          <ul className="memory-form is-trail">
+            {history.map((item) => <MemoryEntry key={item.id} item={item} form="trail" historical conflict={conflictOf(item, entry.items)} onChanged={onChanged} />)}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
+/** Where an item came from, always in words. */
+function Source({ item }: { item: ProjectMemoryItem }) {
+  const Icon = PROVENANCE_ICONS[item.provenance];
+  return <span className={`memory-source is-${item.provenance}`}><Icon size={14} aria-hidden="true" /><span>{provenanceWords(item.provenance, item.sourceAgentName)}</span></span>;
+}
+
+/** One stored item: what it says, where it came from, when it was last seen, and its corrections. */
+function MemoryEntry({ item, form, conflict, onChanged, historical = false }: {
+  item: ProjectMemoryItem;
+  form: MemoryForm;
+  conflict?: Conflict;
+  onChanged: () => Promise<void>;
+  historical?: boolean;
+}) {
+  const Icon = KIND_ICONS[item.kind];
+  const status = historical ? (item.changedAt ? "You changed your mind; AI apps don't get it" : HISTORY_STATUS[item.status] ?? item.status) : undefined;
+  const facts = (
+    <small className="memory-facts">
+      {form !== "decision" && form !== "statement" && <strong>{KIND_LABELS[item.kind]}</strong>}
+      {status && <span className={item.status === "stale" ? "is-stale" : undefined}>{status}</span>}
+      <Source item={item} />
+      <span>last seen {relativeSeconds(item.lastSupportedAt)}</span>
+    </small>
+  );
+  const evidence = item.provenance === "inferred" && (
+    <EvidenceLinks sources={item.evidence.flatMap(({ label, at }) => (label && at ? [{ label, at }] : [])).slice(0, 3)} />
+  );
+  const conflictNote = conflict && (
+    <p className="memory-conflict">
+      <GitCompareArrows size={16} aria-hidden="true" />
+      <span><strong>Conflicts with {conflict.text ? `“${conflict.text}”` : "another item"}.</strong> {conflictAdvice(item, conflict)}</span>
+    </p>
+  );
+  const actions = <MemoryActions item={item} onChanged={() => onChanged()} />;
+  const className = `project-memory-entry${conflict ? " is-conflict" : ""}`;
+
+  if (form === "decision") {
+    return (
+      <li className={`${className} decision-card`}>
+        <DecisionSides item={item} />
+        {conflictNote}
+        <div className="decision-foot">
+          <div>{facts}{evidence}</div>
+          {actions}
+        </div>
+      </li>
+    );
+  }
+  return (
+    <li className={`${className} kind-${item.kind}`}>
+      <span className="memory-icon" aria-hidden="true"><Icon size={form === "trail" ? 15 : 18} /></span>
+      <div className="memory-body">
+        {form === "trail" && facts}
+        <strong className="memory-text">{item.text}</strong>
+        <DecisionWhy item={item} />
+        {form !== "trail" && facts}
+        {evidence}
+        {conflictNote}
       </div>
-      <span className={`provenance ${badge}`}>
-        {item.provenance === "user_confirmed" && <Check size={13} aria-hidden="true" />}
-        {words}
-      </span>
-      <MemoryActions item={item} onChanged={() => onChanged()} />
+      {actions}
     </li>
+  );
+}
+
+/** What was chosen against what was ruled out, and why. Only the user's own reason is quoted. */
+function DecisionSides({ item }: { item: ProjectMemoryItem }) {
+  const settled = item.provenance === "user_confirmed";
+  const why = item.reason ?? item.reasoning;
+  return (
+    <>
+      <div className={`decision-sides${item.ruledOut ? " has-both" : ""}`}>
+        <div className={`decision-side is-chosen${settled ? "" : " is-unconfirmed"}`}>
+          <span className="decision-mark" aria-hidden="true">{settled ? <Check size={15} /> : <Signpost size={14} />}</span>
+          <div><small>{decisionLabel(item.provenance)} </small><strong className="decision-text">{item.text}</strong></div>
+        </div>
+        {item.ruledOut && (
+          <div className="decision-side is-ruled-out">
+            <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+            <div><small>Ruled out: </small><s className="decision-text">{item.ruledOut}</s></div>
+          </div>
+        )}
+      </div>
+      {why && <p className="decision-reason"><small>Why: </small>{item.reason ? <q>{why}</q> : why}</p>}
+    </>
   );
 }
 
@@ -295,6 +567,7 @@ const ADD_KINDS: MemoryKind[] = ["decision", "blocker", "open_question", "object
 function AddMemoryForm({ project, name, onDone }: { project: string; name: string; onDone: (added: boolean) => Promise<void> | void }) {
   const [kind, setKind] = useState<MemoryKind>("decision");
   const [text, setText] = useState("");
+  const [details, setDetails] = useState<DecisionDetails>({ reason: "", ruledOut: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
@@ -303,7 +576,10 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
     setBusy(true);
     setError("");
     try {
-      await api.addProjectMemory(project, kind, text.trim());
+      const why = { reason: details.reason.trim(), ruledOut: details.ruledOut.trim() };
+      await (kind === "decision" && (why.reason || why.ruledOut)
+        ? api.addProjectMemory(project, kind, text.trim(), why)
+        : api.addProjectMemory(project, kind, text.trim()));
       await onDone(true);
     } catch (cause) {
       setError(errorMessage(cause));
@@ -314,6 +590,7 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
     <form className="project-memory-add" aria-label={`Add to ${name}`} onSubmit={(event) => void submit(event)}>
       <Select size="sm" label="Kind" options={ADD_KINDS.map((value) => ({ value, label: KIND_LABELS[value] }))} value={kind} onChange={(value) => setKind(value as MemoryKind)} />
       <TextField size="sm" label="What should Memoprism keep?" required autoFocus maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
+      {kind === "decision" && <div className="fact-edit has-details"><DetailFields details={details} onChange={setDetails} /></div>}
       <div className="inline-actions">
         <Button variant="ghost" size="sm" onClick={() => void onDone(false)}>Cancel</Button>
         <Button type="submit" variant="primary" size="sm" disabled={busy || !text.trim()}>Save</Button>
@@ -323,17 +600,18 @@ function AddMemoryForm({ project, name, onDone }: { project: string; name: strin
   );
 }
 
-const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" | "constraints"; label: string }[] = [
-  { key: "completed", label: "Done" },
-  { key: "decisions", label: "Decisions" },
-  { key: "openItems", label: "Open" },
-  { key: "resolved", label: "Resolved" },
-  { key: "constraints", label: "Constraints" },
+const REPORT_LISTS: { key: "completed" | "decisions" | "openItems" | "resolved" | "constraints"; label: string; icon: LucideIcon }[] = [
+  { key: "completed", label: "Done", icon: CircleCheck },
+  { key: "decisions", label: "Decisions", icon: Signpost },
+  { key: "openItems", label: "Open", icon: CircleHelp },
+  { key: "resolved", label: "Resolved", icon: Check },
+  { key: "constraints", label: "Constraints", icon: Ruler },
 ];
 
-function AgentReports({ resource, onChanged }: {
-  resource: ReturnType<typeof useResource<AgentProjectReport[]>>;
+function AgentReports({ resource, onChanged, title = "Updates from AI apps" }: {
+  resource: Pick<ReturnType<typeof useResource<AgentProjectReport[]>>, "data" | "error">;
   onChanged: () => Promise<void>;
+  title?: string;
 }) {
   const [busyId, setBusyId] = useState<string>();
   const [error, setError] = useState("");
@@ -351,41 +629,48 @@ function AgentReports({ resource, onChanged }: {
   };
   const reports = resource.data ?? [];
   return (
-    <section className="panel profile-section" aria-labelledby="agent-reports-title">
-      <div className="panel-header">
+    <section className="about-tab-part" aria-labelledby="agent-reports-title">
+      <div className="about-tab-part-head">
+        <span className="about-part-icon is-reported" aria-hidden="true"><Bot size={20} /></span>
         <div>
-          <h2 id="agent-reports-title">Agent reports</h2>
+          <h2 id="agent-reports-title">{title}</h2>
           <p>
-            Unverified. Connected agents you allowed to post project updates sent these; Memoprism hasn't checked them against your activity,
+            Unverified. Connected AI apps you allowed to report progress sent these; Memoprism hasn't checked them against your activity,
             so what they say shows as “reported by” until you confirm it. Deleting a report also removes anything only it supported.
           </p>
         </div>
       </div>
       {resource.error && <p className="notice error" role="alert">{resource.error}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      {resource.data && !reports.length && <p className="field-hint">No agent has reported on a project.</p>}
+      {resource.data && !reports.length && <p className="fact-empty">No AI app has reported on a project.</p>}
       {reports.length > 0 && (
         <ul className="agent-reports">
           {reports.map((report) => (
             <li key={report.id}>
-              <div>
-                <strong>{report.clientName}</strong>
-                <small>{[report.projectName ?? report.projectKey, relativeSeconds(report.receivedAt)].join(" · ")}</small>
-                {report.summary && <p>{report.summary}</p>}
-                {REPORT_LISTS.filter(({ key }) => report[key].length).map(({ key, label }) => (
-                  <p key={key}><span className="agent-report-label">{label}:</span> {report[key].join("; ")}</p>
-                ))}
-              </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<Trash2 size={15} />}
-                disabled={busyId === report.id}
-                aria-label={`Delete report from ${report.clientName}, ${relativeSeconds(report.receivedAt)}`}
-                onClick={() => void remove(report)}
-              >
-                Delete
-              </Button>
+              <header>
+                <div className="report-from">
+                  <strong>{report.clientName}</strong>
+                  <span className="report-unverified">Unverified</span>
+                  <small>{[report.projectName ?? report.projectKey, relativeSeconds(report.receivedAt)].join(" · ")}</small>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<Trash2 size={15} />}
+                  disabled={busyId === report.id}
+                  aria-label={`Delete report from ${report.clientName}, ${relativeSeconds(report.receivedAt)}`}
+                  onClick={() => void remove(report)}
+                >
+                  Delete
+                </Button>
+              </header>
+              {report.summary && <p className="report-summary">{report.summary}</p>}
+              {REPORT_LISTS.filter(({ key }) => report[key].length).map(({ key, label, icon: Icon }) => (
+                <div key={key} className="report-list">
+                  <span className="report-list-label"><Icon size={14} aria-hidden="true" />{label}: </span>
+                  <ul>{report[key].map((text, index) => <li key={index}>{text}</li>)}</ul>
+                </div>
+              ))}
             </li>
           ))}
         </ul>

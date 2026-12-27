@@ -207,7 +207,7 @@ const css = /* css */ `
   --h: 40px;
   --px: 16px;
   --gap: 8px;
-  --fs: 14px;
+  --fs: 15px;
   --icon: 18px;
   --radius: var(--aui-radius, 12px);
 
@@ -228,6 +228,8 @@ const css = /* css */ `
   letter-spacing: -0.01em;
   max-width: 100%;
   min-width: 0;
+  /* The label clips, so a flex row would otherwise squeeze a button down to its icon or first letter */
+  flex-shrink: 0;
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
@@ -247,7 +249,7 @@ const css = /* css */ `
   --h: 32px;
   --px: 12px;
   --gap: 6px;
-  --fs: 13px;
+  --fs: 14px;
   --icon: 16px;
   --radius: calc(var(--aui-radius, 12px) - 2px);
 }
@@ -255,7 +257,7 @@ const css = /* css */ `
   --h: 48px;
   --px: 20px;
   --gap: 10px;
-  --fs: 15px;
+  --fs: 16px;
   --icon: 20px;
   --radius: calc(var(--aui-radius, 12px) + 2px);
 }

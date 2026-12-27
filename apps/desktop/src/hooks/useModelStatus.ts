@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { errorMessage } from "../lib/errors";
 import type { ModelStatus } from "../types";
 
 /**
@@ -21,7 +22,7 @@ export function useModelStatus(pollMs = 5_000) {
           setError(undefined);
         }
       } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : String(cause));
+        if (active) setError(errorMessage(cause));
       }
     };
     void refresh();

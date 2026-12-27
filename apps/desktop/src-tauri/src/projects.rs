@@ -1,8 +1,10 @@
 //! The one list of the user's projects.
 //!
-//! Model-inferred projects are combined with the user's typed project corrections
-//! (add, rename, retire) and with free-text notes that retire a project. Memory,
-//! Threads, MCP `get_projects` and profile refresh all read this list.
+//! The stored project registry ([`crate::project_registry`]) is the source of
+//! truth: [`resolved`] reads it. [`effective_projects`] (model-inferred names
+//! combined with the user's typed corrections and notes) is only the input the
+//! registry sync reads to discover and migrate names. Memory, Threads, MCP
+//! `get_projects`, sessions and profile refresh all read [`resolved`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,8 +21,10 @@ const MAX_RENAME_STEPS: usize = 32;
 /// Longest project name a correction may store.
 pub const MAX_PROJECT_NAME_CHARS: usize = 120;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Project {
+    /// Registry id (`prj_…`); empty for a project not read from the registry.
+    pub id: String,
     /// Current name: thread ids and the Memory row use it.
     pub name: String,
     /// Earlier names (renamed or merged), matched against old activity.
@@ -31,6 +35,140 @@ pub struct Project {
     pub renamed: Option<(String, String)>,
     /// The model's own name for it, if the model inferred it (used to hide it).
     pub model_name: Option<String>,
+    /// The user's folder, repository, domain and URL-prefix rules.
+    pub associations: Vec<AssociationRule>,
+}
+
+/// A user-set association: evidence matching an `include` rule is attributed
+/// to the project; evidence matching an `exclude` rule never is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssociationRule {
+    /// `folder`, `repository`, `domain` or `urlPrefix`.
+    pub kind: String,
+    pub value: String,
+    pub include: bool,
+}
+
+impl AssociationRule {
+    /// The local path of a folder or repository rule (not a URL), without a
+    /// trailing slash.
+    fn local_path(&self) -> Option<&str> {
+        (matches!(self.kind.as_str(), "folder" | "repository") && !self.value.contains("://"))
+            .then(|| self.value.trim_end_matches('/'))
+    }
+
+    /// The last path component of a folder or repository rule: the
+    /// workspace name editors put in their titles.
+    fn base(&self) -> Option<&str> {
+        let base = self
+            .local_path()?
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".git");
+        (!base.is_empty()).then_some(base)
+    }
+
+    /// Whether `event` is evidence this rule names. Absolute paths are never
+    /// stored for editor saves or commits (their titles read
+    /// "<workspace> — …"), so a folder or repository also matches by its
+    /// last path component as the workspace name, but only when the title
+    /// carries no path of its own (a full path must match in full) and the
+    /// name is not in `ambiguous` (see [`ambiguous_bases`]).
+    pub fn matches(
+        &self,
+        event: &crate::models::ActivityEvent,
+        ambiguous: &std::collections::HashSet<String>,
+    ) -> bool {
+        let url = event.url.as_deref().unwrap_or_default();
+        match self.kind.as_str() {
+            "domain" => url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+                .is_some_and(|host| {
+                    host == self.value || host.ends_with(&format!(".{}", self.value))
+                }),
+            "urlPrefix" => !url.is_empty() && url.starts_with(&self.value),
+            "folder" | "repository" => {
+                let Some(path) = self.local_path() else {
+                    let prefix = self.value.trim_end_matches(".git");
+                    return !url.is_empty() && url.starts_with(prefix);
+                };
+                let base = self.base().filter(|base| !ambiguous.contains(*base));
+                let titles = [event.window_title.as_deref(), event.page_title.as_deref()];
+                titles.into_iter().flatten().any(|title| {
+                    if path.len() > 1 && contains_path(title, path) {
+                        return true;
+                    }
+                    path_tokens(title).next().is_none()
+                        && base.is_some_and(|base| title.starts_with(&format!("{base} — ")))
+                })
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `title` contains `path` as a whole path (not a prefix of a
+/// longer name: `/code/api` is not in `/code/api-v2`).
+fn contains_path(title: &str, path: &str) -> bool {
+    title.match_indices(path).any(|(at, _)| {
+        title[at + path.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '-' | '_' | '.')))
+    })
+}
+
+/// Absolute paths (`/…` or `~/…`) a title carries.
+fn path_tokens(title: &str) -> impl Iterator<Item = &str> {
+    title
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | '[' | ']'))
+        .map(|token| token.trim_end_matches([',', ';', ':']))
+        .filter(|token| (token.starts_with('/') && token.len() > 1) || token.starts_with("~/"))
+}
+
+/// Workspace names a folder or repository rule must not match by alone:
+/// two rules (of any projects) whose different paths share the last
+/// component, or a rule whose last component also names a different folder
+/// seen as a full path in `events`.
+pub fn ambiguous_bases<'a>(
+    rules: impl IntoIterator<Item = &'a AssociationRule>,
+    events: &[crate::models::ActivityEvent],
+) -> std::collections::HashSet<String> {
+    let mut paths: std::collections::HashMap<&str, std::collections::HashSet<&str>> =
+        std::collections::HashMap::new();
+    for rule in rules {
+        if let (Some(path), Some(base)) = (rule.local_path(), rule.base()) {
+            paths.entry(base).or_default().insert(path);
+        }
+    }
+    let seen = events
+        .iter()
+        .flat_map(|event| [event.window_title.as_deref(), event.page_title.as_deref()])
+        .flatten()
+        .flat_map(path_tokens)
+        .collect::<std::collections::HashSet<_>>();
+    paths
+        .into_iter()
+        .filter(|(base, rule_paths)| {
+            rule_paths.len() > 1
+                || seen.iter().any(|seen| {
+                    let seen = seen.trim_end_matches('/');
+                    let names_base = seen
+                        .split('/')
+                        .any(|part| part.trim_end_matches(".git") == *base);
+                    names_base
+                        && !rule_paths.iter().any(|path| {
+                            seen == *path
+                                || seen
+                                    .strip_prefix(path)
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                })
+        })
+        .map(|(base, _)| base.to_string())
+        .collect()
 }
 
 /// A project the user retired; removing the correction restores it.
@@ -42,8 +180,16 @@ pub struct RetiredProject {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedProjects {
+    /// Confirmed projects: listed, shared with agents (per allowlist).
     pub active: Vec<Project>,
+    /// Retired names (archived projects), never shared or listed as current.
     pub retired: Vec<RetiredProject>,
+    /// Suggested projects: used for session attribution only, so their
+    /// evidence accumulates; never listed to agents or as confirmed.
+    pub suggested: Vec<Project>,
+    /// Archived projects: readable in the app, not served to agents, no new
+    /// session attribution.
+    pub archived: Vec<Project>,
 }
 
 impl ResolvedProjects {
@@ -60,16 +206,11 @@ pub(crate) fn project_key(name: &str) -> String {
     normalized_words(name)
 }
 
-/// Whether an agent's project allowlist (project keys; `None` = every
-/// project) covers `project` by its current or an earlier name, so a rename
-/// keeps access. A key of a retired or unknown project matches nothing.
+/// Whether an agent's project allowlist (registry project ids; `None` =
+/// every project) covers `project`. Ids survive renames, so a rename keeps
+/// access; a recreated project has a new id, so it does not regain access.
 pub(crate) fn allowlist_covers(allowlist: Option<&[String]>, project: &Project) -> bool {
-    allowlist.is_none_or(|keys| {
-        std::iter::once(&project.name)
-            .chain(&project.aliases)
-            .map(|name| project_key(name))
-            .any(|key| !key.is_empty() && keys.contains(&key))
-    })
+    allowlist.is_none_or(|ids| !project.id.is_empty() && ids.contains(&project.id))
 }
 
 struct Rename<'a> {
@@ -224,6 +365,7 @@ pub fn effective_projects(
                     added_by: added_by.map(str::to_string),
                     renamed: rename.map(|r| (r.id.to_string(), passed_last(&passed))),
                     model_name: added_by.is_none().then(|| candidate.to_string()),
+                    ..Default::default()
                 });
             }
         }
@@ -235,7 +377,11 @@ pub fn effective_projects(
             name: correction.subject.trim().to_string(),
         })
         .collect();
-    ResolvedProjects { active, retired }
+    ResolvedProjects {
+        active,
+        retired,
+        ..Default::default()
+    }
 }
 
 /// The name a rename replaced: the last name before the final one.
@@ -256,20 +402,89 @@ pub fn ask_profile(db: &Database) -> AppResult<(ProfileDocument, Vec<UserCorrect
     Ok((profile, notes(db.corrections()?)))
 }
 
-/// The stored profile's projects resolved with the stored corrections and settings.
+/// The user's projects from the registry, under the current exclusions.
 pub fn resolved(db: &Database) -> AppResult<ResolvedProjects> {
     resolved_in(&db.conn())
 }
 
-/// [`resolved`] read on `conn`, e.g. inside a write transaction.
+/// [`resolved`] read on `conn`, e.g. inside a write transaction. Registry
+/// projects in registry order (pinned first, then oldest first); a project
+/// whose name names an excluded app or site is left out, and so are such
+/// aliases. The legacy fields (`added_by`, `renamed`, `model_name`) are
+/// filled from the matching [`effective_projects`] entry, for the Memory
+/// page's correction controls.
 pub(crate) fn resolved_in(conn: &rusqlite::Connection) -> AppResult<ResolvedProjects> {
     let settings = crate::db::read_settings(conn)?;
-    Ok(effective_projects(
+    let rules = Exclusions::from_settings(&settings);
+    let corrections = crate::db::read_corrections(conn)?;
+    let legacy = effective_projects(
         &crate::db::read_profile(conn)?.active_projects,
-        &crate::db::read_corrections(conn)?,
+        &corrections,
         &settings.suppressed_profile_items,
-        &Exclusions::from_settings(&settings),
-    ))
+        &rules,
+    );
+    let mut resolved = ResolvedProjects::default();
+    for entry in crate::project_registry::entries_in(conn)? {
+        if rules.mentions_excluded(&entry.name) {
+            continue;
+        }
+        let keys = std::iter::once(&entry.name)
+            .chain(&entry.aliases)
+            .map(|name| project_key(name))
+            .collect::<HashSet<_>>();
+        let matching = legacy.active.iter().find(|project| {
+            std::iter::once(&project.name)
+                .chain(&project.aliases)
+                .any(|name| keys.contains(&project_key(name)))
+        });
+        let project = Project {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            aliases: entry
+                .aliases
+                .iter()
+                .filter(|alias| !rules.mentions_excluded(alias))
+                .cloned()
+                .collect(),
+            added_by: matching.and_then(|project| project.added_by.clone()),
+            renamed: matching.and_then(|project| project.renamed.clone()),
+            model_name: matching.and_then(|project| project.model_name.clone()),
+            associations: entry.associations.clone(),
+        };
+        match entry.status.as_str() {
+            "active" => resolved.active.push(project),
+            "suggested" => resolved.suggested.push(project),
+            "archived" => {
+                let correction_id = corrections
+                    .iter()
+                    .find(|correction| {
+                        correction.kind == CorrectionKind::ProjectRetire
+                            && keys.contains(&project_key(&correction.subject))
+                    })
+                    .map(|correction| correction.id.clone())
+                    .unwrap_or_else(|| entry.id.clone());
+                resolved.retired.push(RetiredProject {
+                    correction_id,
+                    name: entry.name.clone(),
+                });
+                resolved.archived.push(project);
+            }
+            _ => {}
+        }
+    }
+    Ok(resolved)
+}
+
+/// The projects session reconstruction attributes evidence to: confirmed
+/// projects first (they win ties), then suggested ones so their evidence
+/// accumulates. Archived projects get no new attribution.
+pub(crate) fn attribution_projects(db: &Database) -> AppResult<Vec<Project>> {
+    let resolved = resolved(db)?;
+    Ok(resolved
+        .active
+        .into_iter()
+        .chain(resolved.suggested)
+        .collect())
 }
 
 /// Free-text notes only. Memory, prompts and agents read projects from the

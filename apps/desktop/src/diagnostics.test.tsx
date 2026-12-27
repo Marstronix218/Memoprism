@@ -19,10 +19,10 @@ it("keeps diagnostics off by default and requires review before opening mail", a
   render(<Settings />);
   expect(screen.getByRole("switch", { name: /Keep crash reports/ })).not.toBeChecked();
   expect(screen.getByRole("switch", { name: /Keep usage counts/ })).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Review report" })).toBeDisabled();
   fireEvent.click(screen.getByRole("switch", { name: /Keep crash reports/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Review diagnostic report" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Review diagnostic report" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Review report" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Review report" }));
   expect(await screen.findByRole("dialog", { name: "Review diagnostic report" })).toBeInTheDocument();
   expect(screen.getByLabelText("Diagnostic report contents")).toHaveTextContent('"crashes": 1');
   expect(mail).not.toHaveBeenCalled();
@@ -32,7 +32,19 @@ it("keeps diagnostics off by default and requires review before opening mail", a
 
 it("opens feedback without attaching diagnostics", async () => {
   const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
+  vi.spyOn(api, "feedbackAddress").mockResolvedValue("hi@app.example");
   render(<FeedbackButton />);
   fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+  await waitFor(() => expect(mail).toHaveBeenCalledWith());
+});
+
+it("says so before opening a draft when this build has no feedback address", async () => {
+  vi.spyOn(api, "feedbackAddress").mockResolvedValue(null);
+  const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
+  render(<FeedbackButton />);
+  fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
+  expect(await screen.findByRole("dialog", { name: "Send feedback" })).toHaveTextContent("the draft's To field will be empty");
+  expect(mail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Open email draft" }));
   await waitFor(() => expect(mail).toHaveBeenCalledWith());
 });

@@ -140,7 +140,7 @@ export function displayUrl(url: string): string {
     const parsed = new URL(url);
     return `${parsed.hostname.replace(/^www\./, "")}${parsed.pathname === "/" ? "" : parsed.pathname}`;
   } catch {
-    return url;
+    return url.split(/[?#]/, 1)[0];
   }
 }
 

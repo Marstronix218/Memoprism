@@ -198,6 +198,9 @@ pub(crate) struct EvidenceRef {
     pub model_derived: bool,
     /// A short display label (app and title, report source), when cheap and allowed.
     pub label: Option<String>,
+    /// When the activity behind it happened, so the app can open it in
+    /// Activity. Only for events and screen segments the current rules allow.
+    pub at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -223,6 +226,12 @@ pub(crate) struct MemoryItem {
     pub last_supported_at: i64,
     pub updated_at: i64,
     pub user_edited: bool,
+    /// Why the user decided it, and what they ruled out: only their words.
+    pub reason: Option<String>,
+    pub ruled_out: Option<String>,
+    /// When the user changed their mind about it. Kept as history in the app;
+    /// agents never get it.
+    pub changed_at: Option<i64>,
     pub evidence: Vec<EvidenceRef>,
     #[serde(skip)]
     dedupe_key: String,
@@ -347,7 +356,7 @@ pub(crate) fn dedupe_key(text: &str) -> String {
     key_tokens(text).join(" ")
 }
 
-fn jaccard(left: &[String], right: &[String]) -> f64 {
+pub(super) fn jaccard(left: &[String], right: &[String]) -> f64 {
     let left = left.iter().collect::<HashSet<_>>();
     let right = right.iter().collect::<HashSet<_>>();
     let union = left.union(&right).count();
@@ -374,7 +383,10 @@ fn duplicates(kind: MemoryKind, left: &[String], right: &[String]) -> bool {
 
 const ITEM_COLUMNS: &str = "id,project_key,kind,text,dedupe_key,provenance,status,certainty,
     reasoning,source_agent,source_agent_name,superseded_by,resolved_by,conflicts_with,
-    created_at,last_supported_at,updated_at,user_edited";
+    created_at,last_supported_at,updated_at,user_edited,
+    (SELECT d.reason FROM project_decision_details d WHERE d.item_id=project_memory_items.id),
+    (SELECT d.ruled_out FROM project_decision_details d WHERE d.item_id=project_memory_items.id),
+    (SELECT d.changed_at FROM project_decision_details d WHERE d.item_id=project_memory_items.id)";
 
 fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     let kind: String = row.get(2)?;
@@ -399,6 +411,9 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
         last_supported_at: row.get(15)?,
         updated_at: row.get(16)?,
         user_edited: row.get::<_, i64>(17)? != 0,
+        reason: row.get(18)?,
+        ruled_out: row.get(19)?,
+        changed_at: row.get(20)?,
         evidence: Vec::new(),
     })
 }
@@ -441,7 +456,7 @@ fn items_of_kind(
 }
 
 /// The local secret tombstone words are hashed with, created on first use.
-fn tombstone_secret(conn: &Connection) -> AppResult<String> {
+pub(super) fn tombstone_secret(conn: &Connection) -> AppResult<String> {
     let read = |conn: &Connection| -> AppResult<Option<String>> {
         Ok(conn
             .query_row(
@@ -464,7 +479,7 @@ fn tombstone_secret(conn: &Connection) -> AppResult<String> {
 
 /// Keyed hashes of `tokens`, sorted: a tombstone keeps no forgotten words,
 /// yet the same words (and fuzzy overlaps of them) still match.
-fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
+pub(super) fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
     let mut hashed = tokens
         .iter()
         .map(|token| {
@@ -744,6 +759,7 @@ fn record(
             ],
         )?;
         untombstone(conn, &item.project_key, candidate.kind, &item.dedupe_key)?;
+        keep_current(conn, &item.id)?;
         return Ok(Some(item.id.clone()));
     }
     if candidate.provenance == Provenance::AgentReported && !owned_by(item, candidate.agent) {
@@ -785,6 +801,10 @@ fn revive(
     now: i64,
     changes: &mut MemoryChanges,
 ) -> AppResult<()> {
+    // What the user changed their mind about comes back only on their word.
+    if item.changed_at.is_some() {
+        return Ok(());
+    }
     let newer_than = |other: Option<&String>, any_source: bool| -> AppResult<bool> {
         let Some(other) = other else {
             return Ok(true);
@@ -1692,7 +1712,7 @@ pub(crate) fn delete_agent_report(db: &Database, id: &str) -> AppResult<bool> {
 
 // ------------------------------------------------------------- user actions
 
-fn user_text(text: &str, rules: &Exclusions) -> AppResult<String> {
+pub(super) fn user_text(text: &str, rules: &Exclusions) -> AppResult<String> {
     if text.trim().chars().count() > USER_ITEM_MAX_CHARS {
         return Err(AppError::InvalidInput(format!(
             "Keep it under {USER_ITEM_MAX_CHARS} characters."
@@ -1804,6 +1824,7 @@ pub(crate) fn apply_user_action(
                        provenance='user_confirmed',certainty='high',updated_at=?3 WHERE id=?1",
                     params![item.id, item.kind.default_status(), now],
                 )?;
+                keep_current(&tx, &item.id)?;
             }
         }
         tx.commit()?;
@@ -1820,6 +1841,18 @@ pub(crate) fn add_user_item(
     project: &str,
     kind: MemoryKind,
     text: &str,
+    now: i64,
+) -> AppResult<MemoryItem> {
+    add_user_item_with(db, project, kind, text, &DecisionWords::default(), now)
+}
+
+/// [`add_user_item`], and for a decision why and what was ruled out.
+pub(crate) fn add_user_item_with(
+    db: &Database,
+    project: &str,
+    kind: MemoryKind,
+    text: &str,
+    words: &DecisionWords,
     now: i64,
 ) -> AppResult<MemoryItem> {
     let keys = resolve_project(db, project)?;
@@ -1853,11 +1886,181 @@ pub(crate) fn add_user_item(
         .ok_or_else(|| {
             AppError::InvalidInput("There is nothing to remember in that text.".into())
         })?;
+        if kind == MemoryKind::Decision {
+            explain(&tx, &id, words, &rules)?;
+        }
         tx.commit()?;
         id
     };
     item_by_id(db, &id)?
         .ok_or_else(|| AppError::InvalidInput("The item could not be stored.".into()))
+}
+
+/// What the user says about a decision. `None` leaves a field as it is and
+/// empty text clears it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DecisionWords {
+    pub reason: Option<String>,
+    pub ruled_out: Option<String>,
+}
+
+/// Stores why the user decided it and what they ruled out, field by field.
+fn explain(
+    conn: &Connection,
+    id: &str,
+    words: &DecisionWords,
+    rules: &Exclusions,
+) -> AppResult<()> {
+    for (column, value) in [("reason", &words.reason), ("ruled_out", &words.ruled_out)] {
+        let Some(value) = value else { continue };
+        let text = match value.trim() {
+            "" => None,
+            value => Some(user_text(value, rules)?),
+        };
+        conn.execute(
+            &format!(
+                "INSERT INTO project_decision_details(item_id,{column}) VALUES(?1,?2)
+                 ON CONFLICT(item_id) DO UPDATE SET {column}=excluded.{column}"
+            ),
+            params![id, text],
+        )?;
+    }
+    Ok(())
+}
+
+/// The user said it again: it is current, not something they changed.
+fn keep_current(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute(
+        "UPDATE project_decision_details SET changed_at=NULL WHERE item_id=?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+fn require_decision(conn: &Connection, id: &str) -> AppResult<MemoryItem> {
+    let item = load(conn, id)?
+        .ok_or_else(|| AppError::InvalidInput("That memory item no longer exists.".into()))?;
+    if item.kind != MemoryKind::Decision {
+        return Err(AppError::InvalidInput(
+            "Only a decision has a reason or something ruled out.".into(),
+        ));
+    }
+    Ok(item)
+}
+
+/// The user's reason and what they ruled out, for a decision. Saying why makes
+/// a decision Memoprism inferred the user's own.
+pub(crate) fn explain_decision(
+    db: &Database,
+    item_id: &str,
+    words: &DecisionWords,
+    now: i64,
+) -> AppResult<Option<MemoryItem>> {
+    let rules = Exclusions::from_settings(&db.settings()?);
+    {
+        let mut conn = db.conn();
+        let tx = conn.transaction()?;
+        let item = require_decision(&tx, item_id)?;
+        explain(&tx, &item.id, words, &rules)?;
+        tx.execute(
+            "UPDATE project_memory_items SET provenance='user_confirmed',certainty='high',
+               source_agent=NULL,source_agent_name=NULL,updated_at=?2 WHERE id=?1",
+            params![item.id, now],
+        )?;
+        tx.commit()?;
+    }
+    item_by_id(db, item_id)
+}
+
+/// The user changed their mind: `text` is the decision now and the old one
+/// becomes history, with its reason. Unlike an edit it is a new choice, so it
+/// starts without the old reason. Going back to an earlier decision makes that
+/// one current again.
+pub(crate) fn change_decision(
+    db: &Database,
+    item_id: &str,
+    text: &str,
+    words: &DecisionWords,
+    now: i64,
+) -> AppResult<MemoryItem> {
+    let rules = Exclusions::from_settings(&db.settings()?);
+    let text = user_text(text, &rules)?;
+    let key = dedupe_key(&text);
+    let id = {
+        let mut conn = db.conn();
+        let tx = conn.transaction()?;
+        let old = require_decision(&tx, item_id)?;
+        if old.status != "current" {
+            return Err(AppError::InvalidInput(
+                "That decision isn't current any more.".into(),
+            ));
+        }
+        if key.is_empty() || key == old.dedupe_key {
+            return Err(AppError::InvalidInput(
+                "That says the same as the decision you're changing. Use Edit for wording.".into(),
+            ));
+        }
+        untombstone(&tx, &old.project_key, MemoryKind::Decision, &key)?;
+        let earlier: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id,status FROM project_memory_items
+                 WHERE project_key=?1 AND kind='decision' AND dedupe_key=?2",
+                params![old.project_key, key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let id = match earlier {
+            Some((_, status)) if status == "current" => {
+                return Err(AppError::InvalidInput(
+                    "This project already has that decision.".into(),
+                ));
+            }
+            Some((id, _)) => {
+                tx.execute(
+                    "UPDATE project_memory_items SET text=?2,provenance='user_confirmed',
+                       status='current',certainty='high',superseded_by=NULL,conflicts_with=NULL,
+                       source_agent=NULL,source_agent_name=NULL,last_supported_at=?3,updated_at=?3
+                     WHERE id=?1",
+                    params![id, text, now],
+                )?;
+                tx.execute(
+                    "DELETE FROM project_decision_details WHERE item_id=?1",
+                    [&id],
+                )?;
+                id
+            }
+            None => {
+                let id = format!("mem-{}", Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                       status,certainty,created_at,last_supported_at,updated_at,user_edited)
+                     VALUES(?1,?2,'decision',?3,?4,'user_confirmed','current','high',?5,?5,?5,0)",
+                    params![id, old.project_key, text, key, now],
+                )?;
+                id
+            }
+        };
+        explain(&tx, &id, words, &rules)?;
+        // The user held the old one, whoever wrote it down first, so it stays
+        // as their history when the activity behind it expires.
+        tx.execute(
+            "UPDATE project_memory_items SET status='superseded',superseded_by=?2,
+               provenance='user_confirmed',source_agent=NULL,source_agent_name=NULL,updated_at=?3
+             WHERE id=?1",
+            params![old.id, id, now],
+        )?;
+        tx.execute(
+            "INSERT INTO project_decision_details(item_id,changed_at) VALUES(?1,?2)
+             ON CONFLICT(item_id) DO UPDATE SET changed_at=excluded.changed_at",
+            params![old.id, now],
+        )?;
+        let keys = [old.project_key.clone()];
+        apply_lifecycle(&tx, &id, &keys, &[], now, &mut MemoryChanges::default())?;
+        tx.commit()?;
+        id
+    };
+    item_by_id(db, &id)?
+        .ok_or_else(|| AppError::InvalidInput("The decision could not be stored.".into()))
 }
 
 // ---------------------------------------------------------------- reconcile
@@ -1931,11 +2134,15 @@ pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
             break;
         }
     }
+    // A decision the user changed their mind about stays history even when the
+    // one that replaced it is gone.
     let restored = query_items(
         conn,
         &format!(
             "SELECT {ITEM_COLUMNS} FROM project_memory_items
-             WHERE superseded_by IS NOT NULL AND NOT EXISTS (
+             WHERE superseded_by IS NOT NULL
+               AND id NOT IN (SELECT item_id FROM project_decision_details WHERE changed_at IS NOT NULL)
+               AND NOT EXISTS (
                SELECT 1 FROM project_memory_items r
                WHERE r.id=project_memory_items.superseded_by AND r.status<>'disputed')"
         ),
@@ -1944,7 +2151,9 @@ pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         "UPDATE project_memory_items
            SET status='current',superseded_by=NULL,updated_at=CAST(strftime('%s','now') AS INTEGER)
-           WHERE superseded_by IS NOT NULL AND NOT EXISTS (
+           WHERE superseded_by IS NOT NULL
+             AND id NOT IN (SELECT item_id FROM project_decision_details WHERE changed_at IS NOT NULL)
+             AND NOT EXISTS (
              SELECT 1 FROM project_memory_items r
              WHERE r.id=project_memory_items.superseded_by AND r.status<>'disputed');
          UPDATE project_memory_items SET conflicts_with=NULL
@@ -2082,7 +2291,14 @@ fn cited_events(
 /// terminal") is an ordinary word: only an excluded site hides it.
 pub(crate) fn text_excluded(rules: &Exclusions, item: &MemoryItem) -> bool {
     if item.provenance == Provenance::UserConfirmed {
-        rules.mentions_excluded_site(&item.text)
+        [
+            Some(&item.text),
+            item.reason.as_ref(),
+            item.ruled_out.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|text| rules.mentions_excluded_site(text))
     } else {
         rules.mentions_excluded(&item.text)
     }
@@ -2239,6 +2455,7 @@ fn attach_evidence(
         ids
     };
     let labels = labels(conn, &wanted, rules)?;
+    let times = evidence_times(conn, items, &wanted("segment"), rules)?;
     for item in items.iter_mut() {
         item.evidence = by_item
             .remove(&item.id)
@@ -2246,6 +2463,7 @@ fn attach_evidence(
             .into_iter()
             .map(|(ref_kind, ref_id, model_derived)| EvidenceRef {
                 label: labels.get(&(ref_kind.clone(), ref_id.clone())).cloned(),
+                at: times.get(&(ref_kind.clone(), ref_id.clone())).copied(),
                 ref_kind,
                 ref_id,
                 model_derived,
@@ -2253,6 +2471,38 @@ fn attach_evidence(
             .collect();
     }
     Ok(())
+}
+
+/// When the cited events and screen segments happened, keyed by (kind, id).
+/// Anything the current rules exclude (app, site, title, time window or
+/// pause) is left out, also for items the user confirmed.
+fn evidence_times(
+    conn: &Connection,
+    items: &[MemoryItem],
+    segments: &[String],
+    rules: &Exclusions,
+) -> AppResult<HashMap<(String, String), i64>> {
+    let mut times = cited_events(conn, items)?
+        .into_iter()
+        .filter(|(_, event)| !rules.matches_event(event))
+        .filter_map(|(_, event)| Some((("event".into(), event.id?.to_string()), event.occurred_at)))
+        .collect::<HashMap<_, _>>();
+    let ids = segments
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect::<Vec<_>>();
+    times.extend(
+        crate::screen_context::segments_by_id(conn, &ids)?
+            .into_iter()
+            .filter(|segment| super::evidence::segment_allowed(segment, rules))
+            .map(|segment| {
+                (
+                    ("segment".into(), segment.id.to_string()),
+                    segment.started_at,
+                )
+            }),
+    );
+    Ok(times)
 }
 
 /// Short, sanitized labels for evidence links, keyed by (kind, id): one
@@ -2470,6 +2720,144 @@ mod tests {
         apply_agent_report(db, &agent(), "Memoprism", &report, request, at).unwrap()
     }
 
+    fn words(reason: &str, ruled_out: &str) -> DecisionWords {
+        DecisionWords {
+            reason: Some(reason.into()),
+            ruled_out: Some(ruled_out.into()),
+        }
+    }
+
+    #[test]
+    fn a_project_decision_keeps_the_users_reason_and_what_was_ruled_out() {
+        let db = database();
+        let item = add_user_item_with(
+            &db,
+            "Memoprism",
+            MemoryKind::Decision,
+            "Use SQLite for storage",
+            &words("One file to back up", "Postgres"),
+            MON,
+        )
+        .unwrap();
+        assert_eq!(item.reason.as_deref(), Some("One file to back up"));
+        assert_eq!(item.ruled_out.as_deref(), Some("Postgres"));
+        // A field left out stays; empty text clears it.
+        let only_reason = DecisionWords {
+            reason: Some(" ".into()),
+            ruled_out: None,
+        };
+        let item = explain_decision(&db, &item.id, &only_reason, MON + 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (item.reason.as_deref(), item.ruled_out.as_deref()),
+            (None, Some("Postgres"))
+        );
+        // Only decisions have them, and an excluded site is refused.
+        let blocker =
+            add_user_item(&db, "Memoprism", MemoryKind::Blocker, "Signing fails", MON).unwrap();
+        assert!(explain_decision(&db, &blocker.id, &words("x", ""), MON).is_err());
+        let mut settings = db.settings().unwrap();
+        settings.excluded_domains = vec!["secret.example".into()];
+        db.save_settings(&settings).unwrap();
+        assert!(
+            explain_decision(&db, &item.id, &words("seen on secret.example", ""), MON).is_err()
+        );
+        // An exclusion added later hides a decision that names it only there.
+        settings.excluded_domains = vec!["postgres.example".into()];
+        db.save_settings(&settings).unwrap();
+        assert!(item_by_id(&db, &item.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn changing_a_project_decision_keeps_the_old_one_as_history_only() {
+        let db = database();
+        let old = add_user_item_with(
+            &db,
+            "Memoprism",
+            MemoryKind::Decision,
+            "Use SQLite for storage",
+            &words("One file to back up", "Postgres"),
+            MON,
+        )
+        .unwrap();
+        // The same words are an edit, not a change of mind.
+        let same = change_decision(&db, &old.id, "use sqlite for storage", &words("", ""), MON);
+        assert!(same.is_err());
+        // Wording close to the old one is still a new decision.
+        let new = change_decision(
+            &db,
+            &old.id,
+            "Use SQLite for storage with encryption",
+            &words("Client asked for it", ""),
+            MON + 10,
+        )
+        .unwrap();
+        assert_ne!(new.id, old.id);
+        assert_eq!(new.reason.as_deref(), Some("Client asked for it"));
+        assert_eq!(new.ruled_out, None);
+        let old = reload(&db, &old);
+        assert_eq!(old.status, "superseded");
+        assert_eq!(old.superseded_by.as_deref(), Some(new.id.as_str()));
+        assert_eq!(old.changed_at, Some(MON + 10));
+        assert_eq!(old.reason.as_deref(), Some("One file to back up"));
+        assert!(change_decision(&db, &old.id, "Use Postgres", &words("", ""), MON).is_err());
+
+        // Forgetting the new one doesn't bring back a choice the user left.
+        apply_user_action(&db, &new.id, UserAction::Forget, MON + 20).unwrap();
+        assert_eq!(reload(&db, &old).status, "superseded");
+        // Neither does activity that looks like the old one.
+        infer(
+            &db,
+            "later",
+            MON + DAY,
+            ClaimKind::Decision,
+            "Use SQLite for storage",
+        );
+        assert_eq!(reload(&db, &old).status, "superseded");
+        // The user's own word does.
+        let again = add_user_item(
+            &db,
+            "Memoprism",
+            MemoryKind::Decision,
+            "Use SQLite for storage",
+            MON + 2 * DAY,
+        )
+        .unwrap();
+        assert_eq!((again.id, again.changed_at), (old.id.clone(), None));
+        assert_eq!(reload(&db, &old).status, "current");
+        // Deleting an item takes its details with it.
+        apply_user_action(&db, &old.id, UserAction::Forget, MON + 3 * DAY).unwrap();
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM project_decision_details"),
+            0
+        );
+    }
+
+    #[test]
+    fn going_back_to_an_earlier_decision_makes_that_one_current() {
+        let db = database();
+        let first = infer(&db, "a", MON, ClaimKind::Decision, "Use SQLite for storage");
+        let second =
+            change_decision(&db, &first.id, "Use Postgres", &words("Scale", ""), MON + 1).unwrap();
+        // What Memoprism inferred and the user changed is their history now.
+        assert_eq!(reload(&db, &first).provenance, Provenance::UserConfirmed);
+        let back = change_decision(
+            &db,
+            &second.id,
+            "Use SQLite for storage",
+            &words("Simpler", "Postgres"),
+            MON + 2,
+        )
+        .unwrap();
+        assert_eq!(back.id, first.id);
+        assert_eq!((back.status.as_str(), back.changed_at), ("current", None));
+        assert_eq!(back.reason.as_deref(), Some("Simpler"));
+        let second = reload(&db, &second);
+        assert_eq!(second.status, "superseded");
+        assert_eq!(second.superseded_by, Some(back.id));
+    }
+
     #[test]
     fn an_item_citing_a_now_blocked_screen_segment_is_hidden() {
         let db = database();
@@ -2511,6 +2899,38 @@ mod tests {
     }
 
     #[test]
+    fn evidence_opens_in_activity_only_while_exclusions_allow_it() {
+        let db = database();
+        let (stored, event) = session(&db, "collector", MON);
+        let text = "Collector settings page has two tabs";
+        let summary = ValidatedSummary {
+            claims: vec![claim(ClaimKind::Finding, text, event)],
+            ..Default::default()
+        };
+        apply_session_summary(&db.conn(), &stored, &summary, &[], MON).unwrap();
+        let item = find(&db, MemoryKind::Finding, text).expect("stored");
+        let occurred_at = count(
+            &db,
+            &format!("SELECT occurred_at FROM activity_events WHERE id={event}"),
+        );
+        assert_eq!(item.evidence[0].at, Some(occurred_at));
+        // A confirmed item outlives an exclusion; the way to its activity does not.
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET provenance='user_confirmed' WHERE id=?1",
+                [&item.id],
+            )
+            .unwrap();
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Code".into()];
+            Ok(())
+        })
+        .unwrap();
+        let item = find(&db, MemoryKind::Finding, text).expect("confirmed");
+        assert!(item.evidence.iter().all(|reference| reference.at.is_none()));
+    }
+
+    #[test]
     fn concurrent_reports_with_one_request_id_store_once() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("memoprism.sqlite3");
@@ -2522,6 +2942,11 @@ mod tests {
             };
             db.commit_profile_refresh(&profile, &[], "2026-12-21", "manual", None)
                 .unwrap();
+            // On a fresh install the model's projects are suggestions; agents
+            // can report on a project only once the user accepts it.
+            let suggested = crate::project_registry::list_projects(&db, false).unwrap();
+            assert_eq!(suggested[0].status, "suggested");
+            crate::project_registry::accept_suggestion(&db, &suggested[0].id).unwrap();
         }
         let body = AgentReport {
             completed: vec!["Wrote the collector tests".into()],

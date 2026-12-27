@@ -1,61 +1,76 @@
-import { ArrowUp, ArrowUpRight, Check, ChevronDown, ChevronRight, ClipboardList, Copy, FileCode2, Folder, Globe, History, Layers, Mail, Search, RotateCcw, SquarePen } from "lucide-react";
-import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  AppWindow, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FileText, Folder, FolderPlus, GitCompareArrows, Globe,
+  Heart, History, Inbox, KeyRound, Lightbulb, Link2, OctagonAlert, Paperclip, Pin, Plus, RotateCcw, Ruler, ScanText, Search, Signpost, SquarePen, StickyNote, Target,
+  UserCheck, X, type LucideIcon,
+} from "lucide-react";
+import { FormEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
-import { ActivityLogo } from "../components/ActivityLogo";
+import { Answer, AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { CapturePauseControls, useCaptureSummary } from "../components/CaptureControls";
-import { MarkdownMessage } from "../components/MarkdownMessage";
+import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
+import { conflictOf, decisionLabel } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
-import { claimMark, MemoryActions, relativeSeconds } from "../components/ProjectMemory";
-import { errorMessage, ResourceState } from "../components/ui";
+import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
+import { ProjectMark } from "../components/projects/ProjectMark";
+import { requestCreateProject } from "../components/projects/projectShared";
+import { errorMessage } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { useResource } from "../hooks/useResource";
-import { makeThreadContext, reopenableWebUrl, useNow } from "../lib/activityDetails";
+import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
-import { domainFromUrl, formatRelativeTime, formatTime } from "../lib/format";
+import { cancelAnswer, isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
+import { domainFromUrl, formatRelativeTime } from "../lib/format";
 import {
   DEFAULT_BRIEF_SECTIONS,
-  awayGap,
   buildBrief,
   buildRecap,
-  cleanTitle,
   confirmedNotes,
   displayUrl,
   goalForThread,
-  recapIsThin,
   unresolvedForThread,
   type BriefSections,
   type WorkRecap,
 } from "../lib/workRecap";
-import { setConversation, useConversation, type BriefDraft, type Exchange } from "../lib/nowConversation";
+import { getConversation, setConversation, useConversation, type Exchange } from "../lib/nowConversation";
+import { activityHref, projectHref, searchHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
+import { clientDisplayLabel } from "./AgentsPage";
 import type {
+  AgentProjectReport,
   BriefSectionId,
   ChatMessage,
-  DashboardData,
+  McpRequest,
+  MemoryKind,
+  MemoryProvenance,
   ModelStatus,
+  PredictionDashboard,
   ProjectBrief,
-  ProjectResource,
-  ProjectUnderstanding,
-  ScreenSegment,
-  UnderstandingItem,
+  ProjectMemory,
+  ProjectMemoryItem,
+  ProjectRecord,
   WorkSearchHit,
   WorkSearchResult,
   WorkThread,
 } from "../types";
+import "../components/facts.css";
+import "./home.css";
+import "./search.css";
 
 /** Fired by the command menu so "Ask" lands in Now's input. */
 export const FOCUS_ASK_EVENT = "memoprism:focus-ask";
 export { resetNowConversation } from "../lib/nowConversation";
 
-const SELECTED_THREAD_KEY = "memoprism.selected-thread";
 const MAX_SEARCH_CHARS = 500;
-/** Projects shown in the switcher at the top; the rest are one click away in Threads. */
-const SWITCHER_LIMIT = 5;
-/** Rows a Files, Pages, Email or Searches list shows before "Show N more". */
-const LIST_LIMIT = 5;
 const HITS_LIMIT = 5;
+/** Projects under "Continue working". */
+const CONTINUE_LIMIT = 4;
+/** Items under "Recently remembered", from the last 30 days. */
+const REMEMBERED_LIMIT = 4;
+const REMEMBERED_WINDOW_SECONDS = 30 * 86_400;
+/** Agent updates count as new for a week. */
+const AGENT_UPDATE_WINDOW_SECONDS = 7 * 86_400;
 
 let focusAskPending = false;
 
@@ -66,146 +81,313 @@ export function requestAskFocus() {
 }
 
 /**
- * Now answers one question: what does Memoprism understand about my work right now,
- * and how do I use it? Projects to switch between sit under the header; ask or
- * search next; then where you left off and a brief to hand to an AI. While a
- * conversation is open it takes the page and the project summary folds away.
+ * Now, across every project: what Memoprism asks about you, then ask about any
+ * of your work, pick a project back up, and what it recently remembered. One project's
+ * detail (where you left off, objective, decisions) lives on its Overview.
  */
 export function NowPage() {
-  const today = useResource(() => api.dashboard("today"), [], "dashboard:today");
-  const activeToday = today.data?.threads.some((thread) => thread.status !== "discovered");
-  // Back after more than a week: today's threads are empty, so look further back.
-  const needsLonger = today.data !== undefined && !activeToday;
-  const longer = useResource(() => (needsLonger ? api.dashboard("30d") : Promise.resolve(undefined)), [needsLonger], needsLonger ? "dashboard:30d" : undefined);
-  const data = activeToday ? today.data : longer.data ?? today.data;
-  const threads = useMemo(() => (data?.threads ?? []).filter((thread) => thread.status !== "discovered"), [data]);
-  const [selectedId, setSelectedId] = useState(() => localStorage.getItem(SELECTED_THREAD_KEY) ?? undefined);
-  const selected = threads.find((thread) => thread.id === selectedId) ?? threads[0];
-  const screen = useResource(() => api.screenContext("7d"), [], "screen:7d");
-  const segments = screen.data?.segments;
-  const { settings } = useAppStatus();
-  const capture = useCaptureSummary();
-  const excludedApps = settings.data?.excludedApps;
-  const excludedDomains = settings.data?.excludedDomains;
-  const includeWorkspaceChanges = capture.mode === "capturing";
-  const recap = useMemo(
-    () => (selected ? buildRecap(selected, segments, { excludedApps, excludedDomains, includeWorkspaceChanges }) : undefined),
-    [selected, segments, excludedApps, excludedDomains, includeWorkspaceChanges],
-  );
-  const understanding = useUnderstanding(selected);
-  // Corrections bump this so the brief is rebuilt from the changed memory.
-  const [revision, setRevision] = useState(0);
-  const corrected = useCallback(async () => {
-    setRevision((value) => value + 1);
-    await understanding.reload();
-  }, [understanding.reload]);
   const chatting = useConversation().length > 0;
-  const [showSummary, setShowSummary] = useState(false);
-
-  // Each new conversation starts with the project summary folded away.
-  useEffect(() => {
-    if (!chatting) setShowSummary(false);
-  }, [chatting]);
-
-  useEffect(() => {
-    if (selectedId && threads.length && !threads.some((thread) => thread.id === selectedId)) {
-      localStorage.removeItem(SELECTED_THREAD_KEY);
-      setSelectedId(undefined);
-    }
-  }, [selectedId, threads]);
-
-  const selectThread = (id: string) => {
-    setSelectedId(id);
-    localStorage.setItem(SELECTED_THREAD_KEY, id);
-  };
-
-  const dashboard = (
-    <ResourceState {...today}>
-      {() => (needsLonger && !longer.data && !longer.error
-        ? <p className="now-quiet" role="status"><Spinner size={14} /> Looking further back…</p>
-        : needsLonger && longer.error && !recap
-          ? <p className="now-error" role="alert">Couldn't load older work: {longer.error}</p>
-        : recap
-          ? <>
-              {understanding.data
-                ? <ProjectLeftOff key={recap.thread.id} recap={recap} understanding={understanding.data} onCorrected={corrected} />
-                : <LeftOff key={recap.thread.id} recap={recap} />}
-              <BriefSection recap={recap} revision={revision} />
-            </>
-          : <FirstRun />)}
-    </ResourceState>
-  );
-
   return (
-    <div className={`page now-page${chatting ? " is-chatting" : ""}`}>
+    <div className={`page now-page home-page${chatting ? " is-chatting" : ""}`}>
       <header className="now-header">
         <h1>Now</h1>
-        <TrustLine data={data} />
+        <TrustLine />
       </header>
-      {selected
-        ? <ProjectSwitcher threads={threads} selected={selected} onSelect={selectThread} />
-        : today.loading && <div className="now-projects-placeholder" aria-hidden="true" />}
-      <AskPanel thread={selected} recap={recap} />
-      {chatting && recap && (
-        <button
-          type="button"
-          className="now-summary-toggle"
-          aria-expanded={showSummary}
-          aria-controls="now-dashboard"
-          onClick={() => setShowSummary((open) => !open)}
-        >
-          <ChevronDown size={15} aria-hidden="true" />
-          <span>{showSummary ? "Hide" : "Show"} where you left off</span>{" "}
-          <strong>{recap.thread.title}</strong>
-        </button>
-      )}
-      {/* One container in one place, so folding it for a chat never remounts the brief, lists or predictions. */}
-      <div id="now-dashboard" hidden={chatting && Boolean(recap) && !showSummary}>
-        {dashboard}
-        <LabsPrediction threads={threads} onSelect={selectThread} />
-      </div>
+      {/* The profile comes first. A chat keeps the page; the questions wait until it is cleared. */}
+      {!chatting && <FactsToReview />}
+      <AskPanel />
+      <ContinueWorking />
+      {!chatting && <FirstFactsNote />}
+      <HomeMemory />
+      <LabsPrediction />
     </div>
   );
 }
 
-/** A named project's id, for the backend's project-scoped commands; topics have none. */
-function projectRef(thread?: WorkThread): string | undefined {
-  return thread?.origin === "project" ? thread.id : undefined;
+/* Projects --------------------------------------------------------------- */
+
+const nameKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
+
+/** The registry project an older, name-keyed record (memory, agent report) belongs to. */
+function projectNamed(projects: ProjectRecord[], ...names: (string | undefined)[]): ProjectRecord | undefined {
+  const wanted = new Set(names.filter((name): name is string => Boolean(name)).map(nameKey));
+  return projects.find((project) => [project.name, ...project.aliases].some((name) => wanted.has(nameKey(name))));
 }
 
-function hasContent(understanding: ProjectUnderstanding): boolean {
-  return Boolean(understanding.recap || understanding.narrative || understanding.objective
-    || understanding.decisions.length || understanding.open.length || understanding.stale.length || understanding.resources.length);
+/** Active projects, most recently active first; pinning orders the sidebar, not this list. */
+export function continueWorking(projects: ProjectRecord[]): ProjectRecord[] {
+  return projects
+    .filter((project) => project.status === "active")
+    .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0) || b.updatedAt - a.updatedAt)
+    .slice(0, CONTINUE_LIMIT);
+}
+
+function ContinueWorking() {
+  const { projects } = useAppStatus();
+  const now = useNow(60_000);
+  const [briefFor, setBriefFor] = useState<string>();
+  const briefId = useId();
+  const cardsRef = useRef<HTMLUListElement>(null);
+  const all = projects.data ?? [];
+  const list = continueWorking(all);
+  const suggested = all.filter((project) => project.status === "suggested").length;
+  const briefed = list.find((project) => project.id === briefFor);
+
+  // The panel sits below the cards, away from its button: closing it returns there.
+  const closeBrief = () => {
+    cardsRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded="true"]')?.focus();
+    setBriefFor(undefined);
+  };
+
+  return (
+    <section className="home-block" aria-labelledby="home-continue-title">
+      <div className="home-block-head">
+        <h2 id="home-continue-title">Continue working</h2>
+        {list.length > 0 && <a className="now-link" href="#/projects">All projects <ChevronRight size={14} aria-hidden="true" /></a>}
+      </div>
+      {projects.loading && !projects.data ? (
+        <p className="now-quiet" role="status"><Spinner size={14} /> Loading your projects…</p>
+      ) : projects.error && !projects.data ? (
+        <p className="now-error" role="alert">Couldn't load your projects: {projects.error} <Button variant="secondary" size="sm" onClick={() => void projects.reload()}>Try again</Button></p>
+      ) : list.length === 0 ? (
+        <div className="home-blank">
+          <p>No projects yet. Create one for work you want Memoprism to keep together{suggested > 0 ? ", or review the ones it noticed" : ""}.</p>
+          <div className="home-blank-actions">
+            <Button variant="primary" size="sm" icon={<Plus size={15} />} onClick={requestCreateProject}>Create project</Button>
+            {suggested > 0 && <a className="ghost-button" href="#/projects">Review {suggested} suggested project{suggested === 1 ? "" : "s"}</a>}
+          </div>
+          <CaptureNote />
+        </div>
+      ) : (
+        <>
+          <ul ref={cardsRef} className="home-cards" data-count={list.length}>
+            {list.map((project, index) => (
+              <li key={project.id} className={`home-card${index === 0 ? " is-featured" : ""}`}>
+                <ProjectMark project={project} size={index === 0 ? "lg" : "md"} />
+                <div className="home-card-title">
+                  <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
+                  <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
+                </div>
+                {project.latestHeadline && <p className="home-card-latest" title={project.latestHeadline}>{project.latestHeadline}</p>}
+                <button
+                  type="button"
+                  className="home-card-brief"
+                  aria-expanded={briefFor === project.id}
+                  aria-controls={briefFor === project.id ? briefId : undefined}
+                  aria-label={`Prepare an AI brief for ${project.name}`}
+                  onClick={() => setBriefFor((current) => (current === project.id ? undefined : project.id))}
+                >
+                  <Copy size={14} aria-hidden="true" />Prepare an AI brief
+                </button>
+              </li>
+            ))}
+          </ul>
+          {briefed && (
+            <div id={briefId} className="home-brief" role="group" aria-labelledby={`${briefId}-title`}>
+              <h3 id={`${briefId}-title`}>AI brief for {briefed.name}</h3>
+              <ProjectBriefPanel projectId={briefed.id} name={briefed.name} onClose={closeBrief} />
+            </div>
+          )}
+          {!list.some((project) => project.lastActiveAt) && (
+            <div className="home-blank">
+              <p>No activity on your projects yet. As you work, Memoprism links what it sees to them.</p>
+              <CaptureNote />
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Why there may be nothing new: capture paused or off (with the controls), else where to look. */
+function CaptureNote() {
+  const capture = useCaptureSummary();
+  const { settings } = useAppStatus();
+  if (capture.mode === "capturing" || capture.mode === "excluded") {
+    return <p className="now-muted"><a className="now-link" href="#/activity">See what's been recorded</a></p>;
+  }
+  return (
+    <>
+      <p className="now-muted">{capture.label}. {capture.detail} Memoprism can only recall work it has seen.</p>
+      {settings.data && <CapturePauseControls compact />}
+    </>
+  );
+}
+
+/* Needs your attention and Recently remembered ----------------------------- */
+
+type AttentionKind = "request" | "suggestion" | "conflict" | "update";
+
+const ATTENTION_ICONS: Record<AttentionKind, LucideIcon> = { request: KeyRound, suggestion: FolderPlus, conflict: GitCompareArrows, update: Inbox };
+
+interface AttentionItem {
+  id: string;
+  kind: AttentionKind;
+  text: string;
+  href: string;
+  action: string;
+}
+
+function count(value: number, one: string, many = `${one}s`): string {
+  return `${value} ${value === 1 ? one : many}`;
 }
 
 /**
- * Memoprism's shared understanding of the selected project (the same one agents get).
- * `data` is set only once it belongs to this project and says something; until
- * then, and for topics or projects with no sessions yet, Now shows the local recap.
+ * Only what the user can act on: agent requests to approve, suggested projects
+ * to review, memory that conflicts, and agent updates from the last week. Agent
+ * reports carry no reviewed state, so they count as new for seven days.
  */
-function useUnderstanding(thread?: WorkThread) {
-  const project = projectRef(thread);
-  const resource = useResource(
-    () => (project ? api.projectUnderstanding(project) : Promise.resolve(null)),
-    [project],
-    project ? `understanding:${project}` : undefined,
+export function attentionItems({ projects, pending, reports, memory, nowSeconds }: {
+  projects: ProjectRecord[];
+  pending: McpRequest[];
+  reports: AgentProjectReport[];
+  memory: ProjectMemory[];
+  nowSeconds: number;
+}): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  if (pending.length) {
+    items.push({ id: "agent-requests", kind: "request", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
+  }
+  const suggested = projects.filter((project) => project.status === "suggested").length;
+  if (suggested) {
+    items.push({ id: "suggestions", kind: "suggestion", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
+  }
+  const active = projects.filter((project) => project.status === "active");
+  for (const entry of memory) {
+    const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
+    const conflicts = entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status)).length;
+    if (project && conflicts) {
+      items.push({ id: `conflicts-${project.id}`, kind: "conflict", text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
+    }
+  }
+  const updates = new Map<string, { project: ProjectRecord; count: number }>();
+  for (const report of reports) {
+    if (nowSeconds - report.receivedAt > AGENT_UPDATE_WINDOW_SECONDS) continue;
+    const project = projectNamed(active, report.projectName, report.projectKey);
+    if (!project) continue;
+    updates.set(project.id, { project, count: (updates.get(project.id)?.count ?? 0) + 1 });
+  }
+  for (const { project, count: value } of updates.values()) {
+    items.push({ id: `updates-${project.id}`, kind: "update", text: `${count(value, "new update")} from your AI apps on ${project.name} in the last 7 days`, href: projectHref(project.id, "context"), action: "Review" });
+  }
+  return items;
+}
+
+interface Remembered {
+  item: ProjectMemoryItem;
+  project: ProjectRecord;
+}
+
+/** Decisions and things the user confirmed, newest change first, from active projects. */
+export function recentlyRemembered(memory: ProjectMemory[], projects: ProjectRecord[], nowSeconds: number): Remembered[] {
+  const active = projects.filter((project) => project.status === "active");
+  return memory
+    .flatMap((entry) => {
+      const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
+      if (!project) return [];
+      return entry.items
+        .filter((item) => (item.provenance === "user_confirmed" || item.kind === "decision")
+          && ["current", "open", "recorded"].includes(item.status)
+          && nowSeconds - item.updatedAt <= REMEMBERED_WINDOW_SECONDS)
+        .map((item) => ({ item, project }));
+    })
+    .sort((a, b) => b.item.updatedAt - a.item.updatedAt)
+    .slice(0, REMEMBERED_LIMIT);
+}
+
+const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> = {
+  objective: { label: "Objective", icon: Target },
+  decision: { label: "Decision", icon: Signpost },
+  blocker: { label: "Blocker", icon: OctagonAlert },
+  open_question: { label: "Open question", icon: CircleHelp },
+  completed: { label: "Done", icon: CircleCheck },
+  finding: { label: "Finding", icon: Lightbulb },
+  constraint: { label: "Constraint", icon: Ruler },
+  preference: { label: "Preference", icon: Heart },
+  fact: { label: "Fact", icon: Pin },
+};
+
+const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
+
+/** Both read project memory, so they share one request. */
+function HomeMemory() {
+  const { projects, mcp } = useAppStatus();
+  const memory = useResource(() => api.projectMemory(), [], "project-memory");
+  const reports = useResource(() => api.agentReports(), [], "agent-reports");
+  const now = useNow(60_000);
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+  const all = projects.data ?? [];
+  const attention = attentionItems({
+    projects: all,
+    pending: mcp.data?.pending ?? [],
+    reports: reports.data ?? [],
+    memory: memory.data ?? [],
+    nowSeconds,
+  });
+  const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);
+
+  if (!attention.length && !remembered.length) return null;
+  return (
+    <div className="home-pair">
+      {attention.length > 0 && (
+        <section className="home-block" aria-labelledby="home-attention-title">
+          <div className="home-block-head"><h2 id="home-attention-title">Needs your attention</h2></div>
+          <ul className="home-tasks">
+            {attention.map((item) => {
+              const Icon = ATTENTION_ICONS[item.kind];
+              return (
+                <li key={item.id} className={`home-task is-${item.kind}`}>
+                  <div className="home-task-what">
+                    <span className="home-task-icon" aria-hidden="true"><Icon size={17} /></span>
+                    <span>{item.text}</span>
+                  </div>
+                  <a className="home-task-action" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+      {remembered.length > 0 && (
+        <section className="home-block" aria-labelledby="home-remembered-title">
+          <div className="home-block-head"><h2 id="home-remembered-title">Recently remembered</h2></div>
+          <ol className="home-trail">
+            {remembered.map(({ item, project }) => {
+              const { label, icon: Icon } = REMEMBERED_KINDS[item.kind];
+              const Source = PROVENANCE_ICONS[item.provenance];
+              return (
+                <li key={item.id} className="home-memo">
+                  <span className="home-memo-icon" aria-hidden="true"><Icon size={16} /></span>
+                  <div>
+                    <p className="home-memo-kind">
+                      <strong>{label}</strong><span aria-hidden="true"> · </span>
+                      <span className={`home-memo-source is-${item.provenance}`}><Source size={13} aria-hidden="true" />{provenanceWords(item.provenance, item.sourceAgentName)}</span>
+                    </p>
+                    <p className="home-memo-text">{item.text}</p>
+                    <small><a href={projectHref(project.id, "context")} title={project.name}>{project.name}</a><span>{relativeSeconds(item.updatedAt, now)}</span></small>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
+    </div>
   );
-  const current = resource.data && resource.data.project.id === project && hasContent(resource.data) ? resource.data : undefined;
-  return { data: current, reload: resource.reload };
 }
 
 /* Trust: capture, freshness, agents ---------------------------------------- */
 
-function TrustLine({ data }: { data?: DashboardData }) {
+function TrustLine() {
   const capture = useCaptureSummary();
   const { mcp, setCapturePause } = useAppStatus();
   const now = useNow(60_000);
-  const latest = [data?.recentActivity[0]?.startedAt, data?.threads[0]?.lastActiveAt]
-    .filter((value): value is string => Boolean(value))
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+  // The newest event itself: projects only know their finished sessions, and not all work is in a project.
+  const lastRecorded = useResource(() => api.lastRecordedAt(), [now]);
+  const latest = lastRecorded.data ?? 0;
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved");
-  const names = agents.map((client) => client.reportedName || client.label);
-  const pending = mcp.data?.pending.length ?? 0;
+  const names = agents.map(clientDisplayLabel);
 
   return (
     <div className="now-trust" aria-label="Memoprism status">
@@ -214,16 +396,15 @@ function TrustLine({ data }: { data?: DashboardData }) {
         {capture.mode === "paused" && <button type="button" className="now-link" onClick={() => void setCapturePause("resume")}>Resume</button>}
         {capture.mode === "off" && <a className="now-link" href="#/settings">Turn on</a>}
       </span>
-      {latest && <span>Context from {formatRelativeTime(latest, now)}</span>}
+      {latest > 0 && <span>Last recorded {relativeSeconds(latest, now)}</span>}
       <span>
         {mcp.data?.sharingPaused
-          ? "Agent sharing paused"
+          ? "Sharing with AI apps paused"
           : names.length
             ? `${listNames(names)} can use your context`
-            : "No agents connected"}
+            : "No AI apps connected"}
         {" "}<a className="now-link" href="#/agents">{names.length ? "Review access" : "Connect one"}</a>
       </span>
-      {pending > 0 && <a className="now-trust-pending" href="#/agents">{pending} agent request{pending === 1 ? "" : "s"} waiting</a>}
     </div>
   );
 }
@@ -233,56 +414,9 @@ function listNames(names: string[]): string {
   return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
 }
 
-/** "now", "12m", "3h", "2d": recency that fits beside a project name. */
-function shortAgo(value: string, now: Date): string {
-  const minutes = Math.max(0, Math.round((now.getTime() - Date.parse(value)) / 60_000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.round(hours / 24);
-  return days < 14 ? `${days}d` : `${Math.round(days / 7)}w`;
-}
-
-/* Switching project -------------------------------------------------------- */
-
-function ProjectSwitcher({ threads, selected, onSelect }: { threads: WorkThread[]; selected: WorkThread; onSelect: (id: string) => void }) {
-  const now = useNow(60_000);
-  const recent = threads.slice(0, SWITCHER_LIMIT);
-  // A project picked from Threads may be older than the newest few; keep it visible.
-  const shown = recent.some((thread) => thread.id === selected.id) ? recent : [...recent.slice(0, SWITCHER_LIMIT - 1), selected];
-  return (
-    <nav className="now-projects" aria-label="Recent work">
-      <ul>
-        {shown.map((thread) => {
-          const current = thread.id === selected.id;
-          return (
-            <li key={thread.id}>
-              <button
-                type="button"
-                aria-current={current ? "true" : undefined}
-                title={thread.lastActiveAt ? `${thread.title} · last active ${formatRelativeTime(thread.lastActiveAt, now)}` : thread.title}
-                onClick={() => onSelect(thread.id)}
-              >
-                <span className="now-project-name">{thread.title}</span>
-                {thread.lastActiveAt && <small aria-hidden="true">{shortAgo(thread.lastActiveAt, now)}</small>}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <a className="now-link now-projects-all" href="#/threads">All threads <ChevronRight size={14} aria-hidden="true" /></a>
-      <p className="sr-only" role="status" aria-live="polite">Showing {selected.title}</p>
-    </nav>
-  );
-}
-
 /* Ask and search ---------------------------------------------------------- */
 
-/** Requests for a brief, phrased as commands: "Prepare context for a new Claude Code session", "Draft a brief for…". */
-const BRIEF_INTENT = /^(please\s+)?(prepare|make|build|draft|write|create|copy|get)\s+(me\s+)?((a|the|my|some)\s+)?(context|brief|context brief)\b/i;
-
-function modelUnavailable(status?: ModelStatus, error?: string): string {
+export function modelUnavailable(status?: ModelStatus, error?: string): string {
   if (error) return "The on-device model isn't available, so here is what Memoprism found.";
   switch (status?.state) {
     case "downloading": return `The on-device model is downloading (${Math.floor(status.detail.progress * 100)}%). Until it's ready, here is what Memoprism found.`;
@@ -299,21 +433,20 @@ function resizeComposer(element: HTMLTextAreaElement | null) {
   if (element.value) element.style.height = `${Math.min(element.scrollHeight, 180)}px`;
 }
 
-function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap }) {
+/** Ask or search across all work; a project's own ask lives on its Overview. */
+function AskPanel() {
   const [draft, setDraft] = useState("");
-  const [scope, setScope] = useState<"project" | "all">("all");
+  /** The user pressed Enter while an answer was on its way. */
+  const [heldBack, setHeldBack] = useState(false);
   const exchanges = useConversation();
   const setExchanges = setConversation;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const { mcp } = useAppStatus();
   const model = useModelStatus();
   const modelReady = !isDesktopRuntime() || model.status?.state === "ready";
   const busy = exchanges.some((exchange) => exchange.pending);
-  const projectScope = scope === "project" && thread ? thread : undefined;
   const chatting = exchanges.length > 0;
   const last = exchanges[exchanges.length - 1];
-  const latestBriefId = [...exchanges].reverse().find((exchange) => exchange.kind === "brief")?.id;
 
   useEffect(() => {
     const focus = () => {
@@ -332,24 +465,52 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
     if (transcript && newest) transcript.scrollTop = Math.max(0, newest.offsetTop - 12);
   }, [exchanges.length, last?.pending]);
 
+  useEffect(() => {
+    if (!busy) setHeldBack(false);
+  }, [busy]);
+
   const update = (id: string, patch: Partial<Exchange>) =>
     setExchanges((current) => current.map((exchange) => (exchange.id === id ? { ...exchange, ...patch } : exchange)));
 
   const ask = async (question: string, fromDraft = false) => {
     const text = question.trim();
-    if (!text || busy) return;
+    if (!text) return;
+    if (busy) {
+      setHeldBack(true);
+      return;
+    }
     if (fromDraft) {
       setDraft("");
       if (inputRef.current) inputRef.current.style.height = "auto";
     }
     const id = crypto.randomUUID();
+    const attempt = modelReady ? newAttempt() : undefined;
+    setExchanges((current) => [...current, {
+      id,
+      question: text,
+      kind: "ask",
+      modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error),
+      pending: true,
+      ...attempt,
+    }]);
 
-    if (thread && BRIEF_INTENT.test(text)) {
-      setExchanges((current) => [...current, { id, question: text, kind: "brief", threadId: thread.id, threadTitle: thread.title, pending: false }]);
-      return;
-    }
+    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
+      .then((result) => { update(id, { search: result }); return result; })
+      .catch((cause) => { update(id, { searchError: errorMessage(cause) }); return undefined; });
+    await Promise.all([search, attempt && answer(id, attempt.requestId, text, search)]);
+    finish(id, attempt?.requestId);
+  };
 
-    const history: ChatMessage[] = exchanges
+  /** Ends an attempt, unless a newer one has started. */
+  const finish = (id: string, requestId?: string) => {
+    if (getConversation().find((exchange) => exchange.id === id)?.requestId === requestId) update(id, { pending: false });
+  };
+
+  /** Answers one exchange, with the answered ones before it as history. `search` lets a lookup that found nothing skip the model. */
+  const answer = (id: string, requestId: string, text: string, search?: Promise<WorkSearchResult | undefined>) => {
+    const current = getConversation();
+    const history: ChatMessage[] = current
+      .slice(0, current.findIndex((exchange) => exchange.id === id))
       .filter((exchange) => exchange.kind === "ask" && exchange.answer)
       .slice(-3)
       .flatMap((exchange) => [
@@ -357,27 +518,29 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
         exchange.answer!,
       ]);
     const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
-    setExchanges((current) => [...current, {
-      id,
-      question: text,
-      kind: "ask",
-      scopeLabel: projectScope?.title,
-      modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error),
-      pending: true,
-    }]);
+    return requestAnswer({
+      requestId,
+      messages: [...history, message],
+      search: history.length ? undefined : search,
+      lookup: isLookup(text),
+      waiting: () => waitsFor(getConversation().find((exchange) => exchange.id === id), requestId),
+      // A skipped answer has nothing left to wait for, even if the stopped request never reports back.
+      patch: (state) => update(id, state.skipped ? { ...state, pending: false } : state),
+    });
+  };
 
-    // A named project scopes search and answer to it; a topic only adds its activity to the answer.
-    const project = projectRef(projectScope);
-    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS), project)
-      .then((result) => update(id, { search: result }))
-      .catch((cause) => update(id, { searchError: errorMessage(cause) }));
-    const answer = modelReady
-      ? api.chat([...history, message], "optimized", projectScope ? makeThreadContext(projectScope) : undefined, project)
-        .then((result) => update(id, { answer: result.message }))
-        .catch((cause) => update(id, { answerError: errorMessage(cause) }))
-      : Promise.resolve();
-    await Promise.all([search, answer]);
-    update(id, { pending: false });
+  const stop = (id: string) => {
+    update(id, { ...STOPPED, pending: false });
+    inputRef.current?.focus();
+  };
+
+  const answerAnyway = async (exchange: Exchange) => {
+    if (busy) return;
+    inputRef.current?.focus();
+    const attempt = newAttempt();
+    update(exchange.id, { ...attempt, pending: true });
+    await answer(exchange.id, attempt.requestId, exchange.question);
+    finish(exchange.id, attempt.requestId);
   };
 
   const submit = (event: FormEvent) => {
@@ -391,11 +554,9 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
   };
 
   const examples = [
-    { icon: History, label: thread ? "Where I left off" : "Yesterday’s work", question: thread ? `Where did I leave off with ${thread.title}?` : "What was I working on yesterday?" },
+    { icon: History, label: "Yesterday’s work", question: "What was I working on yesterday?" },
     { icon: Search, label: "This week’s research", question: "What have I been researching this week?" },
-    ...(thread ? [{ icon: ClipboardList, label: "Prepare AI brief", question: "Prepare a brief for this project" }] : []),
   ];
-  const connected = (mcp.data?.sharingPaused ? [] : mcp.data?.clients ?? []).filter((client) => client.status === "approved").map((client) => client.reportedName || client.label);
 
   return (
     <section className={`now-ask${chatting ? " is-chatting" : ""}`} aria-label="Ask about your work">
@@ -409,16 +570,7 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
       )}
       {chatting && (
         <div ref={transcriptRef} className="now-transcript" role="region" aria-label="Conversation" tabIndex={0} data-now-chat="">
-          {exchanges.map((exchange) => (
-            <ExchangeView
-              key={exchange.id}
-              exchange={exchange}
-              connected={connected}
-              recap={recap}
-              latest={exchange.id === latestBriefId}
-              onBriefChange={(brief) => update(exchange.id, { brief })}
-            />
-          ))}
+          {exchanges.map((exchange) => <ExchangeView key={exchange.id} exchange={exchange} onStop={() => stop(exchange.id)} onAnswer={() => void answerAnyway(exchange)} />)}
         </div>
       )}
       <form className="now-ask-form" onSubmit={submit}>
@@ -430,9 +582,10 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
           maxLength={4000}
           value={draft}
           aria-describedby="now-ask-keys"
-          placeholder={chatting ? "Ask a follow-up…" : "Ask about your work, or find something you saw…"}
+          placeholder={chatting ? "Ask a follow-up…" : "Ask about any of your work, or find something you saw…"}
           onChange={(event) => {
             setDraft(event.target.value);
+            if (modelReady) prepareAnswer();
             resizeComposer(event.currentTarget);
           }}
           onKeyDown={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -451,23 +604,17 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
         />
         <span id="now-ask-keys" className="sr-only">Enter sends. Shift+Enter adds a line. Escape clears the question.</span>
         <div className="now-ask-bar">
-          {thread ? (
-            <div className="now-scope" role="group" aria-label="Answer context">
-              <button type="button" aria-pressed={scope === "all"} onClick={() => setScope("all")}><Layers size={14} aria-hidden="true" />All my work</button>
-              <button type="button" aria-pressed={scope === "project"} onClick={() => setScope("project")} title={projectRef(thread) ? `Answer and search within ${thread.title}.` : `Include ${thread.title} in the answer. Search covers all work.`}>
-                <Folder size={14} aria-hidden="true" /><span className="now-scope-name">{thread.title}</span>
-              </button>
-            </div>
-          ) : <span />}
+          <span className="now-muted now-ask-scope">All your work</span>
           <button type="submit" className="now-ask-send" disabled={!draft.trim() || busy} aria-label="Ask">
             {busy ? <Spinner size={15} /> : <ArrowUp size={17} />}
           </button>
         </div>
       </form>
+      {heldBack && busy && <HeldBackNote />}
       {!modelReady && !model.loading && (
         <p className="now-ask-note" role="status">
-          {model.status?.state === "downloading" ? `On-device answers are downloading (${Math.floor(model.status.detail.progress * 100)}%).` : "On-device answers aren't set up."}
-          {" "}Search still works. <a className="now-link" href="#/settings">Model settings</a>
+          {model.status?.state === "downloading" ? `On-device answers are downloading (${Math.floor(model.status.detail.progress * 100)}%).` : "On-device answers aren't ready yet."}
+          {" "}Search still works. <a className="now-link" href="#/settings">Model status</a>
         </p>
       )}
       {!chatting && (
@@ -496,103 +643,257 @@ function AskPanel({ thread, recap }: { thread?: WorkThread; recap?: WorkRecap })
 /** A short screen-reader summary of the latest exchange, instead of reading whole answers aloud. */
 function announcement(exchange?: Exchange): string {
   if (!exchange) return "";
-  if (exchange.kind === "brief") return `Opened the brief for ${exchange.threadTitle ?? "this project"}.`;
   if (exchange.pending) return "Looking through your activity…";
   const found = exchange.search ? `${exchange.search.hits.length} result${exchange.search.hits.length === 1 ? "" : "s"} found.` : "";
-  return [exchange.answer ? "Answer ready." : "", found].filter(Boolean).join(" ");
+  return [exchange.answer ? "Answer ready." : exchange.stopped ? "Answer stopped." : exchange.skipped ? "No answer written." : "", found].filter(Boolean).join(" ");
 }
 
-function ExchangeView({ exchange, connected, recap, latest, onBriefChange }: {
-  exchange: Exchange;
-  connected: string[];
-  recap?: WorkRecap;
-  latest: boolean;
-  onBriefChange: (brief: BriefDraft) => void;
-}) {
-  // Only the newest brief stays editable, and only while its project is selected.
-  const briefRecap = exchange.kind === "brief" && latest && recap?.thread.id === exchange.threadId ? recap : undefined;
+/** Shown when Enter is pressed too early: the text stays in the box. */
+function HeldBackNote() {
+  return <p className="now-ask-note" role="status">Not sent yet: Memoprism is still answering. Your question stays here. Send it once the answer is done, or stop the answer.</p>;
+}
+
+function ExchangeView({ exchange, onStop, onAnswer }: { exchange: Exchange; onStop: () => void; onAnswer: () => void }) {
   return (
     <article className="now-exchange" aria-label={exchange.question}>
       <div className="now-msg user">
         <p className="now-question">{exchange.question}</p>
-        {exchange.scopeLabel && <small>about {exchange.scopeLabel}</small>}
       </div>
       <div className={`now-msg assistant${exchange.pending ? " is-pending" : ""}`}>
-        {exchange.kind === "brief" ? (
-          <>
-            <p className="now-answer-text">
-              {briefRecap
-                ? <>Here is the brief for <strong>{exchange.threadTitle}</strong>. Remove anything private, then copy it into the new session.</>
-                : latest
-                  ? <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. Select {exchange.threadTitle} in Recent work to see it again.</>
-                  : <>Prepared a brief for <strong>{exchange.threadTitle}</strong>. A newer brief is further down.</>}
-              {briefRecap && connected.length > 0 && projectRef(briefRecap.thread) && <> {listNames(connected)} can also fetch it with <code>get_project_context</code> if you've given {connected.length === 1 ? "it" : "them"} access to your projects.</>}
-            </p>
-            {briefRecap && <BriefEditor recap={briefRecap} revision={0} saved={exchange.brief} onChange={onBriefChange} />}
-          </>
-        ) : (
-          <>
-            {exchange.answer && <div className="now-answer"><MarkdownMessage>{exchange.answer.content}</MarkdownMessage></div>}
-            {exchange.answerError && <p className="now-error" role="alert">Couldn't answer: {exchange.answerError}</p>}
-            {exchange.modelNote && <p className="now-muted">{exchange.modelNote}</p>}
-            {exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
-            {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
-            {exchange.scopeLabel && exchange.search && !exchange.search.project && <p className="now-muted">Search results include all projects.</p>}
-            {exchange.search && <SearchHits result={exchange.search} />}
-          </>
+        <Answer answer={exchange.answer} partial={exchange.partial} />
+        {exchange.answerError && <p className="now-error" role="alert">Couldn't answer: {exchange.answerError}</p>}
+        {exchange.modelNote && <p className="now-muted">{exchange.modelNote}</p>}
+        {exchange.answeringSince !== undefined
+          ? <AnswerProgress since={exchange.answeringSince} partial={exchange.partial} label={exchange.search ? "Preparing an answer…" : "Looking through your activity…"} onStop={onStop} />
+          : exchange.pending && !exchange.answer && !exchange.search && <p className="now-muted now-thinking"><Spinner size={13} /> Looking through your activity…</p>}
+        <NoAnswerNote stopped={exchange.stopped} skipped={exchange.skipped} search={exchange.search} onAnswer={onAnswer} />
+        {exchange.searchError && <p className="now-error" role="alert">Couldn't search your activity: {exchange.searchError}</p>}
+        {exchange.search && <SearchHits result={exchange.search} answered={Boolean(exchange.answer)} />}
+        {!exchange.pending && (
+          <p className="now-muted"><a className="now-link" href={searchHref({ query: exchange.question.slice(0, MAX_SEARCH_CHARS) })}>See all results in Search</a></p>
         )}
       </div>
     </article>
   );
 }
 
-const HIT_KIND: Record<WorkSearchHit["kind"], string> = { activity: "Seen", screen: "On screen", memory: "Memory" };
+/** Why a search came back empty: an empty period, nothing to look for, or no match. */
+/** "Which app was I in before this?" checks app switches only; no other search across all work has this range. */
+export function isAppSwitchSearch(result: WorkSearchResult): boolean {
+  return !result.project && result.rangeLabel === "the last 24 hours";
+}
 
-function SearchHits({ result }: { result: WorkSearchResult }) {
-  const now = new Date();
-  if (!result.hits.length) {
+/** What a search that found nothing looked through. Naming a time leaves out more, so the text says so. */
+export function searchedText(result?: WorkSearchResult): string {
+  if (result?.project) {
+    return "What Memoprism searches in a project depends on the question: a clock time covers only the project's activity then, and a day or week leaves out older sessions and memory. Try other words, or no time.";
+  }
+  return result && result.rangeLabel !== "the last 30 days"
+    ? `Memoprism looked only at window and page titles, files, searches and on-screen summaries from ${result.rangeLabel}. To include the facts, decisions and notes you gave it, search without naming a time.`
+    : "Memoprism searches window and page titles, files, searches, on-screen summaries, and the facts, decisions and notes you gave it; try other words.";
+}
+
+export function emptySearchText(result: WorkSearchResult): string {
+  if (result.deleted) return result.deleted.all ? result.deleted.note : `${result.deleted.note} ${emptySearchText({ ...result, deleted: undefined })}`;
+  if (result.wholePeriod) {
+    return `Memoprism has nothing to show from ${result.rangeLabel}. Apps and sites you excluded, and times when capture was paused, don't appear here.`;
+  }
+  if (isAppSwitchSearch(result)) return "Memoprism found no other app in front in the last 24 hours.";
+  if (!result.terms.length && !result.project) {
+    return "The words in that question are too short or too common to search for. Try naming a page, file or subject with a longer word.";
+  }
+  return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. ${searchedText(result)}`;
+}
+
+/** A range as it reads after a verb: "yesterday", "on December 3", "in September". */
+function duringRange(label: string): string {
+  const day = "(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{1,2}(?:, \\d{4})?";
+  if (new RegExp(`^(?:[A-Z][a-z]+day, )?${day}$`).test(label)) return `on ${label}`;
+  if (new RegExp(`^${day} to ${day}$`).test(label)) return `from ${label}`;
+  // "the last 7 days", "September 2025", "Q3", "2025"; not "yesterday" or "this week".
+  return /^(?:the\b|[A-Z]|\d)/.test(label) ? `in ${label}` : label;
+}
+
+/** Heads what is left of a time whose activity has been deleted. */
+export const SAVED_THEN = "What you saved then";
+
+/** What search hits are to an answer: chat doesn't report what it used, so don't say it used these. */
+export const SOURCES_NOTE = "Check the answer against these. Memoprism found them with a separate search, so the answer may not have used all of them.";
+
+/** A longer detail starts folded. */
+const DETAIL_PREVIEW_CHARS = 220;
+
+function HitDetail({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= DETAIL_PREVIEW_CHARS) return <p>{text}</p>;
+  const cut = text.slice(0, DETAIL_PREVIEW_CHARS + 1);
+  const space = cut.search(/\s\S*$/);
+  return (
+    <p>
+      {expanded ? text : `${cut.slice(0, space > 0 ? space : DETAIL_PREVIEW_CHARS)}…`}{" "}
+      <button type="button" className="now-link" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>{expanded ? "Show less" : "Show all"}</button>
+    </p>
+  );
+}
+
+/** When something was seen, in local time, linked to that place in Activity. */
+function SeenAt({ at }: { at: string }) {
+  const time = new Date(at);
+  if (Number.isNaN(time.getTime())) return null;
+  return <a className="hit-when" href={activityHref(at)} aria-label={`See ${formatDateTime(time)} in Activity`}>{formatDateTime(time)}</a>;
+}
+
+function formatDateTime(time: Date): string {
+  return new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(time);
+}
+
+/** Why the user chose something and what they ruled out, as search words them; undefined when the words can't be told apart. */
+function parseChoice(text = ""): { reason?: string; ruledOut?: string } | undefined {
+  if (!text) return {};
+  if (/^ruled out: /i.test(text)) return { ruledOut: text.slice("ruled out: ".length) };
+  if (!/^reason: /i.test(text)) return undefined;
+  const parts = text.slice("reason: ".length).split("; ruled out: ");
+  return parts.length > 2 ? undefined : { reason: parts[0], ruledOut: parts[1] };
+}
+
+const MEMORY_NOUNS: Record<string, MemoryKind> = {
+  objective: "objective", decision: "decision", blocker: "blocker", "open question": "open_question", "completed item": "completed",
+  finding: "finding", constraint: "constraint", preference: "preference", fact: "fact",
+};
+/** Statuses that change how an item reads. The rest are what its kind already says. */
+const PAST_STATUS: Record<string, string> = { superseded: "Superseded", historical: "No longer current", resolved: "Resolved", stale: "Not seen recently" };
+const MEMORY_DETAIL = /^([a-z ]+) · ([a-z]+) · (confirmed|observed|inferred|reported by .+?)(?: · (because |(?=reason: |ruled out: ))([\s\S]+))?$/;
+
+interface MemoryDetail { kind: MemoryKind; past?: string; provenance: MemoryProvenance; who: string; words?: string; own: boolean }
+
+/** A project memory item's kind, state and source, which search sends as one line. Undefined for any other text. */
+function parseMemoryDetail(text?: string): MemoryDetail | undefined {
+  const [, noun, status, source, lead, words] = MEMORY_DETAIL.exec(text ?? "") ?? [];
+  const kind = MEMORY_NOUNS[noun];
+  if (!kind) return undefined;
+  const agent = source.startsWith("reported by ") ? source.slice("reported by ".length) : undefined;
+  const provenance: MemoryProvenance = agent ? "agent_reported" : source === "confirmed" ? "user_confirmed" : (source as MemoryProvenance);
+  const note = words === "you wrote it in a note";
+  return { kind, past: PAST_STATUS[status], provenance, who: note ? "You wrote this" : provenanceWords(provenance, agent), words: note ? undefined : words, own: lead === "" };
+}
+
+/** An attached resource's detail starts with what it is: "Link attached to Atlas · …". */
+const RESOURCE_ICONS: Record<string, LucideIcon> = { Note: StickyNote, Text: FileText, File: FileText, Folder, Link: Link2 };
+
+type HitForm = "session" | "seen" | "screen" | "resource" | "decision" | "fact" | "memory";
+
+function hitForm(hit: WorkSearchHit, memory?: MemoryDetail): HitForm {
+  if (hit.kind === "screen") return "screen";
+  if (hit.kind === "activity") return hit.source === "session" ? "session" : "seen";
+  // Attached resources come back as memory hits marked by their source.
+  if (hit.source === "resource") return "resource";
+  if (hit.source === "decision" || memory?.kind === "decision") return "decision";
+  return hit.source === "fact" ? "fact" : "memory";
+}
+
+/** One search hit. Each kind has its own form; the title leads, and where it is from and when stay quiet below it. */
+function SearchHit({ hit, now }: { hit: WorkSearchHit; now: Date }) {
+  const url = reopenableWebUrl(hit.url);
+  const memory = hit.kind === "memory" && hit.source !== "resource" ? parseMemoryDetail(hit.detail) : undefined;
+  const form = hitForm(hit, memory);
+  const choice = form === "decision" || memory?.own ? parseChoice(memory ? (memory.own ? memory.words : "") : hit.detail) : undefined;
+  // A decision whose words can't be taken apart is shown as one text, never guessed at.
+  const sides = form === "decision" && choice;
+  const kinds: Record<HitForm, { label: string; icon: LucideIcon }> = {
+    session: { label: "Work session", icon: History },
+    seen: { label: "Seen", icon: url ? Globe : AppWindow },
+    screen: { label: "On screen", icon: ScanText },
+    resource: { label: "Attached knowledge", icon: RESOURCE_ICONS[/^\w+/.exec(hit.detail ?? "")?.[0] ?? ""] ?? Paperclip },
+    decision: { label: memory ? "Decision" : "Your decision", icon: Signpost },
+    fact: { label: "About you", icon: UserCheck },
+    memory: memory ? REMEMBERED_KINDS[memory.kind] : { label: "Remembered", icon: hit.userConfirmed ? StickyNote : Lightbulb },
+  };
+  const { label, icon: Icon } = kinds[form];
+  const where = [
+    form === "resource" ? "You attached this" : form === "fact" || (form === "decision" && !memory) ? "You approved this" : memory ? memory.who
+      : hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Memoprism's guess") : url ? domainFromUrl(url) : hit.appName,
+    memory?.past,
+    hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
+    hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
+  ].filter(Boolean).join(" · ");
+  const detail = memory ? (memory.own && choice ? undefined : memory.words) : sides ? undefined : hit.detail;
+  const open = url && <OpenButton url={url} label={hit.title} />;
+  const meta = (
+    <p className="hit-meta">
+      <span className="hit-kind">{label}</span>
+      {where && <small>{where}</small>}
+      {hit.kind !== "memory" && hit.lastSeenAt && <SeenAt at={hit.lastSeenAt} />}
+    </p>
+  );
+  const why = choice?.reason ? <p className="hit-why"><small>Why: </small><q>{choice.reason}</q></p> : null;
+  // Only the user's own reason is quoted.
+  const reasoning = memory && detail && !memory.own ? <p className="hit-why"><small>Why: </small>{detail}</p> : null;
+  if (sides) {
+    const settled = !memory || memory.provenance === "user_confirmed";
+    const past = memory?.past;
     return (
-      <p className="now-muted">
-        Nothing from {result.rangeLabel} matched{result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. Memoprism searches window and page titles, files, searches and on-screen summaries; try other words.
-      </p>
+      <li className={`hit is-decision${past ? " is-earlier" : ""}`}>
+        <div className={`decision-sides${sides.ruledOut ? " has-both" : ""}`}>
+          <div className={`decision-side is-chosen${settled ? "" : " is-unconfirmed"}`}>
+            <span className="decision-mark" aria-hidden="true">{past ? <History size={15} /> : settled ? <Check size={15} /> : <Signpost size={14} />}</span>
+            <div><small>{settled && past ? "Chosen before" : decisionLabel(memory?.provenance ?? "user_confirmed")} </small><strong className="decision-text">{hit.title}</strong></div>
+          </div>
+          {sides.ruledOut && (
+            <div className="decision-side is-ruled-out">
+              <span className="decision-mark" aria-hidden="true"><X size={15} /></span>
+              <div><small>Ruled out: </small><s className="decision-text">{sides.ruledOut}</s></div>
+            </div>
+          )}
+        </div>
+        {why ?? reasoning}
+        {meta}
+      </li>
     );
   }
   return (
+    <li className={`hit is-${form}${hit.kind === "memory" && (memory ? memory.provenance === "inferred" : !hit.userConfirmed) ? " is-guess" : ""}`}>
+      <span className="hit-icon" aria-hidden="true"><Icon size={17} /></span>
+      <div className="hit-body">
+        <strong>{hit.title}</strong>
+        {form === "screen" && detail
+          ? <div className="hit-summary"><small>Summary written by the on-device model</small><HitDetail text={detail} /></div>
+          : reasoning ?? (detail && <HitDetail text={detail} />)}
+        {why}
+        {choice?.ruledOut && <p className="hit-why"><small>Ruled out: </small><s>{choice.ruledOut}</s></p>}
+        {meta}
+      </div>
+      {open}
+    </li>
+  );
+}
+
+/** Hits from one search; `title` replaces "Found in …" when Search groups them. `answered`: an answer is shown with them. */
+export function SearchHits({ result, title, answered }: { result: WorkSearchResult; title?: string; answered?: boolean }) {
+  const now = new Date();
+  if (!result.hits.length) {
+    return <p className="now-muted">{emptySearchText(result)}</p>;
+  }
+  return (
     <div className="now-hits">
-      <h3>Found in {result.rangeLabel}</h3>
+      {!title && result.deleted && <p className="now-muted">{result.deleted.note}</p>}
+      <h3>{title ?? (result.deleted?.all ? SAVED_THEN : result.wholePeriod ? `What Memoprism saw ${duringRange(result.rangeLabel)}` : `Found in ${result.rangeLabel}`)}</h3>
+      {answered && <p className="now-muted now-sources-note">{SOURCES_NOTE}</p>}
       <CappedList
+        className="hits"
         items={result.hits}
         limit={HITS_LIMIT}
-        render={(hit, index) => {
-          const url = reopenableWebUrl(hit.url);
-          const where = [
-            hit.kind === "memory" ? (hit.userConfirmed ? "You wrote this" : "Inferred by Memoprism") : url ? domainFromUrl(url) : hit.appName,
-            hit.lastSeenAt && formatRelativeTime(hit.lastSeenAt, now),
-            hit.occurrences && hit.occurrences > 1 ? `seen ${hit.occurrences} times` : undefined,
-          ].filter(Boolean).join(" · ");
-          return (
-            <li key={`${hit.kind}-${hit.title}-${index}`} className={`now-hit ${hit.kind}`}>
-              <span className="now-hit-kind">{HIT_KIND[hit.kind]}</span>
-              <div>
-                <strong>{hit.title}</strong>
-                {hit.detail && <p>{hit.detail}</p>}
-                {where && <small>{where}</small>}
-              </div>
-              {url && <OpenButton url={url} label={hit.title} />}
-            </li>
-          );
-        }}
+        render={(hit, index) => <SearchHit key={`${hit.kind}-${hit.title}-${index}`} hit={hit} now={now} />}
       />
     </div>
   );
 }
 
-function OpenButton({ url, label, children }: { url: string; label: string; children?: ReactNode }) {
+function OpenButton({ url, label }: { url: string; label: string }) {
   const [state, setState] = useState<"idle" | "error">("idle");
   return (
     <button
       type="button"
-      className="now-open"
+      className="hit-open"
       aria-label={`Open ${label} in your browser`}
       title={state === "error" ? "Couldn't open this link" : displayUrl(url)}
       onClick={() => {
@@ -600,7 +901,7 @@ function OpenButton({ url, label, children }: { url: string; label: string; chil
         void api.openResource(url).catch(() => setState("error"));
       }}
     >
-      {children}{state === "error" ? <span className="now-open-error">Couldn't open</span> : <ArrowUpRight size={15} aria-hidden="true" />}
+      {state === "error" ? <span className="now-open-error">Couldn't open</span> : <>Open<ArrowUpRight size={15} aria-hidden="true" /></>}
     </button>
   );
 }
@@ -629,439 +930,6 @@ function CappedList<T>({ items, limit, render, moreLabel = (count) => `Show ${co
   );
 }
 
-/* Where you left off ------------------------------------------------------ */
-
-function parentPath(path: string, name: string): string {
-  return path === name ? "" : path.slice(0, -name.length).replace(/[\\/]$/, "");
-}
-
-function LeftOff({ recap }: { recap: WorkRecap }) {
-  const now = useNow(60_000);
-  const { context } = useAppStatus();
-  const state = context.data?.state;
-  const { thread } = recap;
-  const away = awayGap(recap.lastActiveAt, now);
-  const saved = recap.files.find((file) => file.kind === "saved");
-  const page = recap.pages[0];
-  const search = recap.searches[0];
-  const thin = recapIsThin(recap);
-  const goal = goalForThread(state, thread);
-  const unresolved = unresolvedForThread(state, thread);
-
-  return (
-    <section className="now-section now-leftoff" aria-labelledby="leftoff-title">
-      <div className="now-section-head">
-        <span className="now-eyebrow">{away ? "Welcome back" : "Where you left off"}</span>
-        {recap.lastActiveAt && <small>Last active {away?.label ?? formatRelativeTime(recap.lastActiveAt, now)}</small>}
-      </div>
-
-      <h2 id="leftoff-title" tabIndex={-1}>{thread.title}</h2>
-      {!goal && !recap.screen.length && (
-        <p className="now-lede">
-          {search ? <>You searched for “<strong>{search.query}</strong>”{page && <> and visited {page.domain}</>}.</>
-            : saved ? <>You saved <strong>{saved.name}</strong>{page && <> and visited <strong>{page.title}</strong></>}.</>
-            : page ? <>You visited <strong>{page.title}</strong> on {page.domain}.</>
-            : recap.apps.length ? <>Recent apps include {listNames(recap.apps.slice(0, 3))}.</> : "No recent activity."}
-        </p>
-      )}
-
-      {goal && <GoalLine goal={goal} />}
-
-      {recap.screen.length > 0 && (
-        <div className="now-screen">
-          <CappedList
-            items={recap.screen}
-            limit={1}
-            moreLabel={(count) => `Show ${count} earlier on-screen summar${count === 1 ? "y" : "ies"}`}
-            render={(segment) => <li key={segment.id}><ScreenNote segment={segment} /></li>}
-          />
-        </div>
-      )}
-
-      {thin ? (
-        <p className="now-muted">
-          Memoprism has only seen which apps you used for this, not specific files, pages or searches.
-          {thread.origin === "topic" && <> It's grouped by topic because it doesn't match a named project; <a className="now-link" href="#/profile">name your projects in Memory</a> to sharpen this.</>}
-        </p>
-      ) : (
-        <div className="now-recap">
-          {recap.files.length > 0 && (
-            <RecapGroup icon={<FileCode2 size={15} aria-hidden="true" />} title="Files" count={recap.files.length}>
-              <CappedList
-                items={recap.files}
-                limit={LIST_LIMIT}
-                render={(file) => {
-                  const when = file.kind === "saved" ? `saved ${formatRelativeTime(file.lastAt, now)}` : "uncommitted change";
-                  const folder = parentPath(file.path, file.name);
-                  return (
-                    <li key={file.path} className="now-row" title={`${file.path} · ${when}`}>
-                      <code title={file.path}>{file.name}</code>
-                      <span className="now-path">{folder}</span>
-                      <small>{when}</small>
-                    </li>
-                  );
-                }}
-              />
-            </RecapGroup>
-          )}
-          {recap.pages.length > 0 && (
-            <RecapGroup icon={<Globe size={15} aria-hidden="true" />} title="Pages" count={recap.pages.length}>
-              <CappedList items={recap.pages} limit={LIST_LIMIT} render={(page) => <LinkRow key={page.url} item={page} now={now} />} />
-            </RecapGroup>
-          )}
-          {recap.emails.length > 0 && (
-            <RecapGroup icon={<Mail size={15} aria-hidden="true" />} title="Email" count={recap.emails.length}>
-              <CappedList items={recap.emails} limit={LIST_LIMIT} render={(email) => <LinkRow key={email.url + email.title} item={email} now={now} />} />
-            </RecapGroup>
-          )}
-          {recap.searches.length > 0 && (
-            <RecapGroup icon={<Search size={15} aria-hidden="true" />} title="Searches" count={recap.searches.length}>
-              <CappedList
-                items={recap.searches}
-                limit={LIST_LIMIT}
-                render={(search) => (
-                  <li key={search.query} className="now-row" title={search.query}>
-                    <span className="now-row-main">“{search.query}”</span>
-                    <small>{formatRelativeTime(search.lastAt, now)}</small>
-                  </li>
-                )}
-              />
-            </RecapGroup>
-          )}
-        </div>
-      )}
-
-      {unresolved.length > 0 && (
-        <div className="now-open-items">
-          <h3>Still open</h3>
-          <ul>{unresolved.slice(0, 3).map((item) => <li key={`${item.kind}-${item.title}`}><strong>{item.title}</strong>{item.detail && <span> · {item.detail}</span>}</li>)}</ul>
-        </div>
-      )}
-
-      <Evidence thread={thread} apps={recap.apps} />
-    </section>
-  );
-}
-
-const PROGRESS_LIMIT = 3;
-const CLAIM_LIMIT = 5;
-
-/**
- * Where you left off, from Memoprism's shared project understanding: what you were
- * doing (observed, then Memoprism's likely reading), why, what was decided, what is
- * still open and the files and pages involved. Only parts with data render.
- */
-function ProjectLeftOff({ recap, understanding, onCorrected }: {
-  recap: WorkRecap;
-  understanding: ProjectUnderstanding;
-  onCorrected: () => Promise<void>;
-}) {
-  const now = useNow(60_000);
-  const { context } = useAppStatus();
-  const { thread } = recap;
-  const lastActiveAt = understanding.lastActiveAt ? new Date(understanding.lastActiveAt * 1000).toISOString() : recap.lastActiveAt;
-  const away = awayGap(lastActiveAt, now);
-  // Memoprism's goal from the context overview only stands in when the project has no objective.
-  const goal = understanding.objective ? undefined : goalForThread(context.data?.state, thread);
-  const progress = understanding.progress
-    .filter((item) => item.text !== understanding.recap?.text && !understanding.recap?.text.startsWith(item.text))
-    .slice(0, PROGRESS_LIMIT);
-  const files = understanding.resources.filter((resource) => resource.kind === "file");
-  const pages = understanding.resources.filter((resource) => resource.kind !== "file");
-  const stillOpen = understanding.open.length + understanding.stale.length;
-
-  return (
-    <section className="now-section now-leftoff" aria-labelledby="leftoff-title">
-      <div className="now-section-head">
-        <span className="now-eyebrow">{away ? "Welcome back" : "Where you left off"}</span>
-        {lastActiveAt && <small>Last active {away?.label ?? formatRelativeTime(lastActiveAt, now)}</small>}
-      </div>
-
-      <h2 id="leftoff-title" tabIndex={-1}>{thread.title}</h2>
-      {understanding.recap && <p className="now-lede">{understanding.recap.text}</p>}
-      {understanding.narrative && (
-        <p className="now-likely"><span className="now-likely-label">Likely:</span> {understanding.narrative.text}</p>
-      )}
-
-      {understanding.objective && <ObjectiveLine item={understanding.objective} onCorrected={onCorrected} />}
-      {goal && <GoalLine goal={goal} />}
-
-      {recap.screen.length > 0 && (
-        <div className="now-screen">
-          <CappedList
-            items={recap.screen}
-            limit={1}
-            moreLabel={(count) => `Show ${count} earlier on-screen summar${count === 1 ? "y" : "ies"}`}
-            render={(segment) => <li key={segment.id}><ScreenNote segment={segment} /></li>}
-          />
-        </div>
-      )}
-
-      {understanding.decisions.length > 0 && (
-        <div className="now-claims">
-          <h3>Recent decisions</h3>
-          <CappedList
-            items={understanding.decisions}
-            limit={CLAIM_LIMIT}
-            render={(item) => <ClaimRow key={item.id} item={item} onCorrected={onCorrected} />}
-          />
-        </div>
-      )}
-
-      {stillOpen > 0 && (
-        <div className="now-claims">
-          <h3>Still open</h3>
-          <ul>
-            {understanding.open.map((item) => <ClaimRow key={item.id} item={item} onCorrected={onCorrected} />)}
-            {understanding.stale.map((item) => (
-              <ClaimRow key={item.id} item={item} onCorrected={onCorrected} note={`not seen since ${relativeSeconds(item.lastSupportedAt, now)}`} />
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {progress.length > 0 && (
-        <div className="now-claims">
-          <h3>Recent progress</h3>
-          <ul>
-            {progress.map((item) => {
-              const mark = claimMark(item.provenance, item.sourceAgentName);
-              return (
-                <li key={`${item.itemId ?? item.sessionId ?? item.text}-${item.at}`} className="now-claim">
-                  <div className="now-claim-body">
-                    <span>{item.text}</span>
-                    <small>{[relativeSeconds(item.at, now), mark].filter(Boolean).join(" · ")}</small>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
-      {(files.length > 0 || pages.length > 0) && (
-        <div className="now-resources" role="group" aria-labelledby="leftoff-resources">
-          <h3 id="leftoff-resources">Relevant resources</h3>
-          <div className="now-recap">
-            {files.length > 0 && (
-              <RecapGroup icon={<FileCode2 size={15} aria-hidden="true" />} title="Files" count={files.length}>
-                <CappedList items={files} limit={LIST_LIMIT} render={(file) => <ResourceRow key={`${file.detail ?? file.label}`} resource={file} now={now} />} />
-              </RecapGroup>
-            )}
-            {pages.length > 0 && (
-              <RecapGroup icon={<Globe size={15} aria-hidden="true" />} title="Pages" count={pages.length}>
-                <CappedList items={pages} limit={LIST_LIMIT} render={(page) => <ResourceRow key={`${page.url ?? page.label}`} resource={page} now={now} />} />
-              </RecapGroup>
-            )}
-          </div>
-        </div>
-      )}
-
-      <UnderstandingEvidence understanding={understanding} apps={recap.apps} />
-    </section>
-  );
-}
-
-/** The project's objective, with the quick yes/no Now always offered for a goal. */
-function ObjectiveLine({ item, onCorrected }: { item: UnderstandingItem; onCorrected: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const confirmed = item.provenance === "user_confirmed";
-  const mark = claimMark(item.provenance, item.sourceAgentName);
-  const review = async (action: "confirm" | "dispute") => {
-    setBusy(true);
-    setError("");
-    try {
-      await api.projectMemoryAction(item.id, action);
-      await onCorrected();
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="now-goal" role="group" aria-label="Objective">
-      <span className="now-goal-label">Objective</span>
-      <strong>{item.text}</strong>
-      {confirmed
-        ? <small className="confirmed"><Check size={13} aria-hidden="true" /> Confirmed by you</small>
-        : <>
-            {mark && <small>{mark}</small>}
-            <button type="button" className="now-link" disabled={busy} onClick={() => void review("confirm")}>That's right</button>
-            <button type="button" className="now-link" disabled={busy} onClick={() => void review("dispute")}>Not right</button>
-          </>}
-      <MemoryActions item={item} onChanged={onCorrected} hide={["confirm", "dispute"]} />
-      {error && <p className="now-error" role="alert">{error}</p>}
-    </div>
-  );
-}
-
-/** One decision or open item: its text, a mark only for guesses and agent reports, and corrections. */
-function ClaimRow({ item, onCorrected, note }: { item: UnderstandingItem; onCorrected: () => Promise<void>; note?: string }) {
-  const mark = claimMark(item.provenance, item.sourceAgentName);
-  const meta = [item.kind === "blocker" ? "blocker" : undefined, mark, note].filter(Boolean).join(" · ");
-  return (
-    <li className={`now-claim${note ? " is-stale" : ""}`}>
-      <div className="now-claim-body">
-        <span title={item.reasoning ? `Because ${item.reasoning.replace(/^because\s+/i, "")}` : undefined}>{item.text}</span>
-        {meta && <small>{meta}</small>}
-      </div>
-      <MemoryActions item={item} onChanged={onCorrected} />
-    </li>
-  );
-}
-
-function ResourceRow({ resource, now }: { resource: ProjectResource; now: Date }) {
-  const when = relativeSeconds(resource.lastAt, now);
-  const url = reopenableWebUrl(resource.url);
-  if (resource.kind !== "file" && url) {
-    return (
-      <li className="with-action">
-        <OpenButton url={url} label={resource.label}>
-          <span className="now-page-title" title={resource.label}>{resource.label}</span>
-          <span className="now-path">{resource.detail ?? domainFromUrl(url)}</span>
-          <small>{when}</small>
-        </OpenButton>
-      </li>
-    );
-  }
-  const folder = resource.kind === "file" && resource.detail ? parentPath(resource.detail, resource.label) : resource.detail ?? "";
-  return (
-    <li className="now-row" title={resource.detail ?? resource.label}>
-      {resource.kind === "file" ? <code>{resource.label}</code> : <span>{resource.label}</span>}
-      <span className="now-path">{folder}</span>
-      <small>{when}</small>
-    </li>
-  );
-}
-
-function plural(count: number, one: string, many = `${one}s`): string {
-  return `${count} ${count === 1 ? one : many}`;
-}
-
-/** "What this is based on" for the understanding: counts, a few sample labels, and what's uncertain. */
-function UnderstandingEvidence({ understanding, apps }: { understanding: ProjectUnderstanding; apps: string[] }) {
-  const basis = understanding.basedOn;
-  const seen = [
-    basis.files && plural(basis.files, "file"),
-    basis.pages && plural(basis.pages, "page"),
-    basis.searches && plural(basis.searches, "search", "searches"),
-    basis.screenSummaries && plural(basis.screenSummaries, "on-screen summary", "on-screen summaries"),
-  ].filter(Boolean) as string[];
-  const kept = [
-    basis.memoryItems && plural(basis.memoryItems, "remembered item"),
-    basis.agentReports && plural(basis.agentReports, "agent report"),
-  ].filter(Boolean) as string[];
-  const lines = [
-    basis.sessions ? `${plural(basis.sessions, "work session")} on this project${seen.length ? `, involving ${sentenceList(seen)}` : ""}.` : undefined,
-    kept.length ? `${sentenceList(kept)}.` : undefined,
-  ].filter(Boolean) as string[];
-  if (!lines.length && !basis.samples.length && !understanding.uncertainties.length) return null;
-  return (
-    <details className="now-evidence">
-      <summary>What this is based on</summary>
-      {lines.map((line) => <p key={line} className="now-muted">{line}</p>)}
-      {apps.length > 0 && <p className="now-muted">Activity in {listNames(apps)}.</p>}
-      {basis.samples.length > 0 && <ul className="now-basis">{basis.samples.map((sample) => <li key={sample}>{sample}</li>)}</ul>}
-      {understanding.uncertainties.length > 0 && (
-        <>
-          <h3 className="now-basis-head">Not certain</h3>
-          <ul className="now-basis">{understanding.uncertainties.map((line) => <li key={line}>{line}</li>)}</ul>
-        </>
-      )}
-      <p className="now-muted">Window titles, page addresses and file-save times observed on this Mac. <a className="now-link" href="#/activity">See the full timeline</a></p>
-    </details>
-  );
-}
-
-function RecapGroup({ icon, title, count, children }: { icon: ReactNode; title: string; count: number; children: ReactNode }) {
-  return (
-    <div className="now-recap-group">
-      <h3>{icon}{title}{count > LIST_LIMIT && <span className="now-count" aria-hidden="true">{count}</span>}</h3>
-      {children}
-    </div>
-  );
-}
-
-function LinkRow({ item, now }: { item: WorkRecap["pages"][number]; now: Date }) {
-  return (
-    <li className="with-action">
-      <OpenButton url={item.url} label={item.title}>
-        <span className="now-page-title" title={item.title}>{item.title}</span>
-        <span className="now-path">{item.domain}</span>
-        <small>{formatRelativeTime(item.lastAt, now)}</small>
-      </OpenButton>
-    </li>
-  );
-}
-
-function ScreenNote({ segment }: { segment: ScreenSegment }) {
-  const ended = new Date(segment.endedAt * 1000);
-  const at = ended.toDateString() === new Date().toDateString()
-    ? `around ${formatTime(ended.toISOString())}`
-    : formatRelativeTime(ended.toISOString());
-  return (
-    <figure>
-      <blockquote><strong>{segment.title}.</strong> {segment.summary}</blockquote>
-      <figcaption>On screen {at} · summarized on this Mac from visible text, may be imprecise</figcaption>
-    </figure>
-  );
-}
-
-function GoalLine({ goal }: { goal: import("../types").Goal }) {
-  const { refreshContext } = useAppStatus();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const review = async (status: "confirmed" | "dismissed") => {
-    setBusy(true);
-    setError("");
-    try { await api.reviewGoal(goal.id, status); await refreshContext(); }
-    catch (cause) { setError(errorMessage(cause)); }
-    finally { setBusy(false); }
-  };
-  return (
-    <div className="now-goal" role="group" aria-label="Current goal">
-      <span className="now-goal-label">Goal</span>
-      <strong>{goal.title}</strong>
-      {goal.status === "confirmed"
-        ? <small className="confirmed"><Check size={13} aria-hidden="true" /> Confirmed by you</small>
-        : <>
-            <small>Memoprism's guess</small>
-            <button type="button" className="now-link" disabled={busy} onClick={() => void review("confirmed")}>That's right</button>
-            <button type="button" className="now-link" disabled={busy} onClick={() => void review("dismissed")}>Not a goal</button>
-          </>}
-      {goal.evidence.length > 0 && (
-        <details>
-          <summary>Why</summary>
-          <ul>{goal.evidence.map((line) => <li key={line}>{line}</li>)}</ul>
-        </details>
-      )}
-      {error && <p className="now-error" role="alert">{error}</p>}
-    </div>
-  );
-}
-
-function Evidence({ thread, apps }: { thread: WorkThread; apps: string[] }) {
-  if (!thread.events.length) return null;
-  return (
-    <details className="now-evidence">
-      <summary>What this is based on</summary>
-      {apps.length > 0 && <p className="now-muted">Activity in {listNames(apps)}.</p>}
-      <ul>
-        {thread.events.slice(0, 8).map((event) => (
-          <li key={event.id}>
-            <ActivityLogo event={event} />
-            <span>{cleanTitle(event.pageTitle || event.windowTitle || event.appName)}</span>
-            <small>{domainFromUrl(event.url) || event.appName} · {formatTime(event.startedAt)}</small>
-          </li>
-        ))}
-      </ul>
-      <p className="now-muted">Window titles, page addresses and file-save times observed on this Mac. <a className="now-link" href="#/activity">See the full timeline</a></p>
-    </details>
-  );
-}
-
 /* Context for an AI ------------------------------------------------------- */
 
 const SECTION_LABELS: Record<keyof BriefSections, string> = {
@@ -1074,21 +942,6 @@ const SECTION_LABELS: Record<keyof BriefSections, string> = {
   screen: "On-screen summaries",
   open: "Still open",
 };
-
-const SECTION_PHRASES: Record<keyof BriefSections, string> = {
-  objective: "the goal",
-  notes: "what you've told Memoprism",
-  files: "files",
-  pages: "pages",
-  emails: "email subjects",
-  searches: "searches",
-  screen: "what was on screen",
-  open: "what's still open",
-};
-
-function sentenceList(items: string[]): string {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
 
 /** The sections a brief for this recap can include, given what Memoprism has seen. */
 function useBriefInputs(recap: WorkRecap) {
@@ -1115,6 +968,9 @@ function useBriefInputs(recap: WorkRecap) {
 /** Memoprism's project brief sections, as the checkboxes and the lede name them. */
 const PROJECT_SECTION_LABELS: Record<BriefSectionId, string> = {
   project: "Project",
+  instructions: "Project instructions",
+  about: "About",
+  knowledge: "Attached knowledge",
   objective: "Objective",
   current_work: "Where you left off",
   recent_progress: "Recent progress",
@@ -1124,94 +980,59 @@ const PROJECT_SECTION_LABELS: Record<BriefSectionId, string> = {
   uncertainties: "What's uncertain",
 };
 
-const PROJECT_SECTION_PHRASES: Record<BriefSectionId, string> = {
-  project: "the project",
-  objective: "the objective",
-  current_work: "where you left off",
-  recent_progress: "recent progress",
-  decisions: "decisions",
-  outstanding: "what's still open",
-  resources: "files and sources",
-  uncertainties: "what's uncertain",
-};
-
 /** Sections the user can leave out; the project header always stays. */
 function optionalSections(brief: ProjectBrief) {
   return brief.sections.filter((section) => section.available && section.id !== "project");
 }
 
+/** Token budgets for the two brief lengths. */
+const BRIEF_BUDGETS = { compact: 600, detailed: 3_000 } as const;
+type BriefDetail = keyof typeof BRIEF_BUDGETS;
+
 /**
- * Memoprism's brief for a named project (the same one agents get), or null when
- * Memoprism has none, e.g. for a topic or a project without sessions yet.
+ * Memoprism's brief for a named project (built from the same understanding agents get), or null when
+ * Memoprism has none, e.g. for a topic or a project without sessions yet. `resourceIds` are the
+ * attached resources the user picked (the pinned ones until they pick).
  */
-function useProjectBrief(thread: WorkThread, picked: BriefSectionId[] | undefined, revision: number) {
-  const project = projectRef(thread);
-  const key = picked ? picked.join(",") : "default";
+function useProjectBrief(thread: WorkThread, picked: BriefSectionId[] | undefined, detail: BriefDetail, resourceIds: string[] | undefined, revision: number) {
+  const project = thread.origin === "project" ? thread.id : undefined;
+  const key = `${picked ? picked.join(",") : "default"}:${detail}:${resourceIds ? resourceIds.join(",") : "pinned"}`;
   return useResource<ProjectBrief | null>(
-    () => (project ? api.projectBrief(project, picked) : Promise.resolve(null)),
+    () => (project ? api.projectBrief(project, picked, BRIEF_BUDGETS[detail], resourceIds) : Promise.resolve(null)),
     [project, key, revision],
     project ? `brief:${project}:${key}` : undefined,
   );
 }
 
-function BriefSection({ recap, revision }: { recap: WorkRecap; revision: number }) {
-  const [open, setOpen] = useState(false);
-  // Focus the text only when the user opens the editor, not when a project switch remounts it.
-  const [focusFor, setFocusFor] = useState<string>();
-  const { included } = useBriefInputs(recap);
-  const brief = useProjectBrief(recap.thread, undefined, revision);
-  const covered = brief.data
-    ? optionalSections(brief.data).map((section) => PROJECT_SECTION_PHRASES[section.id])
-    : included.filter((key) => DEFAULT_BRIEF_SECTIONS[key]).map((key) => SECTION_PHRASES[key]);
-
-  return (
-    <section id="now-brief" className="now-section now-brief" aria-labelledby="brief-title">
-      <div className="now-brief-head">
-        <div>
-          <h2 id="brief-title">Context for your AI</h2>
-          <p className="now-lede">
-            {covered.length ? <>Review {sentenceList(covered)} from <strong>{recap.thread.title}</strong>.</> : <>Prepare a brief for <strong>{recap.thread.title}</strong>.</>}
-          </p>
-        </div>
-        {!open && <Button icon={<Copy size={15} />} onClick={() => { setFocusFor(recap.thread.id); setOpen(true); }}>Review and copy brief</Button>}
-      </div>
-      {open && <BriefEditor key={recap.thread.id} recap={recap} revision={revision} autoFocus={focusFor === recap.thread.id} onFocused={() => setFocusFor(undefined)} onClose={() => setOpen(false)} />}
-    </section>
-  );
-}
-
 /**
- * Section checkboxes, editable text, Copy and Undo edits. Used on the page and inside a chat reply.
+ * Section checkboxes, editable text, Copy and Undo edits. Used wherever a project's brief is prepared.
  * The text is Memoprism's project brief; the local recap builds it only when Memoprism has none.
  * Nothing is sent anywhere: the user copies what they choose.
  */
-function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, saved, onChange }: {
+function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }: {
   recap: WorkRecap;
   /** Bumped after a memory correction, so the brief reflects it. */
   revision: number;
   autoFocus?: boolean;
   onFocused?: () => void;
   onClose?: () => void;
-  /** Where a chat reply keeps the draft, so it survives switching project and back. */
-  saved?: BriefDraft;
-  onChange?: (draft: BriefDraft) => void;
 }) {
-  const { mcp } = useAppStatus();
+  const { mcp, projects } = useAppStatus();
   const { goal, unresolved, profile, included } = useBriefInputs(recap);
-  const [sections, setSections] = useState<BriefSections>(saved?.sections ?? DEFAULT_BRIEF_SECTIONS);
-  const [picked, setPicked] = useState<BriefSectionId[] | undefined>(saved?.picked);
-  const [edited, setEdited] = useState<string | undefined>(saved?.edited);
-  const remote = useProjectBrief(recap.thread, picked, revision);
+  const [sections, setSections] = useState<BriefSections>(DEFAULT_BRIEF_SECTIONS);
+  const [picked, setPicked] = useState<BriefSectionId[] | undefined>();
+  const [detail, setDetail] = useState<BriefDetail>("detailed");
+  const [resourceIds, setResourceIds] = useState<string[] | undefined>();
+  const [edited, setEdited] = useState<string | undefined>();
+  const projectId = recap.thread.origin === "project" ? recap.thread.id : undefined;
+  const projectStatus = projects.data?.find((project) => project.id === projectId)?.status;
+  const remote = useProjectBrief(recap.thread, picked, detail, resourceIds, revision);
+  const attached = useResource(
+    () => (projectId ? api.listProjectResources(projectId) : Promise.resolve([])),
+    [projectId, revision],
+  );
   // The local recap stands in only when Memoprism has no brief (or couldn't build one).
   const local = remote.data === null || (remote.data === undefined && Boolean(remote.error));
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-  const firstRender = useRef(true);
-
-  useEffect(() => {
-    if (firstRender.current) { firstRender.current = false; return; }
-    onChangeRef.current?.({ sections, picked, edited });
-  }, [sections, picked, edited]);
   const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
   const textId = useId();
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -1221,6 +1042,8 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
   );
   const text = edited ?? generated;
   const preparing = !remote.data && !local;
+  // Until the new choice arrives, the text still holds what was just unticked.
+  const updating = remote.loading && Boolean(projectId) && edited === undefined;
   const remoteSections = remote.data ? optionalSections(remote.data) : [];
   const togglePicked = (id: BriefSectionId, checked: boolean) => {
     const current = picked ?? remoteSections.map((section) => section.id);
@@ -1229,7 +1052,16 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
     setEdited(undefined);
     setStatus("idle");
   };
-  const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map((client) => client.reportedName || client.label);
+  const resources = attached.data ?? [];
+  const chosen = resourceIds ?? resources.filter((resource) => resource.pinned).map((resource) => resource.id);
+  const toggleResource = (id: string, checked: boolean) => {
+    setResourceIds(checked ? [...new Set([...chosen, id])] : chosen.filter((value) => value !== id));
+    // Picking a resource asks for the knowledge section, even if it was left out before.
+    if (checked && picked && !picked.includes("knowledge")) setPicked([...picked, "knowledge"]);
+    setEdited(undefined);
+    setStatus("idle");
+  };
+  const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map(clientDisplayLabel);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -1253,12 +1085,31 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
     <div className="now-brief-editor">
       {onClose && (
         <p className="now-agent-note">
-          {mcp.data?.sharingPaused ? "Agent sharing is paused." : agents.length
+          {projectStatus === "archived" ? "This project is archived, so AI apps can't read this brief until you restore it."
+            : projectStatus === "suggested" ? "This project is only a suggestion, so AI apps can't read this brief until you add it."
+            : mcp.data?.sharingPaused ? "Sharing with AI apps is paused." : agents.length
             ? remote.data
-              ? <>{listNames(agents)} can also fetch this with <code>get_project_context</code> if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
-              : <>{listNames(agents)} can request context within the access you approved.</>
-            : <a className="now-link" href="#/agents">Connect an agent</a>}
+              ? <>{listNames(agents)} can also read this if you've given {agents.length === 1 ? "it" : "them"} access to your projects.</>
+              : <>{listNames(agents)} can ask Memoprism for this within the access you approved.</>
+            : <a className="now-link" href="#/agents">Connect an AI app</a>}
         </p>
+      )}
+      {remote.data && (
+        <fieldset className="now-brief-sections">
+          <legend>Length</legend>
+          {(["compact", "detailed"] as const).map((value) => (
+            <label key={value} className="now-brief-choice">
+              <input
+                type="radio"
+                name={`${textId}-detail`}
+                value={value}
+                checked={detail === value}
+                onChange={() => { setDetail(value); setEdited(undefined); setStatus("idle"); }}
+              />
+              {value === "compact" ? "Compact" : "Detailed"}
+            </label>
+          ))}
+        </fieldset>
       )}
       {remote.data ? remoteSections.length > 1 && (
         <fieldset className="now-brief-sections">
@@ -1290,8 +1141,22 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
           ))}
         </fieldset>
       )}
+      {remote.data && resources.length > 0 && (
+        <fieldset className="now-brief-sections">
+          <legend>Resources</legend>
+          {resources.map((resource) => (
+            <Checkbox
+              key={resource.id}
+              label={resource.label}
+              description={resources.some((other) => other.id !== resource.id && other.label === resource.label) ? resource.kind === "url" ? displayUrl(resource.location ?? "") : resource.location ?? resource.preview : undefined}
+              checked={chosen.includes(resource.id)}
+              onChange={(event) => toggleResource(resource.id, event.target.checked)}
+            />
+          ))}
+        </fieldset>
+      )}
       {preparing && <p className="now-quiet" role="status"><Spinner size={14} /> Preparing the brief…</p>}
-      <label htmlFor={textId} className="sr-only">Context brief</label>
+      <label htmlFor={textId} className="sr-only">Brief for your AI</label>
       <textarea
         id={textId}
         ref={textRef}
@@ -1302,7 +1167,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
         onChange={(event) => { setEdited(event.target.value); setStatus("idle"); }}
       />
       <div className="now-brief-actions">
-        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim()} onClick={() => void copy()}>
+        <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim() || updating} onClick={() => void copy()}>
           {status === "copied" ? "Copied" : "Copy brief"}
         </Button>
         {edited !== undefined && <Button variant="ghost" icon={<RotateCcw size={15} />} onClick={() => { setEdited(undefined); setStatus("idle"); }}>Undo edits</Button>}
@@ -1313,45 +1178,171 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose, s
             : status === "copied" ? "On your clipboard. Nothing was sent anywhere." : "Edit freely; changes only affect this copy."}
         </small>
       </div>
+      {projectId && (
+        <p className="now-muted now-brief-local">
+          Prepared locally. Nothing has been sent anywhere. Briefs can include your private pinned resources, so review before pasting.{" "}
+          <a className="now-link" href={projectHref(projectId, "agents")}>See what an AI app can access</a>
+        </p>
+      )}
     </div>
   );
 }
 
-/* States ------------------------------------------------------------------ */
+/* Project workspace: the same brief and ask, scoped to one project ---------- */
 
-function FirstRun() {
-  const capture = useCaptureSummary();
-  const { settings } = useAppStatus();
+/** The brief editor for a registry project, built from Memoprism's project brief (or an empty local recap). */
+export function ProjectBriefPanel({ projectId, name, revision = 0, onClose }: { projectId: string; name: string; revision?: number; onClose: () => void }) {
+  const thread = useMemo<WorkThread>(() => ({
+    id: projectId, title: name, summary: "", nextMove: "", status: "active", origin: "project",
+    events: [], signalCount: 0, totalSeconds: 0, editorSaves: 0,
+  }), [projectId, name]);
+  const recap = useMemo(() => buildRecap(thread), [thread]);
+  return <BriefEditor key={projectId} recap={recap} revision={revision} autoFocus onClose={onClose} />;
+}
+
+interface ProjectAnswer extends AnswerState {
+  id: string;
+  question: string;
+  pending: boolean;
+  search?: WorkSearchResult;
+  searchError?: string;
+  modelNote?: string;
+}
+
+/** Ask or search within one project: search always runs; an answer comes when the on-device model is ready. */
+export function ProjectAsk({ projectId, name }: { projectId: string; name: string }) {
+  const [draft, setDraft] = useState("");
+  const [result, setResult] = useState<ProjectAnswer>();
+  const model = useModelStatus();
+  const modelReady = !isDesktopRuntime() || model.status?.state === "ready";
+  const inputId = useId();
+  const busy = Boolean(result?.pending);
+  const [heldBack, setHeldBack] = useState(false);
+  // The question whose results may land here; a new project retires it, so a late answer never does.
+  const current = useRef<string | undefined>(undefined);
+  /** The question the model is working on. */
+  const answering = useRef<string | undefined>(undefined);
+
+  const cancel = () => {
+    if (answering.current) cancelAnswer(answering.current);
+    answering.current = undefined;
+  };
+
+  useEffect(() => {
+    setResult(undefined);
+    setDraft("");
+    setHeldBack(false);
+    return () => {
+      current.current = undefined;
+      cancel();
+    };
+  }, [projectId]);
+
+  const ask = async (event: FormEvent) => {
+    event.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    if (busy) {
+      setHeldBack(true);
+      return;
+    }
+    setHeldBack(false);
+    const id = crypto.randomUUID();
+    current.current = id;
+    const update = (patch: Partial<ProjectAnswer>) => {
+      if (current.current === id) setResult((shown) => (shown ? { ...shown, ...patch } : shown));
+    };
+    if (modelReady) answering.current = id;
+    setResult({ id, question: text, pending: true, answeringSince: modelReady ? Date.now() : undefined, modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error) });
+    const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
+    const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS), projectId)
+      .then((value) => update({ search: value }))
+      .catch((cause) => update({ searchError: errorMessage(cause) }));
+    // What Memoprism knows about the project can answer a question that search finds nothing for, so the model is always asked.
+    const answer = modelReady
+      ? requestAnswer({
+        requestId: id,
+        messages: [message],
+        project: projectId,
+        waiting: () => answering.current === id,
+        patch: (state) => { if (!state.partial) answering.current = undefined; update(state); },
+      })
+      : undefined;
+    await Promise.all([search, answer]);
+    update({ pending: false });
+  };
+
+  const stop = () => {
+    cancel();
+    setResult((shown) => (shown ? { ...shown, ...STOPPED, pending: false } : shown));
+    document.getElementById(inputId)?.focus();
+  };
+
   return (
-    <section className="now-section now-first-run" aria-labelledby="first-run-title">
-      <span className="now-eyebrow">Where you left off</span>
-      <h2 id="first-run-title">Nothing to pick up yet</h2>
-      {capture.mode === "capturing" || capture.mode === "excluded" ? (
-        <p className="now-lede">
-          Keep working as usual. Once Memoprism has seen enough to recognise what you're working on, this page shows the files,
-          pages and searches involved, and a brief you can hand to an AI. Activity stays on this Mac.
-          {" "}<a className="now-link" href="#/activity">See what's been recorded</a>
-        </p>
-      ) : (
-        <>
-          <p className="now-lede">{capture.label}. {capture.detail} Memoprism can only recall work it has seen.</p>
-          {settings.data && <CapturePauseControls compact />}
-        </>
+    <section className="now-ask project-ask" aria-label={`Ask about ${name}`}>
+      <form className="now-ask-form" onSubmit={(event) => void ask(event)}>
+        <label htmlFor={inputId} className="sr-only">Ask about {name}</label>
+        <textarea
+          id={inputId}
+          rows={1}
+          maxLength={4000}
+          value={draft}
+          placeholder="Ask about this project, or find something you saw…"
+          onChange={(event) => { setDraft(event.target.value); if (modelReady) prepareAnswer(); resizeComposer(event.currentTarget); }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }
+          }}
+        />
+        <div className="now-ask-bar">
+          <span className="now-muted project-ask-scope">Within {name}</span>
+          <button type="submit" className="now-ask-send" disabled={!draft.trim() || busy} aria-label="Ask">
+            {busy ? <Spinner size={15} /> : <ArrowUp size={17} />}
+          </button>
+        </div>
+      </form>
+      {heldBack && busy && <HeldBackNote />}
+      {result && (
+        <div className="project-ask-result" aria-live="polite">
+          <p className="project-ask-question">{result.question}</p>
+          <Answer answer={result.answer} partial={result.partial} />
+          {result.answeringSince !== undefined
+            ? <AnswerProgress since={result.answeringSince} partial={result.partial} label={result.search ? "Preparing an answer…" : "Looking through this project…"} onStop={stop} />
+            : result.pending && !result.answer && !result.search && <p className="now-quiet" role="status"><Spinner size={14} /> Looking through this project…</p>}
+          {result.stopped && <p className="now-muted">You stopped this answer.</p>}
+          {result.modelNote && <p className="now-muted">{result.modelNote}</p>}
+          {result.answerError && <p className="now-error" role="alert">Couldn't answer: {result.answerError}</p>}
+          {result.searchError && <p className="now-error" role="alert">Couldn't search: {result.searchError}</p>}
+          {result.search && <SearchHits result={result.search} answered={Boolean(result.answer)} />}
+        </div>
       )}
     </section>
   );
 }
 
-function LabsPrediction({ threads, onSelect }: { threads: WorkThread[]; onSelect: (id: string) => void }) {
-  const { settings } = useAppStatus();
+/* Labs -------------------------------------------------------------------- */
+
+/** Likely next (Labs only). Picking a predicted thread opens its project when there is one. */
+function LabsPrediction() {
+  const { settings, projects } = useAppStatus();
   const labs = settings.data?.labsEnabled ?? false;
   const predictions = useResource(() => (labs ? api.predictionsDashboard() : Promise.resolve(undefined)), [labs]);
+  const today = useResource(() => (labs ? api.dashboard("today") : Promise.resolve(undefined)), [labs], labs ? "dashboard:today" : undefined);
+  const threads = useMemo(() => (today.data?.threads ?? []).filter((thread: WorkThread) => thread.status !== "discovered"), [today.data]);
   if (!labs) return null;
+  const open = (id: string) => {
+    const thread = threads.find((item) => item.id === id);
+    const project = thread && projectNamed(projects.data ?? [], thread.title);
+    window.location.hash = project ? projectHref(project.id) : "#/projects";
+  };
   return (
     <PredictionSection
-      resource={predictions as ReturnType<typeof useResource<import("../types").PredictionDashboard>>}
+      resource={predictions as ReturnType<typeof useResource<PredictionDashboard>>}
       threads={threads}
-      onSelectThread={onSelect}
+      onSelectThread={open}
     />
   );
 }

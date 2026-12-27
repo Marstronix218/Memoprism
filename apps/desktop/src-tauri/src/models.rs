@@ -41,9 +41,9 @@ impl ActivitySource {
     }
 }
 
-impl TryFrom<&str> for ActivitySource {
-    type Error = String;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl std::str::FromStr for ActivitySource {
+    type Err = String;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "app_focus" => Ok(Self::AppFocus),
             "chrome_history" => Ok(Self::ChromeHistory),
@@ -65,6 +65,9 @@ pub struct ChromeProfile {
     pub support_level: String,
     /// Google account photo as a `data:` URL, when Chrome has one on disk.
     pub avatar_url: Option<String>,
+    /// The signed-in account's email, to tell profiles apart in the picker.
+    /// Read from the browser each time and never stored.
+    pub account: Option<String>,
     /// Chrome's profile colour as `#rrggbb`, for the initial fallback.
     pub color: Option<String>,
     /// Which Chromium browser the profile belongs to (`chrome`, `brave`…).
@@ -177,6 +180,9 @@ pub struct UsageItem {
 pub struct Dashboard {
     pub total_seconds: i64,
     pub focused_seconds: i64,
+    /// App and seconds of the longest stretch in one window without switching.
+    pub longest_session: Option<(String, i64)>,
+    pub distinct_pages: usize,
     pub applications: Vec<UsageItem>,
     pub websites: Vec<UsageItem>,
     pub recommendations: Vec<Recommendation>,
@@ -244,6 +250,44 @@ pub struct Settings {
     /// subjects, branch and changed file names (your own commits only) from
     /// Git repositories the editor integration already found. Off by default.
     pub git_context_enabled: bool,
+    /// The user was told that closing the window keeps Memoprism running in
+    /// the menu bar.
+    pub close_notice_seen: bool,
+}
+
+/// The exclusion groups Settings and setup offer, shared with the interface.
+const EXCLUSION_PRESETS: &str = include_str!("../../src/lib/exclusionPresets.json");
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ExclusionPreset {
+    #[cfg(test)]
+    pub id: String,
+    pub apps: Vec<String>,
+    pub sites: Vec<String>,
+    /// Excluded from the start on a new installation.
+    pub default: bool,
+}
+
+pub(crate) fn exclusion_presets() -> Vec<ExclusionPreset> {
+    serde_json::from_str(EXCLUSION_PRESETS).expect("exclusion presets are valid JSON")
+}
+
+impl Settings {
+    /// Settings for a database that has none yet: a new installation, or one
+    /// after "Delete everything". Apart from [`Settings::default`], which also
+    /// fills fields missing from stored settings and so must never exclude
+    /// anything the user did not choose.
+    pub fn for_new_installation() -> Self {
+        let mut settings = Self::default();
+        for preset in exclusion_presets()
+            .into_iter()
+            .filter(|preset| preset.default)
+        {
+            settings.excluded_apps.extend(preset.apps);
+            settings.excluded_domains.extend(preset.sites);
+        }
+        settings
+    }
 }
 
 impl Default for Settings {
@@ -276,6 +320,7 @@ impl Default for Settings {
             screen_context_enabled: false,
             screen_context_all_displays: false,
             git_context_enabled: false,
+            close_notice_seen: false,
         }
     }
 }
@@ -341,8 +386,8 @@ pub struct QueryActivityFacts {
     pub editor_changes: i64,
     #[serde(default)]
     pub modified_files: Vec<String>,
-    /// The newest distinct pages or windows behind this subject, newest
-    /// first, so Ask can name what was seen and not only count it. They hold
+    /// The distinct pages or windows behind this subject that match the
+    /// question best, then newest first, so Ask can name what was seen and not only count it. They hold
     /// raw titles and URLs, so they never serialize: only the context packer
     /// reads them, and it strips URL queries and credential-like text.
     #[serde(skip)]
@@ -360,6 +405,9 @@ pub struct RecentActivityItem {
     pub source: String,
     pub last_seen_at: i64,
     pub occurrences: i64,
+    /// The activity event behind `last_seen_at`.
+    #[serde(default)]
+    pub event_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,5 +434,52 @@ mod tests {
         assert!(!serde_json::to_string(&settings)
             .unwrap()
             .contains("selectedProvider"));
+    }
+    #[test]
+    fn only_a_new_installation_starts_with_password_managers_excluded() {
+        let fresh = Settings::for_new_installation();
+        assert!(fresh.excluded_apps.iter().any(|app| app == "1Password"));
+        assert!(fresh.excluded_domains.is_empty());
+        // Stored settings are read with the plain default, so a field an older
+        // version never wrote stays empty.
+        let stored: Settings = serde_json::from_str(r#"{"collectionEnabled":true}"#).unwrap();
+        assert!(stored.excluded_apps.is_empty());
+        assert!(!stored.close_notice_seen);
+    }
+
+    #[test]
+    fn exclusion_presets_are_valid_and_never_name_an_everyday_word() {
+        // A site also hides browser titles that hold its name as a word, so a
+        // site such as discover.com would hide far more than itself.
+        let everyday = [
+            "ally",
+            "apple",
+            "bank",
+            "discover",
+            "drugs",
+            "google",
+            "health",
+            "healthcare",
+            "passwords",
+            "proton",
+            "simple",
+            "wise",
+        ];
+        for preset in exclusion_presets() {
+            let (apps, sites, _) =
+                crate::exclusions::normalize_exclusion_lists(&preset.apps, &preset.sites, &[])
+                    .unwrap();
+            assert_eq!(apps, preset.apps, "{}", preset.id);
+            assert_eq!(sites, preset.sites, "{}", preset.id);
+            let rules = crate::exclusions::Exclusions::new(&apps, &sites, &[]);
+            for word in everyday {
+                assert!(!rules.mentions_excluded(word), "{} hides {word}", preset.id);
+                assert!(
+                    !rules.mentions_excluded_site(word),
+                    "{} hides {word}",
+                    preset.id
+                );
+            }
+        }
     }
 }

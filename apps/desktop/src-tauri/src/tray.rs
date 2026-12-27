@@ -34,13 +34,8 @@ struct CaptureMenu {
 /// keeps the menu current. Requires [`AppState`] to be managed already.
 pub fn setup(app: &App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "capture-status", "Capturing", false, None::<&str>)?;
-    let agent_requests = MenuItem::with_id(
-        app,
-        "agent-requests",
-        "No agent requests waiting",
-        true,
-        None::<&str>,
-    )?;
+    let agent_requests =
+        MenuItem::with_id(app, "agent-requests", waiting_label(0), true, None::<&str>)?;
     let pause_hour = MenuItem::with_id(app, "pause-1h", "Pause for 1 hour", true, None::<&str>)?;
     let pause_tomorrow = MenuItem::with_id(
         app,
@@ -58,7 +53,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     )?;
     let resume = MenuItem::with_id(app, "resume", "Resume capture", false, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Show Memoprism", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Memoprism", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -81,13 +76,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| {
             let request = match event.id.as_ref() {
-                "show" | "agent-requests" => {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                    return;
-                }
+                "show" | "agent-requests" => return show_window(app),
                 "quit" => return app.exit(0),
                 "pause-1h" => "1h",
                 "pause-tomorrow" => "tomorrow",
@@ -120,6 +109,49 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
+fn waiting_label(count: usize) -> String {
+    match count {
+        0 => "No AI app requests waiting".into(),
+        1 => "1 AI app request waiting".into(),
+        _ => format!("{count} AI app requests waiting"),
+    }
+}
+
+/// Brings the window back, from the menu bar or the Dock.
+pub fn show_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// How long leaving full screen may take before the window hides anyway.
+const LEAVE_FULLSCREEN: Duration = Duration::from_secs(2);
+
+/// Closes the window without quitting: collection goes on and the menu bar
+/// icon stays. A full-screen window leaves full screen first, because hiding
+/// it there leaves an empty black space behind.
+pub fn hide_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_fullscreen().unwrap_or(false) {
+        let _ = window.hide();
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while started.elapsed() < LEAVE_FULLSCREEN && window.is_fullscreen().unwrap_or(false) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        // The animation ends a moment after the state changes.
+        thread::sleep(Duration::from_millis(500));
+        let _ = window.hide();
+    });
+}
+
 /// Applies "1h", "tomorrow", "indefinite" or "resume", then refreshes the
 /// menu and notifies the UI.
 pub fn change_pause(app: &AppHandle, db: &Database, request: &str) -> AppResult<CaptureState> {
@@ -130,7 +162,11 @@ pub fn change_pause(app: &AppHandle, db: &Database, request: &str) -> AppResult<
 pub(crate) fn apply_pause_request(db: &Database, request: &str) -> AppResult<()> {
     let action = match request {
         "resume" => None,
-        other => Some(PauseDuration::try_from(other).map_err(AppError::InvalidInput)?),
+        other => Some(
+            other
+                .parse::<PauseDuration>()
+                .map_err(AppError::InvalidInput)?,
+        ),
     };
     db.update_settings(|settings| {
         match action {
@@ -179,9 +215,7 @@ pub fn refresh(app: &AppHandle) -> CaptureState {
                     .iter()
                     .filter(|r| r.status == "pending" && r.expires_at > now)
                     .count();
-                let _ = menu
-                    .agent_requests
-                    .set_text(format!("{count} agent requests waiting"));
+                let _ = menu.agent_requests.set_text(waiting_label(count));
             }
         }
         let mut last = menu.last.lock().unwrap_or_else(|error| error.into_inner());

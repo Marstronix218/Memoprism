@@ -7,7 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithRef
  * A field for one number: − and + to step it (hold to keep going), the arrow keys, Page Up / Page Down for big steps,
  * Home / End for the limits. A unit sits right after the value ("4,000 tokens", "25 %"), the value is formatted for
  * the locale when you leave the field and kept between min and max. Label, hint and error like the Text Field; a white
- * field with a soft gray edge that only darkens on focus – the buttons get the ring. The styles are injected below, so no extra files are needed.
+ * field with a soft gray edge that turns to the accent color on focus – the buttons get the ring. The styles are injected below, so no extra files are needed.
  */
 
 export type NumberInputProps = Omit<
@@ -406,7 +406,7 @@ const css = /* css */ `
   --ui-nmi-line: var(--line-strong);
   --ui-nmi-shadow: 0 0 0 1px var(--ui-nmi-line), 0 1px 2px rgba(0, 0, 0, 0.04);
   --ui-nmi-shadow-hover: 0 0 0 1px var(--line-field), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --ui-nmi-shadow-focus: 0 0 0 1px var(--line-field), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --ui-nmi-shadow-focus: 0 0 0 1px var(--accent), 0 1px 2px rgba(0, 0, 0, 0.04);
   --ui-nmi-danger: var(--danger);
   --ui-nmi-danger-edge: var(--danger-border);
   --ui-nmi-danger-edge-focus: var(--danger);
@@ -416,7 +416,7 @@ const css = /* css */ `
 
   --h: 36px;
   --px: 12px;
-  --fs: 13.5px;
+  --fs: 15px;
   --radius: var(--aui-radius, 10px);
 
   display: flex;
@@ -424,13 +424,13 @@ const css = /* css */ `
   gap: 7px;
   min-width: 0;
   font-family: var(--aui-font, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
-  font-size: 13.5px;
+  font-size: 15px;
   line-height: 20px;
   color: var(--ui-nmi-ink);
   -webkit-font-smoothing: antialiased;
 }
-.ui-nmi[data-size="sm"] { --h: 32px; --px: 10px; --fs: 13px; --radius: calc(var(--aui-radius, 10px) - 1px); }
-.ui-nmi[data-size="lg"] { --h: 40px; --px: 14px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) + 2px); }
+.ui-nmi[data-size="sm"] { --h: 32px; --px: 10px; --fs: 14px; --radius: calc(var(--aui-radius, 10px) - 1px); }
+.ui-nmi[data-size="lg"] { --h: 40px; --px: 14px; --fs: 16px; --radius: calc(var(--aui-radius, 10px) + 2px); }
 /* Touch screens: a comfortable tap height, and 16px text so iOS doesn't zoom in on focus */
 @media (pointer: coarse) {
   .ui-nmi { --fs: 16px; }
@@ -440,10 +440,10 @@ const css = /* css */ `
 }
 
 .ui-nmi__head { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0 2px; }
-.ui-nmi__label { min-width: 0; font-size: 13px; font-weight: 500; color: var(--ui-nmi-title); overflow-wrap: anywhere; cursor: default; }
-.ui-nmi__optional { flex: none; font-size: 12px; line-height: 16px; color: var(--ui-nmi-subtle); }
+.ui-nmi__label { min-width: 0; font-size: 14px; font-weight: 500; color: var(--ui-nmi-title); overflow-wrap: anywhere; cursor: default; }
+.ui-nmi__optional { flex: none; font-size: 13px; line-height: 16px; color: var(--ui-nmi-subtle); }
 
-/* The box: white with a 1px gray edge; hover and focus only darken that edge – no ring */
+/* The box: white with a 1px gray edge; hover darkens that edge, focus turns it to the accent color – no ring */
 .ui-nmi__box {
   display: flex;
   align-items: center;
@@ -545,7 +545,7 @@ const css = /* css */ `
 .ui-nmi__message {
   margin: 0;
   padding: 0 2px;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 17px;
   color: var(--ui-nmi-subtle);
   overflow-wrap: anywhere;
@@ -576,7 +576,7 @@ const css = /* css */ `
   --ui-nmi-line: var(--line-strong);
   --ui-nmi-shadow: 0 0 0 1px var(--ui-nmi-line);
   --ui-nmi-shadow-hover: 0 0 0 1px var(--line-field);
-  --ui-nmi-shadow-focus: 0 0 0 1px var(--line-field);
+  --ui-nmi-shadow-focus: 0 0 0 1px var(--accent);
   --ui-nmi-danger: var(--danger);
   --ui-nmi-danger-edge: var(--danger-border);
   --ui-nmi-danger-edge-focus: var(--danger);

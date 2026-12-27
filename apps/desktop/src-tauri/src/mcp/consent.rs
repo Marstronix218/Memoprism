@@ -521,6 +521,26 @@ mod tests {
         assert!(allowed(run(&ask(Scope::Profile, None), &[grant], &[])));
     }
     #[test]
+    fn an_expired_allow_rule_grants_nothing_in_any_scope() {
+        for scope in Scope::ALL {
+            let range = match scope {
+                Scope::RecentActivity | Scope::Search => Some(Range::H24),
+                Scope::RawActivity => Some(Range::H1),
+                _ => None,
+            };
+            let mut rule = grant(scope, "allow", Some("c"));
+            rule.max_range = Some(Range::H24);
+            rule.created_at = NOW - 3600;
+            rule.expires_at = Some(NOW + 1);
+            let ask = ask(scope, range);
+            assert!(allowed(run(&ask, std::slice::from_ref(&rule), &[])));
+            for end in [NOW, NOW - 1] {
+                rule.expires_at = Some(end);
+                assert!(!allowed(run(&ask, std::slice::from_ref(&rule), &[])));
+            }
+        }
+    }
+    #[test]
     fn once_is_exact_unconsumed_and_recent_and_deny_wins() {
         let ask = ask(Scope::Search, Some(Range::D7));
         let once = request(&ask, "approved");

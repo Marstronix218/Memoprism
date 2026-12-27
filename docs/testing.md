@@ -8,6 +8,7 @@ M=apps/desktop/src-tauri/Cargo.toml
 cargo fmt --manifest-path "$M" --check
 cargo clippy --manifest-path "$M" --all-targets -- -D warnings
 cargo clippy --manifest-path "$M" --all-targets --features chrome-extension -- -D warnings
+cargo clippy --manifest-path "$M" --all-targets --features e2e -- -D warnings
 cargo test --manifest-path "$M"
 npm run typecheck
 npm test
@@ -53,9 +54,57 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 - Work sessions, validated summaries, project memory lifecycle, invalidation on
   purge/exclusion/retention, project-scoped search/chat/brief, agent context
   range and search-query gating, agent report consent and caps, opt-in Git evidence.
+- Personal facts and decisions: what may be suggested, that only confirmed ones
+  are served by any tool, reasons only from the user, changed decisions,
+  relevance to a query, exclusions and hidden projects in every field, deletion
+  and migration.
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
+
+## Click-through test
+
+A robot opens the desktop app on a Mac and clicks through it: setup, Now, About
+you, Ask, Settings, closing the window, opening it again and deleting
+everything. It checks the screen and the database after each step and saves
+pictures.
+
+```sh
+npm run test:app                 # builds the test copy first
+npm run test:app -- --no-build   # again, without building
+```
+
+Pictures and the app's output go to `apps/desktop/e2e/results`. A window opens
+and closes a few times during the run; you don't have to touch it. GitHub runs
+the same test on every pull request ("App test") and keeps the pictures for two
+weeks.
+
+**What it drives.** A debug build with the `e2e` Cargo feature
+(`src-tauri/src/e2e.rs`): the app itself, plus a WebDriver server so
+[WebdriverIO](https://webdriver.io) can press its buttons.
+
+- *Safe beside your own Memoprism.* It starts only when both its data folder and
+  its home folder are throwaway ones under `/tmp`, which are deleted afterwards.
+  It never opens your database, browser history, editors or Keychain.
+- *Nothing real is recorded.* The front window comes from a file the test
+  writes, and the browser history is made up.
+- *Never in a release.* The feature doesn't compile without debug assertions,
+  and `scripts/verify-dmg.sh` rejects an app that contains the server.
+
+**The app people download** is checked too, on GitHub's Mac only, because it
+uses the real home folder (`e2e/installed.e2e.ts`): it is built and packed like
+a tester build, installed, opened, asked for the profile by an unknown AI app,
+closed and opened again, with a test copy running and deleting its own data
+beside it.
+
+**What it can't tell you.** These still need a person:
+
+- macOS permission prompts, and window titles from real apps.
+- Private windows and history in real browsers.
+- How good the on-device model's facts and answers are. A script answers in its
+  place (`e2e/model-server.ts`); the 2.5 GB download and the bundled
+  llama-server's answers are not exercised.
+- The menu bar icon and its menu.
 
 ## Isolated native smoke test
 
@@ -95,20 +144,33 @@ folder and may back up the current database before migration. Do not delete or
 replace real data to simulate a first run. Use a fresh test macOS account for a
 fully isolated onboarding test when needed.
 
-1. Complete the collection, exclusions, model and agent steps on a fresh setup.
+1. Complete the collection, exclusions, project, model and AI app steps on a fresh
+   setup. Check that password manager apps start excluded, and that an existing
+   installation's exclusions are unchanged after the update.
 2. Start model download. Check progress, integrity verification, and Ready state.
-3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** on Memory.
+3. On Now, ask a question with the model ready and confirm search results and a chat answer appear. Repeat without the model and confirm results appear with a note. Then test **Refresh understanding** under About you.
 4. Pause from the menu bar and verify the sidebar and activity history. Resume
    and let a timed pause expire. Verify exclusions on each active collector.
 5. Connect a real MCP client from Memoprism, approve its first connection, request
-   capabilities, approve a new scope/wider range, and check the audit log. Revoke
+   capabilities, approve a new scope/wider range, and check **What AI apps asked for**. Revoke
    the client and confirm further reads fail.
 6. Verify diagnostics are off by default. Opt in, review a report, open a mail
    draft without sending it, and disable diagnostics afterward if desired.
-7. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
+7. Close the window with the red button on a fresh setup. The notice appears once;
+   **Close window** hides the window, the Dock icon and menu bar item stay, and
+   activity keeps being recorded. Open it again from the menu bar and from the
+   Dock, close it again (no notice), and close it from full screen. Check that ⌘Q
+   and **Quit Memoprism** both quit.
+8. Revoke an agent and confirm its next read fails while **Undo** is still showing.
+   Press **Undo** and confirm it reads again without a new token.
+9. With Claude Desktop installed, press **Add to Claude Desktop**, reopen Claude
+   Desktop and confirm Memoprism connects after approval, other connections still
+   work, and the previous settings file is next to the new one. macOS may ask to
+   allow access to another app's data.
+10. Quit via the menu bar and confirm the llama-server child is stopped. The MCP
    helper should list its local tools and report that the app is closed on calls.
-8. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
-   policy updates, excluded domains and automatic pause/resume.
+11. For the optional Chrome lane, follow [manual setup](alpha-setup.md) and verify
+    policy updates, excluded domains and automatic pause/resume.
 
 Browser preview and unit tests do not establish native permission, menu bar,
 real download progress or external client setup behavior. Record any native
