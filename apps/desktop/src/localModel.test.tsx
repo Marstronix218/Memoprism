@@ -154,7 +154,7 @@ describe("model onboarding step", () => {
     const download = vi.spyOn(api, "downloadModel");
     render(<App />);
 
-    expect(await screen.findByText(/downloading its on-device model/)).toBeInTheDocument();
+    expect(await screen.findByText(/The local model downloads from Hugging Face \(about 2\.5 GB\).*Search works during download/)).toBeInTheDocument();
     fireEvent.click((await screen.findAllByRole("checkbox"))[0]);
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     expect(await screen.findByText("Excluded apps, sites and times are never recorded.")).toBeInTheDocument();

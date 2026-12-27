@@ -12,9 +12,9 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/chrome": "^0.0.323",
+    "@types/chrome": "^0.3.10",
     "typescript": "^5.8.3",
-    "vite": "^8.4.5",
-    "vitest": "^4.1.12"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

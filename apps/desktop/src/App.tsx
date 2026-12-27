@@ -403,7 +403,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
 
   useScrollToTop(step);
 
-  const steps = ["Collection", "Exclusions", "First project", "Local model", "Connect AI app"];
+  const steps = ["Collection", "Exclusions", "First project", "Local model", "Review"];
   const PROJECT_STEP = 2;
 
   // Optional: a project the user names now; Skip moves on without one.
@@ -473,65 +473,76 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
             </div>
           ))}
         </div>
-        {step === 0 && <div className="setup-content">
-          <div className="setup-icon"><ShieldCheck size={30} /></div>
-          <h1>Memoprism gets to know you. You decide what it shares.</h1>
-          <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile.</p>
-          <h2>What it records</h2>
-          <p>App names, times and durations, on this Mac. Never screenshots, audio, keystrokes or your clipboard. Never the contents of pages or documents either, unless you turn on Screen context in Settings.</p>
-          <p className="setup-skip">Memoprism is downloading its on-device model (about 2.5 GB) from Hugging Face in the background. None of your data is sent.</p>
-          <h2>Window titles <span className="setup-optional">Optional</span></h2>
-          <p>Titles show what you were reading or writing, not only which app was open. Most facts come from them and from browser history. macOS asks for Accessibility permission. Memoprism uses it only for titles, unless you turn on Screen context later: that also reads the text in your windows. Without the permission, Memoprism still records which apps you use.</p>
-          <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
-          {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
-          <h2>Browser profiles <span className="setup-optional">Optional</span></h2>
-          <p>The pages you visited can bring your first facts sooner. Memoprism reads up to 90 days of history to build your first profile, then keeps only the last 30. You can leave these unselected.</p>
-          <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-groups">
-            <BrowserProfileGroups
-              profiles={profiles}
-              selected={selectedProfiles}
-              onChange={(next) => setSelectedProfiles(next)}
-              renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
-              renderDescription={(profile) => profile.note ? undefined : SUPPORT_WORDS[profile.support]}
-            />
-          </div>}</ResourceState>
-        </div>}
-        {step === 1 && <div className="setup-content">
-          <h1>Choose what stays out.</h1>
-          <ResourceState {...settings}>{(value) => <ExclusionsSettings settings={value} onSaved={settings.setData} />}</ResourceState>
-        </div>}
-        {step === PROJECT_STEP && <div className="setup-content narrow">
-          <div className="setup-icon"><FolderOpen size={30} /></div>
-          <h1>Create your first project.</h1>
-          <p>A project keeps related work together, so you can pick it back up and give an AI the background it needs. Memoprism also suggests projects as it notices your work.</p>
-          {firstProject ? (
-            <p className="setup-permission-note" role="status"><Check size={14} aria-hidden="true" /> Created {firstProject}. You'll find it under Projects.</p>
-          ) : (
-            <form id="setup-project-form" className="stack-form" noValidate onSubmit={(event) => void createFirstProject(event)}>
-              <TextField label="Project name" maxLength={PROJECT_NAME_LIMIT} value={projectName} onChange={(event) => { setProjectName(event.target.value); setProjectError(""); }} placeholder="Thesis, Client portal, Home renovation…" />
-              <TextArea label="What are you working on?" optional maxLength={PROJECT_DESCRIPTION_LIMIT} minRows={2} value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} hint="A sentence or two. You can add more later." />
-              {projectError && <p className="error-message" role="alert">{projectError}</p>}
-            </form>
-          )}
-          <p className="setup-skip">Optional. You can create projects any time.</p>
-        </div>}
-        {step === 3 && <ModelSetupStep />}
-        {step === 4 && <div className="setup-content narrow">
-          <div className="setup-icon"><Inbox size={30} /></div>
-          <h1>Connect an AI app.</h1>
-          <p>Choose what Claude Desktop, Claude Code, Cursor or Codex may read. Every AI app needs your approval to connect, and you can revoke access at any time.</p>
-          <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an AI app</Button>
-          <p className="setup-skip">Optional. You can connect one later from AI apps.</p>
-          <div className="setup-review">
-            <h2>Ready to start</h2>
-            <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
-            {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
-            <Checkbox label="Start collecting app activity" description="Memoprism learns as you work. You can pause anytime from the sidebar." checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
-            <p>{collectionEnabled || selectedProfiles.length ? "Once there’s enough activity, Memoprism links it to your projects and suggests new ones." : "You’ll start with capture off. You can turn it on later from the sidebar."}</p>
-          </div>
-          {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
-          {message && <p className="error-message" role="alert">{message}</p>}
-        </div>}
+        <div key={step} className="setup-body" role="region" aria-label={`${steps[step]} setup`} tabIndex={0}>
+          {step === 0 && <div className="setup-content setup-collection">
+            <h1>Find what you were working on.</h1>
+            <p>Find a page you saw, pick up a project or prepare a brief for your AI. Search runs on this Mac.</p>
+            <div className="setup-privacy-summary">
+              <ShieldCheck size={20} aria-hidden="true" />
+              <p>Memoprism records app names, times and durations on this Mac. It never records screenshots, audio, keystrokes or your clipboard. Page and document text stays out unless you turn on Screen context in Settings.</p>
+            </div>
+            <div className="setup-choices">
+              <section className="setup-choice" aria-labelledby="setup-titles-title">
+                <h2 id="setup-titles-title">Window titles <span className="setup-optional">Optional</span></h2>
+                <p>Use macOS Accessibility to remember page and document titles. Memoprism reads window text only if you enable Screen context later.</p>
+                <Button variant="secondary" className="setup-action" disabled={permissionBusy} loading={permissionBusy} onClick={() => void requestPermission()}>Open macOS permission prompt</Button>
+                {permissionMessage && <p className="setup-permission-note" role="status">{permissionMessage}</p>}
+                <small>You can continue with app names only.</small>
+              </section>
+              <section className="setup-choice" aria-labelledby="setup-browsers-title">
+                <h2 id="setup-browsers-title">Browser profiles <span className="setup-optional">Optional</span></h2>
+                <p>Find past pages right away. Memoprism reads up to 90 days of history to build your first profile, then keeps only the last 30. Only profiles you select are imported.</p>
+                <ResourceState {...browsers}>{(profiles) => <div className="setup-browser-groups">
+                  <BrowserProfileGroups
+                    profiles={profiles}
+                    selected={selectedProfiles}
+                    onChange={(next) => setSelectedProfiles(next)}
+                    renderLabel={(profile) => <span className="profile-label"><ProfileAvatar profile={profile} />{profile.name}</span>}
+                    renderDescription={(profile) => profile.note ? undefined : SUPPORT_WORDS[profile.support]}
+                  />
+                </div>}</ResourceState>
+              </section>
+            </div>
+            <details className="setup-sharing-details">
+              <summary>You decide what AI apps get</summary>
+              <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile. You review each app's access before it connects.</p>
+            </details>
+            <p className="setup-download-note">The local model downloads from Hugging Face (about 2.5 GB). No activity is sent. Search works during download.</p>
+          </div>}
+          {step === 1 && <div className="setup-content">
+            <h1>Choose what stays out.</h1>
+            <ResourceState {...settings}>{(value) => <ExclusionsSettings settings={value} onSaved={settings.setData} />}</ResourceState>
+          </div>}
+          {step === PROJECT_STEP && <div className="setup-content narrow">
+            <div className="setup-icon"><FolderOpen size={30} /></div>
+            <h1>Create your first project.</h1>
+            <p>A project keeps related work together, so you can pick it back up and give an AI the background it needs. Memoprism also suggests projects as it notices your work.</p>
+            {firstProject ? (
+              <p className="setup-permission-note" role="status"><Check size={14} aria-hidden="true" /> Created {firstProject}. You'll find it under Projects.</p>
+            ) : (
+              <form id="setup-project-form" className="stack-form" noValidate onSubmit={(event) => void createFirstProject(event)}>
+                <TextField label="Project name" maxLength={PROJECT_NAME_LIMIT} value={projectName} onChange={(event) => { setProjectName(event.target.value); setProjectError(""); }} placeholder="Thesis, Client portal, Home renovation…" />
+                <TextArea label="What are you working on?" optional maxLength={PROJECT_DESCRIPTION_LIMIT} minRows={2} value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} hint="A sentence or two. You can add more later." />
+                {projectError && <p className="error-message" role="alert">{projectError}</p>}
+              </form>
+            )}
+            <p className="setup-skip">Optional. You can create projects any time.</p>
+          </div>}
+          {step === 3 && <ModelSetupStep />}
+          {step === 4 && <div className="setup-content setup-final">
+            <h1>Review your choices</h1>
+            <div className="setup-review">
+              <Checkbox label="Start collecting app activity" description={collectionEnabled ? "You can pause anytime from the sidebar." : "Capture will stay off until you turn it on in the sidebar."} checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
+              <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
+              {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
+            </div>
+            <h2>Connect an AI app.</h2>
+            <p>Optional. Every connection needs your approval. Choose what Claude Desktop, Claude Code, Cursor or Codex may read. You can connect later or revoke access under AI apps.</p>
+            <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an AI app</Button>
+            {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
+            {message && <p className="error-message" role="alert">{message}</p>}
+          </div>}
+        </div>
         <footer className="setup-footer">
           <Button variant="secondary" disabled={step === 0 || busy} onClick={() => setStep((value) => value - 1)}>Back</Button>
           <span>{step + 1} of {steps.length}</span>
@@ -564,10 +575,7 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
     <aside className="sidebar">
       <div className="brand-lockup">
         <LogoMark />
-        <div>
-          <div className="brand-name">Memoprism <span className="beta-badge">Beta</span></div>
-          <div className="brand-caption">Gets to know you, privately.</div>
-        </div>
+        <div className="brand-name">Memoprism <span className="beta-badge">Beta</span></div>
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary navigation">

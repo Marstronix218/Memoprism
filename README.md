@@ -1,9 +1,13 @@
 # Memoprism Beta
 
-Memoprism is a local-first personal context layer for Apple Silicon Macs. It makes
-context from your computer activity available to AI agents within the precise
-permissions you approve. Activity, inferred memory, and model processing stay
-on your Mac. Connected agents receive only the context authorized for them.
+Memoprism helps you pick up where you left off on an Apple Silicon Mac.
+Find a page you closed, look up the document you were editing before a
+meeting, or turn a project's decisions and open questions into a brief for
+your next AI chat.
+
+Search works on your Mac without a browser extension or an AI account.
+The on-device model can answer questions about your work. If you connect
+an AI app, you decide what it can read.
 
 Memoprism records foreground app names, window titles, selected browser URLs and
 page titles, timestamps, durations, and supported editor metadata. You can
@@ -27,9 +31,10 @@ Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
 
 ## Memoprism screenshots
 
-Both views show sample data from the browser preview.
+Now shows sample history from the Mac click-through test. Activity uses
+sample data from the browser preview.
 
-![Memoprism’s Now view shows the current project, recent decisions, and open questions](docs/screenshots/now.png)
+![Memoprism’s Now view with search, recent work and a project brief shortcut](docs/screenshots/now.png)
 
 <details>
 <summary>View the Activity timeline</summary>
@@ -90,9 +95,15 @@ DMG for testers, optionally signed and notarized, see
 4. **Local model.** Download the model to enable profiles and the local
    chat on the Now page. The app shows download progress and verifies
    the model file before loading it. You can continue setup during download.
-5. **Connect AI app.** Connect an AI app now or later from the AI apps page.
-   Review what it can read and approve its first connection in Memoprism. Finish setup
-   to start collection and import authorized browser history.
+5. **Review.** Confirm your choices for app capture and history import. You can
+   connect an AI app here or later from **AI apps**. Review what it can read
+   and approve its first connection in Memoprism.
+
+On **Now**, search across your work or use **Recent work** to find up to three
+recent pages, files and windows from the past week. Click a title to see it in
+**Activity**. **Open** revisits a page and **Open app** activates the application.
+**Hide** keeps the list hidden across launches. Search and recent work are
+available while the local model downloads.
 
 Closing the window keeps Memoprism recording in the menu bar, and the app says so
 the first time. Choose **Quit Memoprism** from the menu bar icon, or press ⌘Q, to

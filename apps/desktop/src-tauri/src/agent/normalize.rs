@@ -210,7 +210,7 @@ pub(crate) fn canonical_app_name(value: &str) -> &str {
     }
 }
 
-fn is_noise_app(app: &str) -> bool {
+pub(crate) fn is_noise_app(app: &str) -> bool {
     matches!(
         app.to_ascii_lowercase().as_str(),
         "" | "memoprism"

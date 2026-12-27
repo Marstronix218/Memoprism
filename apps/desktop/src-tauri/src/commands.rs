@@ -2418,17 +2418,39 @@ pub fn cancel_chat(request_id: String) {
     CHATS.cancel(&request_id);
 }
 
-/// When the newest activity the user may see was last observed (Unix
-/// seconds), in any project or none.
-#[tauri::command]
-pub async fn get_last_recorded_at(state: State<'_, AppState>) -> AppResult<Option<i64>> {
-    let db = state.db.clone();
-    blocking(move || last_recorded_at(&db, unix_now())).await
+/// The status line and recent work share one bounded history read.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowActivity {
+    last_recorded_at: Option<i64>,
+    recent: Vec<RecentWork>,
 }
 
-fn last_recorded_at(db: &Database, now: i64) -> AppResult<Option<i64>> {
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentWork {
+    title: String,
+    app_name: String,
+    started_at: String,
+    source: crate::models::ActivitySource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_now_activity(
+    include_recent: bool,
+    state: State<'_, AppState>,
+) -> AppResult<NowActivity> {
+    let db = state.db.clone();
+    blocking(move || now_activity(&db, unix_now(), include_recent)).await
+}
+
+fn now_activity(db: &Database, now: i64, include_recent: bool) -> AppResult<NowActivity> {
     let rules = Exclusions::from_settings(&db.settings()?);
-    let newest = db.history(&HistoryRequest {
+    let mut newest = db.history(&HistoryRequest {
         start_at: 0,
         end_at: now,
         search: None,
@@ -2436,11 +2458,111 @@ fn last_recorded_at(db: &Database, now: i64) -> AppResult<Option<i64>> {
         limit: Some(1000),
         offset: None,
     })?;
-    Ok(newest
+    newest.retain(|event| !rules.matches_event(event));
+    let last_recorded_at = newest
         .iter()
-        .filter(|event| !rules.matches_event(event))
         .map(|event| exclusions::event_interval(event).1.min(now))
-        .max())
+        .max();
+
+    if !include_recent {
+        return Ok(NowActivity {
+            last_recorded_at,
+            recent: vec![],
+        });
+    }
+    // History is newest first. Keep the original event time for Activity links.
+    // A browser title alone could be a message subject. Only show pages
+    // when we can check their domain, even when the title looks ordinary.
+    newest.retain(|event| {
+        event.occurred_at >= now - 7 * 86_400
+            && (event.url.is_some() || !exclusions::is_browser_event(event))
+    });
+    let titles = crate::work_threads::clean_titles(&newest);
+    let mut seen_titles = HashSet::new();
+    let mut seen_urls = HashSet::new();
+    let recent = newest
+        .iter()
+        .zip(titles)
+        .filter_map(|(event, title)| recent_work(event, title?, &rules))
+        .filter(|item| {
+            seen_titles.insert(item.title.to_lowercase())
+                && item
+                    .url
+                    .as_ref()
+                    .is_none_or(|url| seen_urls.insert(url.clone()))
+        })
+        .take(3)
+        .collect();
+    Ok(NowActivity {
+        last_recorded_at,
+        recent,
+    })
+}
+
+/// More conservative than a deliberate search: these titles appear on launch.
+fn recent_work(
+    event: &crate::models::ActivityEvent,
+    title: String,
+    rules: &Exclusions,
+) -> Option<RecentWork> {
+    use crate::{agent::normalize, intelligence::evidence};
+    let private = |category: &str| {
+        matches!(
+            category,
+            "email" | "communication" | "calendar" | "sensitive"
+        )
+    };
+    let app_name = evidence::clean_text(&event.app_name, 128)?;
+    let title = evidence::clean_text(&title, 180)?;
+    if normalize::is_noise_app(&app_name)
+        || private(normalize::app_category(&app_name))
+        || title.eq_ignore_ascii_case(&app_name)
+        || matches!(
+            title.to_ascii_lowercase().as_str(),
+            "new tab" | "start page" | "untitled" | "about:blank"
+        )
+        || evidence::is_search_event(event)
+        || period::is_sign_in(Some(&title), event.url.as_deref())
+        || rules.mentions_excluded(&title)
+        || personal_facts::sensitive(&title)
+    {
+        return None;
+    }
+    let (domain, url) = if let Some(raw) = event.url.as_deref() {
+        let safe = safe_web_url(raw)?;
+        let parsed = url::Url::parse(&safe).ok()?;
+        let host = parsed
+            .host_str()?
+            .trim_end_matches('.')
+            .trim_start_matches("www.");
+        // The workflow classifier knows individual providers. Also protect
+        // self-hosted mail and shared services such as icloud.com/mail.
+        let mail = |part: &str| matches!(part, "mail" | "webmail" | "inbox" | "owa");
+        if private(normalize::domain_category(host, parsed.path()))
+            || host.split('.').any(mail)
+            || parsed.path().to_ascii_lowercase().split('/').any(mail)
+            || raw.to_ascii_lowercase().contains("#mail")
+            || personal_facts::sensitive(&safe)
+        {
+            return None;
+        }
+        // Dropping a query or fragment can change the destination. Keep those
+        // visits accessible through the timeline without sending the raw URL.
+        (
+            Some(host.to_owned()),
+            (!raw.contains(['?', '#'])).then_some(safe),
+        )
+    } else {
+        (None, None)
+    };
+    Some(RecentWork {
+        title,
+        app_name,
+        domain,
+        url,
+        source: event.source,
+        started_at: timestamp(event.occurred_at),
+    })
 }
 
 const MAX_WORK_SEARCH_QUERY_CHARS: usize = 500;
@@ -5545,6 +5667,81 @@ mod tests {
     }
 
     #[test]
+    fn work_search_finds_short_subjects_without_matching_substrings_or_excluded_activity() {
+        let db = Database::in_memory().unwrap();
+        let now = unix_now();
+        for (index, title) in [
+            "SQL queries",
+            "Git guide",
+            "PDF handbook",
+            "API design",
+            "AWS setup",
+            "AI research",
+            "UX review",
+            "東京",
+            "PostgreSQL migrations",
+            "GitHub documentation",
+            "Mail inbox",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let visit = ActivityEvent {
+                id: None,
+                occurred_at: now - 300,
+                ended_at: None,
+                duration_seconds: 0,
+                app_name: "Google Chrome".into(),
+                window_title: None,
+                url: None,
+                page_title: Some((*title).into()),
+                search_query: None,
+                browser_profile_id: None,
+                source: ActivitySource::ChromeHistory,
+                is_bootstrap: false,
+            };
+            db.insert_event(&visit, &format!("short-search-{index}"))
+                .unwrap();
+        }
+        for (query, title) in [
+            ("SQL", "SQL queries"),
+            ("Git", "Git guide"),
+            ("PDF", "PDF handbook"),
+            ("API", "API design"),
+            ("AWS", "AWS setup"),
+            ("AI", "AI research"),
+            ("UX", "UX review"),
+            ("東京", "東京"),
+            ("What did I do with SQL?", "SQL queries"),
+        ] {
+            let result = search_work_local(&db, query, now - 7_200, now).unwrap();
+            assert_eq!(result.hits.len(), 1, "{query}: {:?}", result.hits);
+            assert_eq!(result.hits[0].title, title, "{query}");
+        }
+        let mut settings = db.settings().unwrap();
+        settings.excluded_apps = vec!["Google Chrome".into()];
+        db.save_settings(&settings).unwrap();
+        assert!(searched(&db, "SQL").is_empty());
+    }
+
+    #[test]
+    fn work_search_short_subjects_match_screen_evidence_and_preserve_boundaries() {
+        let segments = vec![
+            work_segment(1, 500, "Notes", "Queries", "Reviewed SQL and AI design."),
+            work_segment(2, 600, "Notes", "Other", "Reviewed PostgreSQL and mail."),
+            work_segment(3, 700, "Signal", "Private", "Reviewed SQL and AI design."),
+        ];
+        let rules = Exclusions::new(&["Signal".into()], &[], &[]);
+        for query in ["SQL", "AI"] {
+            let terms = crate::db::meaningful_query_terms(query);
+            let matching = asked::matching_screens(&segments, &terms, &rules);
+            let hits = seen_hits(&[], &matching, &terms);
+            assert_eq!(hits.len(), 1, "{query}");
+            assert_eq!(hits[0].title, "Queries");
+        }
+    }
+
+    #[test]
     fn asking_about_yesterday_without_a_topic_returns_what_yesterday_held() {
         let db = Database::in_memory().unwrap();
         let today_start = 1_700_000_000;
@@ -5853,7 +6050,7 @@ mod tests {
     fn last_recorded_is_the_newest_event_in_any_project_and_skips_excluded_ones() {
         let db = Database::in_memory().unwrap();
         let now = 1_800_000_000;
-        assert_eq!(last_recorded_at(&db, now).unwrap(), None);
+        assert_eq!(now_activity(&db, now, true).unwrap().last_recorded_at, None);
         for (id, at, app) in [
             ("old", now - 9_000, "Code"),
             ("newest", now - 1_800, "Preview"),
@@ -5862,7 +6059,10 @@ mod tests {
             let (event, fingerprint) = focus_event(id, at, app, "Untitled");
             db.insert_event(&event, &fingerprint).unwrap();
         }
-        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 300));
+        assert_eq!(
+            now_activity(&db, now, true).unwrap().last_recorded_at,
+            Some(now - 300)
+        );
 
         db.update_settings(|settings| {
             settings.excluded_apps = vec!["Secret App".into()];
@@ -5870,7 +6070,133 @@ mod tests {
         })
         .unwrap();
         // No project claims either event; the newest allowed one ended at +600.
-        assert_eq!(last_recorded_at(&db, now).unwrap(), Some(now - 1_200));
+        assert_eq!(
+            now_activity(&db, now, true).unwrap().last_recorded_at,
+            Some(now - 1_200)
+        );
+    }
+
+    #[test]
+    fn now_shows_distinct_recent_work_without_surfacing_private_or_unsafe_items() {
+        let db = Database::in_memory().unwrap();
+        let now = 1_800_000_000;
+        let chrome = "Google Chrome";
+        for (index, (app, title, url)) in [
+            ("Memoprism", "Now", None),
+            ("Messages", "Private conversation", None),
+            ("Journal", "A journal entry", None),
+            (chrome, "A secret", Some("https://private.example/doc")),
+            (chrome, "Sign in", Some("https://accounts.example/login")),
+            (chrome, "Test", Some("https://user:pass@example.org/")),
+            (
+                chrome,
+                "Doctor appointment",
+                Some("https://example.org/clinic"),
+            ),
+            (
+                chrome,
+                "Breakfast - Google Search",
+                Some("https://google.com/search?q=Breakfast"),
+            ),
+            ("Notes", "token=not-for-display", None),
+            (chrome, "Launch dates - person@company.com - Gmail", None),
+            ("Safari", "Workspace messages - Slack", None),
+            ("Pages", "Draft proposal", None),
+            (chrome, "Documentation", Some("https://docs.example/guide")),
+            (
+                chrome,
+                "Older page title",
+                Some("https://docs.example/guide"),
+            ),
+            ("Pages", "Draft proposal", None),
+            (
+                chrome,
+                "Design review",
+                Some("https://board.example/review?token=not-for-display#private"),
+            ),
+            ("Finder", "Extra row", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut event, key) = focus_event(
+                &index.to_string(),
+                now - 900 * (index as i64 + 1),
+                app,
+                title,
+            );
+            event.url = url.map(str::to_owned);
+            if url.is_some() {
+                event.source = ActivitySource::ChromeHistory;
+            }
+            db.insert_event(&event, &key).unwrap();
+        }
+        // These exclusions were added after recording. No purge is needed.
+        db.update_settings(|settings| {
+            settings.excluded_apps = vec!["Journal".into()];
+            settings.excluded_domains = vec!["private.example".into()];
+            Ok(())
+        })
+        .unwrap();
+        let result = now_activity(&db, now, true).unwrap();
+        let hidden = now_activity(&db, now, false).unwrap();
+        assert!(hidden.recent.is_empty());
+        assert_eq!(hidden.last_recorded_at, result.last_recorded_at);
+        let rows = &result.recent;
+        assert_eq!(
+            rows.iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Draft proposal", "Documentation", "Design review"]
+        );
+        assert_eq!(rows[0].started_at, timestamp(now - 10_800));
+        assert_eq!(rows[1].url.as_deref(), Some("https://docs.example/guide"));
+        // A stripped link could take the user to a different page.
+        assert!(rows[2].url.is_none());
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("not-for-display"));
+    }
+
+    #[test]
+    fn now_omits_webmail_subjects_even_when_the_provider_is_unknown() {
+        let db = Database::in_memory().unwrap();
+        let now = 1_800_000_000;
+        for (index, url) in [
+            "https://mail.proton.me/u/0/inbox/message",
+            "https://webmail.example/read",
+            "https://www.icloud.com/mail/message",
+            "https://www.icloud.com/#mail",
+            "https://work.example/OWA/message",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut event, key) = focus_event(
+                &index.to_string(),
+                now - 900 * (index as i64 + 1),
+                "Google Chrome",
+                "Launch dates",
+            );
+            event.url = Some(url.into());
+            event.source = ActivitySource::ChromeHistory;
+            db.insert_event(&event, &key).unwrap();
+        }
+        assert!(now_activity(&db, now, true).unwrap().recent.is_empty());
+    }
+
+    #[test]
+    fn now_keeps_freshness_when_no_recent_titles_can_be_shown() {
+        let db = Database::in_memory().unwrap();
+        let now = 1_800_000_000;
+        let (mut event, key) = focus_event("app", now - 900, "Pages", "");
+        event.window_title = None;
+        db.insert_event(&event, &key).unwrap();
+        let (past, key) = focus_event("old", now - 8 * 86_400, "Code", "Old document");
+        db.insert_event(&past, &key).unwrap();
+        let result = now_activity(&db, now, true).unwrap();
+        assert_eq!(result.last_recorded_at, Some(now - 300));
+        assert!(result.recent.is_empty());
     }
 
     fn save_projects(db: &Database, projects: &[&str]) {

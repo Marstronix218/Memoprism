@@ -10,6 +10,7 @@ import type {
   WorkflowDocument,
   ActivityEvent,
   ActivityPreview,
+  NowActivity,
   ContextOverview,
   McpOverview, McpClientKind, McpGrantInput, McpClientSetup, McpDecision, McpAuditFilter, McpAuditEntry,
   BootstrapStatus,
@@ -239,8 +240,16 @@ export const api = {
     call<DashboardData>("get_dashboard", { range }, { ...mockDashboard, range }),
   activity: (range: ActivityRange, query = "") =>
     call<ActivityEvent[]>("get_activity_history", { range, query }, previewActivity(range)),
-  /** Unix seconds of the newest activity recorded, in any project or none. */
-  lastRecordedAt: () => call<number | null>("get_last_recorded_at", undefined, Math.floor(Date.parse(mockActivity[0].startedAt) / 1000)),
+  nowActivity: (includeRecent: boolean) => callPreview<NowActivity>("get_now_activity", { includeRecent }, () => ({
+    lastRecordedAt: Math.floor(Date.parse(mockActivity[0].startedAt) / 1000),
+    recent: includeRecent ? [mockActivity[0], mockActivity[1], mockActivity[3]].map((event) => ({
+      title: event.pageTitle ?? event.appName,
+      appName: event.appName,
+      startedAt: event.startedAt,
+      source: event.source === "editor" ? "editor_history" : "chrome_history",
+      url: event.url,
+    })) : [],
+  })),
   profile: () => call<ProfileData>("get_profile", undefined, previewProfile()),
   settings: () => call<SettingsData>("get_settings", undefined, mockSettings),
   predictionsDashboard: () =>

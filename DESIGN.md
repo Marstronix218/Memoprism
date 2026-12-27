@@ -3,10 +3,10 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-24
-- Primary product surfaces: macOS desktop app, Chrome companion, first-run setup, contextual assistant
+- Last refreshed: 2026-12-26
+- Primary product surfaces: standalone macOS desktop app, first-run setup, contextual assistant
 - Evidence reviewed: `README.md`, `memoprism_prd.md`, `docs/architecture.md`, `docs/privacy-model.md`, `docs/screenshots/now.png`, `docs/screenshots/chrome-companion-settings.jpg`, `docs/brand/memoprism-logo-concept.png`, `apps/desktop/src/App.tsx`, `apps/desktop/src/pages/NowPage.tsx`, `apps/desktop/src/App.css`, `apps/desktop/src/lib/mockData.ts`, `apps/desktop/src/types.ts`, and the extension UI sources
-- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, continue working, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. About you holds the personal profile, notes and Facts about you: short personal facts Memoprism suggests and the user approves, the only personal inferences agents ever receive, and decisions with the user’s own reason and what they ruled out. Attention analytics remain available as secondary evidence.
+- Observed product state: the alpha collects foreground activity and selected Chrome metadata and organizes work around a project registry. Now is a cross-project home (ask, recent work, projects, fact review, items needing attention, recently remembered); Search covers all work or one project; each project has Overview (project-scoped ask, where you left off, objective, decisions, open items, editable context brief), Context (user-authored about, objective and instructions, learned memory, private-by-default resources), History, Agents (per-project read access and a side-effect-free context preview) and Workflows. Threads is absorbed into Projects. About you holds the personal profile, notes and Facts about you: short personal facts Memoprism suggests and the user approves, the only personal inferences agents ever receive, and decisions with the user’s own reason and what they ruled out. Attention analytics remain available as secondary evidence.
 - Design inference: project identity, merges and corrections now live in the native registry; topic threads remain dashboard-derived and appear only as Unassigned work.
 - Assumption: the first commercial audience remains AI-heavy, multi-project knowledge workers on Mac. This should be validated with 5–8 weekly users before widening the audience.
 
@@ -136,20 +136,18 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### First-run workflow
 
-1. **Say what it is for, then the boundary:** open with the facts Memoprism suggests and the user’s yes or no, then what it records, what it never records and what can leave the Mac. Name every exception (Screen context, the 90-day first read) where the promise is made.
-2. **Choose sources:** say what each permission adds to the profile, and that few facts come without window titles or browser history. Password manager apps start excluded on a new installation; banking, health and password sites are one press each. Existing users’ exclusions never change on their own.
-3. **Choose intelligence and capture:** offer a local model and optional agent connection. Review history import and ongoing capture separately before finishing setup.
-4. **Build first context:** show progressive status and useful raw facts while the first profile is generated instead of blocking on a blank setup screen.
-5. **First reveal:** present 3–5 detected work threads with evidence and ask the user to confirm, rename, merge, or discard them.
-6. **Aha action:** let the user choose one thread and immediately generate a “resume brief” or context packet.
+1. Explain how to find past work and what Memoprism records on the Mac. Describe the model download, optional window titles, Screen context and the first history import where users make their choices.
+2. Keep browser profiles unselected until the user chooses them. Apply exclusions before collection or import starts.
+3. Offer a first project and show local model status. Users can continue without a project or while the model downloads.
+4. Review ongoing capture and browser history import before finishing. Connecting an AI app is optional.
+5. On **Now**, show useful recent work immediately when available. Never manufacture examples from missing history.
 
 ### Daily workflow
 
-1. Open Memoprism to **Now**.
-2. Read the **Where you left off** section: project, last active time and apps, the goal (labelled as Memoprism’s guess or confirmed by the user), files, pages, searches, and anything still open. Say so when only app-level evidence exists instead of padding.
-3. Ask a question in the input at the top to find something from past work, or copy the **Context for your AI** brief into a new chat.
-4. The full page row opens its named destination, so the user sees the destination before leaving. Keep local evidence available under **What this is based on** and allow private details to be edited out before copying a brief.
-5. Memoprism learns from explicit corrections and later behavior, without treating silence as confirmation.
+1. Open **Now** and ask a question or search across all work. Suggested questions reflect the dates of recent activity.
+2. Use **Recent work** to return to a page or app, or select a title to inspect the surrounding timeline. **Hide** remembers the display preference and stops loading titles for that list.
+3. Under **Continue working**, open a project for its goal, decisions and outstanding questions, or prepare and edit a brief to copy into an AI chat.
+4. Review suggested facts when convenient. Silence never counts as confirmation.
 
 ### Facts about you
 
@@ -199,10 +197,10 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - Keep Activity as the factual ledger rather than the home experience.
 - Content hierarchy on Now:
   1. Quiet status line: capture state, context freshness, which agents can use your context, pending agent requests
-  2. Is this right about you?: up to 3 facts to answer, first while any wait and hidden when none do
-  3. Ask/search input. Project selection adds context to the answer. Search covers all projects. Asking opens a chat; the project summary folds below it until the chat is cleared.
+  2. Ask and search across all work, with follow-ups in the same conversation.
+  3. Recent work, hidden during a conversation or by user choice.
   4. Continue working
-  5. Before the first fact: what will appear, when, and what it depends on
+  5. Up to three suggested facts to review, or what to expect before the first one. Hide this area during a conversation.
   6. Needs your attention and recently remembered
   7. Likely next, Labs only
 - Recommendations and patterns live in Activity → Attention. Suggested facts are the one exception on Now, because nothing is shared until the user answers and the question is quick to settle. Thread cards live in Threads. “Refresh understanding” lives in the About you header.
@@ -235,9 +233,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 - A single reading column. The ask/search input is the one raised surface.
 - A quiet status line: capture on, “Context from 12 minutes ago,” agents that can use your context, pending requests.
-- The input: “Ask about your work…” with optional project context for the answer. Results show activity, on-screen summaries, and memory. When the on-device model is ready, an answer appears above them.
-- **Where you left off** for the current project: goal labelled “Memoprism’s guess” or “Confirmed by you,” then files, clickable page titles and domains, searches, and still-open items. When no goal or screen summary is available, describe recent saves, searches or visits without inferring intent. Keep app names in the evidence disclosure. Files and pages sit side by side as single-line rows, five at a time with “Show N more”; only the newest screen summary shows until expanded. The project switcher sits under the header.
-- **Context for your AI**: a readable markdown brief with section checkboxes, an editable text area, **Copy**, and **Undo edits**. No signal counts, token budgets, or raw telemetry.
+- Ask shows matching activity, on-screen summaries and memory. The local model can answer once it is ready.
+- **Recent work** shows up to three distinct titles from the last seven days, with a source and time. Browser titles need a known site. Skip searches, sign-ins and recognized sensitive or communication sources. Keep query strings and fragments out of the preview. When removing them would change the link, offer the timeline instead.
+- **Continue working** shows active projects. **Prepare an AI brief** opens an editable preview with section and resource choices. Nothing is sent when the user prepares or copies a brief.
 
 ## Components
 

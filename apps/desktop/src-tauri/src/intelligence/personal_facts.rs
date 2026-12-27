@@ -598,7 +598,7 @@ fn singular(word: &str) -> String {
 /// Whether `text` touches health, money, religion, politics, sexuality,
 /// relationships or similar. Deliberately wide, English and Japanese; it
 /// cannot catch everything, which is why the user approves each fact.
-fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     if sensitive_inference(text) || has_marker(text, SENSITIVE_PHRASES) {
         return true;
     }
