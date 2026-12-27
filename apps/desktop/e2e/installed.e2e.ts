@@ -121,12 +121,12 @@ test("the app people download opens, saves, closes, and is not disturbed by a te
   const mac = new TestMac("beside-installed");
   try {
     const copy = await mac.launch({ model: true });
-    await copy.see("Memoprism gets to know you. You decide what it shares.");
+    await copy.see("Find what you were working on.");
     assert.equal(processes().length, 1);
     await copy.browser.execute(() => { localStorage.setItem("memoprism.setup-complete", "true"); location.hash = "#/settings"; location.reload(); });
     await copy.press("Delete everything");
     await copy.press("Delete permanently");
-    await copy.see("Memoprism gets to know you. You decide what it shares.");
+    await copy.see("Find what you were working on.");
     await copy.quit();
   } finally {
     mac.remove();

@@ -29,7 +29,7 @@ test("the running test copy has no file of this account open", async (context) =
   context.after(() => mac.remove());
   const app = await mac.launch({ model: true });
   context.after(() => app.quit());
-  await app.see("Memoprism gets to know you. You decide what it shares.");
+  await app.see("Find what you were working on.");
   const children = spawnSync("/usr/bin/pgrep", ["-P", String(app.pid)], { encoding: "utf8" }).stdout.split("\n").filter(Boolean);
   const open = execFileSync("/usr/sbin/lsof", ["-Fn", "-p", [app.pid, ...children].join(",")], { encoding: "utf8" })
     .split("\n").filter((line) => line.startsWith("n/")).map((line) => line.slice(1));

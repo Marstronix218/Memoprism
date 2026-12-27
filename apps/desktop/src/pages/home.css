@@ -19,7 +19,7 @@
 .home-card, .project-card { position: relative; border-radius: var(--radius-lg); background: var(--panel); transition: background-color var(--duration-fast) ease; }
 
 /* Now: sections --------------------------------------------------------------- */
-.home-page > .home-block, .home-pair { margin-top: var(--space-12); }
+.home-page > .home-block, .home-pair { margin-top: var(--space-8); }
 .home-block { container: home-block / inline-size; min-width: 0; }
 .home-block-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
 .home-block-head h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
@@ -33,6 +33,23 @@
 .home-page > .now-header + .now-ask { margin-top: var(--space-6); }
 .home-page .now-ask-form { background: var(--surface-raised); }
 .home-page .now-ask-form:not(:focus-within) { border-color: var(--line-strong); }
+.home-page .now-ask-scope { display: inline-flex; align-items: center; margin: 0; }
+
+/* Recent work: the title links to the timeline. Opening a page or app is separate. */
+.home-recent .home-block-head { align-items: center; margin-bottom: var(--space-2); }
+.home-recent .now-link { margin-left: auto; }
+.recent-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-1-5); border: 0; border-radius: var(--radius-sm); color: var(--text-3); background: transparent; font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.recent-toggle:hover { color: var(--text); background: var(--surface-tint-strong); }
+.recent-list { padding: 0; margin: 0; list-style: none; }
+.recent-list li { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.recent-list li + li { border-top: 1px solid var(--surface-tint-strong); }
+.recent-moment { display: flex; align-items: center; gap: var(--space-3); flex: 1; min-width: 0; padding: var(--space-2) 0; border-radius: var(--radius-sm); }
+.recent-moment:hover strong { color: var(--accent); }
+.recent-summary { display: grid; min-width: 0; flex: 1; }
+.recent-summary strong, .recent-summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-summary strong { color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.recent-summary small { color: var(--text-3); font-size: var(--text-xs); }
+.recent-list .hit-open { flex: none; }
 
 /* Now: continue working ------------------------------------------------------ */
 .home-cards { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }

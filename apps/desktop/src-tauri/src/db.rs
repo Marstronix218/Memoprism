@@ -2608,7 +2608,8 @@ fn query_subject_priority(subject: &str) -> usize {
 }
 
 /// The words to look for. A date the question names ("on December 3") says when
-/// to look, not what for.
+/// to look, not what for. Short subjects ("SQL", "AI") are useful too;
+/// question phrasing is removed by the stopword list rather than word length.
 pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
     let query = crate::intelligence::dates::without(query);
     let mut terms = Vec::new();
@@ -2617,7 +2618,7 @@ pub(crate) fn meaningful_query_terms(query: &str) -> Vec<String> {
         .split(|character: char| !character.is_alphanumeric())
         .map(str::to_ascii_lowercase)
         .filter(|term| {
-            term.len() >= 4
+            term.chars().count() >= 2
                 && !term.chars().all(|character| character.is_numeric())
                 && !is_activity_query_stopword(term)
         })
@@ -2636,7 +2637,69 @@ pub(crate) fn has_meaningful_activity_subject(query: &str) -> bool {
 pub(crate) fn is_activity_query_stopword(value: &str) -> bool {
     matches!(
         value,
-        "about"
+        "all"
+            | "am"
+            | "an"
+            | "and"
+            | "any"
+            | "app"
+            | "are"
+            | "as"
+            | "at"
+            | "be"
+            | "but"
+            | "by"
+            | "can"
+            | "day"
+            | "did"
+            | "do"
+            | "for"
+            | "get"
+            | "got"
+            | "had"
+            | "has"
+            | "her"
+            | "him"
+            | "his"
+            | "how"
+            | "if"
+            | "in"
+            | "is"
+            | "it"
+            | "its"
+            | "let"
+            | "me"
+            | "my"
+            | "no"
+            | "nor"
+            | "not"
+            | "of"
+            | "off"
+            | "on"
+            | "or"
+            | "our"
+            | "out"
+            | "own"
+            | "per"
+            | "put"
+            | "say"
+            | "see"
+            | "she"
+            | "so"
+            | "the"
+            | "to"
+            | "too"
+            | "up"
+            | "us"
+            | "use"
+            | "was"
+            | "we"
+            | "who"
+            | "why"
+            | "yes"
+            | "yet"
+            | "you"
+            | "about"
             | "answer"
             | "activity"
             | "after"
@@ -2709,6 +2772,7 @@ pub(crate) fn is_activity_query_stopword(value: &str) -> bool {
             | "touched"
             | "using"
             | "week"
+            | "were"
             | "what"
             | "when"
             | "where"
@@ -4619,6 +4683,30 @@ mod tests {
             "Memoprism — src/platform.rs"
         );
         assert_eq!(summary["recentEditorChanges"][0]["changes"], 1);
+    }
+
+    #[test]
+    fn short_query_subjects_keep_names_and_drop_question_phrasing() {
+        assert_eq!(
+            meaningful_query_terms("How did I use SQL, Git, PDF, API, AWS, AI and UX?"),
+            ["sql", "git", "pdf", "api", "aws", "ai", "ux"]
+        );
+        assert_eq!(meaningful_query_terms("SQL sql PDF pdf"), ["sql", "pdf"]);
+        assert_eq!(meaningful_query_terms("東京"), ["東京"]);
+        assert!(meaningful_query_terms("a I R x 1 42 123").is_empty());
+        for question in [
+            "What did I work on yesterday?",
+            "How long have I been working today?",
+            "Which files did I work on most recently?",
+            "Show me what I was doing on December 3",
+            "the an and are as at be by can for from has had how in is it its my of on or our out so to too up us was we were why you",
+        ] {
+            assert!(meaningful_query_terms(question).is_empty(), "{question}");
+        }
+        assert_eq!(
+            meaningful_query_terms("What did I do on SQL yesterday?"),
+            ["sql"]
+        );
     }
 
     #[test]

@@ -61,6 +61,13 @@ function stubApi() {
 const SECONDS_PER_DAY = 86_400;
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+function yesterdayActivity() {
+  const at = new Date();
+  at.setDate(at.getDate() - 1);
+  at.setHours(12, 0, 0, 0);
+  return { lastRecordedAt: Math.floor(at.getTime() / 1000), recent: [] };
+}
+
 function project(id: string, name: string, overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   return {
     id, name, description: "", status: "active", origin: "user", pinned: false, aliases: [],
@@ -115,7 +122,7 @@ describe("Now status line", () => {
   });
 
   it("uses the newest event, not the last project session", async () => {
-    vi.spyOn(api, "lastRecordedAt").mockResolvedValue(nowSeconds() - 120);
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: nowSeconds() - 120, recent: [] });
     vi.spyOn(api, "listProjects").mockResolvedValue([project("p", "Atlas", { lastActiveAt: nowSeconds() - 3 * 3600 })]);
     await renderNow();
 
@@ -191,7 +198,7 @@ describe("Now status line", () => {
 describe("Now layout", () => {
   beforeEach(stubApi);
 
-  it("has a visible Now heading and puts facts to review first, then ask, continue working, attention and recently remembered", async () => {
+  it("puts ask, recent work and projects before fact review, then attention and recently remembered", async () => {
     await renderNow();
 
     const ask = screen.getByRole("region", { name: "Ask about your work" });
@@ -202,7 +209,11 @@ describe("Now layout", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Now" })).not.toHaveClass("sr-only");
     expect(follows(ask, continuing)).toBe(true);
     const facts = await screen.findByRole("region", { name: "Is this right about you?" });
-    expect(follows(facts, ask)).toBe(true);
+    const recent = section("Recent work");
+    expect(follows(ask, recent)).toBe(true);
+    expect(follows(recent, continuing)).toBe(true);
+    expect(follows(continuing, facts)).toBe(true);
+    expect(follows(facts, attention)).toBe(true);
     expect(follows(continuing, attention)).toBe(true);
     expect(follows(attention, remembered)).toBe(true);
   });
@@ -245,6 +256,76 @@ describe("Now layout", () => {
     for (const gone of [/Pick up where you left off/, /Resume thread/, /Switch thread/, /Give feedback/, /Recent threads/, /Current context status/, /Refresh profile/]) {
       expect(screen.queryByText(gone)).not.toBeInTheDocument();
     }
+  });
+});
+
+describe("Now: recent work", () => {
+  beforeEach(stubApi);
+
+  const visit = {
+    title: "Keyboard shortcuts", appName: "Safari", url: "https://guide.example/keys",
+    startedAt: new Date().toISOString(), source: "chrome_history" as const,
+  };
+
+  it("shows evidence before a project exists and opens the page only on request", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: nowSeconds(), recent: [visit] });
+    await renderNow();
+    const recent = within(await screen.findByRole("region", { name: "Recent work" }));
+    expect(recent.getByRole("link", { name: "See Keyboard shortcuts in Activity" }))
+      .toHaveAttribute("href", `#/activity?at=${encodeURIComponent(visit.startedAt)}`);
+    expect(recent.getByText(/guide\.example/)).toBeInTheDocument();
+    expect(api.chat).not.toHaveBeenCalled();
+    expect(api.openResource).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Today’s work" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Yesterday’s work" })).not.toBeInTheDocument();
+    fireEvent.click(recent.getByRole("button", { name: /Open Keyboard shortcuts in your browser/ }));
+    expect(api.openResource).toHaveBeenCalledWith(visit.url);
+  });
+
+  it("remembers Hide without storing activity or requesting titles while hidden", async () => {
+    const load = vi.spyOn(api, "nowActivity").mockImplementation(async (include) => ({
+      lastRecordedAt: nowSeconds(), recent: include ? [visit] : [],
+    }));
+    await renderNow();
+    fireEvent.click(await screen.findByRole("button", { name: "Hide recent work" }));
+    expect(screen.queryByText(visit.title)).not.toBeInTheDocument();
+    expect(load).toHaveBeenLastCalledWith(false);
+    expect(localStorage.getItem("memoprism.hide-recent-work")).toBe("true");
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(visit.title);
+    const show = screen.getByRole("button", { name: "Show recent work" });
+    show.focus();
+    fireEvent.click(show);
+    expect(await screen.findByText(visit.title)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide recent work" })).toHaveFocus();
+    expect(load).toHaveBeenLastCalledWith(true);
+  });
+
+  it("drops visible rows and pending results when exclusions change", async () => {
+    const empty = { lastRecordedAt: null, recent: [] };
+    let finish!: (value: { lastRecordedAt: number; recent: typeof visit[] }) => void;
+    const load = vi.spyOn(api, "nowActivity").mockResolvedValue(empty)
+      .mockResolvedValueOnce({ lastRecordedAt: nowSeconds(), recent: [visit] })
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await renderNow();
+    await screen.findByText(visit.title);
+    fireEvent.focus(window);
+    expect(load).toHaveBeenCalledTimes(2);
+    act(() => clearResourceCache("save_settings"));
+    expect(screen.queryByText(visit.title)).not.toBeInTheDocument();
+    await act(async () => finish({ lastRecordedAt: nowSeconds(), recent: [visit] }));
+    expect(screen.queryByText(visit.title)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Example questions")).not.toBeInTheDocument();
+    expect(screen.getByText(/No activity yet. You can search/)).toBeInTheDocument();
+  });
+
+  it("offers a way back to Activity when no safe link is available", async () => {
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: nowSeconds(), recent: [{ ...visit, url: "file:///private" }] });
+    await renderNow();
+    const recent = within(await screen.findByRole("region", { name: "Recent work" }));
+    expect(recent.queryByRole("button", { name: /Open/ })).not.toBeInTheDocument();
+    expect(within(recent.getByRole("listitem")).getByRole("link")).toHaveTextContent("View in Activity");
+    expect(recent.getByRole("link", { name: "See Keyboard shortcuts in Activity" })).toHaveAttribute("href", `#/activity?at=${encodeURIComponent(visit.startedAt)}`);
   });
 });
 
@@ -299,12 +380,21 @@ describe("Now: continue working", () => {
 
   it("says when projects have no activity yet, and points to what's been recorded", async () => {
     vi.spyOn(api, "listProjects").mockResolvedValue([project("p-new", "Fresh start")]);
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: null, recent: [] });
     await renderNow();
 
     const continuing = section("Continue working");
-    expect(await within(continuing).findByText("No activity yet")).toBeInTheDocument();
+    expect(await within(continuing).findByText("No activity linked yet")).toBeInTheDocument();
     expect(within(continuing).getByText(/No activity on your projects yet/)).toBeInTheDocument();
     expect(within(continuing).getByRole("link", { name: "See what's been recorded" })).toHaveAttribute("href", "#/activity");
+  });
+
+  it("does not repeat the activity empty state when recent work is already visible", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([project("p-new", "Fresh start")]);
+    await renderNow();
+    await screen.findByRole("region", { name: "Recent work" });
+    expect(within(section("Continue working")).getByText("No activity linked yet")).toBeInTheDocument();
+    expect(within(section("Continue working")).queryByText(/No activity on your projects yet/)).not.toBeInTheDocument();
   });
 
   it("explains paused capture when there is nothing to pick up, and offers to resume", async () => {
@@ -427,6 +517,10 @@ describe("Now without the on-device model", () => {
     ]);
     vi.spyOn(api, "agentReports").mockResolvedValue([]);
     vi.spyOn(api, "projectMemory").mockResolvedValue([]);
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: nowSeconds(), recent: [
+      { title: "Proposal", appName: "Pages", startedAt: new Date().toISOString(), source: "app_focus" },
+    ] });
+    const open = vi.spyOn(api, "openApplication").mockRejectedValueOnce(new Error("Unavailable")).mockResolvedValue(undefined);
     await renderNow();
 
     const continuing = section("Continue working");
@@ -434,6 +528,12 @@ describe("Now without the on-device model", () => {
     expect(atlas.querySelector("p")).toBeNull();
     expect(within(continuing).getByText("Reviewed the launch checklist.")).toBeInTheDocument();
     expect(await screen.findByText(/On-device answers aren't ready yet\./)).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Pages" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry opening Pages" }));
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith("Pages");
+    expect(api.openResource).not.toHaveBeenCalled();
 
     await ask("launch");
 
@@ -598,7 +698,7 @@ describe("asking from Now", () => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ rangeLabel: "yesterday", terms: [], hits: [] }));
     await renderNow();
 
-    await ask("AWS yesterday");
+    await ask("X yesterday");
 
     expect(await screen.findByText(/too short or too common to search for/)).toBeInTheDocument();
   });
@@ -633,9 +733,10 @@ describe("asking from Now", () => {
   });
 
   it("offers example questions that ask on click, then hides them", async () => {
+    vi.spyOn(api, "nowActivity").mockResolvedValue(yesterdayActivity());
     await renderNow();
 
-    const examples = screen.getByLabelText("Example questions");
+    const examples = await screen.findByLabelText("Example questions");
     fireEvent.click(within(examples).getByRole("button", { name: "Yesterday’s work" }));
 
     await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
@@ -646,9 +747,10 @@ describe("asking from Now", () => {
     let resolve!: (value: ChatRunResult) => void;
     vi.mocked(api.chat).mockReturnValue(new Promise((done) => { resolve = done; }));
     vi.mocked(api.searchWork).mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(api, "nowActivity").mockResolvedValue(yesterdayActivity());
     await renderNow();
 
-    fireEvent.click(within(screen.getByLabelText("Example questions")).getByRole("button", { name: "Yesterday’s work" }));
+    fireEvent.click(within(await screen.findByLabelText("Example questions")).getByRole("button", { name: "Yesterday’s work" }));
 
     const transcript = await screen.findByRole("region", { name: "Conversation" });
     const exchange = within(transcript).getByRole("article", { name: "What was I working on yesterday?" });
@@ -707,13 +809,14 @@ describe("asking from Now", () => {
   });
 
   it("keeps a typed draft when a quick prompt is clicked", async () => {
+    vi.spyOn(api, "nowActivity").mockResolvedValue({ lastRecordedAt: nowSeconds() - 3 * SECONDS_PER_DAY, recent: [] });
     await renderNow();
     const input = screen.getByRole("textbox", { name: "Ask about your work" });
     fireEvent.change(input, { target: { value: "half-written question" } });
 
-    fireEvent.click(within(screen.getByLabelText("Example questions")).getByRole("button", { name: "This week’s research" }));
+    fireEvent.click(within(await screen.findByLabelText("Example questions")).getByRole("button", { name: "Last 7 days" }));
 
-    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("What have I been researching this week?"));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledWith("What did I work on in the last 7 days?"));
     expect(input).toHaveValue("half-written question");
   });
 

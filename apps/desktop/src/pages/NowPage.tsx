@@ -37,6 +37,7 @@ import { getConversation, setConversation, useConversation, type Exchange } from
 import { activityHref, projectHref, searchHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import { clientDisplayLabel } from "./AgentsPage";
+import { RecentWork, recallExamples, useNowActivity } from "./RecentWork";
 import type {
   AgentProjectReport,
   BriefSectionId,
@@ -45,6 +46,7 @@ import type {
   MemoryKind,
   MemoryProvenance,
   ModelStatus,
+  NowActivity,
   PredictionDashboard,
   ProjectBrief,
   ProjectMemory,
@@ -81,22 +83,22 @@ export function requestAskFocus() {
 }
 
 /**
- * Now, across every project: what Memoprism asks about you, then ask about any
- * of your work, pick a project back up, and what it recently remembered. One project's
- * detail (where you left off, objective, decisions) lives on its Overview.
+ * Now starts with recall across all work, even without a project or a model.
+ * A project's objective and decisions live on its Overview.
  */
 export function NowPage() {
   const chatting = useConversation().length > 0;
+  const activity = useNowActivity();
   return (
     <div className={`page now-page home-page${chatting ? " is-chatting" : ""}`}>
       <header className="now-header">
         <h1>Now</h1>
-        <TrustLine />
+        <TrustLine latest={activity.data?.lastRecordedAt ?? 0} />
       </header>
-      {/* The profile comes first. A chat keeps the page; the questions wait until it is cleared. */}
+      <AskPanel activity={activity.data} />
+      {!chatting && <RecentWork activity={activity} />}
+      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} />
       {!chatting && <FactsToReview />}
-      <AskPanel />
-      <ContinueWorking />
       {!chatting && <FirstFactsNote />}
       <HomeMemory />
       <LabsPrediction />
@@ -122,8 +124,9 @@ export function continueWorking(projects: ProjectRecord[]): ProjectRecord[] {
     .slice(0, CONTINUE_LIMIT);
 }
 
-function ContinueWorking() {
+function ContinueWorking({ showingRecent }: { showingRecent: boolean }) {
   const { projects } = useAppStatus();
+  const capture = useCaptureSummary();
   const now = useNow(60_000);
   const [briefFor, setBriefFor] = useState<string>();
   const briefId = useId();
@@ -166,7 +169,7 @@ function ContinueWorking() {
                 <ProjectMark project={project} size={index === 0 ? "lg" : "md"} />
                 <div className="home-card-title">
                   <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
-                  <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity yet"}</small>
+                  <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity linked yet"}</small>
                 </div>
                 {project.latestHeadline && <p className="home-card-latest" title={project.latestHeadline}>{project.latestHeadline}</p>}
                 <button
@@ -188,7 +191,7 @@ function ContinueWorking() {
               <ProjectBriefPanel projectId={briefed.id} name={briefed.name} onClose={closeBrief} />
             </div>
           )}
-          {!list.some((project) => project.lastActiveAt) && (
+          {!list.some((project) => project.lastActiveAt) && (!showingRecent || capture.mode !== "capturing") && (
             <div className="home-blank">
               <p>No activity on your projects yet. As you work, Memoprism links what it sees to them.</p>
               <CaptureNote />
@@ -379,13 +382,10 @@ function HomeMemory() {
 
 /* Trust: capture, freshness, agents ---------------------------------------- */
 
-function TrustLine() {
+function TrustLine({ latest }: { latest: number }) {
   const capture = useCaptureSummary();
   const { mcp, setCapturePause } = useAppStatus();
   const now = useNow(60_000);
-  // The newest event itself: projects only know their finished sessions, and not all work is in a project.
-  const lastRecorded = useResource(() => api.lastRecordedAt(), [now]);
-  const latest = lastRecorded.data ?? 0;
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved");
   const names = agents.map(clientDisplayLabel);
 
@@ -434,7 +434,7 @@ function resizeComposer(element: HTMLTextAreaElement | null) {
 }
 
 /** Ask or search across all work; a project's own ask lives on its Overview. */
-function AskPanel() {
+function AskPanel({ activity }: { activity?: NowActivity }) {
   const [draft, setDraft] = useState("");
   /** The user pressed Enter while an answer was on its way. */
   const [heldBack, setHeldBack] = useState(false);
@@ -553,10 +553,7 @@ function AskPanel() {
     inputRef.current?.focus();
   };
 
-  const examples = [
-    { icon: History, label: "Yesterday’s work", question: "What was I working on yesterday?" },
-    { icon: Search, label: "This week’s research", question: "What have I been researching this week?" },
-  ];
+  const examples = recallExamples(activity);
 
   return (
     <section className={`now-ask${chatting ? " is-chatting" : ""}`} aria-label="Ask about your work">
@@ -582,7 +579,7 @@ function AskPanel() {
           maxLength={4000}
           value={draft}
           aria-describedby="now-ask-keys"
-          placeholder={chatting ? "Ask a follow-up…" : "Ask about any of your work, or find something you saw…"}
+          placeholder={chatting ? "Ask a follow-up…" : "Ask about your work or find a page, file or decision…"}
           onChange={(event) => {
             setDraft(event.target.value);
             if (modelReady) prepareAnswer();
@@ -604,7 +601,7 @@ function AskPanel() {
         />
         <span id="now-ask-keys" className="sr-only">Enter sends. Shift+Enter adds a line. Escape clears the question.</span>
         <div className="now-ask-bar">
-          <span className="now-muted now-ask-scope">All your work</span>
+          <span className="now-muted now-ask-scope"><Search size={14} aria-hidden="true" /> All your work</span>
           <button type="submit" className="now-ask-send" disabled={!draft.trim() || busy} aria-label="Ask">
             {busy ? <Spinner size={15} /> : <ArrowUp size={17} />}
           </button>
@@ -617,7 +614,10 @@ function AskPanel() {
           {" "}Search still works. <a className="now-link" href="#/settings">Model status</a>
         </p>
       )}
-      {!chatting && (
+      {!chatting && activity?.lastRecordedAt === null && (
+        <p className="now-ask-note">No activity yet. You can search notes and decisions you add in <a className="now-link" href="#/profile">About you</a>.</p>
+      )}
+      {!chatting && examples.length > 0 && (
         <div className="now-examples" aria-label="Example questions">
           {examples.map(({ icon: Icon, label, question }) => (
             <button
@@ -700,7 +700,7 @@ export function emptySearchText(result: WorkSearchResult): string {
   }
   if (isAppSwitchSearch(result)) return "Memoprism found no other app in front in the last 24 hours.";
   if (!result.terms.length && !result.project) {
-    return "The words in that question are too short or too common to search for. Try naming a page, file or subject with a longer word.";
+    return "The words in that question are too short or too common to search for. Try a page title, file name or subject.";
   }
   return `Nothing from ${result.rangeLabel} matched${result.terms.length ? ` “${result.terms.join(" ")}”` : ""}. ${searchedText(result)}`;
 }

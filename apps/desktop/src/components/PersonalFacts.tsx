@@ -574,7 +574,7 @@ export function FirstFactsNote() {
     <section className="home-section" aria-labelledby="home-facts-title">
       <div className="home-section-head"><h2 id="home-facts-title">Facts about you</h2></div>
       <div className="home-empty">
-        <p>Memoprism will suggest short facts about you at the top of this page, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with AI apps you let read your profile.</p>
+        <p>Memoprism will suggest short facts here, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with AI apps you let read your profile.</p>
         <p className="now-muted">
           The first ones can appear once related activity shows up on two different days{history ? ", and the browser history you imported counts" : ""}. Memoprism looks once a day.
           {waitingForModel && " It also needs the on-device model, which isn't ready yet."}
@@ -587,7 +587,7 @@ export function FirstFactsNote() {
   );
 }
 
-/** First on Now while something waits: facts to re-check, then new suggestions, at most three. */
+/** Facts to re-check, then new suggestions, at most three. */
 export function FactsToReview() {
   const { data, error, act } = usePersonalFacts();
   const { heading, message, onDone, question } = useAnswerFeedback(data, act);
