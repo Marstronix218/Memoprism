@@ -3,6 +3,21 @@ export type RangeKey = "today" | "7d" | "30d";
 export type DayRange = `day:${string}`;
 export type ActivityRange = RangeKey | DayRange;
 
+/** Only the fields displayed on Now. URLs with a query or fragment stay in Activity. */
+export interface RecentWorkItem {
+  title: string;
+  appName: string;
+  startedAt: string;
+  source: "app_focus" | "chrome_history" | "chrome_extension" | "editor_history" | "git_commit";
+  domain?: string;
+  url?: string;
+}
+
+export interface NowActivity {
+  lastRecordedAt: number | null;
+  recent: RecentWorkItem[];
+}
+
 /** Lifecycle of the on-device model, as reported by `get_model_status`. */
 export type ModelStatus =
   | { state: "notInstalled" }

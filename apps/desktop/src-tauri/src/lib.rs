@@ -321,7 +321,7 @@ pub fn run() {
             commands::chat,
             commands::prepare_chat,
             commands::cancel_chat,
-            commands::get_last_recorded_at,
+            commands::get_now_activity,
             commands::get_pairing_info,
             commands::install_native_host,
             commands::delete_all_data

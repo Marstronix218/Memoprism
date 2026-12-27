@@ -151,7 +151,8 @@ describe("onboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Skip" }));
     expect(await screen.findByRole("heading", { name: /Downloading the local model/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
-    expect(screen.getByRole("heading", { name: "Connect an AI app." })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Review your choices" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Connect an AI app." })).toBeInTheDocument();
     expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Finish setup/ }));
 

@@ -219,7 +219,7 @@ pub(crate) fn load(
     pages.retain(|item| {
         // An app without a title is in the app times.
         (item.title.is_some() || item.url.is_some())
-            && !is_sign_in(item)
+            && !is_sign_in(item.title.as_deref(), item.url.as_deref())
             && item.title.as_deref().is_none_or(|title| {
                 !title.eq_ignore_ascii_case(&item.app_name) && !rules.mentions_excluded(title)
             })
@@ -258,7 +258,7 @@ fn spread<T>(items: Vec<T>, count: usize) -> Vec<T> {
 }
 
 /// Sign-in pages are passed through often and say nothing about the work.
-fn is_sign_in(item: &RecentActivityItem) -> bool {
+pub(crate) fn is_sign_in(title: Option<&str>, url: Option<&str>) -> bool {
     const TITLES: &[&str] = &[
         "sign in",
         "signing in",
@@ -268,7 +268,7 @@ fn is_sign_in(item: &RecentActivityItem) -> bool {
         "login",
         "ログイン",
     ];
-    let titled = item.title.as_deref().is_some_and(|title| {
+    let titled = title.is_some_and(|title| {
         let title = title.trim().to_lowercase();
         TITLES.iter().any(|start| {
             title.strip_prefix(start).is_some_and(|rest| {
@@ -280,9 +280,7 @@ fn is_sign_in(item: &RecentActivityItem) -> bool {
             })
         })
     });
-    let address = item
-        .url
-        .as_deref()
+    let address = url
         .and_then(|url| url::Url::parse(url).ok())
         .is_some_and(|url| {
             url.host_str().is_some_and(|host| {
@@ -299,7 +297,7 @@ fn is_sign_in(item: &RecentActivityItem) -> bool {
             })
         });
     // A page on the user's own machine is work, also when it is a login page.
-    let local = item.url.as_deref().is_some_and(|url| {
+    let local = url.is_some_and(|url| {
         url::Url::parse(url).is_ok_and(|url| {
             url.host_str()
                 .is_some_and(|host| host == "localhost" || host == "127.0.0.1")
@@ -425,15 +423,6 @@ mod tests {
 
     #[test]
     fn sign_in_pages_are_not_work() {
-        let page = |title: &str, url: Option<&str>| RecentActivityItem {
-            title: Some(title.into()),
-            url: url.map(str::to_owned),
-            app_name: "Google Chrome".into(),
-            source: "chrome_history".into(),
-            last_seen_at: 0,
-            occurrences: 1,
-            event_id: None,
-        };
         for (title, url) in [
             ("Sign in - Google Accounts", None),
             ("ログイン - Google アカウント", None),
@@ -441,14 +430,14 @@ mod tests {
             ("HubSpot", Some("https://app.hubspot.com/login/sso")),
             ("Continue", Some("https://accounts.google.com/v3")),
         ] {
-            assert!(is_sign_in(&page(title, url)), "{title}");
+            assert!(is_sign_in(Some(title), url), "{title}");
         }
         for (title, url) in [
             ("Login flow redesign – Figma", None),
             ("Sign in", Some("http://localhost:3000/login")),
             ("Quarterly plan", Some("https://docs.example.com/plan")),
         ] {
-            assert!(!is_sign_in(&page(title, url)), "{title}");
+            assert!(!is_sign_in(Some(title), url), "{title}");
         }
     }
 

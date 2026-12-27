@@ -518,7 +518,7 @@ fn canonical_app(value: &str) -> Option<String> {
     }
 }
 
-fn is_browser_event(event: &ActivityEvent) -> bool {
+pub(crate) fn is_browser_event(event: &ActivityEvent) -> bool {
     matches!(
         event.source,
         ActivitySource::ChromeHistory | ActivitySource::ChromeExtension

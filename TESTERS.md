@@ -39,8 +39,8 @@ decides what gets built next.
 3. **First project.** Optional. Name what you're working on, or skip it.
 4. **Local model.** The download is already running. You can carry on while it
    finishes.
-5. **Connect AI app.** Optional. You can connect Claude Desktop, Claude Code,
-   Cursor or Codex now, or later from **AI apps**.
+5. **Review.** Check which history will be imported and whether app capture will
+   start. You can connect an AI app here or later from **AI apps**.
 
 When macOS asks whether Memoprism may control **System Events**, click
 **Allow**. That's how it sees which app is in front.
@@ -56,6 +56,10 @@ start with your Mac, turn on **Settings → Launch at login**.
 
 ## What to try
 
+- **If you imported history**, pick a page you visited in the past week. Can
+  you get back to it in under a minute from **Now**? Try search or **Recent
+  work**. Click a title to see the visit in **Activity** or **Open** to revisit
+  the page. If you skipped import, try finding a window after some work instead.
 - **After an hour or two of work:** open **Now**. Is the project it shows the one
   you were on?
 - **When you come back to something:** after lunch, a meeting or a weekend, check
@@ -125,6 +129,10 @@ The [privacy model](docs/privacy-model.md) has the full detail.
 
 Click **Feedback** in the sidebar. It opens an email you can edit before you send
 it. If the address is empty, send it to the person who invited you.
+
+After a week, tell us how long it took to find your first item and whether you
+came back on another day to find something without a reminder. What would you
+have used instead? You can leave out page titles, names and URLs.
 
 ## Updates
 

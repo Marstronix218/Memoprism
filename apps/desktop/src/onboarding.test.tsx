@@ -13,7 +13,9 @@ beforeEach(() => {
 
 it("opens on what Memoprism is for and says how much history it reads and keeps", async () => {
   render(<App />);
-  expect(await screen.findByRole("heading", { level: 1, name: "Memoprism gets to know you. You decide what it shares." })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 1, name: "Find what you were working on." })).toBeInTheDocument();
+  expect(screen.getByText(/Find a page you saw, pick up a project/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText("You decide what AI apps get"));
   expect(screen.getByText(/only a yes is shared with the AI apps you let read your profile/)).toBeInTheDocument();
   expect(screen.getByText(/reads up to 90 days of history to build your first profile, then keeps only the last 30/)).toBeInTheDocument();
   // Page and document contents stay out unless the user turns on Screen context.
@@ -45,9 +47,11 @@ it("starts each step at the top", async () => {
   render(<App />);
   await screen.findAllByRole("checkbox");
   document.documentElement.scrollTop = 400;
+  screen.getByRole("region", { name: "Collection setup" }).scrollTop = 400;
   fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
   await screen.findByRole("heading", { name: "Choose what stays out." });
   expect(document.documentElement.scrollTop).toBe(0);
+  expect(screen.getByRole("region", { name: "Exclusions setup" }).scrollTop).toBe(0);
 });
 
 it("explains a permission failure and lets the user continue setup", async () => {

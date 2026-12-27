@@ -49,25 +49,35 @@ after(async () => {
   await app?.quit().catch(() => undefined);
   mac.remove();
 });
+/** Let labels, checkboxes and dialogs finish animating before the visual check. */
+async function picture(name: string) {
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  await app.picture(name);
+}
+
 const step = (name: string, run: () => Promise<void>) => test(name, async (context) => {
   if (broken) return context.skip("an earlier step failed");
   await run();
 });
 
 step("setup: collection, exclusions, a project, the model, and history", async () => {
-  await app.see("Memoprism gets to know you. You decide what it shares.");
+  await app.see("Find what you were working on.");
   const everyChromeProfile = app.browser.$(`//input[@aria-label="Select all Google Chrome profiles"]`);
   await everyChromeProfile.waitForExist();
   await everyChromeProfile.click();
   await app.see("1 of 1 selected");
-  await app.picture("01-setup-collection");
+  assert.ok(await app.browser.$(".setup-footer button:last-child").isDisplayed({ withinViewport: true }), "Continue is visible while reviewing sources");
+  await picture("01-setup-collection");
+  await app.browser.$(".browser-group-toggle").click();
+  await app.see("Sample person", ".setup-browser-groups");
+  await picture("01a-selected-profile");
   await app.press("Continue");
 
   await app.see("Choose what stays out.");
   await app.field("Site").setValue("bank.example");
   await app.press("Add site");
   await app.see("bank.example: excluded. Nothing already stored matches.");
-  await app.picture("02-setup-exclusions");
+  await picture("02-setup-exclusions");
   await app.press("Continue");
 
   await app.see("Create your first project.");
@@ -78,8 +88,12 @@ step("setup: collection, exclusions, a project, the model, and history", async (
 
   await app.see("The local model is ready.");
   await app.press("Continue");
+  await app.see("Review your choices");
   await app.see("1 browser profile selected for history import.");
-  await app.picture("03-setup-ready");
+  assert.ok(await app.browser.$(".setup-review .ui-chk__box").isDisplayed({ withinViewport: true }), "Collection choice is visible");
+  assert.ok(await app.field("Start collecting app activity").isSelected());
+  assert.ok(await app.browser.$(".setup-footer button:last-child").isDisplayed({ withinViewport: true }), "Finish setup stays in view");
+  await picture("03-setup-ready");
   await app.press("Finish setup");
   await app.see("Capturing on this Mac", "main", 60);
 
@@ -93,11 +107,36 @@ step("setup: collection, exclusions, a project, the model, and history", async (
 step("Now: records the window in front, and never a private one", async () => {
   mac.showWindow({ appName: "Google Chrome", bundleId: "com.google.Chrome", title: "A private page", mode: "incognito" });
   await new Promise((resolve) => setTimeout(resolve, 7_000));
-  mac.showWindow({ appName: "Numbers", bundleId: "com.apple.iWork.Numbers", title: "Kitchen renovation budget" });
-  await until("the window to be recorded", () => recorded("Kitchen renovation budget"), 30);
+  mac.showWindow({ appName: "Preview", bundleId: "com.apple.Preview", title: "Kitchen renovation budget.pdf" });
+  await until("the window to be recorded", () => recorded("Kitchen renovation budget.pdf"), 30);
   assert.ok(!recorded("A private page"), "a private window is never recorded");
   await app.see("Kitchen renovation", ".home-cards");
-  await app.picture("04-now");
+  await app.see("Kyoto trains and buses for visitors", ".recent-list");
+  assert.ok(await app.browser.$("#now-ask-input").isDisplayed({ withinViewport: true }), "Ask is immediately visible");
+  assert.ok(await app.browser.$('button[aria-label="Open Kyoto trains and buses for visitors in your browser"]').isDisplayed({ withinViewport: true }));
+  assert.ok(!(await app.text(".recent-list")).includes("Example Bank"));
+  await picture("04-now");
+});
+
+step("Now: jumps from an imported page to its visit and remembers when recent work is hidden", async () => {
+  const page = "Kyoto trains and buses for visitors";
+  await app.browser.$(`a[aria-label="See ${page} in Activity"]`).click();
+  await app.see(page, ".activity-row.is-linked");
+  await picture("04a-linked-visit");
+  await app.open("Now");
+  await app.see("Kitchen renovation budget.pdf", ".recent-list");
+  await app.see("No activity linked yet", ".home-cards");
+  await picture("04b-now-with-app");
+  await app.press("Hide recent work");
+  await app.browser.$(".recent-list").waitForExist({ reverse: true });
+  await app.open("About you");
+  await app.open("Now");
+  await app.see("Show", ".home-recent");
+  assert.ok(!(await app.text(".home-recent")).includes(page));
+  await app.press("Show recent work");
+  await app.see(page, ".recent-list");
+  await app.see("Kitchen renovation budget.pdf", ".recent-list");
+  await app.see("Previous app", ".now-examples");
 });
 
 step("Now: suggests facts from what was seen, and keeps the answers", async () => {
@@ -107,7 +146,8 @@ step("Now: suggests facts from what was seen, and keeps the answers", async () =
   await app.open("Now");
   await app.see("Is this right about you?");
   for (const fact of ["Planning a trip to Kyoto", "Learning to bake sourdough", "Interested in backyard telescopes"]) await app.see(fact);
-  await app.picture("05-now-questions");
+  await app.browser.$("#home-facts-title").scrollIntoView({ block: "start" });
+  await picture("05-now-questions");
 
   await app.press("Yes", factCard("Planning a trip to Kyoto", NOW));
   await app.field("Why did you choose this?").setValue("Autumn leaves");
@@ -115,6 +155,7 @@ step("Now: suggests facts from what was seen, and keeps the answers", async () =
   await app.see("Saved with what you added.");
   await app.press("No", factCard("Interested in backyard telescopes", NOW));
   await app.see("You said No to “Interested in backyard telescopes”.");
+  await app.press("Dismiss", '//div[@aria-label="Undo"]');
   await until("the No to be stored", () => mac.query("SELECT 1 FROM personal_facts WHERE status='rejected'").length === 1);
   assert.deepEqual(
     mac.query("SELECT text, status, reason FROM personal_facts ORDER BY status").map((row) => ({ ...row })),
@@ -138,7 +179,7 @@ step("About you: shows what is shared and what still waits, and takes a note", a
   await app.press("Save decision");
   await app.see("Decision saved.");
   await app.see("Use oak for the counters", `[aria-labelledby="profile-shared-title"]`);
-  await app.picture("06-about-you");
+  await picture("06-about-you");
 });
 
 step("Ask: answers with approved facts only, next to what it found", async () => {
@@ -152,7 +193,7 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   await app.see("Stand-in answer to “What am I planning for Kyoto?”.", ".now-transcript");
   await app.see("Found in the last 30 days", ".now-transcript");
   await app.see("You approved this", ".now-transcript");
-  await app.picture("07-ask");
+  await picture("07-ask");
   const asked = mac.modelRequests().findLast((request) => request.schema.length === 0);
   assert.equal(asked?.question, "What am I planning for Kyoto?");
   assert.ok(asked.system.includes("Planning a trip to Kyoto"), "the model gets the approved fact");
@@ -173,9 +214,6 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
 
-/** Lets buttons and dialogs finish animating, so a picture shows them. */
-const settled = () => new Promise((resolve) => setTimeout(resolve, 1_000));
-
 step("Projects: a suggestion that is another spelling of a project can be merged into it", async () => {
   const showProjects = async () => {
     await app.browser.execute(() => { window.location.hash = "/projects"; });
@@ -189,13 +227,11 @@ step("Projects: a suggestion that is another spelling of a project can be merged
   await app.browser.$(`//h1[normalize-space(.)="Sourdough.app"]`).waitForDisplayed();
   await showProjects();
   await app.see("Looks like the same project as Sourdough.app.", ".project-drafts");
-  await settled();
-  await app.picture("08-projects");
+  await picture("08-projects");
 
   await app.press("Merge with Sourdough.app");
   await app.see("“Sourdough” becomes another name for it", "dialog");
-  await settled();
-  await app.picture("09-projects-merge");
+  await picture("09-projects-merge");
   await app.press("Merge projects", "//dialog");
   await app.see("Merged Sourdough into Sourdough.app.");
   await app.browser.$(".project-drafts").waitForExist({ reverse: true });
@@ -219,7 +255,7 @@ step("Settings: pausing, recording, exclusions and Labs all take effect", async 
   await app.field("App name").setValue("TextEdit");
   await app.press("Add app");
   await app.see("Delete matching stored data?");
-  await app.picture("10-settings-exclusion");
+  await picture("10-settings-exclusion");
   await app.browser.$(`//dialog//button[starts-with(normalize-space(.), "Also delete")]`).click();
   await app.see("already stored for TextEdit.");
   assert.ok(!recorded("Written after resuming"), "excluding an app can delete what it left");
@@ -227,14 +263,14 @@ step("Settings: pausing, recording, exclusions and Labs all take effect", async 
   await app.field("Labs").click();
   await app.see("Workflow Discovery", "nav");
   assert.equal(settings().labsEnabled, true);
-  await app.picture("11-settings");
+  await picture("11-settings");
 });
 
 step("closing the window hides it once Memoprism has explained that, and recording goes on", async () => {
   // The same request macOS sends for the red button and ⌘W.
   await app.browser.closeWindow();
   await app.see("Memoprism keeps recording");
-  await app.picture("12-close-notice");
+  await picture("12-close-notice");
   await app.press("Close window");
   await until("the choice to be stored", () => settings().closeNoticeSeen);
   assert.ok(app.running, "closing the window does not quit Memoprism");
@@ -253,7 +289,18 @@ step("opened again without the model: everything is still there, and Ask still f
   await app.press("Ask");
   await app.see("The on-device model isn't running, so here is what Memoprism found.", ".now-transcript");
   await app.see("Kyoto trains and buses for visitors", ".now-transcript");
-  await app.picture("13-reopened");
+  await picture("13-reopened");
+  await app.press("New chat");
+  await app.browser.$("#now-ask-input").setValue("PDF");
+  await app.press("Ask");
+  await app.see("Kitchen renovation budget.pdf", ".now-transcript");
+  await app.press("New chat");
+  await app.press("Last 7 days");
+  await app.see("What Memoprism saw in the last 7 days", ".now-transcript");
+  await app.see("Kyoto trains and buses for visitors", ".now-transcript");
+  await app.press("New chat");
+  await app.press("Previous app");
+  await app.see("Written with the window closed", ".now-transcript");
   await app.open("About you");
   await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
 });
@@ -263,9 +310,9 @@ step("Delete everything empties the database and starts over", async () => {
   await app.press("Delete everything");
   await app.see("Delete everything?");
   await app.press("Delete permanently");
-  await app.see("Memoprism gets to know you. You decide what it shares.", "body", 30);
+  await app.see("Find what you were working on.", "body", 30);
   for (const table of ["activity_events", "personal_facts", "projects", "user_corrections"]) {
     assert.equal(mac.query(`SELECT COUNT(*) AS rows FROM ${table}`)[0].rows, 0, `${table} is empty`);
   }
-  await app.picture("14-deleted");
+  await picture("14-deleted");
 });
