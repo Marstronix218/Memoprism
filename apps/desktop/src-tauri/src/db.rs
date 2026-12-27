@@ -849,6 +849,7 @@ fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
 
 pub struct Database {
     connection: Mutex<Connection>,
+    session_refresh: Mutex<()>,
     path: PathBuf,
 }
 
@@ -897,6 +898,7 @@ impl Database {
         connection.pragma_update(None, "secure_delete", "ON")?;
         let db = Self {
             connection: Mutex::new(connection),
+            session_refresh: Mutex::new(()),
             path,
         };
         db.migrate(migrations)?;
@@ -917,6 +919,7 @@ impl Database {
         let connection = Connection::open_in_memory()?;
         let db = Self {
             connection: Mutex::new(connection),
+            session_refresh: Mutex::new(()),
             path: PathBuf::from(":memory:"),
         };
         db.migrate(MIGRATIONS)?;
@@ -926,6 +929,14 @@ impl Database {
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Serializes the scheduler and on-demand work-session rebuilds. Acquire
+    /// before the connection lock, since a rebuild reads in several batches.
+    pub(crate) fn session_refresh_guard(&self) -> MutexGuard<'_, ()> {
+        self.session_refresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn migrate(&self, migrations: &[&str]) -> AppResult<()> {
@@ -4292,6 +4303,7 @@ mod tests {
             .unwrap();
         let db = Database {
             connection: Mutex::new(connection),
+            session_refresh: Mutex::new(()),
             path: PathBuf::from(":memory:"),
         };
 

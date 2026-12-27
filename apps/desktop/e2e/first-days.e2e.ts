@@ -305,6 +305,55 @@ step("opened again without the model: everything is still there, and Ask still f
   await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
 });
 
+step("Projects: a new project finds existing work without a model, and selected pages stay private", async () => {
+  const page = "Kyoto trains and buses for visitors";
+  await app.browser.execute(() => { window.location.hash = "/projects"; });
+  await app.see("Everything Memoprism keeps is organized by project.");
+  await app.press("New project");
+  await app.field("Project name").setValue("Kyoto");
+  await app.press("Create project", "//dialog");
+  await app.browser.$(`//h1[normalize-space(.)="Kyoto"]`).waitForDisplayed();
+  await app.see("From your activity", "main");
+  for (const title of VISITS.filter((visit) => visit.url.includes("/kyoto/")).map((visit) => visit.title)) {
+    await app.see(title, ".overview-resources");
+  }
+  const resources = await app.text(".overview-resources");
+  for (const unrelated of ["sourdough", "telescope", "bank.example", "A private page"]) {
+    assert.ok(!resources.toLowerCase().includes(unrelated.toLowerCase()), `Kyoto resources exclude “${unrelated}”`);
+  }
+  await picture("13a-project-populated");
+
+  await app.press("Review matches");
+  await app.see("Pages to keep", "dialog");
+  const choice = app.field(page);
+  assert.equal(await choice.isSelected(), false, "a found page is not selected for saving automatically");
+  await choice.click();
+  await picture("13b-review-project-matches");
+  await app.press("Save selected", "//dialog");
+  await app.browser.$("dialog").waitForExist({ reverse: true });
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="About"]`).click();
+  await app.see(page, ".resource-tiles");
+  await app.see("Private. AI apps don't get this attachment.", ".resource-tiles");
+  assert.deepEqual(
+    mac.query("SELECT r.kind, r.location, r.shared_with_agents FROM project_resources r JOIN projects p ON p.id=r.project_id WHERE p.name='Kyoto'").map((row) => ({ ...row })),
+    [{ kind: "url", location: "https://travel.example/kyoto/trains", shared_with_agents: 0 }],
+    "only the selected page becomes a private reference",
+  );
+  await picture("13c-kept-project-page");
+});
+
+step("Projects: new work appears in the open project without a model", async () => {
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="Overview"]`).click();
+  await app.see("From your activity", "main");
+  assert.ok(!(await app.text(".overview-resources")).includes("Kyoto itinerary.pdf"));
+  mac.showWindow({ appName: "Preview", bundleId: "com.apple.Preview", title: "Kyoto itinerary.pdf" });
+  await until("the new Kyoto window to be recorded", () => recorded("Kyoto itinerary.pdf"), 30);
+  await app.press("Refresh matches");
+  await app.see("Kyoto itinerary.pdf", ".overview-resources", 30);
+  assert.equal(await app.browser.$("h1").getText(), "Kyoto", "the project stays open while new work is found");
+  await picture("13d-project-keeps-growing");
+});
+
 step("Delete everything empties the database and starts over", async () => {
   await app.open("Settings");
   await app.press("Delete everything");

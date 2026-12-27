@@ -22,6 +22,8 @@ import type {
   ProjectUnderstanding,
   MergePreview,
   ProjectContext,
+  ProjectAssociation,
+  AssociationKind,
   ProjectHistoryEntry,
   ProjectRecord,
   ProjectRecordPatch,
@@ -848,6 +850,7 @@ let previewProjects = seedProjects();
 let previewContexts = seedContexts();
 let previewIgnoredNames = new Set<string>();
 let previewResources = seedResources();
+let previewAssociations: ProjectAssociation[] = [];
 
 /** Restores the sample projects; tests call it between cases. */
 export function resetPreviewProjects() {
@@ -855,6 +858,7 @@ export function resetPreviewProjects() {
   previewContexts = seedContexts();
   previewIgnoredNames = new Set();
   previewResources = seedResources();
+  previewAssociations = [];
 }
 
 const nameKey = (name: string) => name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -1094,4 +1098,38 @@ export function previewRefreshResource(id: string): ProjectResourceRecord {
 export function previewRemoveResource(id: string): void {
   findPreviewResource(id);
   previewResources = previewResources.filter((item) => item.id !== id);
+}
+
+/** Browser-only matching rules. The native matcher validates real rules independently. */
+export function previewProjectAssociations(projectId: string): ProjectAssociation[] {
+  findPreviewProject(projectId);
+  return previewAssociations.filter((rule) => rule.projectId === projectId);
+}
+
+export function previewAddProjectAssociation(projectId: string, kind: AssociationKind, value: string, mode: "include" | "exclude"): ProjectAssociation {
+  if (findPreviewProject(projectId).status !== "active") throw new Error("Restore or accept this project before changing its matches.");
+  value = value.trim();
+  if (!value || value.length > 1024 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error("Enter a value of at most 1024 characters without control characters.");
+  if (kind === "folder") {
+    if (!value.startsWith("/") && !value.startsWith("~/")) throw new Error("A folder must be an absolute path, like ~/code/memoprism.");
+    value = value.replace(/\/+$/, "") || "/";
+  } else if (kind === "urlPrefix") {
+    let url: URL;
+    try { url = new URL(value); } catch { throw new Error("A URL prefix must start with http:// or https://."); }
+    if (!["http:", "https:"].includes(url.protocol)) throw new Error("A URL prefix must start with http:// or https://.");
+    if (!url.pathname.replace(/\//g, "") && ["github.com", "docs.google.com", "notion.so"].includes(url.hostname.replace(/^www\./, ""))) throw new Error("Add a path to the web address to match just this project.");
+    url.search = "";
+    url.hash = "";
+    value = url.href;
+  }
+  const existing = previewAssociations.find((rule) => rule.projectId === projectId && rule.kind === kind && rule.mode === mode && rule.value === value);
+  if (existing) return existing;
+  const rule: ProjectAssociation = { id: `pas-preview-${crypto.randomUUID()}`, projectId, kind, mode, value, createdAt: nowSeconds() };
+  previewAssociations = [...previewAssociations, rule];
+  return rule;
+}
+
+export function previewRemoveProjectAssociation(projectId: string, associationId: string): void {
+  findPreviewProject(projectId);
+  previewAssociations = previewAssociations.filter((rule) => rule.projectId !== projectId || rule.id !== associationId);
 }

@@ -86,6 +86,29 @@ struct RefreshState {
 /// lookback (a re-imported old visit) is not noticed until the next full
 /// rebuild; deletions are repaired by [`reconcile`].
 pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStats> {
+    let _refresh = db.session_refresh_guard();
+    // Collection, a purge or a project edit may happen while reconstruction
+    // is reading its inputs. Retry those inputs rather than committing stale
+    // sessions or advancing the watermark past evidence we did not read.
+    for _ in 0..3 {
+        if let Some(stats) = refresh_sessions_once(db, now)? {
+            return Ok(stats);
+        }
+    }
+    Err(AppError::Conflict(
+        "Activity changed while matching your projects. Try refreshing again.".into(),
+    ))
+}
+
+fn refresh_revision(conn: &Connection) -> AppResult<(u64, i64)> {
+    Ok((
+        conn.total_changes(),
+        conn.query_row("PRAGMA data_version", [], |row| row.get(0))?,
+    ))
+}
+
+fn refresh_sessions_once(db: &Database, now: i64) -> AppResult<Option<RefreshStats>> {
+    let revision = refresh_revision(&db.conn())?;
     let settings = db.settings()?;
     let rules = Exclusions::from_settings(&settings);
     let projects = crate::projects::attribution_projects(db)?;
@@ -96,15 +119,20 @@ pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStat
             state.version == SESSION_ALGORITHM_VERSION && state.fingerprint == fingerprint
         });
     let start = match &previous {
-        Some(previous) => match changed_since(&db.conn(), previous)? {
-            Some(changed) => changed - SESSION_GAP_SECONDS,
-            None => {
-                return Ok(RefreshStats {
-                    skipped: true,
-                    ..Default::default()
-                })
+        Some(previous) => {
+            let changed = changed_since(&db.conn(), previous)?;
+            match changed {
+                Some(changed) => changed - SESSION_GAP_SECONDS,
+                None => {
+                    return Ok((revision == refresh_revision(&db.conn())?).then_some(
+                        RefreshStats {
+                            skipped: true,
+                            ..Default::default()
+                        },
+                    ))
+                }
             }
-        },
+        }
         None => {
             let oldest: Option<i64> =
                 db.conn()
@@ -123,8 +151,17 @@ pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStat
     let segments = crate::screen_context::segments_between(db, from, now)?;
     let evidence = evidence::EvidenceSet::from_parts(events, segments, &rules);
     let rebuilt = sessions::reconstruct(&evidence, &projects, now);
+    #[cfg(test)]
+    tests::BEFORE_SESSION_WRITE.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook(db);
+        }
+    });
     let mut conn = db.conn();
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if refresh_revision(&tx)? != revision {
+        return Ok(None);
+    }
     let counts = sessions::store(&tx, &rebuilt, from, now)?;
     let snapshot = snapshot(&tx, fingerprint, now)?;
     set_state(
@@ -133,7 +170,7 @@ pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStat
         &serde_json::to_string(&snapshot)?,
     )?;
     tx.commit()?;
-    Ok(RefreshStats {
+    Ok(Some(RefreshStats {
         skipped: false,
         full: previous.is_none(),
         rebuilt_from: from,
@@ -141,7 +178,7 @@ pub(crate) fn refresh_sessions(db: &Database, now: i64) -> AppResult<RefreshStat
         inserted: counts.inserted,
         updated: counts.updated,
         deleted: counts.deleted,
-    })
+    }))
 }
 
 /// What reconstruction depends on besides stored evidence.
@@ -822,6 +859,9 @@ mod tests {
 
     type WriteHook = Box<dyn FnOnce(&Database)>;
     thread_local! {
+        /// Changes a rebuild input after reconstruction, before its commit.
+        pub(super) static BEFORE_SESSION_WRITE: std::cell::RefCell<Option<WriteHook>> =
+            std::cell::RefCell::new(None);
         /// Runs once in `summarize_tick` after the model answered and before
         /// the summary is written: a purge or rule change racing the model.
         pub(super) static BEFORE_SUMMARY_WRITE: std::cell::RefCell<Option<WriteHook>> =
@@ -830,6 +870,10 @@ mod tests {
 
     fn before_summary_write(hook: impl FnOnce(&Database) + 'static) {
         BEFORE_SUMMARY_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    fn before_session_write(hook: impl FnOnce(&Database) + 'static) {
+        BEFORE_SESSION_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
     fn focus(at: i64, app: &str, title: &str) -> ActivityEvent {
@@ -931,6 +975,70 @@ mod tests {
             sessions::session_members(&db, &stored[0].id).unwrap().len(),
             4
         );
+    }
+
+    #[test]
+    fn refresh_retries_when_a_project_is_created_during_reconstruction() {
+        let db = database(&[]);
+        insert(&db, &morning());
+        before_session_write(|db| {
+            crate::project_registry::create_project(db, "Memoprism", None).unwrap();
+        });
+
+        refresh_sessions(&db, NOW).unwrap();
+
+        let sessions = sessions::sessions_for_projects(&db, &["memoprism".into()], 0, 10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].event_count, 3);
+        assert!(refresh_sessions(&db, NOW).unwrap().skipped);
+    }
+
+    #[test]
+    fn refresh_retries_when_exclusions_change_during_reconstruction() {
+        let db = database(&["Memoprism"]);
+        insert(&db, &morning());
+        before_session_write(|db| {
+            db.update_settings(|settings| {
+                settings.excluded_apps = vec!["Slack".into()];
+                Ok(())
+            })
+            .unwrap();
+        });
+
+        refresh_sessions(&db, NOW).unwrap();
+
+        let sessions = sessions::sessions_for_projects(&db, &["memoprism".into()], 0, 10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].event_count, 2);
+        let slack_id = count(&db, "SELECT id FROM activity_events WHERE app_name='Slack'");
+        assert!(sessions::session_members(&db, &sessions[0].id)
+            .unwrap()
+            .iter()
+            .all(|member| member.event_id != slack_id));
+        assert!(refresh_sessions(&db, NOW).unwrap().skipped);
+    }
+
+    #[test]
+    fn refresh_never_advances_the_watermark_past_unread_activity() {
+        let db = database(&["Memoprism"]);
+        insert(&db, &morning());
+        before_session_write(|db| {
+            insert(
+                db,
+                &[focus(
+                    NOW - 3 * 3_600 + 15 * MIN,
+                    "Code",
+                    "db.rs — memoprism",
+                )],
+            );
+        });
+
+        refresh_sessions(&db, NOW).unwrap();
+
+        let sessions = sessions::sessions_for_projects(&db, &["memoprism".into()], 0, 10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].event_count, 4);
+        assert!(refresh_sessions(&db, NOW).unwrap().skipped);
     }
 
     #[test]

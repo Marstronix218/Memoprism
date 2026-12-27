@@ -44,6 +44,8 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
   const project = listed ?? fetched.data;
   const context = useResource(() => api.projectUserContext(projectId), [projectId]);
   const [visited, setVisited] = useState<Set<ProjectTab>>(() => new Set([tab]));
+  // A review can add references or correct sessions while About and History stay mounted.
+  const [activityRevision, setActivityRevision] = useState(0);
 
   useEffect(() => {
     setVisited((current) => (current.has(tab) ? current : new Set(current).add(tab)));
@@ -72,9 +74,9 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
       </nav>
       {PROJECT_TABS.filter((value) => visited.has(value)).map((value) => (
         <div key={value} className="project-tab-panel" hidden={value !== tab} aria-label={TAB_LABELS[value]} role="region">
-          {value === "overview" && <ProjectOverview project={project} context={context} />}
-          {value === "context" && <ProjectContextTab project={project} context={context} />}
-          {value === "history" && <ProjectHistoryTab project={project} />}
+          {value === "overview" && <ProjectOverview project={project} context={context} visible={tab === value} onActivityChange={() => setActivityRevision((revision) => revision + 1)} />}
+          {value === "context" && <ProjectContextTab project={project} context={context} activityRevision={activityRevision} />}
+          {value === "history" && <ProjectHistoryTab key={activityRevision} project={project} />}
           {value === "agents" && <ProjectAgentsTab project={project} />}
           {value === "workflows" && <ProjectWorkflowsTab project={project} />}
         </div>

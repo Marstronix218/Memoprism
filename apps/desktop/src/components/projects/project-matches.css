@@ -1,0 +1,12 @@
+.project-matches-dialog { display: grid; gap: var(--space-5); }
+.project-matches-dialog > p { margin: 0; color: var(--text-2); line-height: var(--leading-relaxed); }
+.project-matches-dialog h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); }
+.project-match-rules { list-style: none; margin: 0; padding: 0; }
+.project-match-rules li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+.project-match-rules li > div { min-width: 0; }
+.project-match-rules small { color: var(--text-3); }
+.project-match-rules p { margin: var(--space-1) 0; overflow-wrap: anywhere; }
+.project-match-rules button { flex: none; }
+.project-match-form { display: grid; gap: var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.project-match-form > h3, .project-match-form > p { margin: 0; }
+.project-match-form > button { justify-self: start; }

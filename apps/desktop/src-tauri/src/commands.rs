@@ -2882,20 +2882,28 @@ pub async fn get_project_understanding(
     project: String,
     state: State<'_, AppState>,
 ) -> AppResult<Option<crate::intelligence::understanding::ProjectUnderstanding>> {
-    use crate::intelligence::understanding::{project_understanding, Purpose};
     let db = state.db.clone();
-    blocking(move || {
-        crate::view_cache::views().get_or_compute(
-            &db,
-            &format!("understanding:{project}"),
-            crate::view_cache::VIEW_TTL,
-            || {
-                let rules = Exclusions::from_settings(&db.settings()?);
-                project_understanding(&db, &rules, &project, Utc::now().timestamp(), Purpose::Ui)
-            },
-        )
-    })
-    .await
+    blocking(move || project_understanding_for_ui(&db, &project, Utc::now().timestamp())).await
+}
+
+fn project_understanding_for_ui(
+    db: &Database,
+    project: &str,
+    now: i64,
+) -> AppResult<Option<crate::intelligence::understanding::ProjectUnderstanding>> {
+    use crate::intelligence::understanding::{project_understanding, Purpose};
+    // Refresh before checking the view cache: a newly created project or a
+    // newly captured event must be reflected on the first view/poll.
+    crate::intelligence::refresh_sessions(db, now)?;
+    crate::view_cache::views().get_or_compute(
+        db,
+        &format!("understanding:{project}"),
+        crate::view_cache::VIEW_TTL,
+        || {
+            let rules = Exclusions::from_settings(&db.settings()?);
+            project_understanding(db, &rules, project, now, Purpose::Ui)
+        },
+    )
 }
 
 /// A Markdown brief of one project for a fresh AI session: the `sections`
@@ -2925,6 +2933,7 @@ pub async fn get_project_brief(
         .clamp(MIN_BRIEF_BUDGET_TOKENS, MAX_BRIEF_BUDGET_TOKENS);
     let db = state.db.clone();
     blocking(move || {
+        crate::intelligence::refresh_sessions(&db, Utc::now().timestamp())?;
         let rules = Exclusions::from_settings(&db.settings()?);
         let Some(mut understanding) = project_understanding(
             &db,
@@ -4603,7 +4612,21 @@ async fn project_write<T: Send + 'static>(
 ) -> AppResult<T> {
     let db = state.db.clone();
     let hub = state.mcp.clone();
-    blocking(move || hub.with_policy_write(|| work(&db))).await
+    blocking(move || hub.with_policy_write(|| write_project_and_refresh(&db, work))).await
+}
+
+fn write_project_and_refresh<T>(
+    db: &Database,
+    work: impl FnOnce(&Database) -> AppResult<T>,
+) -> AppResult<T> {
+    let value = work(db)?;
+    // The project edit is already committed. A refresh failure must not
+    // report a failed save; the first project read retries it and the normal
+    // scheduler remains a fallback.
+    if let Err(error) = crate::intelligence::refresh_sessions(db, Utc::now().timestamp()) {
+        eprintln!("project activity refresh did not complete: {error}");
+    }
+    Ok(value)
 }
 
 /// Active and suggested projects, and archived ones when asked.
@@ -4959,6 +4982,180 @@ pub async fn remove_project_resource(id: String, state: State<'_, AppState>) -> 
 mod tests {
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
+
+    fn project_page(at: i64, title: &str, url: &str) -> ActivityEvent {
+        ActivityEvent {
+            id: None,
+            occurred_at: at,
+            ended_at: None,
+            duration_seconds: 0,
+            app_name: "Google Chrome".into(),
+            window_title: Some(title.into()),
+            url: Some(url.into()),
+            page_title: Some(title.into()),
+            search_query: None,
+            browser_profile_id: None,
+            source: ActivitySource::ChromeHistory,
+            is_bootstrap: false,
+        }
+    }
+
+    #[test]
+    fn creating_a_project_populates_retained_activity_without_the_scheduler() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_event(
+            &project_page(
+                now - 86_400,
+                "Zephyr build notes",
+                "https://docs.example.test/zephyr/notes",
+            ),
+            "zephyr-notes",
+        )
+        .unwrap();
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        let project = write_project_and_refresh(&db, |db| {
+            crate::project_registry::create_project(db, "Zephyr", None)
+        })
+        .unwrap();
+
+        let understanding = project_understanding_for_ui(&db, &project.id, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            understanding.based_on.events,
+            1,
+            "{:?}",
+            crate::intelligence::sessions::sessions_between(&db, 0, now).unwrap()
+        );
+        assert!(understanding.resources.iter().any(|resource| {
+            resource.url.as_deref() == Some("https://docs.example.test/zephyr/notes")
+        }));
+        assert_eq!(
+            crate::project_registry::get_project(&db, &project.id)
+                .unwrap()
+                .last_active_at,
+            Some(now - 86_400)
+        );
+
+        // A later poll must see a newly collected page even if the cached
+        // understanding is younger than its TTL and the scheduler is idle.
+        db.insert_event(
+            &project_page(
+                now - 180,
+                "Zephyr deployment",
+                "https://docs.example.test/zephyr/deploy",
+            ),
+            "zephyr-deploy",
+        )
+        .unwrap();
+        let refreshed = project_understanding_for_ui(&db, &project.id, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(refreshed.based_on.events, 2);
+        assert!(refreshed.resources.iter().any(|resource| {
+            resource.url.as_deref() == Some("https://docs.example.test/zephyr/deploy")
+        }));
+    }
+
+    #[test]
+    fn association_changes_rematch_past_activity_before_returning() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_event(
+            &project_page(now - 3_600, "Retry policy", "https://vendor.test/retries"),
+            "vendor-retries",
+        )
+        .unwrap();
+        let project = write_project_and_refresh(&db, |db| {
+            crate::project_registry::create_project(db, "Helios", None)
+        })
+        .unwrap();
+        assert_eq!(
+            project_understanding_for_ui(&db, &project.id, now)
+                .unwrap()
+                .unwrap()
+                .based_on
+                .events,
+            0
+        );
+
+        let association = write_project_and_refresh(&db, |db| {
+            crate::project_registry::add_association(
+                db,
+                &project.id,
+                "domain",
+                "vendor.test",
+                "include",
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            project_understanding_for_ui(&db, &project.id, now)
+                .unwrap()
+                .unwrap()
+                .based_on
+                .events,
+            1
+        );
+
+        write_project_and_refresh(&db, |db| {
+            crate::project_registry::remove_association(db, &project.id, &association.id)
+        })
+        .unwrap();
+        assert_eq!(
+            project_understanding_for_ui(&db, &project.id, now)
+                .unwrap()
+                .unwrap()
+                .based_on
+                .events,
+            0
+        );
+    }
+
+    #[test]
+    fn a_refresh_failure_does_not_report_a_committed_project_as_unsaved() {
+        let db = Database::in_memory().unwrap();
+        let now = Utc::now().timestamp();
+        db.insert_event(
+            &project_page(
+                now - 600,
+                "Vela setup",
+                "https://docs.example.test/vela/setup",
+            ),
+            "vela-setup",
+        )
+        .unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_session_refresh BEFORE INSERT ON work_sessions
+                 BEGIN SELECT RAISE(FAIL, 'test refresh failure'); END;",
+            )
+            .unwrap();
+
+        let project = write_project_and_refresh(&db, |db| {
+            crate::project_registry::create_project(db, "Vela", None)
+        })
+        .unwrap();
+        assert_eq!(
+            crate::project_registry::get_project(&db, &project.id)
+                .unwrap()
+                .name,
+            "Vela"
+        );
+
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_session_refresh;")
+            .unwrap();
+        assert_eq!(
+            project_understanding_for_ui(&db, &project.id, now)
+                .unwrap()
+                .unwrap()
+                .based_on
+                .events,
+            1
+        );
+    }
 
     #[test]
     fn day_range_covers_one_local_day() {

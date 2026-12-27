@@ -136,7 +136,7 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
  * The project's Context tab: what the user wrote (about, objective, instructions),
  * then what Memoprism learned and what agents reported, then attached resources.
  */
-export function ProjectContextTab({ project, context }: { project: ProjectRecord; context: ContextResource }) {
+export function ProjectContextTab({ project, context, activityRevision }: { project: ProjectRecord; context: ContextResource; activityRevision: number }) {
   return (
     <div className="project-context">
       {context.error && !context.data && (
@@ -148,7 +148,7 @@ export function ProjectContextTab({ project, context }: { project: ProjectRecord
 
       <ProjectMemorySection project={{ id: project.id, name: project.name, names: [project.name, ...project.aliases] }} />
 
-      <ProjectResources projectId={project.id} />
+      <ProjectResources key={activityRevision} projectId={project.id} />
     </div>
   );
 }

@@ -866,7 +866,7 @@ export interface ProjectProgressItem {
 }
 
 export interface ProjectResource {
-  kind: "file" | "doc" | "site";
+  kind: "file" | "doc" | "site" | "window";
   label: string;
   /** Relative path for files, domain for pages. */
   detail?: string;
@@ -886,6 +886,7 @@ export interface ProjectSessionView {
   files: string[];
   pages: string[];
   searches: string[];
+  windows?: string[];
 }
 
 export interface ProjectEvidenceBasis {

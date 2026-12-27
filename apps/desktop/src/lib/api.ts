@@ -51,6 +51,7 @@ import type {
   ProjectUnderstanding,
   MergePreview,
   ProjectAssociation,
+  AssociationKind,
   ProjectContext,
   ProjectContextField,
   ProjectHistoryEntry,
@@ -92,6 +93,9 @@ import {
   previewProjectHistory,
   previewProjectNames,
   previewProjectResources,
+  previewProjectAssociations,
+  previewAddProjectAssociation,
+  previewRemoveProjectAssociation,
   previewGetResource,
   previewAddResource,
   previewUpdateResource,
@@ -132,7 +136,7 @@ function browserPreview(url: string): ActivityPreview {
 const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
-export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|undo_change)$/;
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|remove_project_resource|undo_change)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -350,7 +354,11 @@ export const api = {
   projectHistory: (projectId: string, limit: number, before?: number) =>
     callPreview<ProjectHistoryEntry[]>("get_project_history", { projectId, before, limit }, () => previewProjectHistory(projectId, before, limit)),
   listProjectAssociations: (projectId: string) =>
-    call<ProjectAssociation[]>("list_project_associations", { projectId }, []),
+    callPreview<ProjectAssociation[]>("list_project_associations", { projectId }, () => previewProjectAssociations(projectId)),
+  addProjectAssociation: (projectId: string, kind: AssociationKind, value: string, mode: "include" | "exclude" = "include") =>
+    callPreview<ProjectAssociation>("add_project_association", { projectId, kind, value, mode }, () => previewAddProjectAssociation(projectId, kind, value, mode)),
+  removeProjectAssociation: (projectId: string, associationId: string) =>
+    callPreview<void>("remove_project_association", { projectId, associationId }, () => previewRemoveProjectAssociation(projectId, associationId)),
   /** Resources the user attached, without their stored text. */
   listProjectResources: (projectId: string) =>
     callPreview<ProjectResourceRecord[]>("list_project_resources", { projectId }, () => previewProjectResources(projectId)),

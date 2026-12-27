@@ -1,13 +1,14 @@
 import {
-  ArrowUpRight, BookOpen, Bot, Check, ChevronDown, CircleCheck, CircleHelp, Clock, Copy, Eye, FileText, Globe, Heart,
+  AppWindow, ArrowUpRight, BookOpen, Bot, Check, ChevronDown, CircleCheck, CircleHelp, Clock, Copy, Eye, FileText, Globe, Heart,
   History, Lightbulb, OctagonAlert, Pencil, PenLine, Plus, Ruler, Search, Signpost, Target, UserCheck, X, type LucideIcon,
 } from "lucide-react";
-import { FormEvent, ReactNode, useId, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "../ui";
 import { decisionLabel, EvidenceLinks, MemoryActions, relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
+import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import { reopenableWebUrl, useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
 import { projectHref, searchHref } from "../../lib/routes";
@@ -17,6 +18,7 @@ import type { MemoryProvenance, ProjectContext, ProjectProgressItem, ProjectReco
 import { ContextFieldForm, SaveStatus } from "./ProjectContextTab";
 import { provenanceLabel } from "./projectShared";
 import { useContextField } from "./useContextField";
+import { ProjectDiscoveries } from "./ProjectDiscoveries";
 
 type ContextResource = ReturnType<typeof useResource<ProjectContext>>;
 
@@ -153,8 +155,22 @@ function Section({ id, title, action, children }: { id: string; title: string; a
  * Overview: ask within the project, where you left off, the objective, decisions,
  * what's still open, recent progress and the resources involved.
  */
-export function ProjectOverview({ project, context }: { project: ProjectRecord; context: ContextResource }) {
+export function ProjectOverview({ project, context, visible, onActivityChange }: {
+  project: ProjectRecord;
+  context: ContextResource;
+  visible: boolean;
+  onActivityChange: () => void;
+}) {
   const understanding = useResource(() => api.projectUnderstanding(project.id), [project.id], `understanding:${project.id}`);
+  const { reload } = understanding;
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (visible && !wasVisible.current) void reload();
+    wasVisible.current = visible;
+  }, [visible, reload]);
+  useAutoRefresh(() => {
+    if (!understanding.loading) void reload();
+  }, 30_000, visible && project.status === "active");
   const [briefOpen, setBriefOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const now = useNow(60_000);
@@ -186,7 +202,7 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
         </div>
         {briefOpen && <ProjectBriefPanel projectId={project.id} name={project.name} revision={revision} onClose={() => setBriefOpen(false)} />}
         {understanding.loading && !understanding.data && <p className="overview-quiet" role="status">Reading this project's recent work…</p>}
-        {understanding.error && !understanding.data && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
+        {understanding.error && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
         {data?.recap && <p className="overview-latest">{data.recap.text}</p>}
         {data?.narrative && (
           <div className="overview-guess">
@@ -197,9 +213,18 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
             </div>
           </div>
         )}
-        {!data?.recap && !data?.narrative && loaded && (project.latestHeadline
+        {!data?.recap && !data?.narrative && loaded && (project.latestHeadline && !understanding.data
           ? <p className="overview-latest">{project.latestHeadline}</p>
-          : <p className="overview-quiet">Memoprism hasn't seen work for this project yet. As you work, the files, pages and decisions it notices show up here.</p>
+          : project.status !== "active" && <p className="overview-quiet">No recent work to show.</p>
+        )}
+        {project.status === "active" && loaded && (
+          <ProjectDiscoveries
+            project={project}
+            data={understanding.data}
+            refreshing={understanding.loading}
+            onRefresh={reload}
+            onChanged={async () => { onActivityChange(); await corrected(); }}
+          />
         )}
       </section>
 
@@ -229,7 +254,7 @@ export function ProjectOverview({ project, context }: { project: ProjectRecord; 
   );
 }
 
-const RESOURCE_ICONS: Record<ProjectResource["kind"], LucideIcon> = { file: FileText, doc: BookOpen, site: Globe };
+const RESOURCE_ICONS: Record<ProjectResource["kind"], LucideIcon> = { file: FileText, doc: BookOpen, site: Globe, window: AppWindow };
 
 function ResourceItem({ resource, now }: { resource: ProjectResource; now: Date }) {
   const [failed, setFailed] = useState(false);

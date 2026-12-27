@@ -101,6 +101,7 @@ export function CreateProjectDialog({ onClose }: { onClose: () => void }) {
           onChange={(event) => setDescription(event.target.value)}
           hint="A sentence or two. You can add more on the project's About tab."
         />
+        <p className="field-hint">Memoprism looks for this project’s name in recorded activity and keeps matching new work. You can also match a folder or website from Overview.</p>
         {error && <p className="error-message" role="alert">{error}</p>}
         <div className="modal-actions">
           <Button variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
