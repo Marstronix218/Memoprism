@@ -1,6 +1,6 @@
 /**
  * Asking the on-device model, shared by Now, Search and a project's ask:
- * stopping a request, and not asking when a search already shows there is
+ * showing it while it is written, stopping a request, and not asking when a search already shows there is
  * nothing to answer from.
  */
 import type { ChatMessage, WorkSearchResult } from "../types";
@@ -9,6 +9,8 @@ import { errorMessage } from "./errors";
 
 export interface AnswerState {
   answer?: ChatMessage;
+  /** The answer so far, while it is being written, or as far as it got when the user stopped it. Never part of the conversation the model sees. */
+  partial?: string;
   answerError?: string;
   /** Unix milliseconds; set only while an answer is on its way. */
   answeringSince?: number;
@@ -49,7 +51,20 @@ function searchedMemory(question: string, found: WorkSearchResult): boolean {
 
 /** A new attempt at an answer. */
 export function newAttempt() {
-  return { requestId: crypto.randomUUID(), answeringSince: Date.now(), skipped: false, stopped: false };
+  return { requestId: crypto.randomUUID(), answeringSince: Date.now(), partial: undefined, skipped: false, stopped: false };
+}
+
+/** Whether the model has been told to get ready since the last question. */
+let prepared = false;
+
+/**
+ * Call when the user types a question. The first time after each question the
+ * model reads what every question shares, so that this one is answered sooner.
+ */
+export function prepareAnswer() {
+  if (prepared) return;
+  prepared = true;
+  void api.prepareChat().catch(() => undefined);
 }
 
 /** Whether `item` still waits for the attempt `requestId`. */
@@ -76,7 +91,8 @@ export async function requestAnswer({ requestId, messages, project, search, look
   waiting: () => boolean;
   patch: (state: AnswerState) => void;
 }): Promise<void> {
-  const skip = () => patch({ answeringSince: undefined, skipped: true });
+  prepared = false;
+  const skip = () => patch({ answeringSince: undefined, partial: undefined, skipped: true });
   const question = messages[messages.length - 1].content;
   // Decisions saved in a time can be listed without its activity; the search shows them itself.
   const emptyPeriod = (found?: WorkSearchResult) => Boolean(
@@ -95,10 +111,14 @@ export async function requestAnswer({ requestId, messages, project, search, look
     });
   }
   try {
-    const { message } = await api.chat(messages, "optimized", undefined, project, requestId);
-    if (waiting()) patch({ answeringSince: undefined, answer: message });
+    let partial = "";
+    const { message } = await api.chat(messages, "optimized", undefined, project, requestId, (piece) => {
+      partial += piece;
+      if (partial.trim() && waiting()) patch({ partial });
+    });
+    if (waiting()) patch({ answeringSince: undefined, partial: undefined, answer: message });
   } catch (cause) {
-    if (waiting()) patch({ answeringSince: undefined, answerError: errorMessage(cause) });
+    if (waiting()) patch({ answeringSince: undefined, partial: undefined, answerError: errorMessage(cause) });
   }
 }
 

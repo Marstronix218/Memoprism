@@ -50,7 +50,7 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
   }, [tab]);
 
   if (!project) {
-    if (fetched.error && !projects.loading) {
+    if (fetched.error && (projects.data || !projects.loading)) {
       return (
         <div className="page project-page">
           <EmptyState title="This project isn't here" detail="It may have been deleted or merged into another project." action={<a className="now-link" href="#/projects">Open All projects</a>} />

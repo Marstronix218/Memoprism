@@ -206,7 +206,23 @@ Ask goes one step further (`for_question_by_meaning`): the on-device model reads
 approved facts, says what the question is part of, and picks the facts that help,
 because words cannot tell that Kyoto is in Japan. Facts sharing a name with the question
 stay whatever it picks; loose matches need its pick. If it fails, matching by words is
-used. It is given the same approved facts and nothing else.
+used. It is given the same approved facts and nothing else. A question about what was
+seen or done ("When did I read about zebras?", `period::asks_what_happened`) skips the
+pick: the activity answers it, and only facts it names come along.
+
+An answer is shown while it is written. `chat` sends each piece to the window over a
+channel; what it returns, and what the next question sees, is the whole answer. A server
+that answers in one piece still works. Before the first word the model reads the facts,
+picks, and reads the evidence. When the user starts typing, `prepare_chat` has it read
+what every question shares (Ask's instructions, then the facts), and llama-server keeps
+that for the question, in a prompt cache of at most 1 GB. `eval/ask_speed.rs` measures the
+wait with and without it:
+`MEMOPRISM_TEST_MODEL_PATH=<model.gguf> cargo test --lib eval_real_model_ask_speed --
+--ignored --nocapture`. After preparing, the pick still writes 20 to 45 tokens and the
+answer still reads its evidence, up to about 2,500 tokens, which is most of the wait.
+
+A shorter form for the pick (one line instead of JSON, 18 tokens on average) was measured
+and not used: it found 99 of 110, but brought an unrelated fact into 24 of 150.
 
 `eval/question_facts.rs` holds three made-up people with 150 labeled questions, 40 of
 which no fact answers. Matching by words finds 20 of 110; the bundled model finds 100 and
