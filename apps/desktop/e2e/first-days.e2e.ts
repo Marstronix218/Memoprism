@@ -216,8 +216,9 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
 
 step("Projects: a suggestion that is another spelling of a project can be merged into it", async () => {
   const showProjects = async () => {
-    await app.browser.execute(() => { window.location.hash = "/projects"; });
+    await app.open("Projects");
     await app.see("Everything Memoprism keeps is organized by project.");
+    assert.equal(await app.browser.$(`//nav[@aria-label="Primary navigation"]//a[starts-with(@href, "#/projects/")]`).isExisting(), false, "the sidebar lists no individual projects");
   };
   await showProjects();
   await app.see("Sourdough", ".project-drafts");

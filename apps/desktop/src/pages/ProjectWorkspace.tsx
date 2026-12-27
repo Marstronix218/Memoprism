@@ -133,7 +133,7 @@ function ProjectHeader({ project }: { project: ProjectRecord }) {
                   variant="ghost"
                   size="sm"
                   label={project.pinned ? "Unpin project" : "Pin project"}
-                  title={project.pinned ? "Unpin" : "Pin to the sidebar"}
+                  title={project.pinned ? "Unpin" : "Pin to the top of Projects"}
                   aria-pressed={project.pinned}
                   disabled={busy}
                   icon={project.pinned ? <PinOff size={16} /> : <Pin size={16} />}

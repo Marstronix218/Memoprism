@@ -22,11 +22,6 @@ async function renderRoute(hash: string) {
   await screen.findByText("Memoprism");
 }
 
-function sidebarProjectNames() {
-  const list = screen.getByRole("list", { name: "Projects" });
-  return within(list).getAllByRole("link").map((link) => link.getAttribute("title"));
-}
-
 beforeEach(() => {
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
   vi.spyOn(api, "projectBrief").mockResolvedValue(null);
@@ -86,64 +81,25 @@ describe("project routes", () => {
 });
 
 describe("sidebar projects", () => {
-  it("lists pinned projects first, then the most recently active, capped, with full names as tooltips", async () => {
-    vi.spyOn(api, "listProjects").mockResolvedValue([
-      project("p1", "Oldest", { lastActiveAt: now() - 9 * DAY }),
-      project("p2", "Newest", { lastActiveAt: now() - 60 }),
-      project("p3", "Pinned but quiet", { pinned: true, lastActiveAt: now() - 20 * DAY }),
-      project("p4", "Second", { lastActiveAt: now() - DAY }),
-      project("p5", "Third", { lastActiveAt: now() - 2 * DAY }),
-      project("p6", "Fourth", { lastActiveAt: now() - 3 * DAY }),
-      project("p7", "A very long project name that should be truncated in the sidebar but readable on hover", { lastActiveAt: now() - 4 * DAY }),
-      project("p8", "Suggested", { status: "suggested", lastActiveAt: now() }),
-      project("p9", "Archived", { status: "archived", lastActiveAt: now() }),
-    ]);
+  it("opens All projects, without listing projects or offering a toggle", async () => {
     await renderRoute("#/dashboard");
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    // Now names the project once the list has loaded, so its absence from the sidebar means something.
+    await waitFor(() => expect(document.querySelector('main a[href^="#/projects/"]')).not.toBeNull());
+    expect(nav.querySelector('a[href^="#/projects/"]')).toBeNull();
+    expect(within(nav).queryByRole("button", { name: "Projects" })).not.toBeInTheDocument();
 
-    await waitFor(() => expect(sidebarProjectNames()).toEqual([
-      "Pinned but quiet", "Newest", "Second", "Third", "Fourth",
-      "A very long project name that should be truncated in the sidebar but readable on hover",
-    ]));
-    expect(screen.getByRole("link", { name: "View all projects" })).toHaveAttribute("href", "#/projects");
+    fireEvent.click(within(nav).getByRole("link", { name: "Projects" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Projects" })).toHaveAttribute("aria-current", "page");
   });
 
-  it("marks the open project and keeps it visible even when older than the newest few", async () => {
-    vi.spyOn(api, "listProjects").mockResolvedValue([
-      ...["A", "B", "C", "D", "E", "F"].map((name, index) => project(`p${name}`, name, { lastActiveAt: now() - index * 60 })),
-      project("pOld", "Old one", { lastActiveAt: now() - 40 * DAY }),
-    ]);
-    await renderRoute("#/projects/pOld");
-
-    await waitFor(() => expect(sidebarProjectNames()).toContain("Old one"));
-    expect(sidebarProjectNames()).toHaveLength(6);
-    expect(screen.getByRole("link", { name: "Old one" })).toHaveAttribute("aria-current", "page");
-  });
-
-  it("moves between projects with the arrow keys and remembers a collapsed group", async () => {
-    await renderRoute("#/dashboard");
-    const list = await screen.findByRole("list", { name: "Projects" });
-    const links = await within(list).findAllByRole("link");
-    links[0].focus();
-    fireEvent.keyDown(list, { key: "ArrowDown" });
-    expect(document.activeElement).toBe(links[1]);
-    fireEvent.keyDown(list, { key: "ArrowUp" });
-    fireEvent.keyDown(list, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(links[links.length - 1]);
-
-    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
-    expect(screen.queryByRole("list", { name: "Projects" })).not.toBeInTheDocument();
-    expect(localStorage.getItem("memoprism.sidebar-projects-collapsed")).toBe("true");
-  });
-});
-
-describe("sidebar overflow", () => {
-  it("says how many projects the sidebar leaves out", async () => {
-    vi.spyOn(api, "listProjects").mockResolvedValue(
-      ["A", "B", "C", "D", "E", "F", "G", "H"].map((name, index) => project(`p${name}`, name, { lastActiveAt: now() - index * 60 })),
-    );
-    await renderRoute("#/dashboard");
-    const all = await screen.findByRole("link", { name: "View all projects", description: "2 more" });
-    expect(all).toHaveTextContent("2 more");
+  it("stays highlighted, and leads back to All projects, while a project is open", async () => {
+    await renderRoute("#/projects/prj_memoprism");
+    const link = within(screen.getByRole("navigation", { name: "Primary navigation" })).getByRole("link", { name: "Projects" });
+    expect(link).toHaveAttribute("aria-current", "true");
+    fireEvent.click(link);
+    expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
   });
 });
 
@@ -167,7 +123,6 @@ describe("create project", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith("Garden Planner", "Planting calendar"));
     expect(await screen.findByRole("heading", { level: 1, name: "Garden Planner" })).toBeInTheDocument();
     expect(window.location.hash).toMatch(/^#\/projects\/prj_garden_planner/);
-    await waitFor(() => expect(sidebarProjectNames()).toContain("Garden Planner"));
   });
 
   it("shows a backend error inline and keeps the dialog open", async () => {
@@ -184,11 +139,10 @@ describe("create project", () => {
 
   it("is offered in the command menu with each active project", async () => {
     await renderRoute("#/dashboard");
-    await within(screen.getByRole("navigation", { name: "Primary navigation" })).findByRole("link", { name: "Research Copilot" });
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     const palette = await screen.findByRole("dialog", { name: "Command menu" });
     expect(within(palette).getByText("Create project")).toBeInTheDocument();
-    expect(within(palette).getByText("Go to project: Research Copilot")).toBeInTheDocument();
+    expect(await within(palette).findByText("Go to project: Research Copilot")).toBeInTheDocument();
     expect(within(palette).getByText("All projects")).toBeInTheDocument();
     expect(within(palette).queryByText("Go to project: University Research")).not.toBeInTheDocument();
     expect(within(palette).queryByText("Go to project: Thesis Draft 2025")).not.toBeInTheDocument();

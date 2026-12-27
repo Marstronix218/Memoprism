@@ -32,6 +32,7 @@ import {
   UserRound,
   Workflow as WorkflowIcon,
   X,
+  Plus,
 } from "lucide-react";
 import { FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
@@ -91,7 +92,6 @@ import { AlertDialog } from "@/components/ui/dialog";
 import { CloseNotice } from "./components/CloseNotice";
 import { UndoBar } from "./components/UndoBar";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
-import { SidebarProjects } from "./components/projects/SidebarProjects";
 import { ProfilePage } from "./pages/ProfilePage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { ProjectWorkspace } from "./pages/ProjectWorkspace";
@@ -117,7 +117,7 @@ import type {
 
 // Order is the on-screen order: ⌘1–9 follow it. Groups run from the daily entry
 // point and the profile, to the user's projects, to what is shared, Labs and settings.
-// The Projects entry renders as the sidebar's project list; ⌘4 opens All projects.
+// Projects opens All projects; the sidebar never lists individual projects.
 const navigation = [
   { to: "/dashboard", label: "Now", icon: LayoutDashboard, group: "Home" },
   { to: "/profile", label: "About you", icon: UserRound, group: "Home" },
@@ -129,7 +129,7 @@ const navigation = [
   { to: "/discovery", label: "Workflow Discovery", icon: FlaskConical, group: "Labs", labs: true },
   { to: "/settings", label: "Settings", icon: Settings, group: "System" },
 ];
-const UNLABELED_GROUPS = new Set(["Home", "Context", "System"]);
+const UNLABELED_GROUPS = new Set(["Home", "Projects", "Context", "System"]);
 const LABS_ROUTES = new Set(["/workflows", "/discovery", "/knowledge"]);
 
 function visibleNavigation(labs: boolean) {
@@ -567,7 +567,8 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
 function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () => void }) {
   const { settings, mcp } = useAppStatus();
   const items = visibleNavigation(settings.data?.labsEnabled ?? false);
-  const activeRoute = route === "/knowledge" ? "/discovery" : route;
+  // An open project belongs to Projects, so that entry stays highlighted.
+  const activeRoute = route === "/knowledge" ? "/discovery" : isProjectRoute(route) ? "/projects" : route;
   const badges: Record<string, number | undefined> = { "/agents": mcp.data?.pending.length || undefined };
   const groups = [...new Set(items.map((item) => item.group))];
 
@@ -579,16 +580,21 @@ function Sidebar({ route, onOpenPalette }: { route: string; onOpenPalette: () =>
       </div>
 
       <nav className="sidebar-nav" aria-label="Primary navigation">
-        {groups.map((group) => group === "Projects" ? <SidebarProjects key={group} route={route} /> : (
-          <div className="nav-group" key={group}>
+        {groups.map((group) => (
+          <div className={`nav-group${group === "Projects" ? " sidebar-projects" : ""}`} key={group}>
             {!UNLABELED_GROUPS.has(group) && <span className="nav-group-label">{group}</span>}
             {items.filter((item) => item.group === group).map(({ to, label, icon: Icon }) => (
-              <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={activeRoute === to ? "page" : undefined}>
+              <a key={to} href={`#${to}`} className={`nav-link${activeRoute === to ? " active" : ""}`} aria-current={route === to ? "page" : activeRoute === to ? "true" : undefined}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{label}</span>
                 {badges[to] !== undefined && <span className="nav-badge" title="Requests waiting for you">{badges[to]}</span>}
               </a>
             ))}
+            {group === "Projects" && (
+              <button type="button" className="sidebar-projects-add" aria-label="Create project" title="Create project" onClick={requestCreateProject}>
+                <Plus size={15} aria-hidden="true" />
+              </button>
+            )}
           </div>
         ))}
       </nav>

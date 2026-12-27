@@ -116,7 +116,7 @@ function projectNamed(projects: ProjectRecord[], ...names: (string | undefined)[
   return projects.find((project) => [project.name, ...project.aliases].some((name) => wanted.has(nameKey(name))));
 }
 
-/** Active projects, most recently active first; pinning orders the sidebar, not this list. */
+/** Active projects, most recently active first; pinning orders All projects, not this list. */
 export function continueWorking(projects: ProjectRecord[]): ProjectRecord[] {
   return projects
     .filter((project) => project.status === "active")

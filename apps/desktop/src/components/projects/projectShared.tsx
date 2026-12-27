@@ -23,12 +23,6 @@ export function byRecency(a: ProjectRecord, b: ProjectRecord): number {
   return (b.lastActiveAt ?? b.updatedAt) - (a.lastActiveAt ?? a.updatedAt);
 }
 
-/** Active projects as the sidebar lists them: pinned first, then recently active. */
-export function sidebarProjects(projects: ProjectRecord[]): ProjectRecord[] {
-  const active = projects.filter((project) => project.status === "active");
-  return [...active.filter((project) => project.pinned).sort(byRecency), ...active.filter((project) => !project.pinned).sort(byRecency)];
-}
-
 export function lastActiveLabel(project: ProjectRecord, now = new Date()): string {
   return project.lastActiveAt ? `Active ${relativeSeconds(project.lastActiveAt, now)}` : "No activity yet";
 }

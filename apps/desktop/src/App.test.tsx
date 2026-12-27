@@ -88,8 +88,8 @@ describe("application navigation", () => {
     await renderRoute("#/dashboard");
 
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
-    const labels = within(nav).getAllByRole("link").filter((link) => !link.closest(".sidebar-projects")).map((link) => link.textContent);
-    expect(labels).toEqual(["Now", "About you", "Search", "AI apps", "Activity", "Settings"]);
+    const labels = within(nav).getAllByRole("link").map((link) => link.textContent);
+    expect(labels).toEqual(["Now", "About you", "Search", "Projects", "AI apps", "Activity", "Settings"]);
   });
 
   it("maps ⌘ number shortcuts to the on-screen order", async () => {
