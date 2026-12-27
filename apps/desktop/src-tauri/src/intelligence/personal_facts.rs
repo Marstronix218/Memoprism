@@ -26,6 +26,7 @@ use uuid::Uuid;
 use super::{
     evidence::{clean_text, EvidenceKind, EvidenceSet},
     memory_store::{hashed_tokens, jaccard, tombstone_secret, user_text},
+    period,
     relevance::{Entry, Topic},
     rules_in,
     summary::{has_marker, looks_like_instruction, sentence_count, stem, PERSON_JUDGMENT_PHRASES},
@@ -37,8 +38,8 @@ use crate::{
     model::{
         cancel::CancelToken,
         tasks::{
-            propose_personal_facts, related_facts, sensitive_inference, unsafe_guidance,
-            PersonalFactsInput, ProposedFact,
+            prepare_related_facts, propose_personal_facts, related_facts, sensitive_inference,
+            unsafe_guidance, PersonalFactsInput, ProposedFact,
         },
         ModelProvider,
     },
@@ -1775,7 +1776,8 @@ pub(crate) fn for_question(
 /// "What should I pack for Japan?" finds a trip to Kyoto. Facts that share a
 /// name with the question always come first. A loose match ("home", "run")
 /// counts only when the model chooses it too, or when it fails. The model is
-/// not asked when the question names nothing or only a kind of fact.
+/// not asked when the question names nothing or only a kind of fact, or asks
+/// what was seen or done: the activity answers that.
 pub(crate) fn for_question_by_meaning(
     db: &Database,
     rules: &Exclusions,
@@ -1788,6 +1790,29 @@ pub(crate) fn for_question_by_meaning(
     fitting(db, rules, question, limit, now, Some((model, cancel)))
 }
 
+/// Has the model read the facts ahead of a question, so that
+/// [`for_question_by_meaning`] takes less time once there is one.
+pub(crate) fn prepare_for_question(
+    db: &Database,
+    rules: &Exclusions,
+    now: i64,
+    model: &dyn ModelProvider,
+    cancel: &CancelToken,
+) -> AppResult<()> {
+    prepare_related_facts(model, &lines(&answerable(db, rules, now)?), cancel)
+}
+
+/// The facts a question may get, most recently approved first.
+fn answerable(db: &Database, rules: &Exclusions, now: i64) -> AppResult<Vec<SharedFact>> {
+    let mut facts = shared(db, rules, now)?;
+    facts.retain(|fact| !rules.mentions_excluded(&fact.line()));
+    Ok(facts)
+}
+
+fn lines(facts: &[SharedFact]) -> Vec<String> {
+    facts.iter().map(SharedFact::line).collect()
+}
+
 fn fitting(
     db: &Database,
     rules: &Exclusions,
@@ -1796,17 +1821,19 @@ fn fitting(
     now: i64,
     chooser: Option<(&dyn ModelProvider, &CancelToken)>,
 ) -> AppResult<Vec<SharedFact>> {
-    let mut facts = shared(db, rules, now)?;
-    facts.retain(|fact| !rules.mentions_excluded(&fact.line()));
+    let mut facts = answerable(db, rules, now)?;
     let Some(topic) = Topic::of(question) else {
         facts.truncate(limit);
         return Ok(facts);
     };
     let entries = facts.iter().map(SharedFact::entry).collect::<Vec<_>>();
     let mut chosen = topic.matching(&entries, limit);
-    if let Some((model, cancel)) = chooser.filter(|_| !facts.is_empty() && !topic.is_a_kind()) {
-        let lines = facts.iter().map(SharedFact::line).collect::<Vec<_>>();
-        match related_facts(model, question, &lines, cancel) {
+    if chooser.is_some() && period::asks_what_happened(question) {
+        chosen = topic.naming(&entries, limit);
+    } else if let Some((model, cancel)) =
+        chooser.filter(|_| !facts.is_empty() && !topic.is_a_kind())
+    {
+        match related_facts(model, question, &lines(&facts), cancel) {
             Ok(related) => {
                 chosen = topic.naming(&entries, limit);
                 for index in related {

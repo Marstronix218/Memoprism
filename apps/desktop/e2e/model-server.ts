@@ -6,11 +6,13 @@
  * It says nothing about how good the real model's answers are.
  */
 import { appendFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 interface ChatRequest {
   messages: { role: string; content: string }[];
+  stream?: boolean;
   response_format?: { json_schema: { schema: Schema } };
 }
 interface Schema {
@@ -67,9 +69,21 @@ function answer({ messages, response_format }: ChatRequest): string {
   if (schema.properties?.facts) return JSON.stringify(suggestFacts(prompt));
   const value = empty(schema) as Record<string, unknown>;
   if (schema.properties?.profile) {
-    value.profile = { summary: "Has been reading about Kyoto and bread.", interests: [], skills: [], activeProjects: [], patterns: [] };
+    value.profile = { summary: "Has been reading about Kyoto and bread.", interests: [], skills: [], activeProjects: ["Sourdough"], patterns: [] };
   }
   return JSON.stringify(value);
+}
+
+/** Sends an answer word by word, slowly enough to see it grow, the way llama-server does. */
+async function write(response: ServerResponse, content: string) {
+  response.setHeader("Content-Type", "text/event-stream");
+  const send = (event: unknown) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+  for (const word of content.split(/(?<= )/)) {
+    send({ choices: [{ index: 0, delta: { content: word } }] });
+    await setTimeout(300);
+  }
+  send({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  response.end("data: [DONE]\n\n");
 }
 
 createServer((request, response) => {
@@ -78,7 +92,9 @@ createServer((request, response) => {
   request.on("data", (chunk) => { raw += chunk; });
   request.on("end", () => {
     appendFileSync(requests, `${raw}\n`);
-    const content = answer(JSON.parse(raw));
+    const asked: ChatRequest = JSON.parse(raw);
+    const content = answer(asked);
+    if (asked.stream) return void write(response, content);
     response.setHeader("Content-Type", "application/json");
     response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
   });

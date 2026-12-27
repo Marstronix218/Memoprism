@@ -38,11 +38,16 @@ pub fn request(
     timeout: Duration,
 ) -> io::Result<HttpResponse> {
     let cancel = CancelToken::default();
-    request_cancellable(socket, method, path, bearer, json_body, timeout, &cancel)
+    let ignore = &mut |_: &[u8]| {};
+    request_cancellable(
+        socket, method, path, bearer, json_body, timeout, &cancel, ignore,
+    )
 }
 
 /// [`request`], ending early with an error once `cancel` is cancelled: the
-/// connection closes, which tells the server to stop.
+/// connection closes, which tells the server to stop. `on_body` also gets each
+/// piece of a chunked body as it arrives.
+#[allow(clippy::too_many_arguments)]
 pub fn request_cancellable(
     socket: &Path,
     method: &str,
@@ -51,22 +56,24 @@ pub fn request_cancellable(
     json_body: Option<&[u8]>,
     timeout: Duration,
     cancel: &CancelToken,
+    on_body: &mut dyn FnMut(&[u8]),
 ) -> io::Result<HttpResponse> {
     let mut stream = UnixStream::connect(socket)?;
     cancel.attach(&stream)?;
-    let response = exchange(&mut stream, method, path, bearer, json_body, timeout);
+    let response = send(&mut stream, method, path, bearer, json_body, timeout)
+        .and_then(|()| read_response(BufReader::new(&stream), on_body));
     cancel.detach();
     response
 }
 
-fn exchange(
+fn send(
     stream: &mut UnixStream,
     method: &str,
     path: &str,
     bearer: Option<&str>,
     json_body: Option<&[u8]>,
     timeout: Duration,
-) -> io::Result<HttpResponse> {
+) -> io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -84,8 +91,7 @@ fn exchange(
     if let Some(body) = json_body {
         stream.write_all(body)?;
     }
-    stream.flush()?;
-    read_response(BufReader::new(stream))
+    stream.flush()
 }
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
@@ -102,7 +108,10 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
         .map_err(|_| invalid("non-UTF-8 header"))
 }
 
-fn read_response(mut reader: impl BufRead) -> io::Result<HttpResponse> {
+fn read_response(
+    mut reader: impl BufRead,
+    on_body: &mut dyn FnMut(&[u8]),
+) -> io::Result<HttpResponse> {
     let status_line = read_line(&mut reader)?;
     let mut parts = status_line.split_whitespace();
     if !parts.next().is_some_and(|v| v.starts_with("HTTP/1.")) {
@@ -136,7 +145,7 @@ fn read_response(mut reader: impl BufRead) -> io::Result<HttpResponse> {
         }
     }
     let body = if chunked {
-        read_chunked(&mut reader)?
+        read_chunked(&mut reader, on_body)?
     } else if let Some(length) = content_length {
         if length > MAX_BODY_BYTES {
             return Err(invalid("response too large"));
@@ -157,7 +166,7 @@ fn read_response(mut reader: impl BufRead) -> io::Result<HttpResponse> {
     Ok(HttpResponse { status, body })
 }
 
-fn read_chunked(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+fn read_chunked(reader: &mut impl BufRead, on_body: &mut dyn FnMut(&[u8])) -> io::Result<Vec<u8>> {
     let mut body = Vec::new();
     loop {
         let size_line = read_line(reader)?;
@@ -177,6 +186,7 @@ fn read_chunked(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
         if !read_line(reader)?.is_empty() {
             return Err(invalid("missing chunk terminator"));
         }
+        on_body(&body[start..]);
     }
 }
 
@@ -294,6 +304,7 @@ mod tests {
                     Some(b"{}"),
                     Duration::from_secs(60),
                     &cancel,
+                    &mut |_| {},
                 )
             }
         });
@@ -321,6 +332,7 @@ mod tests {
             Some(b"{}"),
             Duration::from_secs(5),
             &cancel,
+            &mut |_| {},
         );
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::Interrupted);
         let mut nothing = Vec::new();
@@ -331,6 +343,44 @@ mod tests {
             .read_to_end(&mut nothing)
             .unwrap();
         assert!(nothing.is_empty());
+    }
+
+    #[test]
+    fn a_chunked_body_is_passed_on_as_it_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("test.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (seen, seen_by_client) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")
+                .unwrap();
+            // The rest is sent only once the client has shown the start.
+            let first: Vec<u8> = seen_by_client
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap();
+            stream.write_all(b"3\r\ntwo\r\n0\r\n\r\n").unwrap();
+            first
+        });
+        let mut pieces = Vec::new();
+        let response = request_cancellable(
+            &socket,
+            "GET",
+            "/",
+            None,
+            None,
+            Duration::from_secs(30),
+            &CancelToken::default(),
+            &mut |piece| {
+                pieces.push(piece.to_vec());
+                let _ = seen.send(piece.to_vec());
+            },
+        )
+        .unwrap();
+        assert_eq!(server.join().unwrap(), b"one");
+        assert_eq!(pieces, [b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(response.body, b"onetwo");
     }
 
     #[test]

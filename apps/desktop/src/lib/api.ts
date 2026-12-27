@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearResourceCache } from "../hooks/useResource";
 import { FORGET_FACT_EVENT, FORGET_MEMORY_EVENT } from "./privacyEvents";
@@ -469,11 +469,16 @@ export const api = {
     call<void>("record_product_event", { eventType, threadId }, undefined),
   /** Stops the `chat` started with this `requestId`; the model stops working on it. */
   cancelChat: (requestId: string) => call<void>("cancel_chat", { requestId }),
-  /** With `project` (thread id, name or alias) the answer is scoped to that project. */
-  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string, requestId?: string) =>
+  /** Has the model read what every question shares, ahead of one. */
+  prepareChat: () => call<void>("prepare_chat"),
+  /**
+   * With `project` (thread id, name or alias) the answer is scoped to that project.
+   * `onText` gets the answer piece by piece while it is written; the result is the whole of it.
+   */
+  chat: (messages: ChatMessage[], mode: ChatMode = "optimized", threadContext?: ThreadContext, project?: string, requestId?: string, onText: (piece: string) => void = () => undefined) =>
     call<ChatRunResult>(
       "chat",
-      { messages, mode, threadContext, project, requestId },
+      { messages, mode, threadContext, project, requestId, onText: isTauri() ? new Channel(onText) : undefined },
       {
         message: {
           id: crypto.randomUUID(),

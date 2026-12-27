@@ -1,5 +1,5 @@
 import { ChevronRight, CircleHelp, History, Pin, Plus, Search } from "lucide-react";
-import { ReactNode, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { MergeDialog } from "../components/projects/MergeDialog";
@@ -32,9 +32,16 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [showArchived, setShowArchived] = useState(false);
-  const [merging, setMerging] = useState<ProjectRecord>();
+  const [merging, setMerging] = useState<{ source: ProjectRecord; targetId?: string }>();
   const [busyId, setBusyId] = useState<string>();
   const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string }>();
+
+  // Opening the page refreshes the list, except while the app's first load is still on its way.
+  const { reload } = projects;
+  const loadedBefore = useRef(projects.data !== undefined || projects.error !== undefined);
+  useEffect(() => {
+    if (loadedBefore.current) void reload();
+  }, [reload]);
 
   const list = useMemo(() => (projects.data ?? []).filter((project) => matches(project, query)), [projects.data, query]);
   const pinned = list.filter((project) => project.status === "active" && project.pinned).sort(byRecency);
@@ -109,13 +116,26 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
               <ProjectSection id="suggested" title="Suggested" detail="Work Memoprism noticed that may be a project. Nothing is shared with AI apps until you add it.">
                 {suggested.length ? (
                   <ul className="project-drafts">
-                    {suggested.map((project) => (
-                      <ProjectDraft key={project.id} project={project}>
-                        <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>
-                        <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => setMerging(project)}>Merge with…</Button>
-                        <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => void act(project, () => api.ignoreProjectSuggestion(project.id), `Ignored ${project.name}. Memoprism won't suggest it again.`)}>Ignore</Button>
-                      </ProjectDraft>
-                    ))}
+                    {suggested.map((project) => {
+                      const variant = project.variantOf;
+                      const add = <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>;
+                      return (
+                        <ProjectDraft key={project.id} project={project}>
+                          {variant ? (
+                            <>
+                              <Button size="sm" variant="primary" disabled={busyId === project.id} onClick={() => setMerging({ source: project, targetId: variant.id })}>{`Merge with ${variant.name}`}</Button>
+                              {add}
+                            </>
+                          ) : (
+                            <>
+                              {add}
+                              <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => setMerging({ source: project })}>Merge with…</Button>
+                            </>
+                          )}
+                          <Button size="sm" variant="ghost" disabled={busyId === project.id} onClick={() => void act(project, () => api.ignoreProjectSuggestion(project.id), `Ignored ${project.name}. Memoprism won't suggest it again.`)}>Ignore</Button>
+                        </ProjectDraft>
+                      );
+                    })}
                   </ul>
                 ) : <p className="projects-empty">{searching ? "No suggested project matches." : "No suggestions right now."}</p>}
               </ProjectSection>
@@ -148,11 +168,12 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
 
       {merging && (
         <MergeDialog
-          source={merging}
+          source={merging.source}
+          initialTargetId={merging.targetId}
           candidates={projects.data ?? []}
           onClose={() => setMerging(undefined)}
           onMerged={(target) => {
-            setMessage({ tone: "ok", text: `Merged ${merging.name} into ${target.name}.` });
+            setMessage({ tone: "ok", text: `Merged ${merging.source.name} into ${target.name}.` });
             setMerging(undefined);
           }}
         />
@@ -196,7 +217,8 @@ function ProjectCard({ project }: { project: ProjectRecord }) {
 /** Work that may be a project: why Memoprism thinks so, and what to do with it. */
 function ProjectDraft({ project, children }: { project: ProjectRecord; children: ReactNode }) {
   const now = useNow(60_000);
-  const why = project.suggestionReason ?? project.latestHeadline;
+  const reason = project.variantOf ? `Looks like the same project as ${project.variantOf.name}.` : project.suggestionReason;
+  const why = reason ?? project.latestHeadline;
   return (
     <li className="project-draft">
       <ProjectMark project={project} provisional />
@@ -204,7 +226,7 @@ function ProjectDraft({ project, children }: { project: ProjectRecord; children:
         <strong title={project.name}>{project.name}</strong>
         <small>{lastActiveLabel(project, now)}</small>
         {project.description && <p>{project.description}</p>}
-        {why && <p className="project-draft-why">{project.suggestionReason && <CircleHelp size={14} aria-hidden="true" />}<span>{why}</span></p>}
+        {why && <p className="project-draft-why">{reason && <CircleHelp size={14} aria-hidden="true" />}<span>{why}</span></p>}
       </div>
       <div className="project-draft-actions">{children}</div>
     </li>

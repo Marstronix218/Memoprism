@@ -14,14 +14,16 @@ function count(value: number, one: string, many = `${one}s`) {
  * Merge one project into another: pick the target, read what moves and who
  * gains access, then confirm. The source's names become aliases of the target.
  */
-export function MergeDialog({ source, candidates, onClose, onMerged }: {
+export function MergeDialog({ source, candidates, initialTargetId, onClose, onMerged }: {
   source: ProjectRecord;
   candidates: ProjectRecord[];
+  /** Preselected target, when the caller already has one in mind. */
+  initialTargetId?: string;
   onClose: () => void;
   onMerged: (target: ProjectRecord) => void;
 }) {
   const options = candidates.filter((project) => project.id !== source.id && project.status === "active");
-  const [targetId, setTargetId] = useState(options[0]?.id ?? "");
+  const [targetId, setTargetId] = useState((options.find((project) => project.id === initialTargetId) ?? options[0])?.id ?? "");
   const [preview, setPreview] = useState<MergePreview>();
   const [previewError, setPreviewError] = useState("");
   const [accepted, setAccepted] = useState(false);
@@ -67,8 +69,8 @@ export function MergeDialog({ source, candidates, onClose, onMerged }: {
           {preview && (
             <div className="merge-preview">
               <p>
-                {count(preview.sessions, "work session")}, {count(preview.memoryItems, "memory item")}, {count(preview.resources, "resource")} and {count(preview.agentReports, "update from AI apps")} move to <strong>{preview.target.name}</strong>.
-                {" "}{preview.names.length > 0 && <>“{preview.names.join("”, “")}” become other names for it, so future activity under them lands there too.</>}
+                {count(preview.sessions, "work session")}, {count(preview.memoryItems, "memory item")}, {count(preview.resources, "resource")} and {count(preview.agentReports, "update from AI apps", "updates from AI apps")} move to <strong>{preview.target.name}</strong>.
+                {" "}{preview.names.length > 0 && <>“{preview.names.join("”, “")}” {preview.names.length === 1 ? "becomes another name" : "become other names"} for it, so future activity under {preview.names.length === 1 ? "it" : "them"} lands there too.</>}
               </p>
               {preview.conflicts.length > 0 && (
                 <p>Both projects have their own {preview.conflicts.map((conflict) => conflict.field).join(", ")}. {preview.target.name}'s text is kept and {source.name}'s is added below it.</p>

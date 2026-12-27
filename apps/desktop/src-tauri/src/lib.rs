@@ -319,6 +319,7 @@ pub fn run() {
             commands::export_mcp_audit,
             commands::set_agent_sharing_paused,
             commands::chat,
+            commands::prepare_chat,
             commands::cancel_chat,
             commands::get_last_recorded_at,
             commands::get_pairing_info,
