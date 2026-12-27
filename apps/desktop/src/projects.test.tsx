@@ -28,6 +28,24 @@ beforeEach(() => {
 });
 
 describe("project routes", () => {
+  it("refreshes activity when the window regains focus, but pauses while another project section is open", async () => {
+    const initial = mockProjectUnderstanding("Memoprism implementation")!;
+    const load = vi.spyOn(api, "projectUnderstanding").mockResolvedValue(initial);
+    await renderRoute("#/projects/prj_memoprism");
+    const count = await screen.findByRole("region", { name: "From your activity" });
+    await waitFor(() => expect(count).toHaveTextContent("3 sessions"));
+    load.mockResolvedValue({ ...initial, basedOn: { ...initial.basedOn, sessions: 4 } });
+    fireEvent.focus(window);
+    await waitFor(() => expect(count).toHaveTextContent("4 sessions"));
+    window.location.hash = "#/projects/prj_memoprism/context";
+    await screen.findByRole("region", { name: "About" });
+    load.mockClear();
+    fireEvent.focus(window);
+    expect(load).not.toHaveBeenCalled();
+    window.location.hash = "#/projects/prj_memoprism";
+    await waitFor(() => expect(load).toHaveBeenCalledWith("prj_memoprism"));
+  });
+
   it("parses a project's overview and its nested sections", () => {
     expect(parseProjectRoute("/projects/prj_a")).toEqual({ projectId: "prj_a", tab: "overview" });
     expect(parseProjectRoute("/projects/prj_a/context")).toEqual({ projectId: "prj_a", tab: "context" });

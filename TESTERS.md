@@ -56,6 +56,16 @@ start with your Mac, turn on **Settings → Launch at login**.
 
 ## What to try
 
+- **Start a project from an email.** Open a project's **Overview**, choose
+  **Import a source** and select an example message in Apple Mail or paste its
+  text. Try a message containing a decision, a deadline and a paragraph you
+  want to leave out. Choose **Review import**, keep one line and press
+  **Import privately**. Check the saved text in **About**. Can you find
+  that line again from Overview and turn it into a decision? Only confirm
+  the decision if it's OK for AI apps with project access to read it.
+- **Try a handoff.** Import an unzipped Notion page or Google Sheets CSV.
+  Check that each deadline still belongs to the right task and person.
+  Tell us which detail you had to look up in the original.
 - **If you imported history**, pick a page you visited in the past week. Can
   you get back to it in under a minute from **Now**? Try search or **Recent
   work**. Click a title to see the visit in **Activity** or **Open** to revisit

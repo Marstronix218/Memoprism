@@ -16,4 +16,4 @@
 .review-session ul { margin: var(--space-2) 0 0; padding-left: var(--space-5); }
 .review-unlink { flex: 1 0 100%; padding: var(--space-2) var(--space-3); background: var(--panel); border-radius: var(--radius-md); }
 .review-unlink p { flex: 1 1 240px; margin: 0; font-size: var(--text-xs); }
-.review-matches [role=alert] { color: var(--red); }
+.review-matches [role=alert] { color: var(--danger); }

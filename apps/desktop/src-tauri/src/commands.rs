@@ -4904,6 +4904,33 @@ pub async fn choose_project_path(folder: bool) -> AppResult<Option<String>> {
     blocking(move || crate::platform::choose_path(folder)).await
 }
 
+/// Reads one selected export for the local import preview, without storing it.
+#[tauri::command]
+pub async fn preview_project_import(path: String) -> AppResult<String> {
+    blocking(move || crate::project_resources::preview_import(&path)).await
+}
+
+/// Reads only the one message currently selected in Mail, on explicit request.
+#[tauri::command]
+pub async fn preview_selected_mail() -> AppResult<crate::mail_selection::MailPreview> {
+    blocking(crate::mail_selection::preview_selected).await
+}
+
+/// Saves user-reviewed export text as a private project resource.
+#[tauri::command]
+pub async fn add_project_import(
+    project_id: String,
+    label: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_resources::ProjectResource> {
+    project_write(&state, move |db| {
+        let prepared = crate::project_resources::prepare_import(db, &project_id, label, content)?;
+        crate::project_resources::insert_prepared(db, prepared)
+    })
+    .await
+}
+
 /// The project's attached resources, without their stored text.
 #[tauri::command]
 pub async fn list_project_resources(

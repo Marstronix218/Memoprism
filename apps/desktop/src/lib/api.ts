@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearResourceCache } from "../hooks/useResource";
 import { FORGET_FACT_EVENT, FORGET_MEMORY_EVENT } from "./privacyEvents";
+import type { ImportDraft } from "./projectImport";
 import type {
   GraphRevision,
   ScreenContextData,
@@ -133,10 +134,10 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|add_project_import$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
-export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|remove_project_resource|undo_change)$/;
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|add_project_import|remove_project_resource|undo_change)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -365,6 +366,15 @@ export const api = {
   /** One resource with its stored text. */
   getProjectResource: (id: string) =>
     callPreview<ProjectResourceRecord>("get_project_resource", { id }, () => previewGetResource(id)),
+  /** Previews stay in the dialog until the user confirms what to keep. */
+  previewSelectedMail: () => callPreview<ImportDraft>("preview_selected_mail", {}, () => {
+    throw new Error("Reading a selection in Mail requires the Mac app.");
+  }),
+  previewProjectImport: (path: string) => callPreview<string>("preview_project_import", { path }, () => {
+    throw new Error("Reading files requires the Mac app. Paste the text instead.");
+  }),
+  addProjectImport: (projectId: string, label: string, content: string) =>
+    callPreview<ProjectResourceRecord>("add_project_import", { projectId, label, content }, () => previewAddResource(projectId, { kind: "text", label, content })),
   /** Private (not shared with agents) until the user shares it. Links are never fetched. */
   addProjectResource: (projectId: string, input: ProjectResourceInput) =>
     callPreview<ProjectResourceRecord>("add_project_resource", { projectId, input }, () => previewAddResource(projectId, input)),

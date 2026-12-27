@@ -146,7 +146,7 @@ export function ProjectContextTab({ project, context, activityRevision }: { proj
       {FIELDS.map((config) => <ContextFieldSection key={config.field} projectId={project.id} context={context} config={config} />)}
       {context.data && context.data.updatedAt > 0 && <p className="context-updated">Last edited {relativeSeconds(context.data.updatedAt)}</p>}
 
-      <ProjectMemorySection project={{ id: project.id, name: project.name, names: [project.name, ...project.aliases] }} />
+      <ProjectMemorySection revision={activityRevision} project={{ id: project.id, name: project.name, names: [project.name, ...project.aliases] }} />
 
       <ProjectResources key={activityRevision} projectId={project.id} />
     </div>

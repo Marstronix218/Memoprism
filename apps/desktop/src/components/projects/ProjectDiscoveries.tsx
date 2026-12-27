@@ -109,9 +109,11 @@ function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
       await onChanged();
       onSaved(added);
     } catch (cause) {
-      setError(`${added ? `Saved ${count(added, "link")}. ` : ""}Couldn't save “${choices[added][1].label}”. ${errorMessage(cause)}`);
+      const failed = choices[added];
+      const message = failed ? `Couldn't save “${failed[1].label}”.` : "Couldn't refresh the project.";
+      setError(`${added ? `Saved ${count(added, "link")}. ` : ""}${message} ${errorMessage(cause)}`);
       await attached.reload();
-      if (added) await onChanged();
+      if (added && failed) await onChanged();
     } finally {
       setBusy(false);
     }
@@ -138,7 +140,7 @@ function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       footer={<>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
-        {pages.length > 0 && <Button variant="primary" disabled={busy || !attached.data || !choices.length || Boolean(removing)} onClick={() => void save()}>Save selected</Button>}
+        {pages.length > 0 && <Button variant="primary" disabled={busy || !attached.data || !choices.length || data.sessions.some(({ id }) => id === removing)} onClick={() => void save()}>Save selected</Button>}
       </>}
     >
       <div className="review-matches">

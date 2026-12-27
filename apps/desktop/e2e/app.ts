@@ -217,10 +217,27 @@ export class RunningApp {
       document.readyState === "complete" && !!document.body.innerText.trim()), 60);
   }
 
+  /** On another macOS Space WebKit can suspend the animation clock at frame
+   * zero. Let finite transitions reach their actual end state there. Visible
+   * windows run normally, and all visibility and click checks still apply. */
+  private async settleHiddenWindow() {
+    await this.browser.execute(() => {
+      if (!document.hidden) return;
+      for (const animation of document.getAnimations()) {
+        if (!Number.isFinite(animation.effect?.getComputedTiming().endTime)) continue;
+        // Transitions already have their target CSS applied. Release the
+        // interpolated value, including SVG checkmarks waiting on a delay.
+        if (animation instanceof CSSTransition) animation.cancel();
+        else if (animation.playState === "running") animation.finish();
+      }
+    });
+  }
+
   /** A button by its name: what it says, or its label for screen readers. Waits until it can be pressed. */
   async press(name: string, within = "") {
     const quoted = JSON.stringify(name);
     const button = this.browser.$(`${within}//button[normalize-space(.)=${quoted} or @aria-label=${quoted}]`);
+    await this.settleHiddenWindow();
     await button.waitForClickable({ timeoutMsg: `No button “${name}” to press` });
     await button.click();
   }
@@ -249,6 +266,7 @@ export class RunningApp {
 
   /** Saves what the window shows as `results/<mac>-<name>.png`. */
   async picture(name: string) {
+    await this.settleHiddenWindow();
     const image = await this.browser.saveScreenshot(join(RESULTS, `${this.mac.name}-${name}.png`));
     // A blank window compresses to almost nothing.
     if (image.length < 30_000) throw new Error(`The picture “${name}” looks blank (${image.length} bytes)`);

@@ -16,6 +16,7 @@ mod eval;
 mod exclusions;
 mod intelligence;
 mod legacy_keys;
+mod mail_selection;
 mod mcp;
 mod memory;
 pub mod model;
@@ -307,6 +308,9 @@ pub fn run() {
             commands::preview_agent_project_context,
             commands::preview_agent_profile,
             commands::choose_project_path,
+            commands::preview_project_import,
+            commands::preview_selected_mail,
+            commands::add_project_import,
             commands::list_project_resources,
             commands::get_project_resource,
             commands::add_project_resource,

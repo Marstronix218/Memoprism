@@ -284,6 +284,22 @@ them.
   instructions.
 - **Links are never fetched.** A link is stored as an address; Memoprism does
   not download or preview it.
+- **Project source imports are explicit.** In **Overview → Import a source**,
+  you can ask macOS to read one message selected in Apple Mail. This requires
+  Automation permission for Mail. Memoprism requests its sender, subject,
+  date and message text only when you click the button. It never scans the
+  inbox. You can also choose one local export or paste text. No Google or
+  Notion account access is involved. Email files use their plain text parts
+  and may include recipient headers. Attachments are skipped. Table exports
+  become labelled rows. Files are limited to 1 MB.
+- **Review before saving.** The draft and suggestions are held in memory.
+  On confirmation the title and reviewed text become a private, unpinned
+  project resource. Keeping selected lines leaves the rest out of the saved
+  copy. Like other explicit attachments, these copies survive activity expiry.
+  Local rules suggest excerpts directly from stored text. Confirming a separate
+  decision or open item copies the reviewed wording to project memory, where
+  AI apps with access may read it. Removing a source removes its excerpts.
+  To forget a separately confirmed memory, remove that entry too.
 - **Files are copied only when you pick them.** Only text types up to 1 MB are
   imported; others are kept as references. A secrets denylist refuses `.env`
   files, SSH and other private keys, key stores, credential files (such as

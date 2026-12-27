@@ -29,6 +29,31 @@ agents may read it.
 
 Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
 
+## Start a project with work you already have
+
+1. Create a project and open **Overview**. Memoprism looks for matches in
+   retained activity and refreshes as you work. Use **Match work** to add a
+   folder or project web address. Use **Review matches** to unlink a misplaced
+   session or save selected page addresses as private references.
+2. Choose **Import a source**. Read one message selected in Apple Mail,
+   choose a [Gmail message](https://support.google.com/mail/answer/9261412?hl=en)
+   (`.eml` with a plain text body), a [Google Docs or Sheets export](https://developers.google.com/workspace/drive/api/guides/ref-export-formats)
+   (`.txt`, `.md`, `.csv`, `.tsv`) or an unzipped
+   [Notion export](https://www.notion.com/help/export-your-content) (Markdown or CSV).
+   You can also paste meeting notes or rows copied from a spreadsheet.
+   For a table, include column names in the first row. Files are limited to
+   1 MB and stored text to 200,000 characters.
+3. Edit the draft and choose **Review import**. Keep the full text or just
+   selected lines. **Import privately** saves one local copy in **About**.
+   This is a one-time import. Memoprism doesn't sign in to Google or Notion,
+   watch a mailbox, or sync changes back.
+4. Overview highlights possible decisions, deadlines, requests, questions and
+   blockers in the six most recent text sources. These are English and Japanese
+   wording matches. They work without a model and can miss context. Choose a
+   line number to check the stored copy. To make a separate project memory
+   entry, review the wording and confirm **Add to project memory**. AI apps
+   granted project access may read that entry.
+
 ## Memoprism screenshots
 
 Now shows sample history from the Mac click-through test. Activity uses

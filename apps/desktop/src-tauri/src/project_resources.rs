@@ -25,6 +25,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use base64::Engine;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -854,6 +855,75 @@ fn duplicate(
 
 // ------------------------------------------------------------ commands
 
+/// An explicitly picked export, returned only to the local import preview.
+/// Mail stays as bytes so the preview can decode its declared character set.
+pub(crate) fn preview_import(path: &str) -> AppResult<String> {
+    const EXTENSIONS: &[&str] = &["eml", "txt", "md", "markdown", "csv", "tsv"];
+    let allowed = |path: &Path| {
+        path.extension().is_some_and(|extension| {
+            EXTENSIONS.contains(&extension.to_string_lossy().to_lowercase().as_str())
+        })
+    };
+    let given = absolute(path)?;
+    let canonical = checked_path(path, true)?;
+    if !allowed(&given) || !allowed(&canonical) {
+        return invalid(
+            "Choose an .eml, .txt, .md, .markdown, .csv or .tsv export. Extract ZIP exports first.",
+        );
+    }
+    let file = open_no_follow(&canonical)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return invalid("That path is no longer a regular file.");
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return invalid("The file is larger than 1 MB. Choose a smaller export.");
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&file, MAX_FILE_BYTES + 1),
+        &mut bytes,
+    )?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return invalid("The file is larger than 1 MB. Choose a smaller export.");
+    }
+    if bytes.is_empty() || bytes.contains(&0) {
+        return invalid("Choose an export containing text.");
+    }
+    if let Some(what) = secret_in(&String::from_utf8_lossy(&bytes)) {
+        return invalid(secret_refusal("This export", Some(what)));
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Validates decoded export text before storing it as a private resource.
+/// Existing pasted notes retain their separate, user-authored behavior.
+pub(crate) fn prepare_import(
+    db: &Database,
+    project_id: &str,
+    label: String,
+    content: String,
+) -> AppResult<PreparedResource> {
+    validate_import_text(&label, &content)?;
+    prepare_resource(
+        db,
+        project_id,
+        ResourceInput::Text {
+            label: Some(label),
+            content,
+        },
+    )
+}
+
+pub(crate) fn validate_import_text(label: &str, content: &str) -> AppResult<()> {
+    clean_label(label)?;
+    clean_content("text", content)?;
+    if let Some(what) = secret_in(content).or_else(|| secret_in(label)) {
+        return invalid(secret_refusal("This export", Some(what)));
+    }
+    Ok(())
+}
+
 /// The project's resources, newest first, without their stored text.
 pub(crate) fn list_resources(db: &Database, project_id: &str) -> AppResult<Vec<ProjectResource>> {
     let conn = db.conn();
@@ -1451,6 +1521,122 @@ mod tests {
 
     fn rules(db: &Database) -> Exclusions {
         Exclusions::from_settings(&db.settings().unwrap())
+    }
+
+    #[test]
+    fn import_preview_preserves_bytes_without_storing_resources() {
+        let dir = temp_dir();
+        for extension in ["eml", "txt", "md", "markdown", "csv", "tsv", "EML"] {
+            let path = dir.path().join(format!("launch.{extension}"));
+            // A mail part can use a legacy character set rather than UTF-8.
+            let bytes = b"Subject: Project launch\r\n\r\nCaf\xe9 next week.";
+            std::fs::write(&path, bytes).unwrap();
+            let encoded = preview_import(path.to_str().unwrap()).unwrap();
+            assert_eq!(
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+                bytes
+            );
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn import_preview_refuses_unsupported_empty_binary_and_large_exports() {
+        let dir = temp_dir();
+        for (name, bytes) in [
+            ("export.zip", b"An archive".to_vec()),
+            ("export.html", b"<p>Text</p>".to_vec()),
+            ("empty.md", vec![]),
+            ("binary.eml", b"Subject: test\0body".to_vec()),
+            ("big.txt", vec![b'a'; MAX_FILE_BYTES as usize + 1]),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(preview_import(path.to_str().unwrap()).is_err(), "{name}");
+        }
+        let exact_limit = dir.path().join("limit.txt");
+        std::fs::write(&exact_limit, vec![b'a'; MAX_FILE_BYTES as usize]).unwrap();
+        assert!(preview_import(exact_limit.to_str().unwrap()).is_ok());
+        assert!(preview_import(dir.path().to_str().unwrap()).is_err());
+        assert!(preview_import("relative.md").is_err());
+    }
+
+    #[test]
+    fn imports_refuse_raw_and_decoded_credentials() {
+        let dir = temp_dir();
+        let db = Database::in_memory().unwrap();
+        let id = project(&db, "Atlas");
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123";
+        let path = dir.path().join("message.eml");
+        std::fs::write(&path, format!("Subject: Launch\r\n\r\n{token}")).unwrap();
+        assert!(preview_import(path.to_str().unwrap()).is_err());
+        // MIME encoded tokens cannot bypass the check after preview decoding.
+        assert!(prepare_import(&db, &id, "Launch email".into(), token.into()).is_err());
+        assert!(prepare_import(&db, &id, token.into(), "Launch plan".into()).is_err());
+        let path = dir.path().join("passwords.txt");
+        std::fs::write(&path, "Launch plan").unwrap();
+        assert!(preview_import(path.to_str().unwrap()).is_err());
+        assert!(list_resources(&db, &id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn imported_text_is_private_deduplicated_and_removable() {
+        let db = Database::in_memory().unwrap();
+        let id = project(&db, "Atlas");
+        let prepared = prepare_import(
+            &db,
+            &id,
+            "Launch request · email".into(),
+            "From: client@example.com\n\nPlease prepare the launch plan.".into(),
+        )
+        .unwrap();
+        let resource = insert_prepared(&db, prepared).unwrap();
+        assert_eq!(resource.kind, "text");
+        assert_eq!(resource.status, "ready");
+        assert!(!resource.shared_with_agents);
+        assert!(!resource.pinned);
+        assert!(resource.location.is_none());
+        assert!(knowledge_for(&db, &id, true).unwrap().is_empty());
+        assert_eq!(knowledge_for(&db, &id, false).unwrap().len(), 1);
+        assert!(insert_prepared(
+            &db,
+            prepare_import(
+                &db,
+                &id,
+                "Another title".into(),
+                resource.content.clone().unwrap()
+            )
+            .unwrap()
+        )
+        .is_err());
+        remove_resource(&db, &resource.id).unwrap();
+        assert!(knowledge_for(&db, &id, false).unwrap().is_empty());
+        assert!(prepare_import(&db, &id, "Blank".into(), "  ".into()).is_err());
+        assert!(
+            prepare_import(&db, &id, "Too long".into(), "a".repeat(MAX_TEXT_CHARS + 1)).is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_preview_refuses_secret_symlink_targets_and_pipes() {
+        let dir = temp_dir();
+        let target = dir.path().join("passwords.txt");
+        std::fs::write(&target, "Unremarkable text").unwrap();
+        let link = dir.path().join("export.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(preview_import(link.to_str().unwrap()).is_err());
+        let fifo = dir.path().join("pipe.eml");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let started = std::time::Instant::now();
+        assert!(preview_import(fifo.to_str().unwrap()).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     fn note(db: &Database, project_id: &str, content: &str) -> ProjectResource {

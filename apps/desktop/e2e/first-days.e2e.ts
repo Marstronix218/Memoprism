@@ -355,13 +355,47 @@ step("Projects: new work appears in the open project without a model", async () 
   await picture("13d-project-keeps-growing");
 });
 
+step("Projects: a selected email becomes private project knowledge only after review", async () => {
+  const sources = "//section[@aria-label='From email and documents']";
+  const textResources = () => mac.query(
+    "SELECT r.label, r.content, r.shared_with_agents, r.pinned FROM project_resources r JOIN projects p ON p.id=r.project_id WHERE p.name='Kyoto' AND r.kind='text'",
+  ).map((row) => ({ ...row }));
+  await app.press("Import a source", sources);
+  await app.press("Read selected email in Mail", "//dialog");
+  await until("the selected message to appear", async () => (await app.field("Source text").getValue()).includes("Private background."));
+  await picture("13e-preview-email");
+  await app.press("Review import", "//dialog");
+  await app.see("Deadline · Line 5", "dialog");
+  assert.deepEqual(textResources(), [], "preview and analysis make no database copy");
+  const deadline = app.field("Please confirm by Friday.");
+  assert.ok(await deadline.isSelected());
+  await deadline.click();
+  await picture("13f-choose-lines");
+  await app.press("Import privately", "//dialog");
+  await app.see("Decision: Stay in Gion.", ".project-sources");
+  assert.deepEqual(textResources(), [{ label: "Email · Kyoto booking", content: "Decision: Stay in Gion.", shared_with_agents: 0, pinned: 0 }]);
+  assert.equal(mac.query("SELECT id FROM project_memory_items WHERE text='Decision: Stay in Gion.'").length, 0);
+  await app.press("Email · Kyoto booking · Line 1", sources);
+  await app.see("Decision: Stay in Gion.", "dialog mark");
+  await app.press("Close", "//dialog");
+  await app.press("Add decision", sources);
+  await app.see("AI apps with project access may read this entry.", "dialog");
+  await app.field("Review the text").setValue("Stay in Gion");
+  await app.press("Add to project memory", "//dialog");
+  await app.see("Stay in Gion", ".decision-cards");
+  await app.see("In project memory", ".project-sources");
+  await picture("13g-accepted-decision");
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="About"]`).click();
+  await app.see("Email · Kyoto booking", ".resource-tiles");
+});
+
 step("Delete everything empties the database and starts over", async () => {
   await app.open("Settings");
   await app.press("Delete everything");
   await app.see("Delete everything?");
   await app.press("Delete permanently");
   await app.see("Find what you were working on.", "body", 30);
-  for (const table of ["activity_events", "personal_facts", "projects", "user_corrections"]) {
+  for (const table of ["activity_events", "personal_facts", "projects", "user_corrections", "project_resources", "project_memory_items"]) {
     assert.equal(mac.query(`SELECT COUNT(*) AS rows FROM ${table}`)[0].rows, 0, `${table} is empty`);
   }
   await picture("14-deleted");

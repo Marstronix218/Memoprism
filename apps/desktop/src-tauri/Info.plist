@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Memoprism asks System Events which app is in front and the title of its window, so it can show you what you were working on. It also asks your browser whether its front window is private, so private windows are never recorded.</string>
+  <string>Memoprism asks System Events which app is in front and the title of its window, so it can show you what you were working on. It also asks your browser whether its front window is private, so private windows are never recorded. When you choose to import from Apple Mail, it reads the single selected message for you to review before saving.</string>
 </dict>
 </plist>

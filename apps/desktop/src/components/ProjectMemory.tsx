@@ -337,8 +337,8 @@ export interface ScopedProject {
  * What Memoprism keeps about each project, with where every item came from.
  * With `project`, only that project's memory and agent reports (a project's Context tab).
  */
-export function ProjectMemorySection({ project }: { project?: ScopedProject } = {}) {
-  const memory = useResource(() => api.projectMemory(project?.id), [project?.id], project ? `project-memory:${project.id}` : "project-memory");
+export function ProjectMemorySection({ project, revision = 0 }: { project?: ScopedProject; revision?: number } = {}) {
+  const memory = useResource(() => api.projectMemory(project?.id), [project?.id, revision], project ? `project-memory:${project.id}` : "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
   const refresh = async () => {
     await Promise.all([memory.reload(), reports.reload()]);

@@ -19,6 +19,7 @@ import { ContextFieldForm, SaveStatus } from "./ProjectContextTab";
 import { provenanceLabel } from "./projectShared";
 import { useContextField } from "./useContextField";
 import { ProjectDiscoveries } from "./ProjectDiscoveries";
+import { ProjectSources } from "./ProjectSources";
 
 type ContextResource = ReturnType<typeof useResource<ProjectContext>>;
 
@@ -161,7 +162,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   visible: boolean;
   onActivityChange: () => void;
 }) {
-  const understanding = useResource(() => api.projectUnderstanding(project.id), [project.id], `understanding:${project.id}`);
+  const understanding = useResource(() => api.projectUnderstanding(project.id), [project.id, project.name], `understanding:${project.id}`);
   const { reload } = understanding;
   const wasVisible = useRef(visible);
   useEffect(() => {
@@ -178,6 +179,10 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   const corrected = async () => {
     setRevision((value) => value + 1);
     await understanding.reload();
+  };
+  const projectChanged = async () => {
+    onActivityChange();
+    await corrected();
   };
   const loaded = understanding.data !== undefined;
   const state: LoadState = loaded ? "ready" : understanding.error ? "failed" : "loading";
@@ -223,9 +228,10 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
             data={understanding.data}
             refreshing={understanding.loading}
             onRefresh={reload}
-            onChanged={async () => { onActivityChange(); await corrected(); }}
+            onChanged={projectChanged}
           />
         )}
+        {visible && project.status === "active" && <ProjectSources projectId={project.id} data={understanding.data} onChanged={projectChanged} />}
       </section>
 
       <ObjectiveSection project={project} context={context} inferred={data?.objective} state={state} onCorrected={corrected} />

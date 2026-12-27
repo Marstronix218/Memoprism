@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, type ComponentPropsWithRef, type ReactNode } 
 /*
  * Checkbox – a single self-contained file.
  * A real checkbox with a label and a quiet second line, a third "some of them" state, an error, and a card variant
- * where the whole row is the target. The box fills and its check draws itself. Focus shows a ring only from the
+ * where the whole row is the target. The fill animates and the check appears immediately. Focus shows a ring only from the
  * keyboard. The styles are injected below, so no extra files are needed.
  */
 
@@ -78,8 +78,8 @@ export function Checkbox({
           />
           <span className="ui-chk__box" aria-hidden="true">
             <svg className="ui-chk__mark" viewBox="0 0 16 16" width="16" height="16">
-              <path className="ui-chk__tick" d="M4 8.5 6.75 11.25 12 5" pathLength={1} />
-              <path className="ui-chk__dash" d="M4.5 8h7" pathLength={1} />
+              <path className="ui-chk__tick" d="M4 8.5 6.75 11.25 12 5" />
+              <path className="ui-chk__dash" d="M4.5 8h7" />
             </svg>
           </span>
         </span>
@@ -158,11 +158,11 @@ const css = /* css */ `
 .ui-chk__input:focus-visible + .ui-chk__box { outline: 2px solid var(--ui-chk-focus); outline-offset: 2px; }
 .ui-chk[data-invalid] .ui-chk__input:not(:checked) + .ui-chk__box { box-shadow: inset 0 0 0 1px var(--ui-chk-danger); }
 
-/* The check draws itself; the dash grows from the middle */
+/* Keep the mark in sync with the input even when WebKit suspends animation. */
 .ui-chk__mark { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.ui-chk__tick, .ui-chk__dash { stroke-dasharray: 1; stroke-dashoffset: 1; }
-.ui-chk__input:checked:not(:indeterminate) + .ui-chk__box .ui-chk__tick { stroke-dashoffset: 0; transition: stroke-dashoffset 260ms 40ms var(--ui-chk-ease); }
-.ui-chk__input:indeterminate + .ui-chk__box .ui-chk__dash { stroke-dashoffset: 0; transition: stroke-dashoffset 200ms var(--ui-chk-ease); }
+.ui-chk__tick, .ui-chk__dash { display: none; }
+.ui-chk__input:checked:not(:indeterminate) + .ui-chk__box .ui-chk__tick,
+.ui-chk__input:indeterminate + .ui-chk__box .ui-chk__dash { display: inline; }
 
 .ui-chk__text { display: grid; min-width: 0; }
 .ui-chk__label { color: var(--ui-chk-ink); overflow-wrap: anywhere; }
