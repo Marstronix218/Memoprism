@@ -1,22 +1,31 @@
 import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "../lib/activityDetails";
+import type { AnswerState } from "../lib/askModel";
 import type { WorkSearchResult } from "../types";
+import { MarkdownMessage } from "./MarkdownMessage";
 
 function elapsed(seconds: number): string {
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
-/** An answer on its way: how long it has taken so far, what to expect, and Stop. */
-export function AnswerProgress({ since, label, onStop }: { since: number; label: string; onStop: () => void }) {
+/** The answer, or as much of it as is written. Screen readers hear when it is ready, not every word on the way. */
+export function Answer({ answer, partial }: Pick<AnswerState, "answer" | "partial">) {
+  const text = answer?.content ?? partial;
+  if (!text) return null;
+  return <div key={answer ? "whole" : "partial"} className="now-answer" aria-live={answer ? undefined : "off"}><MarkdownMessage>{text}</MarkdownMessage></div>;
+}
+
+/** An answer on its way: how long it has taken so far, what to expect until its first words show, and Stop. */
+export function AnswerProgress({ since, label, partial, onStop }: { since: number; label: string; partial?: string; onStop: () => void }) {
   const now = useNow(1000);
   return (
     <div className="answer-progress">
       <p className="now-muted now-thinking">
-        <Spinner size={13} /> <span>{label}</span>
+        <Spinner size={13} /> <span>{partial ? "Writing the answer…" : label}</span>
         <span role="timer" aria-live="off">{elapsed(Math.max(0, Math.floor((now.getTime() - since) / 1000)))}</span>
         <button type="button" className="now-link" aria-label="Stop answering" onClick={onStop}>Stop</button>
       </p>
-      <p className="now-muted">Answers are written on this Mac. They often take up to a minute, sometimes longer.</p>
+      {!partial && <p className="now-muted">Answers are written on this Mac. They often take up to a minute, sometimes longer.</p>}
     </div>
   );
 }

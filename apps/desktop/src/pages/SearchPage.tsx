@@ -3,13 +3,12 @@ import { FormEvent, useLayoutEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { Spinner } from "@/components/ui/spinner";
-import { AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
-import { MarkdownMessage } from "../components/MarkdownMessage";
+import { Answer, AnswerProgress, NoAnswerNote } from "../components/AnswerProgress";
 import { ProjectMark } from "../components/projects/ProjectMark";
 import { errorMessage, PageHeader } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { api, isDesktopRuntime } from "../lib/api";
-import { isLookup, newAttempt, requestAnswer, STOPPED, waitsFor } from "../lib/askModel";
+import { isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor } from "../lib/askModel";
 import { projectHref } from "../lib/routes";
 import { ALL_WORK, getSearchSession, updateSearchSession, useSearchSession, type Searched, type Turn } from "../lib/searchSession";
 import { useAppStatus } from "../state/AppStatus";
@@ -263,7 +262,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
             spellCheck={false}
             maxLength={4000}
             value={draft}
-            onChange={(event) => updateSearchSession({ draft: event.target.value })}
+            onChange={(event) => { updateSearchSession({ draft: event.target.value }); if (modelReady) prepareAnswer(); }}
             placeholder="A page, a file, a decision, or a question…"
           />
         </div>
@@ -292,9 +291,9 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
           {turns.map((turn) => (
             <article key={turn.id} className="search-exchange" aria-label={turn.question}>
               <p className="search-question">{turn.question}</p>
-              {turn.answeringSince !== undefined && <AnswerProgress since={turn.answeringSince} label={`Thinking about ${scopeName}…`} onStop={() => stop(turn.id)} />}
+              <Answer answer={turn.answer} partial={turn.partial} />
+              {turn.answeringSince !== undefined && <AnswerProgress since={turn.answeringSince} partial={turn.partial} label={`Thinking about ${scopeName}…`} onStop={() => stop(turn.id)} />}
               <NoAnswerNote stopped={turn.stopped} skipped={turn.skipped} search={turn.search} onAnswer={() => answerAnyway(turn)} />
-              {turn.answer && <div className="now-answer"><MarkdownMessage>{turn.answer.content}</MarkdownMessage></div>}
               {turn.answerError && <p className="now-error" role="alert">Couldn't answer: {turn.answerError}</p>}
               {/* The results listed below already belong to the newest question. */}
               {!(turn === lastTurn && turn.question === searched?.query) && Boolean(turn.search?.hits.length) && (

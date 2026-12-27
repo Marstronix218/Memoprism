@@ -261,6 +261,20 @@ describe("Search", () => {
     expect(screen.queryByText("Too late.")).not.toBeInTheDocument();
   });
 
+  it("shows an answer while it is written, and keeps what was written when stopped", async () => {
+    vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    await renderAt("#/search", "Search");
+    submit("what did I decide?");
+    await waitFor(() => expect(api.chat).toHaveBeenCalledOnce());
+    act(() => vi.mocked(api.chat).mock.calls[0][5]!("You chose Postgres"));
+
+    expect(screen.getByText("You chose Postgres")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+    expect(screen.getByText("You chose Postgres")).toBeInTheDocument();
+    expect(screen.getByText("You stopped this answer.")).toBeInTheDocument();
+  });
+
   it("doesn't ask the model about words that match nothing, unless told to", async () => {
     vi.mocked(api.searchWork).mockResolvedValue(searchResult({ terms: ["zebra"], hits: [] }));
     await renderAt("#/search", "Search");

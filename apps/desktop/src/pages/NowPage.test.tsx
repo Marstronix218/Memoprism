@@ -753,7 +753,7 @@ describe("asking from Now", () => {
     await renderNow();
     await ask("What is Tauri?");
 
-    expect(await screen.findByText("Writing an answer…")).toBeInTheDocument();
+    expect(await screen.findByText("Preparing an answer…")).toBeInTheDocument();
     expect(screen.getByRole("timer")).toHaveTextContent(/^\d+ s$/);
     expect(screen.getByText(/often take up to a minute, sometimes longer/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
@@ -769,6 +769,66 @@ describe("asking from Now", () => {
     await ask("What is Rust?");
     await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.chat).mock.calls[1][0]).toHaveLength(1);
+  });
+
+  it("shows the answer while it is written, and the whole of it when it is done", async () => {
+    let resolve!: (value: ChatRunResult) => void;
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    await renderNow();
+    await ask("What is Tauri?");
+    await screen.findByText("Preparing an answer…");
+    const write = vi.mocked(api.chat).mock.calls[0][5]!;
+
+    act(() => write("\n"));
+    expect(screen.getByText("Preparing an answer…")).toBeInTheDocument();
+    act(() => write("Tauri is a "));
+    act(() => write("**toolkit**"));
+
+    const shown = screen.getByText("toolkit").closest(".now-answer")!;
+    expect(shown).toHaveTextContent("Tauri is a toolkit");
+    expect(shown).toHaveAttribute("aria-live", "off");
+    expect(screen.getByText("Writing the answer…")).toBeInTheDocument();
+    expect(screen.queryByText(/often take up to a minute/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop answering" })).toBeInTheDocument();
+
+    await act(async () => { resolve(chatResult("Tauri is a **toolkit** for apps.")); });
+    expect(screen.getByText(/for apps\./)).toHaveTextContent("Tauri is a toolkit for apps.");
+    expect(screen.queryByText("Writing the answer…")).not.toBeInTheDocument();
+    act(() => write("late"));
+    expect(screen.queryByText(/late/)).not.toBeInTheDocument();
+  });
+
+  it("keeps what was written when the user stops, but not for the next question", async () => {
+    vi.spyOn(api, "cancelChat").mockResolvedValue(undefined);
+    vi.mocked(api.chat).mockReturnValueOnce(new Promise(() => undefined));
+    await renderNow();
+    await ask("What is Tauri?");
+    await screen.findByText("Preparing an answer…");
+    act(() => vi.mocked(api.chat).mock.calls[0][5]!("Tauri is"));
+    fireEvent.click(screen.getByRole("button", { name: "Stop answering" }));
+
+    expect(screen.getByText("Tauri is")).toBeInTheDocument();
+    expect(screen.getByText("You stopped this answer.")).toBeInTheDocument();
+    act(() => vi.mocked(api.chat).mock.calls[0][5]!(" a toolkit"));
+    expect(screen.getByText("Tauri is")).toBeInTheDocument();
+
+    await ask("What is Rust?");
+    await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.chat).mock.calls[1][0]).toHaveLength(1);
+  });
+
+  it("has the model get ready once per question, when the user starts typing", async () => {
+    const prepare = vi.spyOn(api, "prepareChat").mockResolvedValue(undefined);
+    await renderNow();
+    // Whatever was typed before, a question that is asked uses it up.
+    await ask("What is Tauri?");
+    await screen.findByText("You were validating the permission bridge.");
+    prepare.mockClear();
+
+    const input = screen.getByRole("textbox", { name: "Ask about your work" });
+    fireEvent.change(input, { target: { value: "W" } });
+    fireEvent.change(input, { target: { value: "Wh" } });
+    expect(prepare).toHaveBeenCalledOnce();
   });
 
   it("stops the model when a new chat drops its question", async () => {
