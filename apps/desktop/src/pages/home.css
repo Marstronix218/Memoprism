@@ -16,7 +16,7 @@
 .card-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .card-link:focus-visible { outline: none; }
 .card-link:focus-visible::after { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-lg); }
-.home-card, .project-card { position: relative; border-radius: var(--radius-lg); background: var(--panel); transition: background-color var(--duration-fast) ease; }
+.home-card { position: relative; border-radius: var(--radius-lg); background: var(--panel); transition: background-color var(--duration-fast) ease; }
 
 /* Now: sections --------------------------------------------------------------- */
 .home-page > .home-block, .home-pair { margin-top: var(--space-8); }
@@ -65,6 +65,9 @@
 .home-card.is-featured { padding: var(--space-5); column-gap: var(--space-4); }
 .home-card.is-featured .card-link { font-size: var(--text-xl); letter-spacing: -.01em; }
 .home-card.is-featured .home-card-latest { color: var(--text); font-size: var(--text-md); }
+.home-card-latest p { margin: 0; }
+.home-card .home-card-next { color: var(--text-2); font-size: var(--text-xs); }
+.home-card-next small { color: var(--text-3); font-size: inherit; }
 
 /* Narrow: one project a line, its action beside the name. */
 @container home-block (max-width: 519px) {
@@ -126,18 +129,7 @@
 /* The range switch keeps its width; the sentence beside it wraps. */
 .projects-page .projects-section-head > :nth-child(2) { flex: none; }
 
-.project-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
-.project-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); }
-.project-card:only-child { grid-column: 1 / -1; }
-.project-card-head { display: flex; align-items: flex-start; gap: var(--space-3); }
-.project-card-head > div { display: grid; min-width: 0; }
-.project-card .card-link { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-md); line-height: 1.35; }
-.project-card small, .project-draft small { color: var(--text-3); font-size: var(--text-xs); }
-.project-card p { margin: 0; font-size: var(--text-sm); line-height: var(--leading-normal); }
-.project-card-about { overflow-wrap: anywhere; color: var(--text-2); }
-.project-card-latest { display: flex; gap: var(--space-2); color: var(--text-3); }
-.project-card-latest svg { margin-top: 4px; }
-.project-card-latest span { min-width: 0; overflow-wrap: anywhere; }
+.project-draft small { color: var(--text-3); font-size: var(--text-xs); }
 
 .project-drafts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
 .project-draft { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4); border: 1px dashed var(--line-hover); border-radius: var(--radius-lg); }
@@ -150,11 +142,11 @@
 .project-draft-actions { display: flex; flex-wrap: wrap; gap: var(--space-1-5); min-width: 0; max-width: 100%; }
 
 @media (hover: hover) and (pointer: fine) {
-  .home-card:hover, .project-card:hover { background: var(--surface-hover); }
+  .home-card:hover { background: var(--surface-hover); }
   .home-card-brief:not([aria-expanded="true"]):hover { color: var(--text); background: var(--track-strong); }
   .home-task-action:hover { background: var(--accent-border); }
   .home-memo small a:hover { color: var(--text); text-decoration-color: currentColor; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .home-card, .project-card, .home-card-brief, .home-task-action { transition: none; }
+  .home-card, .home-card-brief, .home-task-action { transition: none; }
 }

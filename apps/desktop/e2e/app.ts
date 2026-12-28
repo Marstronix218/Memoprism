@@ -130,6 +130,21 @@ export class TestMac {
     return app;
   }
 
+  /** Puts past time in front of these windows into the closed app's database, as its collector would have stored it. */
+  workedIn(windows: { appName: string; title: string; at: Date; minutes: number }[]) {
+    const db = new DatabaseSync(this.database);
+    try {
+      const event = db.prepare(`INSERT INTO activity_events(occurred_at,ended_at,duration_seconds,app_name,window_title,source,is_bootstrap,fingerprint)
+        VALUES(?,?,?,?,?,'app_focus',0,?)`);
+      for (const { appName, title, at, minutes } of windows) {
+        const start = Math.floor(at.getTime() / 1000);
+        event.run(start, start + minutes * 60, minutes * 60, appName, title, `e2e|${start}`);
+      }
+    } finally {
+      db.close();
+    }
+  }
+
   /** Gives the throwaway account a Chrome with one profile and these visits, oldest first. */
   browseInChrome(profile: string, visits: Visit[]) {
     const chrome = join(this.home, "Library/Application Support/Google/Chrome");
@@ -240,6 +255,17 @@ export class RunningApp {
     await this.settleHiddenWindow();
     await button.waitForClickable({ timeoutMsg: `No button “${name}” to press` });
     await button.click();
+  }
+
+  /** Picks `option` in the select whose label contains `label`. */
+  async choose(label: string, option: string) {
+    await this.browser.$(`//button[@role="combobox"][@id=//label[contains(normalize-space(.), ${JSON.stringify(label)})]/@for]`).click();
+    const item = this.browser.$(`//*[contains(@class, "ui-selc__option-label")][normalize-space(.)=${JSON.stringify(option)}]`);
+    await item.waitForExist({ timeoutMsg: `No option “${option}” in ${label}` });
+    // The list fades in, which a hidden window never finishes.
+    await this.settleHiddenWindow();
+    await item.waitForClickable({ timeoutMsg: `“${option}” in ${label} can't be clicked` });
+    await item.click();
   }
 
   /** A field by its label. */

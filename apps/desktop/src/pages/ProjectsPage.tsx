@@ -1,13 +1,20 @@
-import { ChevronRight, CircleHelp, History, Pin, Plus, Search } from "lucide-react";
+import { ChevronRight, CircleHelp, FileText, Pin, Plus, Search } from "lucide-react";
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select-clean";
 import { TextField } from "@/components/ui/text-field";
 import { MergeDialog } from "../components/projects/MergeDialog";
+import { ComparisonModes, ComparisonSummary, type Shown } from "../components/projects/progress/ProjectComparison";
+import { ProjectComparisonRow, type Comparison } from "../components/projects/progress/ProjectComparisonRow";
+import { ReviewQueue } from "../components/projects/progress/ReviewQueue";
+import { WeeklyReviewDialog } from "../components/projects/progress/WeeklyReviewDialog";
 import { ProjectMark } from "../components/projects/ProjectMark";
 import { byRecency, lastActiveLabel, requestCreateProject } from "../components/projects/projectShared";
 import { errorMessage, PageHeader, ResourceState, Segmented } from "../components/ui";
+import { updateProjectsView, useProjectsProgress, useProjectsView } from "../hooks/useProjectProgress";
 import { useNow } from "../lib/activityDetails";
 import { api } from "../lib/api";
+import { comparisonShown, periodDates, previousDates, readableDuration, REVIEW_TITLES, type ProgressSort } from "../lib/progressFormat";
 import { projectHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import type { ProjectRecord } from "../types";
@@ -23,12 +30,21 @@ function matches(project: ProjectRecord, query: string): boolean {
   return terms.every((term) => haystack.includes(term));
 }
 
+const SORT_OPTIONS: { value: ProgressSort; label: string }[] = [
+  { value: "time", label: "Most time" },
+  { value: "recent", label: "Most recent" },
+];
+
 /**
- * Every project: pinned and active ones as cards, suggestions to review as
- * outlined drafts, archived (folded), then work Memoprism couldn't place in a project.
+ * Every project compared over one range: where the time went, what changed and
+ * where each stands. Then suggestions to review as outlined drafts, archived
+ * ones (folded), and work Memoprism couldn't place in a project.
  */
 export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
   const { projects } = useAppStatus();
+  const { range, mode, sort, expanded } = useProjectsView();
+  const time = useProjectsProgress(range);
+  const [reviewing, setReviewing] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [showArchived, setShowArchived] = useState(false);
@@ -44,12 +60,52 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
   }, [reload]);
 
   const list = useMemo(() => (projects.data ?? []).filter((project) => matches(project, query)), [projects.data, query]);
-  const pinned = list.filter((project) => project.status === "active" && project.pinned).sort(byRecency);
-  const active = list.filter((project) => project.status === "active" && !project.pinned).sort(byRecency);
+  // While another range loads, the last one stays with its own dates; after a failure it doesn't.
+  const progress = time.data && (time.data.period.range === range || !time.error) ? time.data : undefined;
+  const switching = progress !== undefined && progress.period.range !== range;
+  const rows = useMemo(() => new Map(progress?.projects.map((row) => [row.projectId, row])), [progress]);
+  const names = useMemo(() => new Map(projects.data?.map((project) => [project.id, project.name])), [projects.data]);
+  const seconds = (project: ProjectRecord) => rows.get(project.id)?.seconds ?? 0;
+  const order = (a: ProjectRecord, b: ProjectRecord) => (sort === "time" ? seconds(b) - seconds(a) : 0) || byRecency(a, b);
+  const pinned = list.filter((project) => project.status === "active" && project.pinned).sort(order);
+  const active = list.filter((project) => project.status === "active" && !project.pinned).sort(order);
   const suggested = list.filter((project) => project.status === "suggested").sort(byRecency);
   const archived = list.filter((project) => project.status === "archived").sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt));
   const show = (section: Filter) => filter === "all" || filter === section;
   const searching = query.trim().length > 0;
+
+  const comparing = show("active");
+  const visible = comparing ? [...pinned, ...active].flatMap((project) => rows.get(project.id) ?? []) : [];
+  const kind = filter === "suggested" || filter === "archived" ? filter : "active";
+  const covered = list.filter((project) => project.status === kind).map((project) => rows.get(project.id));
+  const shown: Shown = {
+    kind,
+    rows: covered.length,
+    of: (projects.data ?? []).filter((project) => project.status === kind).length,
+    seconds: covered.reduce((sum, row) => sum + (row?.seconds ?? 0), 0),
+    previousSeconds: covered.reduce((sum, row) => sum + (row?.previousSeconds ?? 0), 0),
+  };
+  const comparison: Comparison | undefined = progress && {
+    mode,
+    scale: Math.max(1, ...visible.map((row) => (mode === "compare" && progress.coverage.comparison !== "unavailable" ? Math.max(row.seconds, row.previousSeconds) : row.seconds))),
+    dates: periodDates(progress.period),
+    previousDates: previousDates(progress.period),
+    comparable: comparisonShown(progress.coverage),
+    previousKnown: progress.coverage.comparison !== "unavailable",
+  };
+  const deliverablesOf = (projectId: string) => rows.get(projectId)?.deliverables ?? [];
+  const compared = (project: ProjectRecord) => (
+    <ProjectComparisonRow
+      key={project.id}
+      project={project}
+      progress={rows.get(project.id)}
+      comparison={comparison}
+      loading={time.loading}
+      expanded={expanded.includes(project.id)}
+      onExpand={(open) => updateProjectsView({ expanded: open ? [...expanded, project.id] : expanded.filter((id) => id !== project.id) })}
+      deliverablesOf={deliverablesOf}
+    />
+  );
 
   const act = async (project: ProjectRecord, work: () => Promise<unknown>, done: string) => {
     setBusyId(project.id);
@@ -69,9 +125,18 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
       <PageHeader
         eyebrow="Your work"
         title="Projects"
-        description="Everything Memoprism keeps is organized by project. Open one to pick up where you left off, or review what Memoprism noticed."
-        actions={<Button variant="primary" icon={<Plus size={16} />} onClick={requestCreateProject}>New project</Button>}
+        description="Everything Memoprism keeps is organized by project."
+        actions={(
+          <>
+            <Button variant="secondary" icon={<FileText size={16} />} aria-haspopup="dialog" onClick={() => setReviewing(true)}>{REVIEW_TITLES[range]}</Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={requestCreateProject}>New project</Button>
+          </>
+        )}
       />
+      {progress && <ReviewQueue reviews={progress.reviews} decisions={progress.decisions} projectNames={names} />}
+      {projects.data && projects.data.length > 0 && (
+        <ComparisonSummary progress={progress} shown={shown} loading={time.loading} error={time.error} onRetry={() => void time.reload()} deliverablesOf={deliverablesOf} />
+      )}
       <div className="projects-toolbar">
         <TextField
           className="search-field"
@@ -94,23 +159,34 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
             { value: "archived", label: "Archived" },
           ]}
         />
+        {comparing && <Select className="projects-sort" aria-label="Sort projects" options={SORT_OPTIONS} value={sort} onChange={(value) => updateProjectsView({ sort: value as ProgressSort })} />}
       </div>
       {message && <p className={message.tone === "ok" ? "refresh-status" : "notice error"} role={message.tone === "ok" ? "status" : "alert"}>{message.text}</p>}
 
       <ResourceState {...projects}>
         {() => (
           <>
-            {show("active") && pinned.length > 0 && (
-              <ProjectSection id="pinned" title="Pinned" icon={<Pin size={15} aria-hidden="true" />}>
-                <ul className="project-cards">{pinned.map((project) => <ProjectCard key={project.id} project={project} />)}</ul>
-              </ProjectSection>
-            )}
-            {show("active") && (
-              <ProjectSection id="active" title="Active">
-                {active.length
-                  ? <ul className="project-cards">{active.map((project) => <ProjectCard key={project.id} project={project} />)}</ul>
-                  : <p className="projects-empty">{searching ? "No active project matches." : pinned.length ? "Every active project is pinned." : "No projects yet. Create one, or add a suggestion below."}</p>}
-              </ProjectSection>
+            {comparing && (
+              <div className="compare" aria-busy={switching || undefined}>
+                {pinned.length + active.length > 0 && (
+                  <>
+                    <ComparisonModes progress={progress} rows={visible} />
+                    {/* On the first section's line. Each cell says what it is where the columns don't fit. */}
+                    <div className="compare-columns" aria-hidden="true"><span /><span>{mode === "deliverable" ? "Project total" : "Recorded time"}</span><span>What changed</span><span>Where it stands</span></div>
+                  </>
+                )}
+                {pinned.length > 0 && (
+                  <ProjectSection id="pinned" title="Pinned" icon={<Pin size={13} aria-hidden="true" />}>
+                    <ul className="compare-rows">{pinned.map(compared)}</ul>
+                  </ProjectSection>
+                )}
+                <ProjectSection id="active" title="Active">
+                  {active.length
+                    ? <ul className="compare-rows">{active.map(compared)}</ul>
+                    : <p className="projects-empty">{searching ? "No active project matches." : pinned.length ? "Every active project is pinned." : "No projects yet. Create one, or add a suggestion below."}</p>}
+                </ProjectSection>
+                {visible.length > 0 && <p className="compare-foot">Time comes from what Memoprism recorded on this Mac. Work types and deliverables are estimates you can correct in a project's details.</p>}
+              </div>
             )}
             {show("suggested") && (suggested.length > 0 || filter === "suggested") && (
               <ProjectSection id="suggested" title="Suggested" detail="Work Memoprism noticed that may be a project. Nothing is shared with AI apps until you add it.">
@@ -120,7 +196,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
                       const variant = project.variantOf;
                       const add = <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.acceptProjectSuggestion(project.id), `Added ${project.name}.`)}>Add project</Button>;
                       return (
-                        <ProjectDraft key={project.id} project={project}>
+                        <ProjectDraft key={project.id} project={project} seconds={rows.get(project.id)?.seconds}>
                           {variant ? (
                             <>
                               <Button size="sm" variant="primary" disabled={busyId === project.id} onClick={() => setMerging({ source: project, targetId: variant.id })}>{`Merge with ${variant.name}`}</Button>
@@ -152,7 +228,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
                 {(showArchived || filter === "archived" || searching) && (
                   <ul id="projects-archived-list" className="project-rows">
                     {archived.length ? archived.map((project) => (
-                      <ArchivedRow key={project.id} project={project}>
+                      <ArchivedRow key={project.id} project={project} seconds={rows.get(project.id)?.seconds}>
                         <Button size="sm" variant="secondary" disabled={busyId === project.id} onClick={() => void act(project, () => api.setProjectStatus(project.id, "active"), `Restored ${project.name}.`)}>Restore</Button>
                       </ArchivedRow>
                     )) : <p className="projects-empty">{searching ? "No archived project matches." : "Nothing archived."}</p>}
@@ -166,6 +242,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
 
       {filter === "all" && !searching && unassigned}
 
+      {reviewing && <WeeklyReviewDialog range={range} onClose={() => setReviewing(false)} />}
       {merging && (
         <MergeDialog
           source={merging.source}
@@ -196,26 +273,13 @@ function ProjectSection({ id, title, icon, detail, children }: { id: string; tit
   );
 }
 
-/** One project: name (to its workspace), what it is, the latest thing that happened and when. */
-function ProjectCard({ project }: { project: ProjectRecord }) {
-  const now = useNow(60_000);
-  return (
-    <li className="project-card">
-      <div className="project-card-head">
-        <ProjectMark project={project} />
-        <div>
-          <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
-          <small>{lastActiveLabel(project, now)}</small>
-        </div>
-      </div>
-      {project.description && <p className="project-card-about" title={project.description}>{project.description}</p>}
-      {project.latestHeadline && <p className="project-card-latest" title={project.latestHeadline}><History size={14} aria-hidden="true" /><span>{project.latestHeadline}</span></p>}
-    </li>
-  );
+/** Time of a project the total leaves out, said on the project itself. */
+function apart(seconds?: number): string {
+  return seconds ? ` · ${readableDuration(seconds)} recorded in this range` : "";
 }
 
 /** Work that may be a project: why Memoprism thinks so, and what to do with it. */
-function ProjectDraft({ project, children }: { project: ProjectRecord; children: ReactNode }) {
+function ProjectDraft({ project, seconds, children }: { project: ProjectRecord; seconds?: number; children: ReactNode }) {
   const now = useNow(60_000);
   const reason = project.variantOf ? `Looks like the same project as ${project.variantOf.name}.` : project.suggestionReason;
   const why = reason ?? project.latestHeadline;
@@ -224,7 +288,7 @@ function ProjectDraft({ project, children }: { project: ProjectRecord; children:
       <ProjectMark project={project} provisional />
       <div className="project-draft-main">
         <strong title={project.name}>{project.name}</strong>
-        <small>{lastActiveLabel(project, now)}</small>
+        <small>{lastActiveLabel(project, now)}{apart(seconds)}</small>
         {project.description && <p>{project.description}</p>}
         {why && <p className="project-draft-why">{reason && <CircleHelp size={14} aria-hidden="true" />}<span>{why}</span></p>}
       </div>
@@ -234,14 +298,14 @@ function ProjectDraft({ project, children }: { project: ProjectRecord; children:
 }
 
 /** An archived project, kept to a quiet row. */
-function ArchivedRow({ project, children }: { project: ProjectRecord; children: ReactNode }) {
+function ArchivedRow({ project, seconds, children }: { project: ProjectRecord; seconds?: number; children: ReactNode }) {
   const now = useNow(60_000);
   return (
     <li className="project-row has-actions">
       <div className="project-row-main">
         <div className="project-row-title">
           <a href={projectHref(project.id)} title={project.name}>{project.name}</a>
-          <small>{lastActiveLabel(project, now)}</small>
+          <small>{lastActiveLabel(project, now)}{apart(seconds)}</small>
         </div>
         {project.description && <p className="project-row-description">{project.description}</p>}
         {project.latestHeadline && <p className="project-row-headline">{project.latestHeadline}</p>}

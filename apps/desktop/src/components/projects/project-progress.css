@@ -1,0 +1,13 @@
+.project-progress { container: projects / inline-size; }
+.project-progress .home-block-head { flex-wrap: wrap; }
+.project-progress > .row-detail { padding-inline: 0; }
+.project-progress-total { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin: var(--space-2) 0 var(--space-4); }
+.project-progress-total > div { flex: 1 1 260px; min-width: 0; }
+.project-progress-total p { margin: 0; color: var(--text-2); font-size: var(--text-sm); }
+.project-progress-total p.progress-quiet { color: var(--text-3); font-size: var(--text-xs); }
+.project-progress-total strong { color: var(--text); font-size: var(--text-xl); }
+.imported-list { margin-top: var(--space-2); font-size: var(--text-sm); }
+.imported-list summary { cursor: pointer; overflow-wrap: anywhere; }
+.imported-list > ul { margin: var(--space-2) 0; }
+.imported-list summary small { display: inline; }
+.imported-list-remove { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-xs); }

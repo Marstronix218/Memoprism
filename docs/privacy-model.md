@@ -167,6 +167,35 @@ and passes the current exclusions. Screen summaries are attached to a
 project's session only when one of its own events was in the same app at the
 time and no unrelated interruption in that app overlaps them.
 
+## Where projects stand
+
+Project time, suggested deliverables, work types, states and “is this
+finished?” questions are computed from the activity already kept, each time
+they are shown. They use no model, collect nothing new and are not stored, so
+they go when that activity expires, is excluded or is deleted.
+
+What is stored is your answers:
+
+- **Corrections**: which project, deliverable or work type a recorded event
+  belongs to. They are deleted with the event.
+- **Deliverables**: the names you gave, and what you merged or dismissed, until
+  you delete the project. Excluding a site deletes names that mention it.
+- **Answers about finished work**: your decision, under keyed hashes of the
+  subject and evidence, so the same evidence isn't asked about again. The wording
+  you confirmed is project memory. What Undo needs is kept beside the answer, so
+  it works after a restart. It is cleared when the memory item or the activity
+  behind it is gone.
+
+These totals, names, questions and task lists are for the app's own screens. No
+agent tool returns them, and a project grant gives access to none of them.
+
+A review or project update is a draft in the window: nothing is stored or sent,
+and it leaves Memoprism only if you copy it. A project update covers one project.
+It gets the same cleaning as agent text, leaves out lines that name another
+project or something excluded, and includes task lists and time only when you
+choose them. A review covers the projects you select, so check it before
+sharing it.
+
 ## Facts about you
 
 After a profile refresh, the local model can suggest short personal facts, such
@@ -333,6 +362,13 @@ them.
   locally and only reaches another tool if you copy it. The agent context
   preview runs the same authorization code as a real request, but sends
   nothing, writes no audit row and uses no one-time approval.
+
+- **Task lists you import** are a private, dated copy of rows you chose and
+  checked. They are used in Projects, Overview and Now on this Mac. Agents
+  can't read them. They stay until you remove the list or the project, or
+  exclude a site a task names. When you confirm a task as finished, the wording
+  you confirm becomes project memory, which agents with access to the project
+  may read.
 
 - **Project decisions** can hold why you decided and what you ruled out, in your
   words only. An agent allowed to read the project gets both with the decision.
@@ -528,12 +564,15 @@ data directory, which uninstalling the app does not delete on its own.
 ### Undo
 
 Revoking or removing an agent, replacing its token, saying No to a fact, clearing
-your summary, removing a note and hiding a learned item can be undone for a few
-seconds. The change itself is immediate: the agent stops reading and the text
-leaves the database when you press the button, not when the offer ends. What Undo
-needs is held only in Memoprism's memory, for at most 60 seconds, and never written
+your summary, removing a note, hiding a learned item, moving project time and
+editing a deliverable can be undone for a few seconds. The change itself is
+immediate: the agent stops reading and the text leaves the database when you
+press the button, not when the offer ends. What Undo needs is held only in Memoprism's memory, for at most 60 seconds, and never written
 to disk; quitting or `Delete everything` drops it. Undoing a revoke restores the
 same rules, never wider ones. Only the hash of an earlier token is held.
+
+Answers about finished work are different: they stay undoable under Projects,
+also after a restart. See [Where projects stand](#where-projects-stand).
 
 Logical deletion does not promise forensic erasure. SQLite/WAL pages, APFS
 snapshots, backups, exported files, and agent-held copies may persist. Database

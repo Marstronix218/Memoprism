@@ -1,7 +1,7 @@
 /*
  * Facts about you, on Now and About you. Each kind of thing has its own form:
- * a question is a card, an approved fact a tile, a decision two sides, a note
- * a sheet, and a guess a dashed chip.
+ * a question is a card, an approved fact a line on the profile sheet, a
+ * decision two sides, and a guess a dashed chip.
  */
 .facts-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -81,15 +81,47 @@
 .fact-followup-head { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
 .fact-followup-head p { margin: 0; color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; overflow-wrap: anywhere; }
 
-/* Approved facts ----------------------------------------------------------- */
-.fact-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); column-gap: var(--space-3); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
-.fact-chip { display: grid; grid-row: span 2; grid-template-rows: subgrid; grid-template-columns: minmax(0, 1fr); min-width: 0; margin-bottom: var(--space-3); }
-.fact-chip-main { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-2); border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--panel); }
-.fact-chip-body { flex: 1; min-width: 0; }
-.fact-chip-text { display: block; color: var(--text); font-size: var(--text-md); font-weight: var(--weight-medium); line-height: 1.4; overflow-wrap: anywhere; }
-.fact-chip-body small { color: var(--text-3); font-size: var(--text-xs); }
-.fact-chip > .fact-card-foot { align-self: start; margin-top: -1px; padding: 0 var(--space-4) var(--space-3) 58px; border-radius: 0 0 var(--radius-lg) var(--radius-lg); background: var(--panel); }
-.fact-chip .fact-edit { margin: var(--space-2) 0 var(--space-3); }
+/* The profile sheet: one surface, one row per kind ------------------------- */
+.profile-sheet { margin-top: var(--space-5); padding: 0 var(--space-6); border-radius: 16px; background: var(--panel); }
+.sheet-row { display: grid; grid-template-columns: 156px minmax(0, 1fr); gap: var(--space-1) var(--space-5); padding: var(--space-5) 0; }
+.sheet-row + .sheet-row, .sheet-facts + .sheet-row { border-top: 1px solid var(--line); }
+.sheet-label { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.sheet-label > div { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
+.sheet-label svg { flex: none; }
+.sheet-label > div > svg { color: var(--accent); }
+/* The button's own padding, taken back so its icon sits under the row's. */
+.sheet-label > button { margin-left: calc(-1 * var(--space-3)); }
+.sheet-row.memory-group :is(h3, h4) { margin: 0; color: var(--text-2); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.sheet-row h3:focus { outline: none; }
+.sheet-note { margin: var(--space-3) 0 0; color: var(--text-3); font-size: var(--text-xs); line-height: 1.5; }
+.sheet-empty { margin: 0; padding: 4px 0; color: var(--text-3); font-size: var(--text-sm); }
+.sheet-facts > .sheet-empty { padding: var(--space-5) 0; }
+
+/* A fact is one line; the whole line opens it. */
+.fact-lines-list, .sheet-notes { display: grid; margin: 0; padding: 0; list-style: none; }
+.fact-line { min-width: 0; margin: 0 calc(-1 * var(--space-3)); border-radius: var(--radius-md); }
+.fact-line.is-open { margin-block: var(--space-1); background: var(--surface-tint); }
+.fact-line-toggle { display: flex; align-items: baseline; gap: var(--space-3); width: 100%; min-height: 34px; padding: 4px var(--space-3); border: 0; border-radius: inherit; background: none; text-align: left; cursor: pointer; }
+.fact-line-toggle:hover { background: var(--surface-tint); }
+.fact-line-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.fact-line-text { flex: 1; min-width: 0; color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-medium); line-height: 1.45; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.fact-line-lead { color: var(--text-3); font-weight: var(--weight-regular); }
+.fact-line-toggle small { flex: none; color: var(--text-2); font-size: var(--text-xs); }
+.fact-line-toggle > svg { flex: none; align-self: center; color: var(--text-3); transition: transform var(--duration-base) var(--ease-out); }
+.fact-line.is-open .fact-line-toggle > svg { transform: rotate(90deg); }
+.fact-line-detail { padding: var(--space-1) var(--space-3) var(--space-2); }
+.fact-line-detail .fact-drawer > strong { color: var(--text-3); font-weight: var(--weight-medium); }
+.fact-line-detail .fact-glance { margin-top: var(--space-2); }
+.fact-line-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-3); margin-top: var(--space-3); }
+.fact-line-foot > small { color: var(--text-3); font-size: var(--text-xs); }
+.fact-line .fact-edit { margin: var(--space-1) 0 var(--space-2); }
+
+.sheet-notes { gap: var(--space-3); }
+.sheet-notes li { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.sheet-notes li > div:first-child { min-width: 0; padding-top: 3px; }
+.sheet-notes strong { color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-medium); line-height: 1.45; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.sheet-notes small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); }
+.sheet-notes p { margin: 2px 0 0; color: var(--text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
 /* Decisions: chosen against ruled out -------------------------------------- */
 .decision-cards { display: grid; gap: var(--space-3); margin: var(--space-3) 0 0; padding: 0; list-style: none; }
@@ -121,14 +153,19 @@
 .is-earlier .is-chosen small { color: var(--text-3); }
 .is-earlier .decision-text { color: var(--text-2); }
 
-/* Notes: a sheet with a turned corner, signed by the user ------------------ */
-.note-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: var(--space-3); margin-top: var(--space-3); }
-.note-card { --fold: 22px; position: relative; display: flex; flex-direction: column; min-width: 0; padding: var(--space-4) var(--space-3) var(--space-2) var(--space-5); border-radius: var(--radius-lg); background: var(--surface-raised); clip-path: polygon(0 0, calc(100% - var(--fold)) 0, 100% var(--fold), 100% 100%, 0 100%); }
-.note-card::before { content: ""; position: absolute; top: 0; right: 0; width: var(--fold); height: var(--fold); border-bottom-left-radius: var(--radius-sm); background: var(--line-strong); }
-.note-card strong { padding-right: var(--space-6); color: var(--text); font-size: var(--text-lg); font-weight: var(--weight-medium); line-height: 1.4; overflow-wrap: anywhere; }
-.note-card p { margin: var(--space-1) var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.note-card footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: auto; padding-top: var(--space-3); }
-.note-card footer small { display: inline-flex; align-items: center; gap: var(--space-1-5); color: var(--text-3); font-size: var(--text-xs); }
+/* On the sheet a decision is text, not a card: the choice, what lost to it, the reason. */
+.profile-sheet .decision-cards { gap: var(--space-5); margin: 0; }
+.profile-sheet .decision-card { padding: 0; background: none; }
+.profile-sheet .decision-sides, .profile-sheet .decision-sides.has-both { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.profile-sheet .decision-side { padding: 0; background: none; }
+.profile-sheet .decision-mark { display: none; }
+.profile-sheet .is-chosen { padding-top: 3px; }
+.profile-sheet .is-chosen small { display: none; }
+.profile-sheet .is-chosen .decision-text { font-size: var(--text-lg); line-height: 1.45; letter-spacing: -.01em; }
+.profile-sheet .is-ruled-out :is(small, .decision-text) { display: inline; font-size: var(--text-sm); font-weight: var(--weight-regular); }
+.profile-sheet .decision-reason { margin: var(--space-2) 0 0; padding-left: var(--space-3); border-left: 2px solid var(--accent-border); font-size: var(--text-sm); }
+.profile-sheet .decision-foot { margin: var(--space-1) 0 0; }
+.profile-sheet .decision-card > .fact-card-foot { margin-left: 0; }
 
 /* About you: three parts, three sharing rules ------------------------------ */
 .memory-page .header-actions { flex: none; }
@@ -174,6 +211,8 @@
 @media (max-width: 899px) {
   .decision-sides.has-both, .fact-card:only-child:not(.is-editing) .fact-card-body { grid-template-columns: minmax(0, 1fr); }
   .about-part-actions { margin-left: 0; }
+  .sheet-row { grid-template-columns: minmax(0, 1fr); }
+  .sheet-label { flex-direction: row; align-items: center; justify-content: space-between; }
 }
 
 @media (max-width: 1100px) {

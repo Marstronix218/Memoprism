@@ -490,6 +490,64 @@ CREATE TABLE IF NOT EXISTS project_decision_details (
   changed_at INTEGER
 );
 "#;
+/// The user's answers about progress: which events belong where, what a
+/// deliverable is called, whether something is finished, and task lists they
+/// imported. Only tables; ids of deliverables, subjects and evidence are keyed
+/// hashes, so no answer keeps words from activity.
+const MIGRATION_PROJECT_PROGRESS: &str = r#"
+CREATE TABLE IF NOT EXISTS activity_corrections (
+  event_id INTEGER PRIMARY KEY REFERENCES activity_events(id) ON DELETE CASCADE,
+  project_set INTEGER NOT NULL DEFAULT 0,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  deliverable_set INTEGER NOT NULL DEFAULT 0,
+  deliverable_id TEXT,
+  work_type TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_deliverables (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  name TEXT,
+  state TEXT NOT NULL CHECK(state IN ('active','dismissed','merged')),
+  merged_into TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(project_id, id)
+);
+CREATE TABLE IF NOT EXISTS progress_reviews (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  subject_key TEXT NOT NULL,
+  evidence_key TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK(decision IN ('confirmed','dismissed','still_working')),
+  text TEXT,
+  item_id TEXT,
+  prior_json TEXT,
+  decided_at INTEGER NOT NULL,
+  UNIQUE(project_id, subject_key)
+);
+CREATE TABLE IF NOT EXISTS project_tasks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  source TEXT NOT NULL,
+  task_key TEXT NOT NULL,
+  source_id TEXT,
+  title TEXT NOT NULL,
+  status TEXT,
+  state TEXT NOT NULL CHECK(state IN ('open','in_progress','waiting','testing','done','cancelled','unknown')),
+  previous_state TEXT,
+  due_on TEXT,
+  state_since INTEGER NOT NULL,
+  imported_at INTEGER NOT NULL,
+  UNIQUE(project_id, source, task_key)
+);
+"#;
+
+/// Development builds made `project_tasks` before it had this column. Only
+/// `repair_schema` adds it: a released v25 always has it.
+const PROJECT_TASK_PREVIOUS_STATE: &str =
+    "ALTER TABLE project_tasks ADD COLUMN previous_state TEXT;";
+
 const CONTEXT_SCHEMA_REPAIR: &str = r#"CREATE TABLE IF NOT EXISTS workflows (
   id TEXT PRIMARY KEY,
   generated_title TEXT NOT NULL,
@@ -789,6 +847,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_PERSONAL_FACTS,
     MIGRATION_PERSONAL_DECISIONS,
     MIGRATION_PROJECT_DECISION_DETAILS,
+    MIGRATION_PROJECT_PROGRESS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -1036,6 +1095,15 @@ impl Database {
             conn.execute_batch(PERSONAL_FACT_END)?;
         }
         conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
+        conn.execute_batch(MIGRATION_PROJECT_PROGRESS)?;
+        let previous_state = conn
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('project_tasks') WHERE name='previous_state'",
+            )?
+            .exists([])?;
+        if !previous_state {
+            conn.execute_batch(PROJECT_TASK_PREVIOUS_STATE)?;
+        }
         crate::discovery::initialize_schema(conn)?;
         crate::screen_context::initialize_schema(conn)?;
         Ok(())
@@ -1278,6 +1346,9 @@ impl Database {
             .copied()
             .collect::<Vec<_>>();
         crate::intelligence::purge_derived(&tx, exclusions, &purged_events, &purged_segments)?;
+        crate::progress::deliverables::purge_in(&tx, exclusions)?;
+        crate::progress::tasks::purge_in(&tx, exclusions)?;
+        crate::progress::review::purge_in(&tx, exclusions)?;
         tx.commit()?;
         Ok(matches.counts())
     }
@@ -2048,6 +2119,10 @@ impl Database {
             "personal_fact_tombstones",
             "personal_fact_counters",
             "work_session_overrides",
+            "activity_corrections",
+            "project_deliverables",
+            "progress_reviews",
+            "project_tasks",
             "project_events",
             "project_resources",
             "project_associations",
@@ -3705,6 +3780,65 @@ mod tests {
         let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
         assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
         assert_eq!(one("SELECT COUNT(*) FROM project_decision_details"), 0);
+    }
+
+    #[test]
+    fn project_progress_migration_backs_up_and_changes_no_existing_row() {
+        const NEW: [&str; 4] = [
+            "activity_corrections",
+            "project_deliverables",
+            "progress_reviews",
+            "project_tasks",
+        ];
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        let kept = ["projects", "activity_events", "project_memory_items"];
+        let dump = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            kept.iter()
+                .flat_map(|table| {
+                    let mut rows = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+                    let columns = rows.column_count();
+                    rows.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+                        .unwrap()
+                        .collect::<Result<Vec<_>, _>>()
+                        .unwrap()
+                })
+                .collect()
+        };
+        let before = {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..24]).unwrap();
+            let conn = db.conn();
+            for table in NEW {
+                conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO projects(id,name,status,origin,created_at,updated_at) VALUES('prj_ledger','Ledger','active','user',1,1);
+                 INSERT INTO activity_events(occurred_at,ended_at,duration_seconds,app_name,source,fingerprint)
+                 VALUES(1,61,60,'Notes','app_focus','k');
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('a','ledger','completed','Draft done','draft','user_confirmed','recorded','high',1,2,3);",
+            )
+            .unwrap();
+            dump(&conn)
+        };
+        assert_eq!(before.len(), 3);
+        let db = Database::open(&path).unwrap();
+        let conn = db.conn();
+        assert_eq!(dump(&conn), before);
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        for table in NEW {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -5444,6 +5578,34 @@ CREATE UNIQUE INDEX mcp_grants_active_idx ON mcp_grants(COALESCE(client_id,''), 
         let db = Database::open(&path).unwrap();
         assert_eq!(backup_files(directory.path()).len(), backups);
         assert_eq!(grant_rows(&db.conn()), before);
+    }
+
+    /// v25 as development builds first made it: imported tasks stay, and the
+    /// column they lacked is added after a backup, once.
+    #[test]
+    fn schema_repair_completes_an_early_task_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        {
+            let db = Database::open(&path).unwrap();
+            let acme = crate::project_registry::create_project(&db, "Acme", None).unwrap();
+            let conn = db.conn();
+            conn.execute_batch("ALTER TABLE project_tasks DROP COLUMN previous_state;")
+                .unwrap();
+            conn.execute(
+                "INSERT INTO project_tasks(id,project_id,source,task_key,title,state,state_since,
+                   imported_at) VALUES('t1',?1,'Plan','k','Draft','open',1,1)",
+                [&acme.id],
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(backup_files(directory.path()).len(), 1);
+            let lists = crate::progress::tasks::lists(&db, None).unwrap();
+            assert_eq!(lists.len(), 1);
+            crate::progress::overview::load(&db, Default::default(), 100).unwrap();
+        }
     }
 
     #[test]

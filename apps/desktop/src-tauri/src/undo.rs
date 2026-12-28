@@ -1,6 +1,7 @@
 //! Undo for the few actions that take effect on one click: a No on a
-//! suggestion, removing a note, clearing the summary, hiding an inference, and
-//! revoking, removing or giving a new key to a connected AI app.
+//! suggestion, removing a note, clearing the summary, hiding an inference,
+//! correcting recorded time, and revoking, removing or giving a new key to a
+//! connected AI app.
 //!
 //! The action itself is complete and immediate: text leaves the database and
 //! an app stops reading before the command returns. What it takes to put it
@@ -21,6 +22,7 @@ use crate::{
     intelligence::personal_facts::{self, Rejected},
     mcp::store::{RemovedClient, ReplacedToken, RevokedClient},
     models::{CorrectionKind, UserCorrection},
+    progress::deliverables::{self, TimeUndo},
 };
 
 /// How long an action can be taken back. The interface offers it for less.
@@ -36,6 +38,8 @@ pub(crate) enum Change {
     Revoked(RevokedClient),
     Removed(RemovedClient),
     Token(ReplacedToken),
+    /// Corrected time or an edited deliverable, as it was.
+    Time(TimeUndo),
 }
 
 #[derive(Clone, Default)]
@@ -95,6 +99,8 @@ pub(crate) fn restore(db: &Database, change: &Change, now: i64) -> AppResult<()>
         Change::Revoked(client) => db.mcp_restore_revoked_client(client),
         Change::Removed(client) => db.mcp_restore_removed_client(client),
         Change::Token(token) => db.mcp_restore_token(token),
+        // The next project view matches the sessions again.
+        Change::Time(undo) => deliverables::undo_time(db, undo),
     }
 }
 

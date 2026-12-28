@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Projects · Memoprism concept</title>
+<style>
+*{box-sizing:border-box}html{background:#10111c;color:#f2f2fc;color-scheme:dark;font:15px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;--sub:#aaaec3;--border:#303143;--accent:#c6b4ff;--mint:#80e0d1;--amber:#f7c781}body{margin:0}main{max-width:1190px;margin:auto;padding:0 44px 50px}header,.row,.seg,.legend,.right,.logo,.hours,.bottom,.notice{display:flex;align-items:center}header,.row,.hours,.bottom{justify-content:space-between}header{height:76px;border-bottom:1px solid var(--border);font-size:14px;color:var(--sub)}.logo{gap:10px;color:white;font-weight:600;font-size:16px;letter-spacing:-.4px}.logo svg{width:29px}.tag{display:inline-flex;align-items:center;gap:8px}h1{font-size:36px;font-weight:640;letter-spacing:-1.4px;margin:0;line-height:1.25}h2{font-size:18px;letter-spacing:-.4px;margin:0}p{margin:5px 0;color:var(--sub)}.row{gap:15px;flex-wrap:wrap}.intro{margin:35px 0 24px}.intro p{margin-top:9px}b,strong{font-weight:590}button{font:inherit;color:inherit;background:none;border:none;cursor:pointer;padding:0}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:hover{color:white}.seg{background:#181925;padding:4px;border:1px solid var(--border);border-radius:11px}.seg button{color:#b3b5c9;font-size:14px;border-radius:7px;padding:7px 14px}.seg [aria-pressed=true]{background:#343348;color:#f8f8ff;box-shadow:0 1px 4px #12111e70}.notice{background:linear-gradient(105deg,#28253d,#1d1c2f);padding:16px 19px;border-radius:13px;gap:15px;margin:0 0 29px;flex-wrap:wrap}.notice svg{color:var(--accent);width:20px;flex:none}.notice div{flex:1 1 320px}.notice p{font-size:14px;color:#c0bed6;margin:3px 0 0}.link{color:var(--accent);font-size:14px;font-weight:550}.legend{gap:18px;font-size:13px;color:#c0bfd1;flex-wrap:wrap}.dot{height:9px;width:9px;border-radius:3px;display:inline-block;background:var(--c)}.grid{width:100%;display:grid;grid-template-columns:1.02fr 1.2fr 1.37fr 1.09fr 12px;gap:30px;text-align:left;align-items:center}.labels{font-size:13px;color:var(--sub);padding:19px 12px 11px}.line{padding:22px 12px;border-top:1px solid var(--border);transition:background .15s}.line:hover,.line[aria-expanded=true]{background:#1b1c2b}.line b,.line small{display:block}small{font-size:13px;color:var(--sub);margin-top:5px} .hours {font-variant-numeric:tabular-nums;gap:8px}.hours small{margin:0}.bar{display:flex;align-items:center;height:8px;border-radius:6px;overflow:hidden;background:#272839;gap:0;margin:10px 0 1px}.bar span{display:block;height:100%;background:var(--c);box-shadow:inset -2px 0 #161726}.chev{font-size:21px;color:var(--sub);line-height:1;transition:transform .15s}.line[aria-expanded=true] .chev{transform:rotate(90deg)}.foot{border-top:1px solid var(--border);padding:17px 12px;font-size:13px;color:var(--sub);gap:16px;flex-wrap:wrap}.status{font-size:14px;font-weight:540;color:var(--mint)}.status.wait{color:var(--amber)}.status.ask{color:var(--accent)}.detail{padding:6px 16px 24px;background:#1b1c2b;display:grid;grid-template-columns:1fr 1.38fr 1.12fr;gap:32px;font-size:14px}.detail h3{font-size:13px;font-weight:520;color:#b6b8d0;margin:0 0 9px}.detail p{color:#e4e4f5;margin:0 0 6px}.detail .row{margin:5px 0}.detail .actions{justify-content:start;gap:12px;margin:12px 0 0}.primary{background:var(--accent);color:#201d32;border-radius:7px;font-size:13px;font-weight:590;padding:7px 12px}.primary:hover{background:#e3d9ff;color:#201d32}footer{margin-top:26px;font-size:13px;color:var(--sub);max-width:760px}.sr{position:absolute;clip:rect(0,0,0,0)}.delta{color:#c3c1d8;font-size:13px}.tight{font-variant-numeric:tabular-nums}.mobile{display:none}
+@media(max-width:930px){main{padding:0 22px 36px}.grid{gap:16px}.detail{gap:22px}.line{font-size:14px}.hours{flex-wrap:wrap}}
+@media(max-width:740px){header{height:60px}main{padding:0 16px 36px}h1{font-size:30px}.intro{margin:23px 0 17px} .labels{display:none}.grid{grid-template-columns:1fr 1fr;gap:18px 12px;padding:18px 8px;position:relative}.chev{display:none}.detail{grid-template-columns:1fr;gap:16px}.legend{gap:10px}.compare{margin-bottom:17px}.notice{gap:8px;margin-bottom:21px}.notice svg{display:none}.detail .row{flex-wrap:nowrap}.mobile{display:block;font-size:12px;margin:0 0 4px;color:var(--sub)}.seg{flex:1}.seg button{flex:1}.tag{font-size:12px}}
+.partlist{grid-column:1/-1;display:grid;gap:9px;padding-top:14px;border-top:1px solid #303143;margin-top:-12px}.piece{display:grid;grid-template-columns:1.02fr 1.2fr 1.37fr 1.09fr 12px;align-items:center;gap:30px;font-size:14px;color:#c7c8da}.ruler{height:6px;background:#292a39;border-radius:3px}.ruler span{height:100%;display:block;background:#bca9fa;border-radius:3px}.piece b{font-weight:500;font-variant-numeric:tabular-nums}
+@media(max-width:930px){.piece{gap:16px}}@media(max-width:740px){.piece{grid-template-columns:1.2fr .8fr 1.42fr;gap:9px;font-size:13px}.ruler{display:none}.partlist{margin-top:0}.seg button{padding:7px;line-height:1.24}.seg{align-items:stretch}}
+</style>
+<main>
+<header><div class="logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Memoprism">
+  <defs>
+    <linearGradient id="tile" x2="0.75" y2="1">
+      <stop stop-color="#d8cdff"/>
+      <stop offset=".56" stop-color="#bdaaff"/>
+      <stop offset="1" stop-color="#a38af2"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0.2" y2="1">
+      <stop stop-color="#53418a"/>
+      <stop offset="1" stop-color="#20153d"/>
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#tile)"/>
+  <path fill="#20153d" d="M17 76V28Q17 23 22 23H31L50 43L69 23H78Q83 23 83 28V76Q83 79 80 78L66 71V48L50 65L34 48V71L20 78Q17 79 17 76Z"/>
+  <path fill="url(#fold)" d="M17 30L34 48V71L20 78Q17 79 17 76ZM50 43L69 23H78Q83 23 83 28V30L50 65Z"/>
+  <path fill="#79dbd4" d="M50 43L60.5 54L50 65L39.5 54Z"/>
+  <path fill="#abf6e9" d="M50 43V65L39.5 54Z"/>
+</svg>
+ Memoprism</div><span class="tag">Concept · Sample data</span></header>
+<section class="row intro"><div><h1>Projects</h1><p id="total"></p></div><div class="seg" aria-label="Compare project time" role="group"><button id="type" aria-pressed="true">By work type</button><button id="parts" aria-pressed="false">By deliverable</button><button id="week" aria-pressed="false">Week over week</button></div></section>
+<aside class="notice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9.5"/><path d="M12 11v6m0-10v2"/></svg><div id="note" aria-live="polite"></div><button id="review" class="link"></button></aside>
+<section class="row compare"><h2>Dec 21 – 27</h2><div class="legend" id="legend"></div></section>
+<div class="grid labels"><span>Project</span><span id="metric">Recorded time</span><span>What changed</span><span>Where it stands</span></div>
+<div id="items"></div>
+<div class="bottom foot"><span>Open a project to see the evidence and time breakdown.</span><span>1h 15m unassigned · Excluded from totals</span></div>
+<footer>Time estimates reflect recorded Mac activity. Paused capture, excluded apps and work on other devices can leave gaps. Work types are estimates. This demo only changes sample data and resets on reload.</footer>
+</main>
+<script>
+const get=id=>document.getElementById(id)
+const colors=['#bea8ff','#7ad9ce','#82aff8','#f4c183'], names=['Design','Development','Research','Planning']
+const projects=[
+['Acme website','Today',[260,90,95,55],325,'Pricing PDF opened','Preview · Today','Review needed','Is the draft ready?','ask','The task “Finish pricing draft” is due today. Pricing v4 was open in Figma, followed by Pricing v4.pdf in Preview.','Was the pricing draft finished? Client approval is a separate step.'],
+['Atlas for iOS','Yesterday',[35,235,40,30],410,'Login fix merged','Linked pull request #84','In testing','Check on older devices','','The linked pull request was merged Friday. The release checklist still has a device test open.','Test on the oldest supported iPhone before release.'],
+['Northwind identity','3 days ago',[135,0,45,40],55,'Concept B selected','Confirmed decision · Thu','Waiting','Client to supply images','wait','A confirmed project decision names concept B. A separate open item requests product photography.','Follow up on the image request before starting final layouts.'],
+['Field study','4 days ago',[0,0,110,25],215,'3 interviews transcribed','Reported by Claude · Wed','Analysis','Group findings by theme','','Claude reported transcribing three interviews. The agreed research plan calls for grouping the findings next.','Use the project research notes to start grouping themes.']
+]
+const sum=a=>a.reduce((x,y)=>x+y,0), time=n=>n<60?n+'m':Math.floor(n/60)+'h'+(n%60?' '+n%60+'m':'')
+const deliverables=[
+[['Pricing page',310,'Review draft'],['Homepage',130,'Copy approved'],['Footer',60,'Design in progress']],
+[['Login',225,'Fix merged'],['Onboarding',70,'Testing'],['Settings',45,'Design in progress']],
+[['Logo',150,'Concept chosen'],['Brand guide',70,'Waiting for images']],
+[['Interviews',85,'Transcripts reported'],['Findings',50,'Analysis in progress']]
+]
+function showParts(i){
+return '<span class="partlist">'+deliverables[i].map(([title,m,state],j)=>{
+if(i===0&&j===0&&choice)state=choice==='yes'?'Draft complete':'Drafting'
+return '<span class="piece"><span>'+title+'</span><span class="ruler"><span style="width:'+m/3.1+'%"></span></span><b>'+time(m)+'</b><span>'+state+'</span></span>'
+}).join('')+'</span>'
+}
+let mode='type',open=-1,choice=''
+const badge=(name,i)=>'<span class="tag"><i class="dot" style="--c:'+colors[i]+'"></i>'+name+'</span>'
+function draw(){
+const weekly=mode==='week'
+for(const k of ['type','week','parts'])get(k).setAttribute('aria-pressed',k===mode)
+get('total').textContent=time(sum(projects.map(p=>sum(p[2]))))+' recorded across 4 projects in the last 7 days'
+get('legend').innerHTML=mode==='parts'?'Estimated time by deliverable · Same scale across projects':weekly?['Dec 21 – 27','Dec 14 – 20'].map(badge).join(''):names.map(badge).join('')
+get('metric').textContent=weekly?'Time vs. prior week':mode==='parts'?'Project total':'Recorded time'
+get('note').innerHTML=choice?'<b>'+(choice==='yes'?'Pricing draft marked complete':'Pricing draft still in progress')+'</b><p>Only this sample project changed. No external tracker was updated.</p>':'<b>One update needs your judgment</b><p>You planned to finish the Acme pricing draft today. A matching PDF was opened.</p>'
+get('review').textContent=choice?'Undo':open===0?'Close review':'Review evidence →'
+get('items').innerHTML=projects.map(([name,when,parts,prev,change,ref,status,next,cls,why,action],i)=>{
+const dur=sum(parts),diff=dur-prev
+if(i===0&&choice){if(choice==='yes'){change='Pricing draft finished';ref='Confirmed by you';status='Ready to send';next='Share with client';cls='';action='Send the draft for review. Approval is still open.'}else{status='Drafting';next='Finish pricing layout';cls='';action='Continue work on Pricing v4.'}}
+const bar=(arr,offset=0)=>'<span class="bar">'+arr.map((mins,j)=>'<span style="width:'+mins/5+'%;--c:'+colors[j+offset]+'"></span>').join('')+'</span>'
+const breakdown=parts.map((v,j)=>v?'<div class="row">'+badge(names[j],j)+'<span class="tight">'+time(v)+'</span></div>':'').join('')
+const controls=i===0&&!choice?'<div class="row actions"><button class="primary" data-do="yes">Draft finished</button><button class="link" data-do="no">Still working</button></div>':''
+return '<button class="grid line" data-i="'+i+'" aria-expanded="'+(open===i)+'"><span><b>'+name+'</b><small>'+when+'</small></span><span><span class="hours"><b>'+time(dur)+'</b>'+(weekly?'<span class="delta">'+(diff>0?'+':'−')+time(Math.abs(diff))+'</span>':'')+'</span>'+(weekly?bar([dur])+bar([prev],1):mode==='parts'?'':bar(parts))+'</span><span><span class="mobile">What changed</span>'+change+'<small>'+ref+'</small></span><span><span class="mobile">Where it stands</span><span class="status '+cls+'">'+status+'</span><small>'+next+'</small></span><span class="chev">›</span>'+(mode==='parts'?showParts(i):'')+'</button>'+(open===i?'<div class="detail"><div><h3>Time by work type</h3>'+breakdown+'<small>Prior week · '+time(prev)+'</small></div><div><h3>Evidence</h3><p>'+why+'</p></div><div><h3>'+(controls?'Review suggestion':'Next step')+'</h3><p>'+action+'</p>'+controls+'</div></div>':'')
+}).join('')
+}
+for(const k of ['type','week','parts'])get(k).onclick=()=>{mode=k;draw()}
+get('review').onclick=()=>{if(choice){choice='';open=0}else open=open===0?-1:0;draw()}
+get('items').onclick=e=>{const button=e.target.closest('button');if(!button)return
+let i=Number(button.dataset.i)
+if(button.dataset.do){choice=button.dataset.do;open=-1;i=0}else open=open===i?-1:i
+draw();document.querySelector('[data-i="'+i+'"]').focus({preventScroll:true})}
+draw()
+</script>
+</html>

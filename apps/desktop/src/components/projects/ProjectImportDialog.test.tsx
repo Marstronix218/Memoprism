@@ -11,8 +11,9 @@ function open(native = false) {
   vi.spyOn(apiModule, "isDesktopRuntime").mockReturnValue(native);
   const onSaved = vi.fn();
   const onClose = vi.fn();
-  render(<ProjectImportDialog projectId={projectId} onClose={onClose} onSaved={onSaved} />);
-  return { onSaved, onClose };
+  const onTasksSaved = vi.fn();
+  render(<ProjectImportDialog projectId={projectId} onClose={onClose} onSaved={onSaved} onTasksSaved={onTasksSaved} />);
+  return { onSaved, onClose, onTasksSaved };
 }
 
 function paste(text: string, title = "") {

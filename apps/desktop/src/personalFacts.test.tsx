@@ -25,11 +25,15 @@ const openNow = () => openSection("#/dashboard", "Is this right about you?");
 async function openMemory() {
   window.location.hash = "#/profile";
   render(<App />);
-  await screen.findByText(TYPOGRAPHY);
+  await screen.findByText(says(TYPOGRAPHY));
   // The three parts, without the page header.
   return screen.getByRole("region", { name: "Waiting for you" }).parentElement as HTMLElement;
 }
-const row = (section: HTMLElement, text: string) => within(section).getByText(text).closest("li") as HTMLElement;
+/** The innermost element with exactly this text, also when part of it is set apart. */
+const says = (text: string) => (_: string, element: Element | null) => element?.textContent === text && ![...element.children].some((child) => child.textContent === text);
+const row = (section: HTMLElement, text: string) => within(section).getByText(says(text)).closest("li") as HTMLElement;
+/** Opens an approved fact's line, where its evidence and actions are. */
+const openFact = (section: HTMLElement, text: string) => fireEvent.click(within(row(section, text)).getByRole("button", { expanded: false }));
 const press = (scope: HTMLElement, name: string) => fireEvent.click(within(scope).getByRole("button", { name }));
 
 describe("facts on Now", () => {
@@ -194,6 +198,7 @@ describe("facts on Now", () => {
     const local = within(section).getByRole("region", { name: "Only on this Mac" });
     expect(within(local).getByRole("heading", { level: 3, name: "Approved, but not shared" }).parentElement).toHaveTextContent(TYPOGRAPHY);
     expect(within(section).getByRole("region", { name: "Shared with your AI apps" })).not.toHaveTextContent(TYPOGRAPHY);
+    openFact(section, TYPOGRAPHY);
     expect(row(section, TYPOGRAPHY)).toHaveTextContent("hidden by your exclusions");
   });
 
@@ -274,8 +279,9 @@ describe("why you chose it", () => {
     await waitFor(() => expect(previewFacts().confirmed[0]).toMatchObject({ id: "fact-tokyo", endsOn: `${year}-04-10`, reason: null }));
 
     fireEvent.click(screen.getByRole("link", { name: "About you" }));
-    const chip = (await screen.findByText(TOKYO)).closest("li")!;
+    const chip = (await screen.findByText(says(TOKYO))).closest("li")!;
     expect(chip).toHaveTextContent(`ends Apr 10, ${year}`);
+    fireEvent.click(within(chip).getByRole("button", { expanded: false }));
     fireEvent.click(within(chip).getByRole("button", { name: `Edit fact: ${TOKYO}` }));
     fireEvent.change(within(chip).getByLabelText(/Ends/), { target: { value: "" } });
     press(chip, "Save");
@@ -400,8 +406,10 @@ describe("decisions on About you", () => {
 
     press(row(section, GUITAR), "Yes");
     // Learning something is rarely a choice between options, so nothing is asked.
-    await within(section).findByRole("button", { name: `Edit fact: ${GUITAR}` });
+    const shared = within(section).getByRole("region", { name: "Shared with your AI apps" });
+    await within(shared).findByText(says(GUITAR));
     expect(within(section).queryByRole("form", { name: "Why you chose this" })).not.toBeInTheDocument();
+    openFact(section, GUITAR);
     press(section, `Edit fact: ${GUITAR}`);
     fill(row(section, GUITAR), { "Decided against": "Piano" });
     press(row(section, GUITAR), "Save");
@@ -434,7 +442,7 @@ describe("facts on About you", () => {
     const section = await openMemory();
 
     for (const [title, text] of [["Waiting for you", MARATHON], ["Waiting for you", TOKYO], ["Shared with your AI apps", TYPOGRAPHY]]) {
-      expect(within(within(section).getByRole("region", { name: title })).getByText(text)).toBeInTheDocument();
+      expect(within(within(section).getByRole("region", { name: title })).getByText(says(text))).toBeInTheDocument();
     }
     expect(row(section, MARATHON)).toHaveTextContent(/Based on activity from .+ to .+\. That activity has been deleted, because Memoprism keeps detailed activity for 30 days\./);
   });
@@ -476,18 +484,36 @@ describe("facts on About you", () => {
 
     press(row(section, TOKYO), "Yes");
 
-    await waitFor(() => expect(row(section, TOKYO)).toHaveTextContent("You approved it"));
+    const plans = await within(section).findByRole("heading", { level: 4, name: "Plans" });
+    const group = plans.closest(".memory-group") as HTMLElement;
+    openFact(group, TOKYO);
+    expect(row(group, TOKYO)).toHaveTextContent("You approved it");
+  });
+
+  it("groups approved facts by kind, one line each that opens to why it is there", async () => {
+    const section = await openMemory();
+
+    const interests = within(section).getByRole("heading", { level: 4, name: "Interests" }).closest(".memory-group") as HTMLElement;
+    // A kind without a fact has no row.
+    expect(within(section).queryByRole("heading", { level: 4, name: "Routines" })).not.toBeInTheDocument();
+    expect(within(interests).queryByText("Why this?")).not.toBeInTheDocument();
+    openFact(interests, TYPOGRAPHY);
+    const line = row(interests, TYPOGRAPHY);
+    for (const text of ["Why this?", "Seen on 2 days", "Choosing a typeface for long reading", "You approved it"]) expect(line).toHaveTextContent(text);
+    fireEvent.click(within(line).getByRole("button", { expanded: true }));
+    expect(within(interests).queryByText("Why this?")).not.toBeInTheDocument();
   });
 
   it("edits an approved fact", async () => {
     const act = vi.spyOn(api, "personalFactAction");
     const section = await openMemory();
 
+    openFact(section, TYPOGRAPHY);
     press(section, `Edit fact: ${TYPOGRAPHY}`);
     fireEvent.change(within(section).getByRole("textbox", { name: /Edit the wording/ }), { target: { value: "Interested in book typography" } });
     press(section, "Save");
 
-    expect(await within(section).findByText("Interested in book typography")).toBeInTheDocument();
+    expect(await within(section).findByText(says("Interested in book typography"))).toBeInTheDocument();
     expect(act).toHaveBeenCalledWith("fact-typography", "edit", "Interested in book typography");
     expect(within(section).queryByRole("textbox")).not.toBeInTheDocument();
   });
@@ -496,12 +522,13 @@ describe("facts on About you", () => {
     const act = vi.spyOn(api, "personalFactAction");
     const section = await openMemory();
 
+    openFact(section, TYPOGRAPHY);
     press(section, `Delete fact: ${TYPOGRAPHY}`);
     expect(act).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "Delete fact" }));
 
     await waitFor(() => expect(act).toHaveBeenCalledWith("fact-typography", "delete", undefined));
-    await waitFor(() => expect(within(section).queryByText(TYPOGRAPHY)).not.toBeInTheDocument());
+    await waitFor(() => expect(within(section).queryByText(says(TYPOGRAPHY))).not.toBeInTheDocument());
   });
 
   it("keeps the counts in Settings, not beside the facts", async () => {

@@ -1283,6 +1283,7 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
             let settings = db.settings().unwrap_or_default();
             let now = Utc::now().timestamp();
             let _ = db.purge_expired(now, false);
+            close_after_gap(&db, &settings, &mut current, now);
             if !capture::capture_allowed(&settings, now) {
                 foreground_stopped_tick(&db, &settings, &mut current, now);
                 thread::sleep(Duration::from_secs(2));
@@ -1373,6 +1374,24 @@ fn close_open_event(db: &Database, current: &mut Option<ActivityEvent>, at: i64)
         completed.ended_at = Some(ended_at);
         completed.duration_seconds = ended_at - completed.occurred_at;
         let _ = db.insert_event(&completed, &fingerprint(&completed));
+    }
+}
+
+/// Closes the open event where it was last seen when no tick came for longer
+/// than sampling explains: the Mac slept, or no window could be read. That
+/// time was not observed, so it never counts as work.
+fn close_after_gap(
+    db: &Database,
+    settings: &Settings,
+    current: &mut Option<ActivityEvent>,
+    now: i64,
+) {
+    let longest = (settings.sampling_interval_seconds.clamp(2, 300) as i64 * 3).max(60);
+    let seen = current
+        .as_ref()
+        .map(|event| event.ended_at.unwrap_or(event.occurred_at));
+    if let Some(seen) = seen.filter(|seen| now - seen > longest) {
+        close_open_event(db, current, seen);
     }
 }
 
@@ -3164,6 +3183,49 @@ mod tests {
             );
             assert_nothing_excluded_stored(&db);
         }
+    }
+
+    #[test]
+    fn time_nobody_sampled_is_not_recorded_as_work() {
+        let start = local(9, 9, 0);
+        let db = db_with(|_| {});
+        let settings = db.settings().unwrap();
+        let mut current = None;
+        for at in [start, start + 60] {
+            close_after_gap(&db, &settings, &mut current, at);
+            foreground_tick(
+                &db,
+                &settings,
+                &mut current,
+                at,
+                sample("Notes", Some("Plan")),
+                false,
+            );
+        }
+        // The Mac slept for two hours; the same window is in front afterwards.
+        let woke = start + 60 + 7_200;
+        close_after_gap(&db, &settings, &mut current, woke);
+        assert!(current.is_none());
+        for at in [woke, woke + 30] {
+            close_after_gap(&db, &settings, &mut current, at);
+            foreground_tick(
+                &db,
+                &settings,
+                &mut current,
+                at,
+                sample("Notes", Some("Plan")),
+                false,
+            );
+        }
+        let mut stored = all_events(&db);
+        stored.sort_by_key(|event| event.occurred_at);
+        assert_eq!(
+            stored
+                .iter()
+                .map(|event| (event.occurred_at, event.ended_at.unwrap()))
+                .collect::<Vec<_>>(),
+            [(start, start + 60), (woke, woke + 30)]
+        );
     }
 
     #[test]

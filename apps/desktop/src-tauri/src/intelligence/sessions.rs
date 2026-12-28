@@ -103,7 +103,7 @@ pub(crate) fn reconstruct(
     now: i64,
 ) -> Vec<WorkSession> {
     let items = &evidence.items;
-    let direct = attribute_events(&evidence.events, &evidence.topics, projects);
+    let mut direct = attribute_events(&evidence.events, &evidence.topics, projects);
     let mut order = (0..items.len()).collect::<Vec<_>>();
     order.sort_by_key(|&index| (items[index].occurred_at, items[index].event_id));
     let words = items.iter().map(item_words).collect::<Vec<_>>();
@@ -176,6 +176,15 @@ pub(crate) fn reconstruct(
         }
         if !changed {
             break;
+        }
+    }
+
+    // What the user said about an event decides, for and against a project.
+    // Applied last: a correction moves that event and nothing beside it.
+    for (index, item) in items.iter().enumerate() {
+        if let Some(project) = evidence.corrected.get(&item.event_id) {
+            direct[index] = *project;
+            role[index] = None;
         }
     }
 

@@ -54,6 +54,36 @@ Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
    entry, review the wording and confirm **Add to project memory**. AI apps
    granted project access may read that entry.
 
+## See where your projects stand
+
+**Projects** compares your projects without a timer. It adds up how long each
+app was in front, and counts every moment once. To go straight to one project,
+click the arrow beside **Projects** in the sidebar and pick it from the list.
+
+1. Choose **Today**, **Last 7 days** or **Last 30 days**, then **By work type**,
+   **By deliverable** or **Week over week**. All bars share one scale. Time that
+   belongs to no project is shown separately, never added to one.
+2. Open a row's details to see what the time and each statement rest on. Click
+   a work type for the windows and pages behind it, and any outcome based on
+   them. Put misplaced time in another project, deliverable or work type; the total stays
+   the same. Rename, merge or dismiss a suggested deliverable. Undo takes any
+   of it back.
+3. **Review updates** asks when something may be finished, such as a planned
+   draft you exported after working on it. Nothing counts as finished until you
+   say so. A confirmed draft leaves its approval open unless you tick that too.
+   The same evidence is never asked about twice.
+4. **Import a source → Task list** reads a CSV export or pasted rows from your
+   tracker. Check the columns and matches before saving. Import the list again
+   later to update it. Memoprism doesn't connect to the tracker or change it.
+5. **Weekly review** drafts a daily or weekly review to edit and copy. Choose
+   the projects and sections. **Prepare an update** on a project's Overview does
+   the same for one project, for an assistant that can update your tracker.
+   Your task list and time stay out unless you include them. Nothing is sent.
+
+Time is what this Mac recorded, not billable hours. Work away from it, and
+anything paused or excluded, is missing. Activity is kept for 30 days, so the
+last 30 days have no earlier period to compare with.
+
 ## Memoprism screenshots
 
 Now shows sample history from the Mac click-through test. Activity uses

@@ -692,7 +692,7 @@ fn significant_words(value: &str) -> Vec<String> {
 }
 
 /// A title split at [`TITLE_SEPARATORS`]; empty segments are dropped.
-fn title_segments(title: &str) -> Vec<&str> {
+pub(crate) fn title_segments(title: &str) -> Vec<&str> {
     // One left-to-right scan: every separator starts with a space, and none
     // is a prefix of another, so the first one found is the earliest.
     let mut segments = Vec::new();

@@ -1,0 +1,628 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { ProjectRowDetail } from "./components/projects/progress/ProjectRowDetail";
+import { ReviewQueue } from "./components/projects/progress/ReviewQueue";
+import { resetProjectsView } from "./hooks/useProjectProgress";
+import { api } from "./lib/api";
+import { previewProjectsProgress } from "./lib/progressPreview";
+import { chooseOption } from "./test/select";
+import type { ProjectRecord, ProjectsProgress, ReviewCandidate, ReviewDecision } from "./types";
+
+const PORTFOLIO = "Portfolio Website";
+const COPILOT = "Research Copilot";
+const LONG = /^Cross-institutional/;
+
+async function openProjects() {
+  window.location.hash = "#/projects";
+  render(<App />);
+  await screen.findByText(/recorded in 4 active projects/);
+}
+
+const main = () => within(screen.getByRole("main"));
+// By their own elements: a search by role reads the whole page each time, which a busy machine turns into timeouts.
+const row = (name: string | RegExp) => screen.getByText(name, { selector: ".compare-name a" }).closest<HTMLElement>(".compare-row")!;
+const queue = () => within(document.querySelector<HTMLElement>(".review-queue-root")!);
+const time = (name: string) => row(name).querySelector<HTMLElement>(".compare-time")!;
+const totalLine = () => document.querySelector<HTMLElement>(".compare-total")!;
+const summary = () => screen.getByRole("region", { name: "Recorded time" });
+const pick = (name: string | RegExp) => fireEvent.click(main().getByRole("radio", { name }));
+const order = () => [...document.querySelectorAll(".compare-name a")].map((link) => link.textContent);
+
+/** The preview's own figures with some of them changed. */
+function progressWith(change: (data: ProjectsProgress) => ProjectsProgress) {
+  return vi.spyOn(api, "projectsProgress").mockImplementation(async (range) => change(previewProjectsProgress(range)));
+}
+
+async function expand(name: string) {
+  fireEvent.click(main().getByRole("button", { name: `Show details of ${name}` }));
+  const detail = await screen.findByRole("group", { name: `Details of ${name}` });
+  await within(detail).findByRole("region", { name: "Recorded work" });
+  return within(detail);
+}
+
+beforeEach(() => {
+  resetProjectsView();
+  vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
+  vi.spyOn(api, "projectBrief").mockResolvedValue(null);
+});
+
+describe("comparing projects", () => {
+  it("adds up active projects, and keeps unassigned and suggested time apart", async () => {
+    await openProjects();
+    expect(totalLine()).toHaveTextContent("11h recorded in 4 active projects");
+    expect(summary()).toHaveTextContent("1h 15m unassigned");
+    expect(summary()).toHaveTextContent("45m in suggested projects");
+    expect(summary()).toHaveTextContent(/5h 10m more than .+, up to the same time/);
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+    expect(time(PORTFOLIO)).toHaveTextContent("2h 55m");
+    expect(time(COPILOT)).toHaveTextContent("2h");
+    expect(screen.getByRole("region", { name: "Suggested" })).toHaveTextContent("45m recorded in this range");
+  });
+
+  it("shows time by work type, by deliverable and against the week before, each with words for its bars", async () => {
+    await openProjects();
+    expect(main().getByRole("radio", { name: "By work type" })).toBeChecked();
+    expect(within(time("Memoprism")).getByRole("img")).toHaveAccessibleName("6h 5m: Design 1h 35m, Development 3h 55m, Research 35m");
+    expect(within(main().getByRole("list", { name: "Legend" })).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Design", "Development", "Research", "Planning", "Unclassified"]);
+
+    pick("By deliverable");
+    expect(within(time("Memoprism")).getByRole("img")).toHaveAccessibleName("6h 5m: Collector 3h 55m, Onboarding 1h 35m, Other project work 35m");
+    expect(within(row("Memoprism")).getByRole("img", { name: "Collector: 3h 55m" })).toBeInTheDocument();
+
+    pick("Week over week");
+    expect(time("Memoprism")).toHaveTextContent("2h 35m more");
+    const bars = within(time("Memoprism")).getAllByRole("img");
+    expect(bars.map((bar) => bar.getAttribute("aria-label")!.replace(/^.*: /, ""))).toEqual(["6h 5m", "3h 30m"]);
+    expect(main().getByRole("list", { name: "Legend" }).children).toHaveLength(2);
+    expect(totalLine()).toHaveTextContent("11h");
+  });
+
+  it("draws every bar on one scale", async () => {
+    await openProjects();
+    const share = (name: string) => [...time(name).querySelectorAll<HTMLElement>(".time-bar > i")].reduce((sum, part) => sum + parseFloat(part.style.width), 0);
+    expect(share("Memoprism")).toBeCloseTo(100, 1);
+    expect(share(COPILOT)).toBeCloseTo((120 / 365) * 100, 1);
+  });
+
+  it("follows the range in the total, the rows, the comparison and the review", async () => {
+    await openProjects();
+    pick("Today");
+    await waitFor(() => expect(totalLine()).toHaveTextContent("3h 35m recorded in 4 active projects"));
+    expect(summary()).toHaveTextContent(/Today, .+ · 1h 15m more than yesterday, /);
+    expect(time(COPILOT)).toHaveTextContent("30m");
+    expect(main().getByRole("radio", { name: "Today vs yesterday" })).toBeInTheDocument();
+    expect(main().getByRole("button", { name: "Daily review" })).toBeInTheDocument();
+
+    pick("Last 30 days");
+    await waitFor(() => expect(totalLine()).toHaveTextContent("16h 50m"));
+    expect(main().getByRole("radio", { name: "30 days vs previous 30" })).toBeInTheDocument();
+    expect(main().getByRole("button", { name: "30-day review" })).toBeInTheDocument();
+  });
+
+  it("says why there is no comparison, and shows no difference then", async () => {
+    await openProjects();
+    pick("Last 30 days");
+    await waitFor(() => expect(summary()).toHaveTextContent("Memoprism keeps activity for 30 days, so there is nothing to compare this range with."));
+    pick("30 days vs previous 30");
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
+    expect(main().queryByText(/\d[hm] (more|less)|about the same/)).not.toBeInTheDocument();
+  });
+
+  it("names the state's own item and source, and the next item apart from it", async () => {
+    progressWith((data) => ({
+      ...data,
+      projects: data.projects.map((item) => (item.projectId === "prj_memoprism" ? {
+        ...item,
+        state: { kind: "blocked", label: "Blocked", detail: "No signing certificate", source: "user_confirmed", sourceLabel: "Noted by you", at: item.lastAt },
+        next: { id: "task:1", text: "Send invoice 14", kind: "task", source: "task_list", sourceLabel: "Task list · Plan", at: 1, dueOn: "2026-12-24", overdue: true, also: [] },
+      } : item)),
+    }));
+    await openProjects();
+    const state = row("Memoprism").querySelector(".compare-state");
+    expect(state).toHaveTextContent(/Blocked.*No signing certificateNoted by you · .*Next: Send invoice 14 · past due Dec 24$/);
+  });
+
+  it("keeps showing the figures when a refresh fails, and says so", async () => {
+    await openProjects();
+    vi.spyOn(api, "projectsProgress").mockRejectedValue(new Error("database is locked"));
+    await api.correctProjectTime({ eventIds: [1], workType: "writing" });
+    expect(await main().findByText(/Couldn't refresh these figures/)).toBeInTheDocument();
+    expect(totalLine()).toHaveTextContent(/recorded in 4 active projects/);
+  });
+
+  it("shows a partial earlier period without a difference", async () => {
+    progressWith((data) => ({ ...data, coverage: { ...data.coverage, comparison: "partial", comparisonNote: "Capture was off for part of the week before." } }));
+    await openProjects();
+    pick("Week over week");
+    expect(summary()).toHaveTextContent("Capture was off for part of the week before.");
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(2);
+    expect(main().queryByText(/\d[hm] (more|less)|about the same/)).not.toBeInTheDocument();
+  });
+
+  it("sorts by time or by most recent, pinned projects first either way", async () => {
+    await openProjects();
+    expect(order().slice(0, 3)).toEqual(["Memoprism", PORTFOLIO, COPILOT]);
+    await chooseOption(main().getByRole("combobox", { name: "Sort projects" }), "Most recent");
+    expect(order().slice(0, 3)).toEqual(["Memoprism", COPILOT, PORTFOLIO]);
+  });
+
+  it("keeps a pinned project first when another has more time", async () => {
+    progressWith((data) => ({ ...data, projects: data.projects.map((item) => (item.projectId === "prj_memoprism" ? { ...item, seconds: 60 } : item)) }));
+    await openProjects();
+    expect(order()[0]).toBe("Memoprism");
+  });
+
+  it("says what the total covers when search or a filter hides projects", async () => {
+    await openProjects();
+    fireEvent.change(main().getByRole("textbox", { name: "Find a project" }), { target: { value: "portfolio" } });
+    expect(totalLine()).toHaveTextContent("2h 55m recorded in 1 of 4 active projects");
+    expect(summary()).toHaveTextContent("11h in all active projects");
+
+    fireEvent.change(main().getByRole("textbox", { name: "Find a project" }), { target: { value: "" } });
+    pick("Suggested");
+    expect(totalLine()).toHaveTextContent("45m recorded in 1 suggested project");
+    expect(summary()).toHaveTextContent("11h in all active projects");
+  });
+
+  it("remembers the range, the mode and the open rows while the app is open", async () => {
+    await openProjects();
+    pick("Today");
+    pick("By deliverable");
+    await expand(COPILOT);
+    window.location.hash = "#/dashboard";
+    await screen.findByRole("heading", { level: 1, name: "Now" });
+    window.location.hash = "#/projects";
+    await screen.findByText(/recorded in 4 active projects/);
+    expect(main().getByRole("radio", { name: "Today" })).toBeChecked();
+    expect(main().getByRole("radio", { name: "By deliverable" })).toBeChecked();
+    expect(main().getByRole("button", { name: `Hide details of ${COPILOT}` })).toHaveAttribute("aria-expanded", "true");
+  });
+});
+
+describe("a project's row", () => {
+  it("tells what changed apart from where it stands, each with its source", async () => {
+    await openProjects();
+    const change = row("Memoprism").querySelector(".compare-change")!;
+    const state = row("Memoprism").querySelector(".compare-state")!;
+    expect(change).toHaveTextContent("Permission check moved into the collectorReported by Claude Code · yesterday");
+    expect(state).toHaveTextContent("Open items");
+    expect(state).toHaveTextContent("Test permissions on a clean Mac");
+    expect(row(LONG).querySelector(".compare-state")).toHaveTextContent("No recorded activity");
+    expect(row(LONG)).toHaveTextContent("No recorded time");
+    expect(document.querySelector(".compare")).not.toHaveTextContent(/delayed|abandoned|behind|stalled/i);
+  });
+
+  it("expands, opens and prepares a brief separately", async () => {
+    await openProjects();
+    const toggle = main().getByRole("button", { name: "Show details of Memoprism" });
+    const brief = main().getByRole("button", { name: "Prepare a brief for Memoprism" });
+    expect(main().getByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism");
+
+    // Native buttons: Enter and Space arrive as clicks.
+    toggle.focus();
+    expect(toggle).toHaveFocus();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)).toBeInTheDocument();
+    expect(toggle).toHaveFocus();
+    expect(brief).toHaveAttribute("aria-expanded", "false");
+    expect(window.location.hash).toBe("#/projects");
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("group", { name: "Details of Memoprism" })).not.toBeInTheDocument();
+
+    fireEvent.click(brief);
+    expect(screen.getByRole("group", { name: "Brief for Memoprism" })).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("breaks an open project down, with the evidence in Activity", async () => {
+    await openProjects();
+    const detail = await expand("Memoprism");
+    expect(detail.getByRole("region", { name: "Time by work type" })).toHaveTextContent("Developmentbefore: 3h 30m3h 55m");
+    expect(detail.getByRole("region", { name: "Time by deliverable" })).toHaveTextContent("Collectorbefore: 3h 30m3h 55m");
+    expect(detail.getByRole("region", { name: "What moved forward" })).toHaveTextContent("Permission check moved into the collector");
+    expect(detail.getByRole("region", { name: "Still open and next" })).toHaveTextContent("Next: Test permissions on a clean Mac");
+    expect(detail.getByRole("link", { name: "collector.rs — memoprism" }).getAttribute("href")).toMatch(/^#\/activity/);
+  });
+
+  it("counts tasks with what the count is based on", async () => {
+    await openProjects();
+    const detail = await expand(PORTFOLIO);
+    expect(detail.getByText(/tasks done in Launch plan/)).toHaveTextContent("1 of 2 tasks done in Launch plan");
+  });
+
+  it("asks once for the page and once for each project that is opened", async () => {
+    const all = vi.spyOn(api, "projectsProgress");
+    const one = vi.spyOn(api, "projectProgress");
+    await openProjects();
+    expect(all).toHaveBeenCalledTimes(1);
+    expect(one).not.toHaveBeenCalled();
+    await expand(COPILOT);
+    expect(one.mock.calls).toEqual([["prj_research_copilot", "7d"]]);
+    expect(all).toHaveBeenCalledTimes(1);
+  });
+
+  it("resumes in the app last used, and says when that app can't be opened", async () => {
+    const detail = await api.projectProgress("prj_memoprism", "7d");
+    const project = (await api.listProjects()).find((item) => item.id === "prj_memoprism") as ProjectRecord;
+    vi.spyOn(api, "projectProgress").mockResolvedValue(detail);
+    const open = vi.spyOn(api, "openApplication").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("not found"));
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    render(<ProjectRowDetail project={project} range="7d" />);
+    const resume = await screen.findByRole("button", { name: "Resume in Cursor" });
+    fireEvent.click(resume);
+    expect(open).toHaveBeenCalledWith("Cursor");
+    fireEvent.click(resume);
+    expect(await screen.findByText("Couldn't open Cursor.")).toBeInTheDocument();
+  });
+});
+
+describe("the review queue", () => {
+  const QUESTION = "Is the case study draft finished?";
+  const review = async () => {
+    await openProjects();
+    fireEvent.click(queue().getByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` }));
+    return within(queue().getByRole("button", { name: `Close: Portfolio Website: ${QUESTION}` }).closest("li")!);
+  };
+
+  it("confirms with the user's own words, and leaves what they didn't tick open", async () => {
+    const send = vi.spyOn(api, "answerProgressReview");
+    const item = await review();
+    expect(item.getByRole("checkbox", { name: "Finish case study draft" })).toBeChecked();
+    expect(item.getByRole("checkbox", { name: "Client approval of the case study" })).not.toBeChecked();
+    expect(item.getByText("Anything you leave unticked stays open.")).toBeInTheDocument();
+    const words = item.getByRole("textbox", { name: "Record it as" });
+    expect(words).toHaveFocus();
+    fireEvent.change(words, { target: { value: "Case study v4 written" } });
+    fireEvent.click(item.getByRole("button", { name: "Yes, it's finished" }));
+
+    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-change")).toHaveTextContent("Case study v4 writtenConfirmed by you · today"));
+    expect(send).toHaveBeenCalledWith("review-case-study", { decision: "confirmed", text: "Case study v4 written", close: ["task:draft"] });
+    expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("WaitingClient approval of the case studyNoted by you · ");
+    expect(screen.getByText("Confirmed: Case study v4 written. Still open: Client approval of the case study.")).toHaveAttribute("role", "status");
+    expect(time(PORTFOLIO)).toHaveTextContent("2h 55m");
+    await waitFor(() => expect(main().getByRole("heading", { name: "Your recent answers" })).toHaveFocus());
+  });
+
+  it("closes the approval too when the user ticks it", async () => {
+    const item = await review();
+    fireEvent.click(item.getByRole("checkbox", { name: "Client approval of the case study" }));
+    fireEvent.click(item.getByRole("button", { name: "Yes, it's finished" }));
+    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Recorded work"));
+  });
+
+  it.each([
+    ["Still working", "still_working", `Still in progress: “${QUESTION}”`],
+    ["Dismiss", "dismissed", `Dismissed: “${QUESTION}”`],
+  ])("%s records no outcome, and can be undone", async (button, decision, text) => {
+    const send = vi.spyOn(api, "answerProgressReview");
+    const item = await review();
+    fireEvent.click(item.getByRole("button", { name: button }));
+    const undo = await queue().findByRole("button", { name: `Undo: ${text}, ${PORTFOLIO} · today` });
+    expect(send).toHaveBeenCalledWith("review-case-study", { decision });
+    expect(row(PORTFOLIO)).not.toHaveTextContent("Confirmed by you · today");
+    expect(row(PORTFOLIO)).toHaveTextContent("2 open");
+
+    fireEvent.click(undo);
+    expect(await queue().findByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` })).toBeInTheDocument();
+    await waitFor(() => expect(row(PORTFOLIO)).toHaveTextContent("Review needed"));
+    expect(main().queryByText(text)).not.toBeInTheDocument();
+  });
+
+  it("tells older answers without words apart by project and time", () => {
+    const decisions = [1, 2].map((id): ReviewDecision => ({ id: `old${id}`, projectId: "p", decision: "dismissed", text: null, decidedAt: new Date(2026, 5, 1, 9 + id).getTime() / 1000 }));
+    render(<ReviewQueue reviews={[]} decisions={decisions} projectNames={new Map([["p", "Acme"]])} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 earlier answers" }));
+    const names = screen.getAllByRole("button", { name: /^Undo: You dismissed a suggestion, Acme · Jun 1, / }).map((button) => button.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("can also be answered in the project's details", async () => {
+    await openProjects();
+    const detail = await expand(PORTFOLIO);
+    fireEvent.click(detail.getByRole("button", { name: `Review: ${QUESTION}` }));
+    fireEvent.click(detail.getByRole("button", { name: "Yes, it's finished" }));
+    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Waiting"));
+    expect(main().queryByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` })).not.toBeInTheDocument();
+  });
+
+  it("keeps the question and the wording when saving fails", async () => {
+    vi.spyOn(api, "answerProgressReview").mockRejectedValue(new Error("database is locked"));
+    const item = await review();
+    fireEvent.change(item.getByRole("textbox", { name: "Record it as" }), { target: { value: "My words" } });
+    fireEvent.click(item.getByRole("button", { name: "Yes, it's finished" }));
+    expect(await item.findByRole("alert")).toHaveTextContent("Memoprism is busy saving something. Try again in a moment.");
+    expect(item.getByRole("textbox", { name: "Record it as" })).toHaveValue("My words");
+  });
+
+  it("stays out of the way when there is nothing to answer, and folds a long list", () => {
+    const { rerender } = render(<ReviewQueue reviews={[]} decisions={[]} />);
+    expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    const reviews = [1, 2, 3, 4, 5].map((id): ReviewCandidate => ({ id: `r${id}`, projectId: "p", kind: "guessed", question: `Question ${id}?`, text: "Done", why: "Seen twice", source: "inferred", at: 1, evidence: [], closes: [] }));
+    rerender(<ReviewQueue reviews={reviews} decisions={[]} />);
+    expect(screen.getByRole("heading", { name: "5 updates need your answer" })).toBeInTheDocument();
+    expect(screen.queryByText("Question 4?")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    expect(screen.getByText("Question 5?")).toBeInTheDocument();
+  });
+});
+
+describe("correcting recorded time", () => {
+  it("moves a sitting to another project: both rows change, the total doesn't, and Undo restores it", async () => {
+    const correct = vi.spyOn(api, "correctProjectTime");
+    await openProjects();
+    const detail = await expand("Memoprism");
+    fireEvent.click(detail.getByRole("button", { name: "Move 55m in Memoprism onboarding v3" }));
+    expect(detail.getByRole("button", { name: "Save" })).toBeDisabled();
+    await chooseOption(detail.getByRole("combobox", { name: "Project" }), COPILOT);
+    fireEvent.click(detail.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(time("Memoprism")).toHaveTextContent("5h 10m"));
+    expect(time(COPILOT)).toHaveTextContent("2h 55m");
+    expect(totalLine()).toHaveTextContent("11h");
+    expect(correct).toHaveBeenCalledWith({ eventIds: [3], project: { id: "prj_research_copilot" } });
+    await waitFor(() => expect(detail.queryByText("Memoprism onboarding v3")).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole("button", { name: `Undo: Moved 55m to ${COPILOT}.` }));
+    await waitFor(() => expect(time("Memoprism")).toHaveTextContent("6h 5m"));
+    expect(time(COPILOT)).toHaveTextContent("2h");
+    expect(await detail.findByText("Memoprism onboarding v3")).toBeInTheDocument();
+  });
+
+  it("changes a sitting's work type and deliverable without moving it", async () => {
+    const correct = vi.spyOn(api, "correctProjectTime");
+    await openProjects();
+    const detail = await expand("Memoprism");
+    fireEvent.click(detail.getByRole("button", { name: "Move 35m in Memoprism: Tauri capabilities" }));
+    await chooseOption(detail.getByRole("combobox", { name: "Work type" }), "Planning");
+    await chooseOption(detail.getByRole("combobox", { name: "Deliverable" }), "New deliverable…");
+    expect(detail.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(detail.getByRole("textbox", { name: "Deliverable name" }), { target: { value: "Permissions" } });
+    fireEvent.click(detail.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(detail.getByRole("region", { name: "Time by deliverable" })).toHaveTextContent("Permissions"));
+    expect(correct).toHaveBeenCalledWith({ eventIds: [5], deliverable: { name: "Permissions" }, workType: "planning" });
+    expect(detail.getByRole("region", { name: "Time by work type" })).toHaveTextContent("Planning");
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+    expect(detail.getByText(/Corrected by you/)).toBeInTheDocument();
+  });
+
+  it("assigns time that belongs to no project", async () => {
+    await openProjects();
+    fireEvent.click(main().getByRole("button", { name: "See and assign" }));
+    fireEvent.click(await main().findByRole("button", { name: "Assign 1h in Inbox" }));
+    await chooseOption(main().getByRole("combobox", { name: "Project" }), PORTFOLIO);
+    fireEvent.click(main().getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(time(PORTFOLIO)).toHaveTextContent("3h 55m"));
+    expect(totalLine()).toHaveTextContent("12h");
+    expect(summary()).toHaveTextContent("15m unassigned");
+    await waitFor(() => expect(main().queryByRole("button", { name: "Assign 1h in Inbox" })).not.toBeInTheDocument());
+  });
+
+  it("keeps the form and says so when a correction fails", async () => {
+    vi.spyOn(api, "correctProjectTime").mockRejectedValue(new Error("database is locked"));
+    await openProjects();
+    const detail = await expand("Memoprism");
+    fireEvent.click(detail.getByRole("button", { name: "Move 55m in Memoprism onboarding v3" }));
+    await chooseOption(detail.getByRole("combobox", { name: "Project" }), "Unassigned");
+    fireEvent.click(detail.getByRole("button", { name: "Save" }));
+    expect(await detail.findByRole("alert")).toHaveTextContent("Memoprism is busy saving something. Try again in a moment.");
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+  });
+});
+
+describe("the work behind a work type", () => {
+  const openType = async (project: string, name: string) => {
+    await openProjects();
+    const detail = await expand(project);
+    const region = within(detail.getByRole("region", { name: "Time by work type" }));
+    const toggle = region.getByRole("button", { name });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    return { detail, toggle, region, panel: within(region.getByRole("group", { name: `${name} details` })) };
+  };
+
+  it("opens to its own windows, longest first, and closes again", async () => {
+    const { toggle, region, panel } = await openType("Memoprism", "Development");
+    expect(panel.getAllByRole("link").map((link) => link.textContent)).toEqual(["permissions.rs — memoprism", "collector.rs — memoprism"]);
+    expect(panel.queryByText("Memoprism onboarding v3")).not.toBeInTheDocument();
+    expect(panel.queryByText("What moved forward")).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(region.queryByRole("group", { name: "Development details" })).not.toBeInTheDocument();
+  });
+
+  it("shows the commits made with development", async () => {
+    const { panel } = await openType(COPILOT, "Development");
+    expect(panel.getByText("What moved forward")).toBeInTheDocument();
+    expect(panel.getByText("Committed “Group papers by topic (#12)”")).toBeInTheDocument();
+  });
+
+  it("gives unclassified time a work type, and keeps the total", async () => {
+    const correct = vi.spyOn(api, "correctProjectTime");
+    const { detail, region, panel } = await openType(COPILOT, "Unclassified");
+    expect(panel.getByText(/couldn't tell what kind of work this was/)).toBeInTheDocument();
+    fireEvent.click(panel.getByRole("button", { name: "Move 15m in Research Copilot" }));
+    await chooseOption(panel.getByRole("combobox", { name: "Work type" }), "Planning");
+    fireEvent.click(panel.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(region.queryByRole("button", { name: "Unclassified" })).not.toBeInTheDocument());
+    expect(correct).toHaveBeenCalledWith({ eventIds: [13], workType: "planning" });
+    expect(region.getByRole("button", { name: "Planning" })).toBeInTheDocument();
+    expect(totalLine()).toHaveTextContent("11h");
+    // The row it was on is gone; the keyboard stays in the list.
+    expect(detail.getByRole("region", { name: "Time by work type" })).toContainElement(document.activeElement as HTMLElement);
+  });
+});
+
+describe("correcting deliverables", () => {
+  const openDeliverable = async (name: string) => {
+    await openProjects();
+    const detail = await expand("Memoprism");
+    const list = within(detail.getByRole("region", { name: "Time by deliverable" }));
+    fireEvent.click(list.getByRole("button", { name }));
+    return list;
+  };
+
+  it("says why one is listed, renames it, and undoes that", async () => {
+    const list = await openDeliverable("Onboarding");
+    expect(list.getByText("Named in 2 recorded windows: Memoprism onboarding v3")).toBeInTheDocument();
+    fireEvent.click(list.getByRole("button", { name: "Rename" }));
+    fireEvent.change(list.getByRole("textbox", { name: "New name" }), { target: { value: "First run" } });
+    fireEvent.click(list.getByRole("button", { name: "Save name" }));
+    expect(await list.findByRole("button", { name: "First run" })).toBeInTheDocument();
+    expect(await list.findByText("You named it.")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Undo: Renamed Onboarding to First run." }));
+    expect(await list.findByRole("button", { name: "Onboarding" })).toBeInTheDocument();
+  });
+
+  it("merges one into another without changing the project's time", async () => {
+    const list = await openDeliverable("Onboarding");
+    fireEvent.click(list.getByRole("button", { name: "Merge…" }));
+    expect(list.getByRole("combobox", { name: "Merge Onboarding into" })).toHaveTextContent("Collector");
+    fireEvent.click(list.getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(list.queryByRole("button", { name: "Onboarding" })).not.toBeInTheDocument());
+    expect(list.getByRole("button", { name: "Collector" }).closest("li")).toHaveTextContent("5h 30m");
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+  });
+
+  it("moves the focus to the choice, never to the button that carries it out", async () => {
+    const list = await openDeliverable("Onboarding");
+    fireEvent.click(list.getByRole("button", { name: "Merge…" }));
+    expect(list.getByRole("combobox", { name: "Merge Onboarding into" })).toHaveFocus();
+    fireEvent.click(list.getByRole("button", { name: "Cancel" }));
+    expect(list.getByRole("button", { name: "Merge…" })).toHaveFocus();
+    fireEvent.click(list.getByRole("button", { name: "Rename" }));
+    expect(list.getByRole("textbox", { name: "New name" })).toHaveFocus();
+    fireEvent.click(list.getByRole("button", { name: "Cancel" }));
+    expect(list.getByRole("button", { name: "Rename" })).toHaveFocus();
+  });
+
+  it("dismisses one, and its time stays in the project", async () => {
+    const list = await openDeliverable("Onboarding");
+    fireEvent.click(list.getByRole("button", { name: "Not a deliverable" }));
+    await waitFor(() => expect(list.queryByRole("button", { name: "Onboarding" })).not.toBeInTheDocument());
+    expect(list.getByRole("button", { name: "Other project work" }).closest("li")).toHaveTextContent("2h 10m");
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+  });
+});
+
+describe("the review to copy", () => {
+  const openReview = async () => {
+    await openProjects();
+    fireEvent.click(main().getByRole("button", { name: "Weekly review" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Weekly review" }));
+    return { dialog, text: await dialog.findByRole<HTMLTextAreaElement>("textbox", { name: "Weekly review text" }) };
+  };
+
+  it("prepares the text again for the chosen projects and sections", async () => {
+    const { dialog, text } = await openReview();
+    expect(text.value).toContain("Memoprism: 6h 5m recorded");
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Memoprism" }));
+    await waitFor(() => expect(text.value).not.toContain("Memoprism: 6h 5m"));
+    expect(text.value).toContain("Portfolio Website: 2h 55m recorded");
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Where time went" }));
+    await waitFor(() => expect(text.value).not.toContain("recorded\n"));
+    expect(text.value).toContain("Committed “Group papers by topic (#12)”");
+  });
+
+  it("keeps the user's edits when the choices change, and copies those", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { dialog, text } = await openReview();
+    fireEvent.change(text, { target: { value: "My own summary" } });
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Memoprism" }));
+    const replace = await dialog.findByRole("button", { name: "Replace my edits" });
+    expect(text).toHaveValue("My own summary");
+    fireEvent.click(dialog.getByRole("button", { name: "Copy review" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("My own summary"));
+    fireEvent.click(replace);
+    expect(text.value).toContain("Portfolio Website: 2h 55m recorded");
+  });
+
+  it("shows where each line comes from", async () => {
+    const { dialog } = await openReview();
+    const sources = dialog.getByText("Where each line comes from").closest("details")!;
+    expect(sources).toHaveTextContent("Research Copilot: Committed “Group papers by topic (#12)”Git commit");
+    expect(sources).toHaveTextContent("Memoprism: 6h 5m recordedMeasured from activity on this Mac");
+    expect(sources).toHaveTextContent("Portfolio Website: Is the case study draft finished? Not confirmed.");
+  });
+
+  it("asks for a choice when everything is left out", async () => {
+    const { dialog } = await openReview();
+    for (const box of within(dialog.getByRole("group", { name: "Projects" })).getAllByRole("checkbox")) fireEvent.click(box);
+    expect(await dialog.findByText("Choose at least one project and one section.")).toBeInTheDocument();
+  });
+});
+
+describe("when figures are missing", () => {
+  it("leaves the list usable after a failure, and tries again", async () => {
+    const load = vi.spyOn(api, "projectsProgress").mockRejectedValue(new Error("database is locked"));
+    window.location.hash = "#/projects";
+    render(<App />);
+    const alert = await screen.findByText(/Couldn't add up your recorded time: Memoprism is busy/);
+    expect(row("Memoprism")).toHaveTextContent("Time not available");
+    expect(row("Memoprism")).toHaveTextContent("Edited collector.rs and permissions.rs");
+    expect(main().getByRole("button", { name: "Add project" })).toBeEnabled();
+    load.mockRestore();
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(totalLine()).toHaveTextContent("11h"));
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+  });
+
+  it("lists projects while the time is still being added up", async () => {
+    vi.spyOn(api, "projectsProgress").mockReturnValue(new Promise(() => {}));
+    window.location.hash = "#/projects";
+    render(<App />);
+    expect(await screen.findByText("Adding up recorded time…")).toBeInTheDocument();
+    expect(await main().findByRole("link", { name: "Memoprism" })).toBeInTheDocument();
+  });
+
+  it("retries one project's detail on its own", async () => {
+    const load = vi.spyOn(api, "projectProgress").mockRejectedValue(new Error("busy"));
+    await openProjects();
+    fireEvent.click(main().getByRole("button", { name: "Show details of Memoprism" }));
+    const detail = within(screen.getByRole("group", { name: "Details of Memoprism" }));
+    expect(await detail.findByRole("alert")).toHaveTextContent("Couldn't load this project's recorded work: busy");
+    load.mockRestore();
+    fireEvent.click(detail.getByRole("button", { name: "Try again" }));
+    expect(await detail.findByRole("region", { name: "Recorded work" })).toBeInTheDocument();
+  });
+
+  it("invites a first project when there is none", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
+    window.location.hash = "#/projects";
+    render(<App />);
+    expect(await screen.findByText(/No projects yet\. Create one/)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Recorded time" })).not.toBeInTheDocument();
+    expect(main().getByRole("button", { name: "New project" })).toBeEnabled();
+  });
+
+  it("explains an empty first day", async () => {
+    progressWith((data) => ({
+      ...data, reviews: [], totals: { assignedSeconds: 0, previousAssignedSeconds: 0, unassignedSeconds: 0, previousUnassignedSeconds: 0, suggestedSeconds: 0, archivedSeconds: 0 },
+      coverage: { ...data.coverage, recordedSince: null, pausedSeconds: 0, comparison: "unavailable", comparisonNote: "Nothing was recorded before this." },
+      projects: data.projects.map((item) => ({ ...item, seconds: 0, previousSeconds: 0, workTypes: [], deliverables: [], change: null, next: null, openCount: 0 })),
+    }));
+    await openProjects();
+    expect(summary()).toHaveTextContent("Nothing has been recorded yet. As you work, Memoprism adds up the time here by itself.");
+    expect(time("Memoprism")).toHaveTextContent("No recorded time");
+    expect(within(row("Memoprism")).getByText("No change recorded")).toBeInTheDocument();
+  });
+
+  it("states gaps, capture that is off and missing window titles", async () => {
+    progressWith((data) => ({ ...data, coverage: { ...data.coverage, collectionEnabled: false, titlesMissing: true, emptyDays: [data.period.start, data.period.start + 86_400] } }));
+    await openProjects();
+    expect(summary()).toHaveTextContent("Capture is off, so new work isn't added.");
+    expect(summary()).toHaveTextContent("Capture was paused for 45m.");
+    expect(summary()).toHaveTextContent(/Nothing was recorded on .+ and .+\./);
+    expect(within(summary()).getByRole("link", { name: "Check the Accessibility permission" })).toHaveAttribute("href", "#/settings");
+  });
+
+  it("says when capture is paused now", async () => {
+    await openProjects();
+    expect(summary()).not.toHaveTextContent("Capture is paused");
+    vi.spyOn(api, "captureState").mockResolvedValue({ ...(await api.captureState()), state: "paused", label: "Paused" });
+    fireEvent.focus(window);
+    await waitFor(() => expect(summary()).toHaveTextContent("Capture is paused, so new work isn't added until it resumes."));
+  });
+});

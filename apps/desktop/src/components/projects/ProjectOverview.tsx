@@ -1,25 +1,29 @@
 import {
   AppWindow, ArrowUpRight, BookOpen, Bot, Check, ChevronDown, CircleCheck, CircleHelp, Clock, Copy, Eye, FileText, Globe, Heart,
-  History, Lightbulb, OctagonAlert, Pencil, PenLine, Plus, Ruler, Search, Signpost, Target, UserCheck, X, type LucideIcon,
+  History, Lightbulb, ListTodo, OctagonAlert, Pencil, PenLine, Plus, Ruler, Search, Signpost, Target, UserCheck, X, type LucideIcon,
 } from "lucide-react";
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
 import { errorMessage } from "../ui";
 import { decisionLabel, EvidenceLinks, MemoryActions, relativeSeconds } from "../ProjectMemory";
+import { useProjectProgress, useProjectsView } from "../../hooks/useProjectProgress";
 import { useResource } from "../../hooks/useResource";
 import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import { reopenableWebUrl, useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
+import { dayLabel, dueLabel } from "../../lib/progressFormat";
 import { projectHref, searchHref } from "../../lib/routes";
 import { displayUrl } from "../../lib/workRecap";
 import { ProjectAsk, ProjectBriefPanel } from "../../pages/NowPage";
-import type { MemoryProvenance, ProjectContext, ProjectProgressItem, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
+import type { MemoryProvenance, ProgressOpenItem, ProjectContext, ProjectProgressItem, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
 import { ContextFieldForm, SaveStatus } from "./ProjectContextTab";
 import { provenanceLabel } from "./projectShared";
 import { useContextField } from "./useContextField";
+import { ProjectProgress } from "./ProjectProgress";
 import { ProjectDiscoveries } from "./ProjectDiscoveries";
 import { ProjectSources } from "./ProjectSources";
+import { ReviewQueue } from "./progress/ReviewQueue";
 
 type ContextResource = ReturnType<typeof useResource<ProjectContext>>;
 
@@ -122,12 +126,26 @@ function OpenItem({ item, note, onChanged }: { item: UnderstandingItem; note?: s
   );
 }
 
-function ProgressItem({ item, now }: { item: ProjectProgressItem; now: Date }) {
-  // A stored item is something finished; the rest are work sessions.
-  const Icon = item.itemId ? CircleCheck : Clock;
+const LISTED_KINDS: Record<ProgressOpenItem["kind"], string> = { blocker: "Blocker", question: "Open question", waiting: "Waiting", testing: "Testing", task: "Task" };
+
+/** Open according to an imported list, whose own status is changed where the list lives. */
+function ListedItem({ item }: { item: ProgressOpenItem }) {
+  return (
+    <li className="overview-open-item">
+      <span className="overview-tile" aria-hidden="true"><ListTodo size={17} /></span>
+      <div className="overview-item-body">
+        <p className="overview-item-kind"><strong>{LISTED_KINDS[item.kind]}</strong>{item.dueOn && <span>{item.overdue ? "past its due date, " : "due "}{dueLabel(item.dueOn)}</span>}</p>
+        <p className="overview-item-text">{item.text}</p>
+        <div className="overview-source"><small>{item.sourceLabel} · {dayLabel(item.at)}</small></div>
+      </div>
+    </li>
+  );
+}
+
+function SessionItem({ item, now }: { item: ProjectProgressItem; now: Date }) {
   return (
     <li className="home-memo">
-      <span className="home-memo-icon" aria-hidden="true"><Icon size={16} /></span>
+      <span className="home-memo-icon" aria-hidden="true"><Clock size={16} /></span>
       <div>
         <p className="home-memo-kind">
           <strong>{relativeSeconds(item.at, now)}</strong><span aria-hidden="true"> · </span>
@@ -154,7 +172,7 @@ function Section({ id, title, action, children }: { id: string; title: string; a
 
 /**
  * Overview: ask within the project, where you left off, the objective, decisions,
- * what's still open, recent progress and the resources involved.
+ * what's still open, time and progress, recent sessions and the resources involved.
  */
 export function ProjectOverview({ project, context, visible, onActivityChange }: {
   project: ProjectRecord;
@@ -163,6 +181,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   onActivityChange: () => void;
 }) {
   const understanding = useResource(() => api.projectUnderstanding(project.id), [project.id, project.name], `understanding:${project.id}`);
+  const progress = useProjectProgress(project.id, useProjectsView().range);
   const { reload } = understanding;
   const wasVisible = useRef(visible);
   useEffect(() => {
@@ -186,11 +205,14 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   };
   const loaded = understanding.data !== undefined;
   const state: LoadState = loaded ? "ready" : understanding.error ? "failed" : "loading";
+  // Finished work is listed once, under Time and progress.
+  const sessions = data?.progress.filter((item) => !item.itemId) ?? [];
   const lastActive = data?.lastActiveAt ?? project.lastActiveAt;
 
   return (
     <div className="project-overview">
       <ProjectAsk projectId={project.id} name={project.name} />
+      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} onChanged={corrected} />}
 
       <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
         {/* Above what loads, so the buttons never move. */}
@@ -242,12 +264,14 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
             <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
           </Section>
         )}
-        <StillOpen project={project} understanding={data} state={state} onChanged={corrected} />
+        <StillOpen project={project} understanding={data} listed={progress.data?.open ?? []} state={state} onChanged={corrected} />
       </div>
 
-      {data && data.progress.length > 0 && (
-        <Section id="overview-progress" title="Recent progress">
-          <ShowMore className="home-trail" items={data.progress} limit={CLAIM_LIMIT} render={(item) => <ProgressItem key={`${item.itemId ?? item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
+      <ProjectProgress project={project} progress={progress} onChanged={projectChanged} />
+
+      {sessions.length > 0 && (
+        <Section id="overview-sessions" title="Recent sessions">
+          <ShowMore className="home-trail" items={sessions} limit={CLAIM_LIMIT} render={(item) => <SessionItem key={`${item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
         </Section>
       )}
 
@@ -347,7 +371,7 @@ function ObjectiveSection({ project, context, inferred, state, onCorrected }: {
   );
 }
 
-function StillOpen({ project, understanding, state, onChanged }: { project: ProjectRecord; understanding?: ProjectUnderstanding; state: LoadState; onChanged: () => Promise<void> }) {
+function StillOpen({ project, understanding, listed, state, onChanged }: { project: ProjectRecord; understanding?: ProjectUnderstanding; listed: ProgressOpenItem[]; state: LoadState; onChanged: () => Promise<void> }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -355,6 +379,10 @@ function StillOpen({ project, understanding, state, onChanged }: { project: Proj
   const now = useNow(60_000);
   const open = understanding?.open ?? [];
   const stale = understanding?.stale ?? [];
+  const known = new Set([...open, ...stale].map((item) => `item:${item.id}`));
+  // Mostly unfinished tasks of an imported list, which project memory does not hold.
+  // What both hold stays once, as the memory item the user can edit here.
+  const more = listed.filter((item) => ![item.id, ...item.also].some((id) => known.has(id)));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -387,12 +415,16 @@ function StillOpen({ project, understanding, state, onChanged }: { project: Proj
           {error && <p className="now-error" role="alert">{error}</p>}
         </form>
       )}
-      {open.length + stale.length > 0 ? (
+      {open.length + stale.length + more.length > 0 ? (
         <ShowMore
           className="overview-open-list"
-          items={[...open.map((item): { item: UnderstandingItem; note?: string } => ({ item })), ...stale.map((item) => ({ item, note: `not seen since ${relativeSeconds(item.lastSupportedAt, now)}` }))]}
+          items={[
+            ...open.map((item) => <OpenItem key={item.id} item={item} onChanged={onChanged} />),
+            ...more.map((item) => <ListedItem key={item.id} item={item} />),
+            ...stale.map((item) => <OpenItem key={item.id} item={item} onChanged={onChanged} note={`not seen since ${relativeSeconds(item.lastSupportedAt, now)}`} />),
+          ]}
           limit={CLAIM_LIMIT}
-          render={({ item, note }) => <OpenItem key={item.id} item={item} onChanged={onChanged} note={note} />}
+          render={(item) => item}
         />
       ) : !adding && (state === "ready"
         ? <p className="overview-empty"><CircleCheck size={17} aria-hidden="true" />Nothing open. Add a question or blocker to keep track of it.</p>

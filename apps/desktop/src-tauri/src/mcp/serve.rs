@@ -531,11 +531,29 @@ fn fold_words(value: &str, camel: bool) -> Vec<String> {
 /// covers nothing, since ids are never reused, and registry syncs and
 /// project writes prune it from storage.
 fn projects(db: &Database, rules: &Exclusions, client: &ClientView) -> AppResult<ProjectView> {
+    project_view(db, rules, client.project_allowlist.as_deref())
+}
+
+/// Whether a text names any project but the one with id `only`, as for an
+/// agent that may see nothing else.
+pub(crate) fn names_other_projects(
+    db: &Database,
+    rules: &Exclusions,
+    only: &str,
+) -> AppResult<impl Fn(&str) -> bool> {
+    let view = project_view(db, rules, Some(&[only.to_string()]))?.for_shared_data();
+    Ok(move |text: &str| view.names_hidden(text))
+}
+
+fn project_view(
+    db: &Database,
+    rules: &Exclusions,
+    allowlist: Option<&[String]>,
+) -> AppResult<ProjectView> {
     let stored = db.profile()?;
     let corrections = db.corrections()?;
     // Confirmed projects only: suggested and archived ones are never served.
     let resolved = crate::projects::resolved(db)?;
-    let allowlist = client.project_allowlist.as_deref();
     let names = |project: &crate::projects::Project| {
         std::iter::once(project.name.clone())
             .chain(project.aliases.clone())

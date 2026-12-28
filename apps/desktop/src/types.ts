@@ -1181,3 +1181,281 @@ export interface AgentContextPreview {
   included: string[];
   excluded: string[];
 }
+
+/* Project progress ---------------------------------------------------------
+ * Mirrors src-tauri/src/progress. Durations are whole seconds, moments Unix
+ * seconds. Both breakdowns of a project sum to its `seconds`. */
+
+export type ProgressRange = "today" | "7d" | "30d";
+export type WorkType = "design" | "development" | "research" | "planning" | "writing" | "communication" | "unclassified";
+/** Who says so. Only `user_confirmed` is something the user approved. */
+export type FactSource = "observed" | "external" | "task_list" | "agent_reported" | "inferred" | "user_confirmed";
+
+export interface ProgressPeriod {
+  range: ProgressRange;
+  start: number;
+  /** Now: today is always partial. */
+  end: number;
+  previousStart: number;
+  /** The same local time of day as `end`, one range earlier. */
+  previousEnd: number;
+}
+
+export interface ProgressCoverage {
+  recordedSince: number | null;
+  collectionEnabled: boolean;
+  pausedSeconds: number;
+  previousPausedSeconds: number;
+  /** First second of each earlier local day of the period with nothing recorded. */
+  emptyDays: number[];
+  /** `unavailable`: never show a difference. */
+  comparison: "full" | "partial" | "unavailable";
+  comparisonNote: string | null;
+  /** Window titles are missing: Accessibility permission is likely off. */
+  titlesMissing: boolean;
+}
+
+export interface ProgressFact {
+  text: string;
+  source: FactSource;
+  sourceLabel: string;
+  at: number;
+  evidence: EvidenceSource[];
+  itemId?: string;
+}
+
+export type ProjectStateKind = "review_needed" | "blocked" | "waiting" | "testing" | "in_progress" | "open_items" | "recorded" | "no_activity";
+
+export interface ProjectWorkState {
+  kind: ProjectStateKind;
+  label: string;
+  detail: string | null;
+  source: FactSource | null;
+  sourceLabel: string | null;
+  at: number | null;
+}
+
+export interface ProgressOpenItem {
+  /** `item:<memory id>` or `task:<task id>`. */
+  id: string;
+  text: string;
+  kind: "blocker" | "question" | "waiting" | "testing" | "task";
+  source: FactSource;
+  sourceLabel: string;
+  at: number;
+  /** YYYY-MM-DD from a task list. */
+  dueOn: string | null;
+  overdue: boolean;
+  /** Ids of the same thing in another list or in memory. */
+  also: string[];
+}
+
+export interface WorkTypeTime {
+  workType: WorkType;
+  seconds: number;
+  previousSeconds: number;
+}
+
+export interface DeliverableRow {
+  /** null is "Other project work". */
+  id: string | null;
+  name: string;
+  seconds: number;
+  previousSeconds: number;
+  renamed: boolean;
+  /** Why this is a deliverable. */
+  why: string[];
+  lastAt: number | null;
+  change: ProgressFact | null;
+  openIssue: ProgressOpenItem | null;
+}
+
+export interface ProjectProgressRow {
+  projectId: string;
+  name: string;
+  lifecycle: ProjectStatus;
+  seconds: number;
+  previousSeconds: number;
+  workTypes: WorkTypeTime[];
+  deliverables: DeliverableRow[];
+  lastAt: number | null;
+  change: ProgressFact | null;
+  state: ProjectWorkState | null;
+  next: ProgressOpenItem | null;
+  openCount: number;
+  milestones: { done: number; total: number; basis: string } | null;
+}
+
+export interface ReviewCandidate {
+  id: string;
+  projectId: string;
+  /** `recheck`: newer evidence disagrees with an outcome the user confirmed. */
+  kind: "finished" | "guessed" | "recheck";
+  question: string;
+  /** The outcome a Yes records; editable. */
+  text: string;
+  why: string;
+  source: FactSource;
+  at: number;
+  evidence: EvidenceSource[];
+  /** Open items on the same subject; only `sameTask` ones are preselected. */
+  closes: { id: string; text: string; sameTask: boolean }[];
+}
+
+export type ReviewDecisionKind = "confirmed" | "dismissed" | "still_working";
+
+export interface ReviewAnswer {
+  decision: ReviewDecisionKind;
+  text?: string;
+  close?: string[];
+}
+
+export interface ReviewDecision {
+  id: string;
+  projectId: string;
+  decision: ReviewDecisionKind;
+  text: string | null;
+  decidedAt: number;
+}
+
+export interface ProjectsProgress {
+  period: ProgressPeriod;
+  coverage: ProgressCoverage;
+  totals: {
+    assignedSeconds: number;
+    previousAssignedSeconds: number;
+    unassignedSeconds: number;
+    previousUnassignedSeconds: number;
+    suggestedSeconds: number;
+    archivedSeconds: number;
+  };
+  projects: ProjectProgressRow[];
+  reviews: ReviewCandidate[];
+  /** Recent answers, each of which can be undone. */
+  decisions: ReviewDecision[];
+}
+
+export interface TimeBlock {
+  id: string;
+  /** What a correction of this block names. */
+  eventIds: number[];
+  start: number;
+  end: number;
+  seconds: number;
+  title: string | null;
+  app: string;
+  workType: WorkType;
+  deliverableId: string | null;
+  deliverableName: string | null;
+  corrected: boolean;
+}
+
+export type TaskState = "open" | "in_progress" | "waiting" | "testing" | "done" | "cancelled" | "unknown";
+
+export interface ProjectTask {
+  id: string;
+  title: string;
+  sourceId: string | null;
+  status: string | null;
+  state: TaskState;
+  dueOn: string | null;
+  inLatest: boolean;
+  stateSince: number;
+}
+
+export interface TaskList {
+  projectId: string;
+  source: string;
+  importedAt: number;
+  tasks: ProjectTask[];
+}
+
+export interface TaskRow {
+  title: string;
+  sourceId?: string;
+  status?: string;
+  due?: string;
+  /** For an ambiguous row: the stored task it is, or "" for a new one. */
+  sameAs?: string;
+}
+
+export interface TaskPreviewRow {
+  title: string;
+  sourceId: string | null;
+  status: string | null;
+  state: TaskState;
+  dueOn: string | null;
+  note: string | null;
+  match: "new" | "updated" | "unchanged" | "ambiguous" | "duplicate" | "skipped";
+  previousTitle: string | null;
+  previousStatus: string | null;
+  candidates: { id: string; title: string }[];
+}
+
+export interface TaskImportPreview {
+  rows: TaskPreviewRow[];
+  missing: { id: string; title: string }[];
+}
+
+export interface ProjectProgressDetail {
+  period: ProgressPeriod;
+  coverage: ProgressCoverage;
+  project: ProjectProgressRow;
+  /** Newest first. */
+  blocks: TimeBlock[];
+  outcomes: ProgressFact[];
+  open: ProgressOpenItem[];
+  reviews: ReviewCandidate[];
+  decisions: ReviewDecision[];
+  taskLists: TaskList[];
+}
+
+/** A field left out stays as it is. */
+export interface TimeCorrection {
+  eventIds: number[];
+  /** `id: null` is unassigned. */
+  project?: { id: string | null };
+  /** An existing deliverable, a new `name`, or neither for "Other project work". */
+  deliverable?: { id?: string | null; name?: string };
+  workType?: WorkType;
+}
+
+export type DeliverableEdit =
+  | { action: "rename"; name: string }
+  | { action: "merge"; targetId: string }
+  | { action: "dismiss" };
+
+export type ReportSectionId = "time" | "outcomes" | "questions" | "waiting" | "quiet";
+
+export interface ProgressReportRequest {
+  range: ProgressRange;
+  projectIds?: string[];
+  sections?: ReportSectionId[];
+}
+
+export interface ProgressReport {
+  period: ProgressPeriod;
+  title: string;
+  projects: { id: string; name: string; included: boolean }[];
+  sections: { id: ReportSectionId; label: string; available: boolean; included: boolean }[];
+  lines: { section: ReportSectionId; projectId: string | null; text: string; source: FactSource | null; sourceLabel: string | null; evidence: EvidenceSource[] }[];
+  /** Markdown of the included lines. */
+  text: string;
+}
+
+export interface ProgressHandoffRequest {
+  projectId: string;
+  range: ProgressRange;
+  /** The imported task list is private: only in when the user says so. */
+  includeTasks?: boolean;
+  includeTime?: boolean;
+}
+
+export interface ProgressHandoff {
+  projectId: string;
+  projectName: string;
+  approved: { task: string; change: string; because: ProgressFact }[];
+  unconfirmed: ProgressFact[];
+  leftOut: string[];
+  text: string;
+}

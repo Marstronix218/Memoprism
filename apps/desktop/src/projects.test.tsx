@@ -99,13 +99,13 @@ describe("project routes", () => {
 });
 
 describe("sidebar projects", () => {
-  it("opens All projects, without listing projects or offering a toggle", async () => {
+  it("opens All projects, and lists no projects until asked to", async () => {
     await renderRoute("#/dashboard");
     const nav = screen.getByRole("navigation", { name: "Primary navigation" });
     // Now names the project once the list has loaded, so its absence from the sidebar means something.
     await waitFor(() => expect(document.querySelector('main a[href^="#/projects/"]')).not.toBeNull());
     expect(nav.querySelector('a[href^="#/projects/"]')).toBeNull();
-    expect(within(nav).queryByRole("button", { name: "Projects" })).not.toBeInTheDocument();
+    expect(within(nav).getByRole("button", { name: "Show projects" })).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(within(nav).getByRole("link", { name: "Projects" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
@@ -118,6 +118,60 @@ describe("sidebar projects", () => {
     expect(link).toHaveAttribute("aria-current", "true");
     fireEvent.click(link);
     expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
+  });
+
+  const sidebar = () => within(screen.getByRole("navigation", { name: "Primary navigation" }));
+  const listed = () => sidebar().getAllByRole("listitem").map((item) => item.textContent);
+
+  it("lists active projects once opened, pinned first and then recent, and says how many it leaves out", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([
+      project("p1", "Oldest", { lastActiveAt: now() - 9 * DAY }),
+      project("p2", "Newest", { lastActiveAt: now() - 60 }),
+      project("p3", "Pinned but quiet", { pinned: true, lastActiveAt: now() - 20 * DAY }),
+      ...["Second", "Third", "Fourth", "Fifth"].map((name, index) => project(`n${index}`, name, { lastActiveAt: now() - (index + 1) * DAY })),
+      project("p8", "Suggested", { status: "suggested", lastActiveAt: now() }),
+      project("p9", "Archived", { status: "archived", lastActiveAt: now() }),
+    ]);
+    await renderRoute("#/dashboard");
+    fireEvent.click(await sidebar().findByRole("button", { name: "Show projects" }));
+
+    expect(listed()).toEqual(["Pinned but quiet", "Newest", "Second", "Third", "Fourth", "Fifth", "1 more"]);
+    expect(sidebar().getByRole("link", { name: "1 more in All projects" })).toHaveAttribute("href", "#/projects");
+  });
+
+  it("opens a project's page, marks it, and keeps it listed when it is older than the newest few", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([
+      ...["A", "B", "C", "D", "E", "F"].map((name, index) => project(`p${name}`, name, { lastActiveAt: now() - index * 60 })),
+      project("pOld", "Old one", { lastActiveAt: now() - 40 * DAY }),
+    ]);
+    localStorage.setItem("memoprism.sidebar.projects-expanded", "true");
+    await renderRoute("#/projects/pOld");
+    expect(await sidebar().findByRole("link", { name: "Old one" })).toHaveAttribute("aria-current", "page");
+    expect(listed()).toEqual(["A", "B", "C", "D", "E", "Old one", "1 more"]);
+
+    fireEvent.click(sidebar().getByRole("link", { name: "B" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "B" })).toBeInTheDocument();
+    expect(sidebar().getByRole("link", { name: "B" })).toHaveAttribute("aria-current", "page");
+    expect(listed()).toEqual(["A", "B", "C", "D", "E", "F", "1 more"]);
+  });
+
+  it("remembers whether the list is open", async () => {
+    await renderRoute("#/dashboard");
+    fireEvent.click(await sidebar().findByRole("button", { name: "Show projects" }));
+    expect(localStorage.getItem("memoprism.sidebar.projects-expanded")).toBe("true");
+    fireEvent.click(sidebar().getByRole("button", { name: "Hide projects" }));
+    expect(sidebar().queryByRole("listitem")).not.toBeInTheDocument();
+    expect(localStorage.getItem("memoprism.sidebar.projects-expanded")).toBe("false");
+  });
+
+  it("offers no toggle without an active project", async () => {
+    const list = vi.spyOn(api, "listProjects").mockResolvedValue([project("p8", "Suggested", { status: "suggested" })]);
+    localStorage.setItem("memoprism.sidebar.projects-expanded", "true");
+    await renderRoute("#/dashboard");
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await act(async () => {});
+    expect(sidebar().queryByRole("button", { name: /projects$/ })).not.toBeInTheDocument();
+    expect(sidebar().getByRole("button", { name: "Create project" })).toBeInTheDocument();
   });
 });
 
@@ -175,7 +229,7 @@ describe("All projects", () => {
     expect(within(pinned).getByRole("link", { name: "Memoprism" })).toHaveAttribute("href", "#/projects/prj_memoprism");
     const active = screen.getByRole("heading", { name: "Active" }).closest("section")!;
     expect(within(active).getByRole("link", { name: "Research Copilot" })).toBeInTheDocument();
-    expect(within(active).getByText("Compared embedding models for paper clustering.")).toBeInTheDocument();
+    expect(await within(active).findByText("Committed “Group papers by topic (#12)”")).toBeInTheDocument();
     const suggested = screen.getByRole("heading", { name: "Suggested" }).closest("section")!;
     expect(within(suggested).getByText(/Seen in 4 work sessions this week/)).toBeInTheDocument();
 

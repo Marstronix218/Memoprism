@@ -3,13 +3,24 @@
 
 /* Sidebar ------------------------------------------------------------------ */
 .sidebar-nav { grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.sidebar-projects { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.sidebar-projects-add { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-3); background: none; cursor: pointer; }
+.sidebar-projects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 2px; }
+.sidebar-projects > .nav-link { flex: 1; min-width: 0; }
+.sidebar-projects-button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-3); background: none; cursor: pointer; }
 @media (hover: hover) and (pointer: fine) {
-  .sidebar-projects-add:hover { color: var(--text); background: var(--surface-tint-strong); }
+  .sidebar-projects-button:hover, .sidebar-project:hover { color: var(--text); background: var(--surface-tint-strong); }
 }
-/* A short window scrolls the list: an edge shade shows there is more. The first two layers scroll along and cover it at the ends. */
+.sidebar-projects-toggle svg { transition: transform var(--duration-base) var(--ease-out); }
+.sidebar-projects-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+/* A thin line under the Projects icon ties the names to it; the open project marks its stretch. */
+.sidebar-project-list { flex: 0 0 100%; min-width: 0; box-sizing: border-box; margin: 0; padding: 0 0 0 20px; list-style: none; }
+.sidebar-project { display: block; overflow: hidden; padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-4); border-left: 1px solid var(--line); border-radius: 0 var(--radius-md) var(--radius-md) 0; color: var(--text-3); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; transition: color var(--duration-fast) ease, background-color var(--duration-fast) ease; }
+.sidebar-project.active { border-left-color: var(--accent); color: var(--text); font-weight: var(--weight-medium); }
+.sidebar-project-more { font-size: var(--text-xs); }
+/* A short window scrolls the list: an edge shade shows there is more, in place of a scrollbar, whose strip the cover can't reach.
+   The first two layers scroll along and cover it at the ends. */
+.sidebar-nav::-webkit-scrollbar { display: none; }
 .sidebar-nav {
+  scrollbar-width: none;
   background:
     linear-gradient(var(--sidebar) 40%, transparent) top / 100% 36px no-repeat local,
     linear-gradient(transparent, var(--sidebar) 60%) bottom / 100% 36px no-repeat local,
@@ -321,7 +332,7 @@ details.project-memory-links > summary { padding-bottom: var(--space-2); border-
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .projects-disclosure svg, .unassigned-chevron, .project-title-pencil, .project-tabs a { transition: none; }
+  .sidebar-projects-toggle svg, .sidebar-project, .projects-disclosure svg, .unassigned-chevron, .project-title-pencil, .project-tabs a { transition: none; }
 }
 
 /* Project agents: access table and context preview */

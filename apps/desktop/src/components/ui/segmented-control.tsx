@@ -97,6 +97,9 @@ export function SegmentedControl<T extends string = string>({
   const placed = useRef<T | undefined>(undefined);
   const press = useRef<{ id: number; touch: boolean; drag: boolean; x: number; moved: boolean } | null>(null);
 
+  // A label can change while the window is hidden, when no animation frame would catch it
+  const labels = options.map((o) => (typeof o.label === "string" ? o.label : "")).join("\n");
+
   const buttons = () => Array.from(track.current?.querySelectorAll<HTMLElement>(":scope > .ui-seg__opt") ?? []);
   const activeIndex = options.findIndex((o) => o.value === current);
   const tabbable = activeIndex >= 0 ? activeIndex : options.findIndex((o) => !o.disabled);
@@ -203,7 +206,7 @@ export function SegmentedControl<T extends string = string>({
       cancelAnimationFrame(ready);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.length, fullWidth, variant, size]);
+  }, [options.length, labels, fullWidth, variant, size]);
 
   // A new value: the pill glides there, focus follows if it was inside, and a scrolling control brings it into view
   useLayoutEffect(() => {

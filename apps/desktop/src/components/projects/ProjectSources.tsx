@@ -7,7 +7,7 @@ import { useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
 import { findHighlights, type Highlight } from "../../lib/projectImport";
 import { projectHref } from "../../lib/routes";
-import type { ProjectResourceRecord, ProjectUnderstanding } from "../../types";
+import type { ProjectResourceRecord, ProjectUnderstanding, TaskList } from "../../types";
 import { errorMessage } from "../ui";
 import { ProjectImportDialog } from "./ProjectImportDialog";
 import "./project-import.css";
@@ -54,13 +54,19 @@ export function ProjectSources({ projectId, data, onChanged }: {
     void sources.reload();
     void onChanged();
   };
+  const afterTasks = (list: TaskList) => {
+    setImporting(false);
+    const count = list.tasks.filter((task) => task.inLatest).length;
+    setNotice(`Imported ${count} ${count === 1 ? "task" : "tasks"} from “${list.source}” privately.`);
+    void onChanged();
+  };
   return (
     <section className="project-sources" aria-label="From email and documents">
       <div className="sources-head">
         <div>
           <h3>From email and documents</h3>
           <p>{count ? <>{excerpts.length ? "Suggestions from" : "No suggestions in"} {count > 6 ? "the 6 most recent" : count} text {count === 1 ? "source" : "sources"}. <a href={projectHref(projectId, "context")} className="now-link">Manage in About</a></>
-            : "Bring in email, Google Drive exports, Notion pages or meeting notes."}</p>
+            : "Bring in email, Google Drive exports, Notion pages, meeting notes or a task list."}</p>
         </div>
         <Button size="sm" variant="secondary" icon={<Import size={15} />} onClick={() => { setNotice(""); setImporting(true); }}>Import a source</Button>
       </div>
@@ -81,7 +87,7 @@ export function ProjectSources({ projectId, data, onChanged }: {
         ))}
       </ul>}
       {excerpts.length > 3 && <button className="now-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `Show ${excerpts.length - 3} more`}</button>}
-      {importing && <ProjectImportDialog projectId={projectId} onSaved={afterImport} onClose={() => setImporting(false)} />}
+      {importing && <ProjectImportDialog projectId={projectId} onSaved={afterImport} onTasksSaved={afterTasks} onClose={() => setImporting(false)} />}
       {viewing && <Dialog open title={viewing.resource.label} size="lg" description={`Saved text · Line ${viewing.line}`} onOpenChange={(open) => { if (!open) setViewing(undefined); }}>
         <SourceText excerpt={viewing} />
       </Dialog>}

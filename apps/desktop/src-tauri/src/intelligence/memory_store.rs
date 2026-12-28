@@ -29,6 +29,7 @@ use crate::{
     db::Database,
     error::{AppError, AppResult},
     exclusions::Exclusions,
+    progress::review,
     projects::project_key,
     redaction::external_text,
     work_threads::normalized_words,
@@ -456,7 +457,7 @@ fn items_of_kind(
 }
 
 /// The local secret tombstone words are hashed with, created on first use.
-pub(super) fn tombstone_secret(conn: &Connection) -> AppResult<String> {
+pub(crate) fn tombstone_secret(conn: &Connection) -> AppResult<String> {
     let read = |conn: &Connection| -> AppResult<Option<String>> {
         Ok(conn
             .query_row(
@@ -1000,6 +1001,9 @@ fn resolve_by_existing(
     changes: &mut MemoryChanges,
 ) -> AppResult<()> {
     let tokens = item.tokens();
+    // An outcome confirmed in a review closed what the user ticked: a client's
+    // approval seen later stays open however similar it reads.
+    let reviewed = review::confirmed_items(conn)?;
     let resolver = items_of_kind(conn, keys, MemoryKind::Completed)?
         .into_iter()
         .filter(|done| done.status == "recorded")
@@ -1007,6 +1011,7 @@ fn resolve_by_existing(
             jaccard(&tokens, &done.tokens()) >= RESOLVES_SIMILARITY || relates_to.contains(&done.id)
         })
         .filter(|done| done.last_supported_at >= item.last_supported_at)
+        .filter(|done| !reviewed.contains(&done.id) || review::same_words(&done.text, &item.text))
         .max_by_key(|done| (done.last_supported_at, done.id.clone()));
     let Some(done) = resolver else {
         return Ok(());
@@ -1783,6 +1788,7 @@ pub(crate) fn apply_user_action(
                        source_agent_name=NULL,updated_at=?5 WHERE id=?1",
                     params![item.id, text, key, reopened_status(&item), now],
                 )?;
+                review::forget_wording(&tx, &item.id)?;
             }
             UserAction::Dispute => {
                 tombstone(&tx, &item, now)?;
@@ -2063,6 +2069,389 @@ pub(crate) fn change_decision(
         .ok_or_else(|| AppError::InvalidInput("The decision could not be stored.".into()))
 }
 
+// ------------------------------------------------- outcomes the user answered
+
+/// Something the user confirmed as finished when asked.
+pub(crate) struct Outcome<'a> {
+    /// Every key of the project, current name first.
+    pub keys: &'a [String],
+    pub text: &'a str,
+    /// The item the question was about, when memory holds one.
+    pub item_id: Option<&'a str>,
+    /// The activity that supports it, and when that happened.
+    pub events: &'a [i64],
+    pub at: i64,
+    /// Open items the user closes with it: these and no others.
+    pub close: &'a [String],
+}
+
+/// What an answer changed in memory, as it was. Undo writes it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OutcomeUndo {
+    pub item_id: String,
+    /// `None` when the answer created the item, or when what it said before
+    /// had to be forgotten: undo then removes it.
+    pub before: Option<ItemBefore>,
+    status_after: String,
+    support_after: i64,
+    changed: Vec<StatusChange>,
+    /// Events the answer linked as evidence.
+    linked: Vec<i64>,
+    /// Hashed tombstone keys the answer added, and removed with their time.
+    tombstoned: Vec<(String, String)>,
+    untombstoned: Vec<(String, String, i64)>,
+}
+
+impl OutcomeUndo {
+    /// What `from` closed is closed by `into` now. The item the answer wrote
+    /// stays named, so undo doesn't take `into` for it.
+    pub(crate) fn follow(&mut self, from: &str, into: &str) {
+        for change in &mut self.changed {
+            for (_, resolved_by) in [&mut change.before, &mut change.after] {
+                if resolved_by.as_deref() == Some(from) {
+                    *resolved_by = Some(into.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Points every link to the item `from` at `into`, which replaces it.
+pub(crate) fn follow_item(conn: &Connection, from: &str, into: &str) -> AppResult<()> {
+    for link in ["resolved_by", "superseded_by", "conflicts_with"] {
+        conn.execute(
+            &format!("UPDATE project_memory_items SET {link}=?2 WHERE {link}=?1 AND id<>?2"),
+            [from, into],
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ItemBefore {
+    /// Its wording and dedupe key, only when the answer changed them.
+    pub wording: Option<(String, String)>,
+    provenance: Provenance,
+    status: String,
+    certainty: Certainty,
+    source_agent: Option<String>,
+    source_agent_name: Option<String>,
+    superseded_by: Option<String>,
+    resolved_by: Option<String>,
+    conflicts_with: Option<String>,
+    last_supported_at: i64,
+    updated_at: i64,
+    user_edited: bool,
+    /// What supported it, as (kind, id): once that is gone, so is this.
+    pub cited: Vec<(String, String)>,
+}
+
+impl ItemBefore {
+    /// The user's own statement, which outlives the activity behind it.
+    pub(crate) fn is_users(&self) -> bool {
+        self.provenance == Provenance::UserConfirmed
+    }
+}
+
+/// An open item an answer closed, or opened again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct StatusChange {
+    id: String,
+    before: (String, Option<String>),
+    after: (String, Option<String>),
+}
+
+fn item_before(conn: &Connection, item: &MemoryItem, text: &str) -> AppResult<ItemBefore> {
+    let mut statement =
+        conn.prepare("SELECT ref_kind,ref_id FROM project_memory_evidence WHERE item_id=?1")?;
+    let rows = statement.query_map([&item.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let cited = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(ItemBefore {
+        wording: (item.text != text).then(|| (item.text.clone(), item.dedupe_key.clone())),
+        provenance: item.provenance,
+        status: item.status.clone(),
+        certainty: item.certainty,
+        source_agent: item.source_agent.clone(),
+        source_agent_name: item.source_agent_name.clone(),
+        superseded_by: item.superseded_by.clone(),
+        resolved_by: item.resolved_by.clone(),
+        conflicts_with: item.conflicts_with.clone(),
+        last_supported_at: item.last_supported_at,
+        updated_at: item.updated_at,
+        user_edited: item.user_edited,
+        cited,
+    })
+}
+
+/// Records an outcome the user confirmed, inside the caller's transaction,
+/// and closes only the open items named in `close`. Unlike a completion the
+/// user types ([`add_user_item`]), it resolves nothing by similarity: the
+/// draft being finished says nothing about its approval. Returns the stored
+/// wording and what undoes it.
+pub(crate) fn confirm_outcome(
+    conn: &Connection,
+    rules: &Exclusions,
+    outcome: &Outcome,
+    now: i64,
+) -> AppResult<(String, OutcomeUndo)> {
+    let kind = MemoryKind::Completed;
+    let text = user_text(outcome.text, rules)?;
+    let key = dedupe_key(&text);
+    let Some(project_key) = outcome.keys.first().filter(|_| !key.is_empty()) else {
+        return Err(AppError::InvalidInput(
+            "There is nothing to remember in that text.".into(),
+        ));
+    };
+    let known = items_of_kind(conn, outcome.keys, kind)?;
+    let item = known.iter().find(|item| item.dedupe_key == key).or(known
+        .iter()
+        .find(|item| Some(item.id.as_str()) == outcome.item_id));
+    let secret = tombstone_secret(conn)?;
+    let mut undo = OutcomeUndo {
+        status_after: kind.default_status().into(),
+        support_after: outcome.at,
+        ..Default::default()
+    };
+    if let Some(item) = item {
+        undo.item_id = item.id.clone();
+        undo.support_after = item.last_supported_at.max(outcome.at);
+        undo.before = Some(item_before(conn, item, &text)?);
+        if item.dedupe_key != key {
+            // The old wording was wrong; inference must not bring it back.
+            let old = hashed_key(&secret, &item.dedupe_key);
+            let kept: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_memory_tombstones
+                   WHERE project_key=?1 AND kind=?2 AND dedupe_key=?3)",
+                params![item.project_key, kind.as_str(), old],
+                |row| row.get(0),
+            )?;
+            if !kept {
+                tombstone(conn, item, now)?;
+                undo.tombstoned.push((item.project_key.clone(), old));
+            }
+        }
+        conn.execute(
+            "UPDATE project_memory_items SET text=?2,dedupe_key=?3,provenance='user_confirmed',
+               status=?4,certainty='high',source_agent=NULL,source_agent_name=NULL,
+               superseded_by=NULL,resolved_by=NULL,conflicts_with=NULL,last_supported_at=?5,
+               updated_at=?6,user_edited=MAX(user_edited,?7) WHERE id=?1",
+            params![
+                item.id,
+                text,
+                key,
+                undo.status_after,
+                undo.support_after,
+                now,
+                item.text != text
+            ],
+        )?;
+    } else {
+        undo.item_id = format!("mem-{}", Uuid::new_v4());
+        conn.execute(
+            "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+               status,certainty,created_at,last_supported_at,updated_at,user_edited)
+             VALUES(?1,?2,?3,?4,?5,'user_confirmed',?6,'high',?7,?8,?7,0)",
+            params![
+                undo.item_id,
+                project_key,
+                kind.as_str(),
+                text,
+                key,
+                undo.status_after,
+                now,
+                undo.support_after
+            ],
+        )?;
+    }
+    let hashed = hashed_key(&secret, &key);
+    {
+        let mut statement = conn.prepare(
+            "SELECT project_key,created_at FROM project_memory_tombstones
+             WHERE project_key IN (SELECT value FROM json_each(?1)) AND kind=?2 AND dedupe_key=?3",
+        )?;
+        let rows = statement.query_map(
+            params![serde_json::to_string(outcome.keys)?, kind.as_str(), hashed],
+            |row| Ok((row.get(0)?, hashed.clone(), row.get(1)?)),
+        )?;
+        undo.untombstoned = rows.collect::<Result<Vec<_>, _>>()?;
+    }
+    for (project, ..) in &undo.untombstoned {
+        untombstone(conn, project, kind, &key)?;
+    }
+    for event in outcome.events {
+        let added = conn.execute(
+            "INSERT OR IGNORE INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
+             SELECT ?1,'event',CAST(id AS TEXT),0 FROM activity_events WHERE id=?2",
+            params![undo.item_id, event],
+        )?;
+        if added > 0 {
+            undo.linked.push(*event);
+        }
+    }
+    for id in outcome.close {
+        let open = load(conn, id)?
+            .filter(|open| outcome.keys.contains(&open.project_key) && open.kind.is_open_kind())
+            .filter(|open| matches!(open.status.as_str(), "open" | "stale"))
+            .ok_or_else(|| {
+                AppError::InvalidInput("One of those open items changed. Look again.".into())
+            })?;
+        let change = StatusChange {
+            id: open.id,
+            before: (open.status, open.resolved_by),
+            after: ("resolved".into(), Some(undo.item_id.clone())),
+        };
+        set_resolution(conn, &change.id, &change.after, now)?;
+        undo.changed.push(change);
+    }
+    Ok((text, undo))
+}
+
+/// The user said a completion is not true (any more): it is hidden like a
+/// disputed item, and what it had resolved is open again.
+pub(crate) fn withdraw_outcome(
+    conn: &Connection,
+    item_id: &str,
+    now: i64,
+) -> AppResult<OutcomeUndo> {
+    let item = load(conn, item_id)?
+        .ok_or_else(|| AppError::InvalidInput("That memory item no longer exists.".into()))?;
+    let resolved = query_items(
+        conn,
+        &format!("SELECT {ITEM_COLUMNS} FROM project_memory_items WHERE resolved_by=?1"),
+        [item_id],
+    )?;
+    let undo = OutcomeUndo {
+        item_id: item.id.clone(),
+        before: Some(item_before(conn, &item, &item.text)?),
+        status_after: "disputed".into(),
+        support_after: item.last_supported_at,
+        changed: resolved
+            .into_iter()
+            .map(|open| StatusChange {
+                id: open.id,
+                before: (open.status, open.resolved_by),
+                after: ("open".into(), None),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    set_status(conn, &item.id, "disputed", now)?;
+    for change in &undo.changed {
+        set_resolution(conn, &change.id, &change.after, now)?;
+    }
+    Ok(undo)
+}
+
+fn set_resolution(
+    conn: &Connection,
+    id: &str,
+    (status, resolved_by): &(String, Option<String>),
+    now: i64,
+) -> AppResult<()> {
+    conn.execute(
+        "UPDATE project_memory_items SET status=?2,resolved_by=?3,updated_at=?4 WHERE id=?1",
+        params![id, status, resolved_by, now],
+    )?;
+    Ok(())
+}
+
+/// Writes back what an answer changed. `text` is the wording the answer
+/// stored; an item the user changed since is theirs and stays (an error),
+/// and an open item that moved on since is left as it is.
+pub(crate) fn undo_outcome(
+    conn: &Connection,
+    undo: &OutcomeUndo,
+    text: Option<&str>,
+    now: i64,
+) -> AppResult<()> {
+    let item = load(conn, &undo.item_id)?;
+    if item.as_ref().is_some_and(|item| {
+        item.status != undo.status_after || text.is_some_and(|text| text != item.text)
+    }) {
+        return Err(AppError::InvalidInput(
+            "You changed this in the project's memory since. Change it there.".into(),
+        ));
+    }
+    for change in &undo.changed {
+        let current = load(conn, &change.id)?.map(|open| {
+            // Going stale is not somebody's change.
+            let status = if open.status == "stale" {
+                "open".into()
+            } else {
+                open.status
+            };
+            (status, open.resolved_by)
+        });
+        if current.as_ref() == Some(&change.after) {
+            set_resolution(conn, &change.id, &change.before, now)?;
+        }
+    }
+    for event in &undo.linked {
+        conn.execute(
+            "DELETE FROM project_memory_evidence
+             WHERE item_id=?1 AND ref_kind='event' AND ref_id=?2",
+            params![undo.item_id, event.to_string()],
+        )?;
+    }
+    for (project, key) in &undo.tombstoned {
+        conn.execute(
+            "DELETE FROM project_memory_tombstones
+             WHERE project_key=?1 AND kind='completed' AND dedupe_key=?2",
+            params![project, key],
+        )?;
+    }
+    for (project, key, at) in &undo.untombstoned {
+        conn.execute(
+            "INSERT OR IGNORE INTO project_memory_tombstones(project_key,kind,dedupe_key,created_at)
+             VALUES(?1,'completed',?2,?3)",
+            params![project, key, at],
+        )?;
+    }
+    if let Some(item) = item {
+        match &undo.before {
+            Some(before) => {
+                let (text, key) = before
+                    .wording
+                    .clone()
+                    .unwrap_or((item.text, item.dedupe_key));
+                conn.execute(
+                    "UPDATE project_memory_items SET text=?2,dedupe_key=?3,provenance=?4,status=?5,
+                       certainty=?6,source_agent=?7,source_agent_name=?8,superseded_by=?9,
+                       resolved_by=?10,conflicts_with=?11,
+                       last_supported_at=CASE WHEN last_supported_at=?12 THEN ?13
+                         ELSE last_supported_at END,
+                       updated_at=?14,user_edited=?15 WHERE id=?1",
+                    params![
+                        item.id,
+                        text,
+                        key,
+                        before.provenance.as_str(),
+                        before.status,
+                        before.certainty.as_str(),
+                        before.source_agent,
+                        before.source_agent_name,
+                        before.superseded_by,
+                        before.resolved_by,
+                        before.conflicts_with,
+                        undo.support_after,
+                        before.last_supported_at,
+                        before.updated_at,
+                        before.user_edited
+                    ],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "DELETE FROM project_memory_evidence WHERE item_id=?1",
+                    [&item.id],
+                )?;
+                conn.execute("DELETE FROM project_memory_items WHERE id=?1", [&item.id])?;
+            }
+        }
+    }
+    reconcile_memory(conn)
+}
+
 // ---------------------------------------------------------------- reconcile
 
 /// Memory part of [`super::reconcile`]: every item not confirmed by the user
@@ -2189,7 +2578,8 @@ pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
             )?;
         }
     }
-    Ok(())
+    // Answers about outcomes keep no words whose source is gone.
+    review::forget_gone(conn)
 }
 
 // ------------------------------------------------------------------ reading
@@ -2387,6 +2777,28 @@ pub(crate) fn items_citing_searches(
         .filter(|(_, event)| super::evidence::is_search_event(event))
         .map(|(item, _)| item)
         .collect())
+}
+
+/// Deletes what was observed or inferred for another project from `events`,
+/// which now belong to `project` (a registry id; `None` for no project). What
+/// the user confirmed or an app reported is their own statement and stays.
+pub(crate) fn withdraw_moved(
+    conn: &Connection,
+    events: &[i64],
+    project: Option<&str>,
+) -> AppResult<usize> {
+    let withdrawn = conn.execute(
+        "DELETE FROM project_memory_items
+         WHERE provenance IN ('observed','inferred')
+           AND id IN (SELECT item_id FROM project_memory_evidence
+             WHERE ref_kind='event' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?1)))
+           AND project_key NOT IN (SELECT key FROM project_names WHERE project_id IS ?2)",
+        params![serde_json::to_string(events)?, project],
+    )?;
+    if withdrawn > 0 {
+        reconcile_memory(conn)?;
+    }
+    Ok(withdrawn)
 }
 
 /// Reads the evidence links of `items` (the newest [`MAX_EVIDENCE_PER_ITEM`]

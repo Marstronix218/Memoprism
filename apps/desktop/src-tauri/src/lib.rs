@@ -24,6 +24,7 @@ mod models;
 mod platform;
 mod prediction;
 mod private_browsing;
+mod progress;
 mod project_agents;
 mod project_registry;
 mod project_resources;
@@ -317,6 +318,18 @@ pub fn run() {
             commands::update_project_resource,
             commands::refresh_project_resource,
             commands::remove_project_resource,
+            commands::get_projects_progress,
+            commands::get_project_progress,
+            commands::get_unassigned_time,
+            commands::correct_project_time,
+            commands::edit_project_deliverable,
+            commands::answer_progress_review,
+            commands::undo_progress_review,
+            commands::get_progress_report,
+            commands::get_progress_handoff,
+            commands::preview_task_import,
+            commands::import_project_tasks,
+            commands::remove_project_tasks,
             commands::revoke_mcp_grant,
             commands::decide_mcp_request,
             commands::get_mcp_audit,

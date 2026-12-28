@@ -1233,7 +1233,7 @@ fn latest_activity(
     Ok((last, headline))
 }
 
-fn rules_of(conn: &Connection) -> AppResult<Exclusions> {
+pub(crate) fn rules_of(conn: &Connection) -> AppResult<Exclusions> {
     Ok(Exclusions::from_settings(&crate::db::read_settings(conn)?))
 }
 
@@ -1634,6 +1634,10 @@ pub(crate) fn delete_project(db: &Database, id: &str, forget_learned: bool) -> A
         // Explicit: connections without foreign keys enabled do not cascade.
         for table in [
             "work_session_overrides",
+            "activity_corrections",
+            "project_deliverables",
+            "progress_reviews",
+            "project_tasks",
             "project_associations",
             "project_resources",
             "project_events",
@@ -2157,12 +2161,48 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
          WHERE project_id=?1",
         params![source.id, target.id],
     )?;
-    // Memory: re-keyed to the target's name; a collision keeps the target's.
+    // Memory: re-keyed to the target's name; a collision keeps the target's,
+    // unless only the source's was confirmed by the user, or the target's
+    // outcome was taken back since.
+    let pairs = |only: &str| -> AppResult<Vec<(String, String)>> {
+        let mut statement = conn.prepare(&format!(
+            "SELECT s.id,t.id FROM project_memory_items t
+             JOIN project_memory_items s ON s.kind=t.kind AND s.dedupe_key=t.dedupe_key
+             WHERE t.project_key=?2 AND s.project_key<>?2 {only}
+               AND s.project_key IN (SELECT value FROM json_each(?1))"
+        ))?;
+        let rows = statement.query_map(params![json_keys, target_key], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let outranking = "AND s.provenance='user_confirmed' AND (t.provenance<>'user_confirmed'
+          OR (t.kind='completed' AND t.status<>'recorded' AND s.status='recorded'))";
+    let mut replaced = HashSet::new();
+    for (kept, dropped) in pairs(outranking)? {
+        // Two old names of the source can both say it; the first stays.
+        if replaced.insert(dropped.clone()) {
+            crate::progress::review::follow_item(conn, &dropped, &kept)?;
+        }
+    }
+    let replaced = serde_json::to_string(&replaced)?;
+    for (table, column) in [
+        ("project_memory_evidence", "item_id"),
+        ("project_memory_items", "id"),
+    ] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1))"),
+            [&replaced],
+        )?;
+    }
     conn.execute(
         "UPDATE OR IGNORE project_memory_items SET project_key=?2
          WHERE project_key IN (SELECT value FROM json_each(?1))",
         params![json_keys, target_key],
     )?;
+    for (dropped, kept) in pairs("")? {
+        crate::progress::review::follow_item(conn, &dropped, &kept)?;
+    }
     let leftover = "SELECT id FROM project_memory_items
          WHERE project_key IN (SELECT value FROM json_each(?1)) AND project_key<>?2";
     conn.execute(
@@ -2193,10 +2233,27 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
          WHERE project_key IN (SELECT value FROM json_each(?1))",
         params![json_keys, target_key, target.name],
     )?;
-    for table in ["work_session_overrides", "project_resources"] {
+    for table in [
+        "work_session_overrides",
+        "project_resources",
+        "activity_corrections",
+    ] {
         conn.execute(
             &format!("UPDATE {table} SET project_id=?2 WHERE project_id=?1"),
             params![source.id, target.id],
+        )?;
+    }
+    crate::progress::tasks::merge_in(conn, &source.id, &source.name, &target.id)?;
+    crate::progress::review::merge_in(conn, &source.id, &target.id)?;
+    // Where both name the same deliverable, the target's stays.
+    for table in ["project_deliverables", "progress_reviews"] {
+        conn.execute(
+            &format!("UPDATE OR IGNORE {table} SET project_id=?2 WHERE project_id=?1"),
+            params![source.id, target.id],
+        )?;
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE project_id=?1"),
+            [&source.id],
         )?;
     }
     conn.execute(
@@ -2280,7 +2337,9 @@ pub(crate) fn merge_projects(
 // ------------------------------------------------------------ sessions
 
 /// Assigns a work session to an active project, or to none (`None`). The
-/// stored session changes now; the override keeps it through rebuilds.
+/// stored session changes now; the override keeps it through rebuilds. When
+/// single events of it were corrected before, the move is stored on its
+/// events instead, so the latest answer wins for all of them.
 pub(crate) fn reassign_work_session(
     db: &Database,
     session_id: &str,
@@ -2309,12 +2368,32 @@ pub(crate) fn reassign_work_session(
             }
             None => None,
         };
-        conn.execute(
-            "INSERT INTO work_session_overrides(session_id,project_id,created_at) VALUES(?1,?2,?3)
-             ON CONFLICT(session_id) DO UPDATE SET project_id=excluded.project_id,
-               created_at=excluded.created_at",
-            params![session_id, project.as_ref().map(|row| &row.id), now],
+        let project_id = project.as_ref().map(|row| row.id.as_str());
+        let events = {
+            let mut statement = conn.prepare(
+                "SELECT event_id FROM work_session_events
+                 WHERE session_id=?1 AND attribution<>'interruption'",
+            )?;
+            let rows = statement.query_map([session_id], |row| row.get::<_, i64>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let corrected: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM activity_corrections WHERE project_set=1
+               AND event_id IN (SELECT value FROM json_each(?1)))",
+            [serde_json::to_string(&events)?],
+            |row| row.get(0),
         )?;
+        if corrected {
+            crate::progress::correct_events_in(conn, &events, project_id, now)?;
+        } else {
+            conn.execute(
+                "INSERT INTO work_session_overrides(session_id,project_id,created_at) VALUES(?1,?2,?3)
+                 ON CONFLICT(session_id) DO UPDATE SET project_id=excluded.project_id,
+                   created_at=excluded.created_at",
+                params![session_id, project_id, now],
+            )?;
+            crate::intelligence::memory_store::withdraw_moved(conn, &events, project_id)?;
+        }
         conn.execute(
             "UPDATE work_sessions SET project_key=?2, project_name=?3, updated_at=?4 WHERE id=?1",
             params![

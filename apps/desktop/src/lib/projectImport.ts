@@ -1,7 +1,7 @@
 import { parseMail } from "./importMail";
 import { importTable } from "./importTable";
 
-export type ImportSource = "Email" | "Google Drive" | "Notion" | "Meeting notes";
+export type ImportSource = "Email" | "Google Drive" | "Notion" | "Meeting notes" | "Task list";
 export interface ImportDraft { title: string; text: string }
 export const IMPORT_LIMIT = 200_000;
 export const HIGHLIGHT_LIMIT = 16;
@@ -23,9 +23,10 @@ export function readExport(source: ImportSource, path: string, base64: string): 
     throw new Error("Save the file as UTF-8 or paste its text here.");
   }
   if (!text.trim() || text.includes("\0")) throw new Error("Choose a file containing readable text.");
-  if (extension === "csv" || extension === "tsv") text = importTable(text, extension === "csv" ? "," : "\t");
+  // A task list keeps its columns until the user has said what they mean.
+  if (source !== "Task list" && (extension === "csv" || extension === "tsv")) text = importTable(text, extension === "csv" ? "," : "\t");
   let title = file.replace(/\.[^.]+$/, "");
-  if (source === "Notion") {
+  if (source === "Notion" || source === "Task list") {
     // Notion appends the page id to its exported filenames.
     title = title.replace(/\s+[0-9a-f]{32}$/i, "");
     title = text.match(/^#\s+(.+)$/m)?.[1]?.trim() || title;

@@ -1,0 +1,84 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../../App";
+import { resetProjectsView } from "../../hooks/useProjectProgress";
+import { clearResourceCache } from "../../hooks/useResource";
+import { api } from "../../lib/api";
+
+async function openOverview(id = "prj_portfolio") {
+  window.location.hash = `#/projects/${id}`;
+  const view = render(<App />);
+  const section = await screen.findByRole("region", { name: "Time and progress" });
+  return { ...view, section: within(section) };
+}
+
+describe("time and progress on a project's Overview", () => {
+  beforeEach(() => {
+    resetProjectsView();
+    clearResourceCache();
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+  });
+
+  it("shows the same figures as the project's row on Projects", async () => {
+    const row = (await api.projectsProgress("7d")).projects.find((item) => item.projectId === "prj_portfolio")!;
+    const { section } = await openOverview();
+    expect(row.seconds).toBe(175 * 60);
+    expect(await section.findByText("2h 55m")).toBeVisible();
+    fireEvent.click(section.getByRole("radio", { name: "Today" }));
+    expect(await section.findByText(/recorded · /)).toHaveTextContent("1h 30m");
+  });
+
+  it("answers a question here, keeps approval open and takes the answer back", async () => {
+    const { section } = await openOverview();
+    fireEvent.click(await screen.findByRole("button", { name: "Review: Is the case study draft finished?" }));
+    expect(screen.getByRole("checkbox", { name: "Client approval of the case study" })).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, it's finished" }));
+    const outcomes = section.getByRole("region", { name: "What moved forward" });
+    expect(await within(outcomes).findByText("Case study draft finished")).toBeVisible();
+    expect((await api.projectProgress("prj_portfolio", "7d")).open.map((item) => item.text)).toEqual(["Client approval of the case study"]);
+    const open = screen.getByRole("heading", { name: "Still open" }).closest("section")!;
+    expect(open).toHaveTextContent("Client approval of the case study");
+    expect(open).not.toHaveTextContent("Finish case study draft");
+    fireEvent.click(screen.getByRole("button", { name: /^Undo: You confirmed/ }));
+    await waitFor(() => expect(within(outcomes).queryByText("Case study draft finished")).not.toBeInTheDocument());
+    expect(open).toHaveTextContent("Finish case study draftTask list · Launch plan");
+  });
+
+  it("shows an imported list with its age and own words, and removes only the copy after asking", async () => {
+    const remove = vi.spyOn(api, "removeProjectTasks");
+    const { section } = await openOverview();
+    const tasks = within(await section.findByRole("region", { name: "Imported tasks" }));
+    expect(tasks.getByText(/2 tasks, 1 marked done in the list · as of/)).toBeInTheDocument();
+    expect(tasks.getByText("1 of 2")).toBeVisible();
+    fireEvent.click(tasks.getByText("Launch plan"));
+    fireEvent.click(tasks.getByRole("button", { name: "Remove list" }));
+    expect(remove).not.toHaveBeenCalled();
+    fireEvent.click(tasks.getByRole("button", { name: "Remove" }));
+    expect(await tasks.findByText(/Already keep tasks elsewhere/)).toBeVisible();
+  });
+
+  it("asks before it drops an edited update, but not once it was copied", async () => {
+    const { section } = await openOverview();
+    fireEvent.click(await section.findByRole("button", { name: "Prepare an update" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Prepare an update for Portfolio Website" }));
+    const text = dialog.getByRole("textbox", { name: "Update text" });
+    await waitFor(() => expect(text).not.toHaveValue(""));
+    fireEvent.change(text, { target: { value: "My words" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Keep editing" }));
+    expect(text).toHaveValue("My words");
+    fireEvent.click(dialog.getByRole("button", { name: "Copy update" }));
+    await dialog.findByRole("button", { name: "Copied" });
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("keeps the rest of the page when recorded work can't load", async () => {
+    vi.spyOn(api, "projectProgress").mockRejectedValueOnce(new Error("Busy."));
+    const { section } = await openOverview();
+    expect(await section.findByRole("alert")).toHaveTextContent("Couldn't load recorded work: Busy.");
+    expect(screen.getByRole("heading", { name: "Still open" })).toBeVisible();
+    fireEvent.click(section.getByRole("button", { name: "Try again" }));
+    expect(await section.findByText("2h 55m")).toBeVisible();
+  });
+});

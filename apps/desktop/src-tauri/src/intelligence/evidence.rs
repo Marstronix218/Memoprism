@@ -101,6 +101,9 @@ pub(crate) struct EvidenceSet {
     pub topics: Vec<EventTopics>,
     /// Newest first.
     pub segments: Vec<EvidenceSegment>,
+    /// The user's corrections of single events: event id → index of the
+    /// project it belongs to, or `None` for no project. They beat any match.
+    pub corrected: HashMap<i64, Option<usize>>,
 }
 
 /// Allowed evidence for `[start, end]` under the current exclusions.
@@ -223,6 +226,7 @@ impl EvidenceSet {
             events,
             topics,
             segments,
+            corrected: HashMap::new(),
         }
     }
 }

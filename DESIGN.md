@@ -87,7 +87,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 | Natural-language recall | High | Expected in the category and useful once evidence retrieval is strong |
 | Cross-provider context handoff | Highest | Creates a defensible role outside any single assistant |
 | Profile/memory inspection and correction | Highest | Essential for trust and better than opaque personalization |
-| Time tracking reports and billing | Low / non-goal | Mature competitors already own this use case |
+| Recorded time per project, automatically | Supporting | Shows where each project stands without a timer or a second task list |
+| Timesheets, billing and productivity reports | Non-goal | Mature competitors already own this use case |
 | Autonomous actions | Bounded, permissioned | Implemented as four local adapters with per-action approval, revocable grants, verification, undo, and a kill switch; external, destructive, and repository-changing actions remain unavailable |
 
 ## Brand
@@ -154,21 +155,24 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 1. Memoprism suggests a short fact ("Planning a trip to Tokyo") only when activity on at least two different days supports it.
 2. The user answers **Yes**, **Edit** or **No** on Now or under About you. **Why this?** shows the activity and its dates. Ignoring a suggestion never counts as yes.
 3. Yes shares the fact with agents allowed to read the profile, and the card says so before the user answers.
-4. No is durable: the same fact, or a reworded one, is not suggested again.
-5. An approved fact that went quiet stops being shared and asks **Still true?**: a plan after 30 days without supporting activity, an interest, skill or routine after 90, a preference after 180. A plan also asks the day after the last day the user gave it. Decisions stay until the user changes or removes them.
-6. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
-7. After a Yes to a plan or preference, one optional question asks “Why did you choose this?”, and for a plan also “When does it end?”. Once there is a reason, a second field asks what they decided against. Skills are not asked about, since learning something is rarely a choice between options; a reason can still be added by editing. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
-8. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same shared part. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
-9. Personal decisions are about the user. Decisions about a project stay on that project’s page, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
-10. AI apps get what fits their question, not the whole list, and **See what an app gets** shows the exact text for one app and topic. Ask and Search in the app use the same approved facts and decisions.
-11. Before the first fact, Now says what will appear, when, and what it depends on.
+4. Under About you, approved facts, decisions and notes sit on one sheet with a row per kind: plans, preferences, interests, skills, routines, decisions, notes. Kinds without a fact are left out. A fact is one line, its usual opening (“Interested in”) quieter than its subject; pressing it opens **Why this?**, when it was approved, Edit and Delete.
+5. No is durable: the same fact, or a reworded one, is not suggested again.
+6. An approved fact that went quiet stops being shared and asks **Still true?**: a plan after 30 days without supporting activity, an interest, skill or routine after 90, a preference after 180. A plan also asks the day after the last day the user gave it. Decisions stay until the user changes or removes them.
+7. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
+8. After a Yes to a plan or preference, one optional question asks “Why did you choose this?”, and for a plan also “When does it end?”. Once there is a reason, a second field asks what they decided against. Skills are not asked about, since learning something is rarely a choice between options; a reason can still be added by editing. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
+9. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same shared part. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
+10. Personal decisions are about the user. Decisions about a project stay on that project’s page, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
+11. AI apps get what fits their question, not the whole list, and **See what an app gets** shows the exact text for one app and topic. Ask and Search in the app use the same approved facts and decisions.
+12. Before the first fact, Now says what will appear, when, and what it depends on.
 
 ### Weekly workflow
 
-1. Review “What moved” by project/thread, not by app.
-2. Inspect completed, advancing, stalled, and newly discovered threads.
-3. Confirm or correct durable memory.
-4. Export a short weekly brief if desired.
+1. Open **Projects**: recorded time, what changed, the present state and the next open item, project by project. The range is today, the last 7 days or the last 30, compared with the same stretch before it.
+2. Expand a project to see the work behind its time, by work type and by deliverable. Move or rename what Memoprism got wrong; a correction holds.
+3. Answer the few questions about work that may be finished. Confirming one outcome never closes delivery or approval.
+4. Prepare a weekly review: choose projects and sections, edit the text, copy it. For one project, prepare an update for the tracker you already use. Memoprism sends nothing and never claims a tracker changed.
+
+Time says where work happened, never how well or how far along it is. There is no completion percentage, score or billable total. A count of tasks appears only for an imported list, which it names.
 
 ### Failure and trust workflow
 
@@ -185,7 +189,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - **Now** — use and retrieve current context: where you left off, ask/search, and a brief for your AI
   - **About you** — the profile, second in the sidebar, in three parts with one sharing rule each: Waiting for you (not shared), Shared with your AI apps, Only on this Mac
   - **Search** — one box that lists what matches and answers when the local model is ready
-  - **Projects** — each project’s page, with everything Memoprism knows about it
+  - **Projects** — all projects compared over one period, and each project’s page with everything Memoprism knows about it. A toggle beside the entry lists up to six active projects (pinned first, then recent) under it; the list starts closed and stays as the user leaves it
   - **AI apps** — which apps are connected, what each can read, and what they asked for
   - **Activity** — raw observations, plus the Attention tab for suggestions and patterns
   - **Settings** — grouped into Recording, Privacy and Advanced
@@ -207,7 +211,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ## Design principles
 
-1. **Continuity before analytics.** Lead with what the user can continue, not telemetry about the past.
+1. **Continuity before analytics.** Lead with what the user can continue, not telemetry about the past. Time on Projects is there to show which work moved, next to what is still open.
 2. **Minimum necessary signal.** Product value must not depend on screen, audio, keystroke, or page-body capture.
 3. **Evidence before confidence theater.** Show why an inference exists; avoid unexplained percentages and certainty labels.
 4. **User truth outranks model inference.** Corrections persist and remain visually distinct.
@@ -250,6 +254,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - MemoryClaim with observed/inferred/user-authored states
   - Facts about you: the review card on Now (Yes, Edit, No, Why this?) the optional why question after a Yes, and About you with suggested, confirmed and Still true? facts, decisions and earlier decisions
   - Copy my profile: for AI apps that can’t connect; shows exactly what will be copied, lets the user trim it, and copies on their press
+  - Projects comparison: one row per project on one time scale, by work type, by deliverable or against the period before. Every bar has its numbers in text, and colour never carries meaning alone
+  - Review queue: may this be finished? Yes (editable), Still working, Dismiss, each with Undo that outlives a restart
+  - Weekly review and Project update: choices, claims with their sources, one editable text, Copy
   - FirstRevealReview for confirm/rename/merge/discard
   - Approval dialog: one sentence naming the app and what it wants, the facts it could read, one highlighted button (the narrowest answer)
   - UndoBar: at the bottom of the window, up to three offers, held open while the pointer or focus is on it
@@ -260,6 +267,8 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
   - Fact: suggested, confirmed, still true?, removed
   - Decision: current, earlier (changed), removed
   - Context packet: built-in assistant, clipboard, MCP/API destination (future)
+  - Project: its lifecycle (active, suggested, archived) is never mixed with the state of its work (review needed, blocked, waiting, testing, in progress, no recorded activity)
+  - Outcome: seen in activity, recorded by its source, from a task list, reported by an app, guessed, confirmed by the user
   - Evidence: locally available, excluded, expired, unavailable
 - Token/component ownership: extend `apps/desktop/src/App.css` variables initially; do not add a second design-system dependency during alpha validation.
 
@@ -340,8 +349,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 - Screenshot/OCR/audio capture
 - Team monitoring
 - Billing/timesheets
+- Signing in to trackers, or changing them
 - Broad autonomous actions
-- More dashboard charts
+- Charts beyond the Projects comparison
 
 ## Open questions
 

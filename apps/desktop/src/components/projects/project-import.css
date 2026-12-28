@@ -16,3 +16,11 @@
 .project-sources li p { margin: var(--space-1) 0; color: var(--text); font-size: var(--text-sm); }
 .project-sources li small { font-size: inherit; font-weight: var(--weight-medium); color: var(--blue); }
 .project-sources li button.now-link { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.task-import-target { display: grid; gap: var(--space-3); }
+.task-import-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: var(--space-3); }
+.task-import-rows { list-style: none; margin: 0; padding: 0; }
+.task-import-rows li { display: grid; gap: var(--space-1); padding: var(--space-2) 0; border-top: 1px solid var(--line); }
+.task-import-rows li > small { padding-left: 28px; color: var(--text-3); }
+.task-import-rows li > small.is-new, .task-import-rows li > small.is-updated { color: var(--blue); }
+.task-import-rows li > small.is-ambiguous { color: var(--orange); }
+.task-import-rows li.is-left-out { opacity: .7; }

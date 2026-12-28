@@ -58,6 +58,7 @@ use crate::{
         reopenable_web_url, RuntimeStatus,
     },
     prediction::{self, PredictionDashboard, PredictionHistoryItem},
+    progress::{self, PeriodKey},
     threading::semantic_topics,
     undo::Change,
 };
@@ -5001,6 +5002,179 @@ pub async fn refresh_project_resource(
 pub async fn remove_project_resource(id: String, state: State<'_, AppState>) -> AppResult<()> {
     project_write(&state, move |db| {
         crate::project_resources::remove_resource(db, &id)
+    })
+    .await
+}
+
+// ------------------------------------------------------------ project progress
+
+/// Runs a progress read off the main thread, at the present time.
+async fn progress_read<T: Send + 'static>(
+    state: &State<'_, AppState>,
+    work: impl FnOnce(&Database, i64) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let db = state.db.clone();
+    blocking(move || work(&db, Utc::now().timestamp())).await
+}
+
+/// Every project's time, changes and open questions over one range. For the
+/// app only: no agent tool returns totals across projects.
+#[tauri::command]
+pub async fn get_projects_progress(
+    range: Option<PeriodKey>,
+    state: State<'_, AppState>,
+) -> AppResult<progress::overview::ProjectsProgress> {
+    progress_read(&state, move |db, now| {
+        progress::overview::load(db, range.unwrap_or_default(), now)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_project_progress(
+    project_id: String,
+    range: Option<PeriodKey>,
+    state: State<'_, AppState>,
+) -> AppResult<progress::overview::ProjectDetail> {
+    progress_read(&state, move |db, now| {
+        progress::overview::detail(db, &project_id, range.unwrap_or_default(), now)
+    })
+    .await
+}
+
+/// Recorded work without a project, to be assigned.
+#[tauri::command]
+pub async fn get_unassigned_time(
+    range: Option<PeriodKey>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<progress::time::TimeBlock>> {
+    progress_read(&state, move |db, now| {
+        progress::overview::unassigned(db, range.unwrap_or_default(), now)
+    })
+    .await
+}
+
+/// Moves recorded time to another project, deliverable or work type.
+/// Returns the id that undoes it.
+#[tauri::command]
+pub async fn correct_project_time(
+    correction: progress::deliverables::TimeCorrection,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let undo = project_write(&state, move |db| {
+        progress::deliverables::correct_time(db, &correction, Utc::now().timestamp())
+    })
+    .await?;
+    Ok(state.undo.keep(Change::Time(undo)))
+}
+
+/// Renames, merges or dismisses a deliverable. Returns the id that undoes it.
+#[tauri::command]
+pub async fn edit_project_deliverable(
+    project_id: String,
+    deliverable_id: String,
+    edit: progress::deliverables::DeliverableEdit,
+    state: State<'_, AppState>,
+) -> AppResult<String> {
+    let undo = project_write(&state, move |db| {
+        progress::deliverables::edit_deliverable(
+            db,
+            &project_id,
+            &deliverable_id,
+            &edit,
+            Utc::now().timestamp(),
+        )
+    })
+    .await?;
+    Ok(state.undo.keep(Change::Time(undo)))
+}
+
+/// Stores the user's answer to a suggested outcome. Under the policy lock: a
+/// confirmed outcome becomes project memory, which agents may read.
+#[tauri::command]
+pub async fn answer_progress_review(
+    candidate_id: String,
+    answer: progress::review::ReviewAnswer,
+    state: State<'_, AppState>,
+) -> AppResult<progress::review::ReviewDecision> {
+    project_write(&state, move |db| {
+        progress::review::answer(db, &candidate_id, &answer, Utc::now().timestamp())
+    })
+    .await
+}
+
+/// Takes an answer back, also one given before a restart.
+#[tauri::command]
+pub async fn undo_progress_review(
+    decision_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        progress::review::undo(db, &decision_id, Utc::now().timestamp())
+    })
+    .await
+}
+
+/// The daily or weekly review of the selected projects and sections. Nothing
+/// leaves the Mac unless the user copies it.
+#[tauri::command]
+pub async fn get_progress_report(
+    request: progress::report::ReportRequest,
+    state: State<'_, AppState>,
+) -> AppResult<progress::report::ProgressReport> {
+    progress_read(&state, move |db, now| {
+        progress::report::report(db, &request, now)
+    })
+    .await
+}
+
+/// One project's update for an assistant or the clipboard. Stores and sends nothing.
+#[tauri::command]
+pub async fn get_progress_handoff(
+    request: progress::report::HandoffRequest,
+    state: State<'_, AppState>,
+) -> AppResult<progress::report::Handoff> {
+    progress_read(&state, move |db, now| {
+        progress::report::handoff(db, &request, now)
+    })
+    .await
+}
+
+/// What importing a task list would add or change. Stores nothing.
+#[tauri::command]
+pub async fn preview_task_import(
+    project_id: String,
+    source: String,
+    rows: Vec<progress::tasks::TaskRow>,
+    state: State<'_, AppState>,
+) -> AppResult<progress::tasks::TaskImportPreview> {
+    progress_read(&state, move |db, _| {
+        progress::tasks::preview(db, &project_id, &source, &rows)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_project_tasks(
+    project_id: String,
+    source: String,
+    rows: Vec<progress::tasks::TaskRow>,
+    state: State<'_, AppState>,
+) -> AppResult<progress::tasks::TaskList> {
+    project_write(&state, move |db| {
+        progress::tasks::import(db, &project_id, &source, &rows, Utc::now().timestamp())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn remove_project_tasks(
+    project_id: String,
+    source: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    project_write(&state, move |db| {
+        progress::tasks::remove(db, &project_id, &source)
     })
     .await
 }

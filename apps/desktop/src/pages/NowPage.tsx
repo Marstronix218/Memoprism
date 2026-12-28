@@ -1,5 +1,5 @@
 import {
-  AppWindow, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, Copy, Eye, FileText, Folder, FolderPlus, GitCompareArrows, Globe,
+  AppWindow, ArrowUp, ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, CircleCheck, CircleHelp, ClipboardCheck, Copy, Eye, FileText, Folder, FolderPlus, GitCompareArrows, Globe,
   Heart, History, Inbox, KeyRound, Lightbulb, Link2, OctagonAlert, Paperclip, Pin, Plus, RotateCcw, Ruler, ScanText, Search, Signpost, SquarePen, StickyNote, Target,
   UserCheck, X, type LucideIcon,
 } from "lucide-react";
@@ -52,6 +52,8 @@ import type {
   ProjectMemory,
   ProjectMemoryItem,
   ProjectRecord,
+  ProjectsProgress,
+  ReviewCandidate,
   WorkSearchHit,
   WorkSearchResult,
   WorkThread,
@@ -89,6 +91,8 @@ export function requestAskFocus() {
 export function NowPage() {
   const chatting = useConversation().length > 0;
   const activity = useNowActivity();
+  // Next steps and questions only add to what is here, so a failure stays quiet; Projects reports it.
+  const progress = useResource(() => api.projectsProgress("7d"), [], "projects-progress:7d").data;
   return (
     <div className={`page now-page home-page${chatting ? " is-chatting" : ""}`}>
       <header className="now-header">
@@ -97,10 +101,10 @@ export function NowPage() {
       </header>
       <AskPanel activity={activity.data} />
       {!chatting && <RecentWork activity={activity} />}
-      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} />
+      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} />
       {!chatting && <FactsToReview />}
       {!chatting && <FirstFactsNote />}
-      <HomeMemory />
+      <HomeMemory reviews={progress?.reviews ?? []} />
       <LabsPrediction />
     </div>
   );
@@ -124,7 +128,7 @@ export function continueWorking(projects: ProjectRecord[]): ProjectRecord[] {
     .slice(0, CONTINUE_LIMIT);
 }
 
-function ContinueWorking({ showingRecent }: { showingRecent: boolean }) {
+function ContinueWorking({ showingRecent, progress }: { showingRecent: boolean; progress?: ProjectsProgress }) {
   const { projects } = useAppStatus();
   const capture = useCaptureSummary();
   const now = useNow(60_000);
@@ -164,14 +168,21 @@ function ContinueWorking({ showingRecent }: { showingRecent: boolean }) {
       ) : (
         <>
           <ul ref={cardsRef} className="home-cards" data-count={list.length}>
-            {list.map((project, index) => (
+            {list.map((project, index) => {
+              const next = progress?.projects.find((row) => row.projectId === project.id)?.next;
+              return (
               <li key={project.id} className={`home-card${index === 0 ? " is-featured" : ""}`}>
                 <ProjectMark project={project} size={index === 0 ? "lg" : "md"} />
                 <div className="home-card-title">
                   <a className="card-link" href={projectHref(project.id)} title={project.name}>{project.name}</a>
                   <small>{project.lastActiveAt ? relativeSeconds(project.lastActiveAt, now) : "No activity linked yet"}</small>
                 </div>
-                {project.latestHeadline && <p className="home-card-latest" title={project.latestHeadline}>{project.latestHeadline}</p>}
+                {(project.latestHeadline || next) && (
+                  <div className="home-card-latest">
+                    {project.latestHeadline && <p title={project.latestHeadline}>{project.latestHeadline}</p>}
+                    {next && <p className="home-card-next" title={next.text}><small>Still open: </small><span>{next.text}</span></p>}
+                  </div>
+                )}
                 <button
                   type="button"
                   className="home-card-brief"
@@ -183,7 +194,8 @@ function ContinueWorking({ showingRecent }: { showingRecent: boolean }) {
                   <Copy size={14} aria-hidden="true" />Prepare an AI brief
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
           {briefed && (
             <div id={briefId} className="home-brief" role="group" aria-labelledby={`${briefId}-title`}>
@@ -220,9 +232,9 @@ function CaptureNote() {
 
 /* Needs your attention and Recently remembered ----------------------------- */
 
-type AttentionKind = "request" | "suggestion" | "conflict" | "update";
+type AttentionKind = "request" | "progress" | "suggestion" | "conflict" | "update";
 
-const ATTENTION_ICONS: Record<AttentionKind, LucideIcon> = { request: KeyRound, suggestion: FolderPlus, conflict: GitCompareArrows, update: Inbox };
+const ATTENTION_ICONS: Record<AttentionKind, LucideIcon> = { request: KeyRound, progress: ClipboardCheck, suggestion: FolderPlus, conflict: GitCompareArrows, update: Inbox };
 
 interface AttentionItem {
   id: string;
@@ -237,26 +249,35 @@ function count(value: number, one: string, many = `${one}s`): string {
 }
 
 /**
- * Only what the user can act on: agent requests to approve, suggested projects
- * to review, memory that conflicts, and agent updates from the last week. Agent
+ * Only what the user can act on: agent requests to approve, outcomes to
+ * confirm, suggested projects to review, memory that conflicts, and agent updates from the last week. Agent
  * reports carry no reviewed state, so they count as new for seven days.
  */
-export function attentionItems({ projects, pending, reports, memory, nowSeconds }: {
+export function attentionItems({ projects, pending, reports, memory, reviews = [], nowSeconds }: {
   projects: ProjectRecord[];
   pending: McpRequest[];
   reports: AgentProjectReport[];
   memory: ProjectMemory[];
+  reviews?: ReviewCandidate[];
   nowSeconds: number;
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (pending.length) {
     items.push({ id: "agent-requests", kind: "request", text: `${count(pending.length, "AI app request")} waiting for your approval`, href: "#/agents", action: "Review" });
   }
+  const active = projects.filter((project) => project.status === "active");
+  // The page and the list of projects load apart, so a question may name one that just left.
+  const asked = reviews.flatMap((review) => active.filter((project) => project.id === review.projectId).map((project) => ({ review, project })));
+  if (asked.length === 1) {
+    const [{ review, project }] = asked;
+    items.push({ id: "progress", kind: "progress", text: `${project.name}: ${review.question}`, href: projectHref(project.id), action: "Review" });
+  } else if (asked.length) {
+    items.push({ id: "progress", kind: "progress", text: `${asked.length} possible project updates to check`, href: "#/projects", action: "Review" });
+  }
   const suggested = projects.filter((project) => project.status === "suggested").length;
   if (suggested) {
     items.push({ id: "suggestions", kind: "suggestion", text: `Memoprism noticed ${count(suggested, "possible project")}`, href: "#/projects", action: "Review" });
   }
-  const active = projects.filter((project) => project.status === "active");
   for (const entry of memory) {
     const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
     const conflicts = entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status)).length;
@@ -314,7 +335,7 @@ const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> 
 const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
 
 /** Both read project memory, so they share one request. */
-function HomeMemory() {
+function HomeMemory({ reviews }: { reviews: ReviewCandidate[] }) {
   const { projects, mcp } = useAppStatus();
   const memory = useResource(() => api.projectMemory(), [], "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
@@ -326,6 +347,7 @@ function HomeMemory() {
     pending: mcp.data?.pending ?? [],
     reports: reports.data ?? [],
     memory: memory.data ?? [],
+    reviews,
     nowSeconds,
   });
   const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);

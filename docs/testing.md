@@ -58,6 +58,12 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   are served by any tool, reasons only from the user, changed decisions,
   relevance to a query, exclusions and hidden projects in every field, deletion
   and migration.
+- Project progress: each second counted once across overlaps and projects,
+  midnight and DST, partial comparisons and missing coverage; corrections, undo
+  and restarts; that an exported file alone never completes anything; task list
+  re-imports; one-project updates without other projects or totals; removal on
+  exclusion and deletion. `progress/journey.rs` follows one example from
+  recorded windows to the review.
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
@@ -67,7 +73,9 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
 A robot opens the desktop app on a Mac and clicks through it: setup, Now, About
 you, Ask, Settings, closing the window, opening it again and deleting
 everything. It checks the screen and the database after each step and saves
-pictures.
+pictures. A second run (`e2e/progress.e2e.ts`) follows two projects without a
+model: recorded time, a correction, a task list, a confirmed draft, the weekly
+review, a project update and undo, with restarts in between.
 
 ```sh
 npm run test:app                 # builds the test copy first

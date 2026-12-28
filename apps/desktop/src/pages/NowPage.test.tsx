@@ -93,8 +93,9 @@ function report(overrides: Partial<AgentProjectReport>): AgentProjectReport {
 
 async function renderNow() {
   window.location.hash = "#/dashboard";
-  render(<App />);
+  const view = render(<App />);
   await screen.findByRole("heading", { level: 2, name: "Continue working" });
+  return view;
 }
 
 function section(name: string) {
@@ -439,6 +440,34 @@ describe("Now: needs your attention", () => {
     await waitFor(() => expect(api.projectMemory).toHaveBeenCalled());
 
     expect(screen.queryByRole("heading", { name: "Needs your attention" })).not.toBeInTheDocument();
+  });
+
+  it("asks one possible outcome by name, counts several, and drops one whose project left the list", async () => {
+    const [review] = (await api.projectsProgress("7d")).reviews;
+    const progress = async (...projectIds: string[]) => ({ ...(await previewProgress), reviews: projectIds.map((projectId, index) => ({ ...review, id: `r${index}`, projectId })) });
+    const previewProgress = api.projectsProgress("7d");
+    const load = vi.spyOn(api, "projectsProgress").mockResolvedValue(await progress("prj_atlas", "prj_gone"));
+    const first = await renderNow();
+    const link = await screen.findByRole("link", { name: "Review: Atlas: Is the case study draft finished?" });
+    expect(link).toHaveAttribute("href", "#/projects/prj_atlas");
+    first.unmount();
+    clearResourceCache();
+    load.mockResolvedValue(await progress("prj_atlas", "prj_quiet"));
+    await renderNow();
+    expect(await screen.findByRole("link", { name: "Review: 2 possible project updates to check" })).toHaveAttribute("href", "#/projects");
+  });
+
+  it("shows a project's next open item, and nothing extra when progress can't load", async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([project("prj_portfolio", "Portfolio Website", { lastActiveAt: nowSeconds() - 600 })]);
+    const first = await renderNow();
+    expect(await within(section("Continue working")).findByText("Client approval of the case study")).toBeVisible();
+    first.unmount();
+    clearResourceCache();
+    vi.spyOn(api, "projectsProgress").mockRejectedValue(new Error("Busy"));
+    await renderNow();
+    expect(await within(section("Continue working")).findByText("Portfolio Website")).toBeVisible();
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Still open:")).not.toBeInTheDocument();
   });
 
   it("lists AI app requests, suggested projects, memory conflicts and last week's AI app updates, each linking to where to act", async () => {

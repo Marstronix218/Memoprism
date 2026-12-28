@@ -179,6 +179,7 @@ step("About you: shows what is shared and what still waits, and takes a note", a
   await app.press("Save decision");
   await app.see("Decision saved.");
   await app.see("Use oak for the counters", `[aria-labelledby="profile-shared-title"]`);
+  await app.browser.$("#profile-shared-title").scrollIntoView({ block: "start" });
   await picture("06-about-you");
 });
 
@@ -218,7 +219,7 @@ step("Projects: a suggestion that is another spelling of a project can be merged
   const showProjects = async () => {
     await app.open("Projects");
     await app.see("Everything Memoprism keeps is organized by project.");
-    assert.equal(await app.browser.$(`//nav[@aria-label="Primary navigation"]//a[starts-with(@href, "#/projects/")]`).isExisting(), false, "the sidebar lists no individual projects");
+    assert.equal(await app.browser.$(`//nav[@aria-label="Primary navigation"]//a[starts-with(@href, "#/projects/")]`).isExisting(), false, "the sidebar lists no individual projects until asked to");
   };
   await showProjects();
   await app.see("Sourdough", ".project-drafts");
@@ -240,6 +241,15 @@ step("Projects: a suggestion that is another spelling of a project can be merged
     mac.query("SELECT name, status FROM projects WHERE name LIKE 'Sourdough%' ORDER BY name").map((row) => ({ ...row })),
     [{ name: "Sourdough", status: "merged" }, { name: "Sourdough.app", status: "active" }],
   );
+
+  // The sidebar's own list leads straight to a project's page.
+  await app.press("Show projects");
+  await app.browser.$(`//ul[@aria-label="Active projects"]//a[normalize-space(.)="Sourdough.app"]`).click();
+  await app.browser.$(`//h1[normalize-space(.)="Sourdough.app"]`).waitForDisplayed();
+  assert.equal(await app.text(".sidebar-project[aria-current=page]"), "Sourdough.app", "the open project is marked");
+  await picture("09a-projects-sidebar");
+  await app.press("Hide projects");
+  assert.equal(await app.browser.$(".sidebar-project-list").isExisting(), false, "the list closes again");
 });
 
 step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
@@ -304,6 +314,15 @@ step("opened again without the model: everything is still there, and Ask still f
   await app.see("Written with the window closed", ".now-transcript");
   await app.open("About you");
   await app.see("Planning a trip to Kyoto", `[aria-labelledby="profile-shared-title"]`);
+  // An approved fact joins its kind on the sheet, as a line that opens.
+  const sheet = `//section[@aria-labelledby="profile-shared-title"]`;
+  await app.press("Yes", factCard("Learning to bake sourdough"));
+  await app.see("Learning to bake sourdough", ".fact-lines-list");
+  await app.press("Learning to bake sourdough", sheet);
+  await app.see("Sourdough loaf with a crisp crust", ".fact-line-detail");
+  assert.ok(await app.browser.$(`${sheet}//button[@aria-label="Delete fact: Learning to bake sourdough"]`).isDisplayed());
+  await app.browser.$("#profile-shared-title").scrollIntoView({ block: "start" });
+  await picture("13aa-about-you-fact");
 });
 
 step("Projects: a new project finds existing work without a model, and selected pages stay private", async () => {
@@ -341,6 +360,12 @@ step("Projects: a new project finds existing work without a model, and selected 
     "only the selected page becomes a private reference",
   );
   await picture("13c-kept-project-page");
+
+  // With Labs on, the open list makes the sidebar taller than the window: it scrolls, and the edge shade says so.
+  await app.press("Show projects");
+  await app.see("Kyoto", ".sidebar-project[aria-current=page]");
+  await picture("13ca-long-sidebar");
+  await app.press("Hide projects");
 });
 
 step("Projects: new work appears in the open project without a model", async () => {
@@ -395,7 +420,8 @@ step("Delete everything empties the database and starts over", async () => {
   await app.see("Delete everything?");
   await app.press("Delete permanently");
   await app.see("Find what you were working on.", "body", 30);
-  for (const table of ["activity_events", "personal_facts", "projects", "user_corrections", "project_resources", "project_memory_items"]) {
+  for (const table of ["activity_events", "personal_facts", "projects", "user_corrections", "project_resources", "project_memory_items",
+    "activity_corrections", "project_deliverables", "progress_reviews", "project_tasks"]) {
     assert.equal(mac.query(`SELECT COUNT(*) AS rows FROM ${table}`)[0].rows, 0, `${table} is empty`);
   }
   await picture("14-deleted");

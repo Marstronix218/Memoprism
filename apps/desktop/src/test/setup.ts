@@ -7,6 +7,7 @@ import { resetSearchSession } from "../lib/searchSession";
 import { resetPreviewProjects } from "../lib/mockData";
 import { resetPreviewFacts } from "../lib/factsPreview";
 import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
+import { resetPreviewProgress } from "../lib/progressPreview";
 import { resetUndo } from "../lib/undo";
 
 // jsdom has no layout; the Select scrolls its active option into view.
@@ -50,6 +51,7 @@ afterEach(() => {
   resetSearchSession();
   resetPreviewProjects();
   resetPreviewAgentAccess();
+  resetPreviewProgress();
   resetUndo();
   resetPreviewFacts();
   localStorage.clear();

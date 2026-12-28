@@ -158,5 +158,14 @@ Restoring loses any data recorded after the backup was taken.
   changed their mind about it. It only creates a table, so existing decisions are
   untouched. A row is deleted with its decision, and schema repair re-creates the
   table when it is missing.
+- **v25** (`MIGRATION_PROJECT_PROGRESS`) adds `activity_corrections` (the project,
+  deliverable or work type you gave a recorded event), `project_deliverables`
+  (names, merges and dismissals), `progress_reviews` (answers to “is this
+  finished?”, under keyed hashes) and `project_tasks` (imported task lists). It
+  only creates tables, so existing rows are untouched. Time totals, suggested
+  deliverables and open questions are computed from recorded activity and never
+  stored. The usual pre-migration backup is taken, and schema repair re-creates
+  the tables when they are missing. It also adds `project_tasks.previous_state`
+  to a table an early development build of v25 made without it.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

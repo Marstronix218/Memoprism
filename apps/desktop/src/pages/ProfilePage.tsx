@@ -6,7 +6,7 @@ import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { CopyProfile } from "../components/CopyProfile";
 import { ProfilePreviewButton } from "../components/ProfilePreview";
-import { EarlierDecisions, SharedFacts, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
+import { EarlierDecisions, SharedFacts, SheetRow, UnsharedFacts, usePersonalFacts, WaitingFacts } from "../components/PersonalFacts";
 import { conflictOf } from "../components/ProjectMemory";
 import { errorMessage, Modal, PageHeader, ResourceState } from "../components/ui";
 import { useResource } from "../hooks/useResource";
@@ -124,12 +124,7 @@ export function ProfilePage() {
         eyebrow="Your profile"
         title="About you"
         description="What Memoprism knows about you, and who can see it."
-        actions={(
-          <>
-            <Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>
-            <Button variant="primary" icon={<Plus size={16} />} onClick={() => openForm()}>Add a note about you</Button>
-          </>
-        )}
+        actions={<Button variant="secondary" icon={<RefreshCw size={16} className={refreshing ? "spin" : ""} />} disabled={refreshing} onClick={() => void refresh()}>Refresh understanding</Button>}
       />
       {refreshMessage && <p className="refresh-status" role="status">{refreshMessage}</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
@@ -150,30 +145,31 @@ export function ProfilePage() {
                   Apps you let read your profile get what fits their question from this list, never all of it at once. <a className="now-link" href="#/agents">See which apps</a>
                 </PartHead>
                 <div className="about-part-actions"><ProfilePreviewButton /><CopyProfile /></div>
-                <SharedFacts facts={facts} />
-                <div className="memory-group fact-group">
-                  <div className="fact-group-title">
-                    <h3>Your notes</h3>
-                    <Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => openForm()}>Add note</Button>
-                  </div>
-                  {told.length ? (
-                    <div className="note-cards">
-                      {told.map((item) => (
-                        <article key={item.id} className="note-card">
-                          <strong>{item.label}</strong>
-                          {item.description && <p>{item.description}</p>}
-                          <footer>
-                            <small><PenLine size={14} aria-hidden="true" />{PROVENANCE_WORDS.user}</small>
+                <SharedFacts facts={facts}>
+                  <SheetRow
+                    icon={PenLine}
+                    heading={<h3>Your notes</h3>}
+                    action={<Button size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => openForm()}>Add note</Button>}
+                  >
+                    {told.length ? (
+                      <ul className="sheet-notes">
+                        {told.map((item) => (
+                          <li key={item.id}>
+                            <div>
+                              <strong>{item.label}</strong>
+                              {item.description && <p>{item.description}</p>}
+                              <small>{PROVENANCE_WORDS.user}</small>
+                            </div>
                             <div className="fact-tools">
                               <IconButton variant="ghost" size="sm" label={`Edit note: ${item.label}`} title="Edit" icon={<Pencil size={15} />} onClick={() => openForm(item)} />
                               <IconButton variant="ghost" size="sm" label={`Remove note: ${item.label}`} title="Remove" icon={<Trash2 size={15} />} onClick={() => remove(api.removeCorrection(item.id), `Removed “${item.label}”.`)} />
                             </div>
-                          </footer>
-                        </article>
-                      ))}
-                    </div>
-                  ) : <p className="fact-empty">Nothing yet. A note is something Memoprism should always treat as true.</p>}
-                </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : <p className="sheet-empty">Nothing yet. A note is something Memoprism should always treat as true.</p>}
+                  </SheetRow>
+                </SharedFacts>
               </section>
 
               <section className="about-part is-local" aria-labelledby="profile-local-title">

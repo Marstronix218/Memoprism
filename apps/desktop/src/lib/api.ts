@@ -62,6 +62,8 @@ import type {
   ProjectResourcePatch,
   ProjectResourceRecord,
   ProjectAgentAccess,
+  DeliverableEdit, ProgressHandoff, ProgressHandoffRequest, ProgressRange, ProgressReport, ProgressReportRequest, ProjectProgressDetail,
+  ProjectsProgress, ReviewAnswer, ReviewDecision, TaskImportPreview, TaskList, TaskRow, TimeBlock, TimeCorrection,
   AgentContextPreview,
   AgentProfilePreview,
 } from "../types";
@@ -107,6 +109,10 @@ import {
   previewUpdateProject,
 } from "./mockData";
 import { previewAddDecision, previewAgentProfile, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile, previewSharedProfile, previewUndo } from "./factsPreview";
+import {
+  previewAnswerReview, previewCorrectTime, previewEditDeliverable, previewImportTasks, previewProgressHandoff, previewProgressReport, previewProjectProgress,
+  previewProjectsProgress, previewRemoveTasks, previewTaskImport, previewUnassignedTime, previewUndoReview, previewUndoTime,
+} from "./progressPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -134,10 +140,10 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|add_project_association$|add_project_resource$|add_project_import$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|correct_project_time$|edit_project_deliverable$|answer_progress_review$|undo_progress_review$|import_project_tasks$|add_project_association$|add_project_resource$|add_project_import$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
-export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|add_project_import|remove_project_resource|undo_change)$/;
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|correct_project_time|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|add_project_import|remove_project_resource|undo_change)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -321,6 +327,36 @@ export const api = {
         .filter((entry) => [entry.project.id, entry.project.name.toLowerCase()].includes(ref))
         .map((entry) => (previewProjectNames(project).length ? { ...entry, project: { ...entry.project, id: project } } : entry));
     }),
+  /* Project progress ---------------------------------------------------- */
+  /** Time, changes and open questions of every project. For this app only: no agent gets totals across projects. */
+  projectsProgress: (range: ProgressRange) =>
+    callPreview<ProjectsProgress>("get_projects_progress", { range }, () => previewProjectsProgress(range)),
+  projectProgress: (projectId: string, range: ProgressRange) =>
+    callPreview<ProjectProgressDetail>("get_project_progress", { projectId, range }, () => previewProjectProgress(projectId, range)),
+  unassignedTime: (range: ProgressRange) =>
+    callPreview<TimeBlock[]>("get_unassigned_time", { range }, () => previewUnassignedTime(range)),
+  /** Returns the id that undoes it. */
+  correctProjectTime: (correction: TimeCorrection) =>
+    callPreview<string>("correct_project_time", { correction }, () => previewCorrectTime(correction)),
+  /** Returns the id that undoes it. */
+  editProjectDeliverable: (projectId: string, deliverableId: string, edit: DeliverableEdit) =>
+    callPreview<string>("edit_project_deliverable", { projectId, deliverableId, edit }, () => previewEditDeliverable(projectId, deliverableId, edit)),
+  answerProgressReview: (candidateId: string, answer: ReviewAnswer) =>
+    callPreview<ReviewDecision>("answer_progress_review", { candidateId, answer }, () => previewAnswerReview(candidateId, answer)),
+  /** Works after a restart too, unlike `undoChange`. */
+  undoProgressReview: (decisionId: string) =>
+    callPreview<void>("undo_progress_review", { decisionId }, () => previewUndoReview(decisionId)),
+  progressReport: (request: ProgressReportRequest) =>
+    callPreview<ProgressReport>("get_progress_report", { request }, () => previewProgressReport(request)),
+  progressHandoff: (request: ProgressHandoffRequest) =>
+    callPreview<ProgressHandoff>("get_progress_handoff", { request }, () => previewProgressHandoff(request)),
+  previewTaskImport: (projectId: string, source: string, rows: TaskRow[]) =>
+    callPreview<TaskImportPreview>("preview_task_import", { projectId, source, rows }, () => previewTaskImport(projectId, source, rows)),
+  importProjectTasks: (projectId: string, source: string, rows: TaskRow[]) =>
+    callPreview<TaskList>("import_project_tasks", { projectId, source, rows }, () => previewImportTasks(projectId, source, rows)),
+  removeProjectTasks: (projectId: string, source: string) =>
+    callPreview<void>("remove_project_tasks", { projectId, source }, () => previewRemoveTasks(projectId, source)),
+
   /* Project registry ---------------------------------------------------- */
   /** Active and suggested projects, plus archived ones when asked. */
   listProjects: (includeArchived = false) =>
@@ -443,7 +479,7 @@ export const api = {
   /** Opens the Mac's own window for choosing a file or folder; null when the user cancels. */
   chooseProjectPath: (folder: boolean) => call<string | null>("choose_project_path", { folder }, folder ? "~/code/sample-project" : "~/Documents/sample-spec.md"),
   /** Takes back a one-click removal, by the `undoId` it returned. */
-  undoChange: (undoId: string) => callPreview<void>("undo_change", { undoId }, () => previewUndo(undoId)),
+  undoChange: (undoId: string) => callPreview<void>("undo_change", { undoId }, () => { if (!previewUndoTime(undoId)) previewUndo(undoId); }),
   /** The first time the window is closed, the app asks this page to explain what that does. */
   onCloseNotice: async (handler: () => void): Promise<() => void> => {
     if (!isTauri()) return () => undefined;

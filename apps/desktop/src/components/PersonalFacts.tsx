@@ -1,5 +1,5 @@
 import { AppWindow, CalendarDays, Check, ChevronRight, EyeOff, Globe, GraduationCap, Heart, History, type LucideIcon, MessageCircleQuestion, Pencil, Plus, Repeat, Search, SlidersHorizontal, Split, Trash2, X } from "lucide-react";
-import { FormEvent, Ref, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, Ref, useEffect, useId, useRef, useState } from "react";
 import { AlertDialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -29,8 +29,13 @@ const CATEGORY_ICONS: Record<PersonalFactCategory, LucideIcon> = {
   interest: Heart, preference: SlidersHorizontal, plan: CalendarDays, skill: GraduationCap, routine: Repeat, decision: Split,
 };
 
-/** Approved facts sit in this order, so one kind stays together. */
-const CATEGORY_ORDER = Object.keys(CATEGORY_WORDS) as PersonalFactCategory[];
+/** The profile's rows, in order: what is going on now first, then what holds for longer. Decisions have their own row. */
+const KINDS: [PersonalFactCategory, string][] = [
+  ["plan", "Plans"], ["preference", "Preferences"], ["interest", "Interests"], ["skill", "Skills"], ["routine", "Routines"],
+];
+
+/** How suggested facts usually open. Under a heading that already says the kind, this part is quieter than the subject. */
+const LEAD_IN = /^(?:interested in|planning(?: (?:to|an?|the))?|learning(?: (?:to|about|how to))?|prefers(?: to)?)\s+(?=\S)/i;
 
 /** Kinds that are usually a choice, so a Yes is followed by asking why. */
 const ASKS_WHY = new Set<PersonalFactCategory>(["plan", "preference"]);
@@ -135,6 +140,26 @@ function dayStrip(evidence: PersonalFactEvidence[]) {
   return { cells: cells[0].time <= times[0] ? cells : [], seen };
 }
 
+/** The days a fact was seen on, as a strip and in words. */
+function SeenDays({ fact }: { fact: PersonalFact }) {
+  // The app sends only the newest items, so days are counted only when they reach back to the first one.
+  const complete = evidenceIsComplete(fact);
+  const { cells, seen } = dayStrip(fact.evidence);
+  return (
+    <>
+      {complete && cells.length > 0 && (
+        <div className="fact-days" role="img" aria-label={`Seen on ${seen.join(", ")}`}>
+          {cells.map((cell) => <i key={cell.time} className={cell.cited ? "is-cited" : undefined} />)}
+        </div>
+      )}
+      <p>{!complete ? `Seen from ${supportedDays(fact)}` : seen.length === 1 ? `Seen on ${seen[0]}` : `Seen on ${seen.length} days, ${seen[0]} to ${seen[seen.length - 1]}`}</p>
+    </>
+  );
+}
+
+const evidenceIsComplete = (fact: PersonalFact) =>
+  startOfDay(fact.firstSupportedAt).getTime() >= Math.min(...fact.evidence.map((item) => startOfDay(item.at).getTime()));
+
 /** What a suggestion rests on, at a glance: the days and the sites or apps it cites. Only what is still there and allowed. */
 function EvidenceGlance({ fact }: { fact: PersonalFact }) {
   if (!fact.evidence.length) {
@@ -145,19 +170,12 @@ function EvidenceGlance({ fact }: { fact: PersonalFact }) {
       </p>
     );
   }
-  // The app sends only the newest items, so days are counted only when they reach back to the first one.
-  const complete = startOfDay(fact.firstSupportedAt).getTime() >= Math.min(...fact.evidence.map((item) => startOfDay(item.at).getTime()));
-  const { cells, seen } = dayStrip(fact.evidence);
+  const complete = evidenceIsComplete(fact);
   const sources = new Map(fact.evidence.map((item) => [item.site || item.app, item.site && item.source === "app" ? "page" as const : item.source]));
   const more = sources.size - SOURCE_LIMIT;
   return (
     <div className="fact-glance">
-      {complete && cells.length > 0 && (
-        <div className="fact-days" role="img" aria-label={`Seen on ${seen.join(", ")}`}>
-          {cells.map((cell) => <i key={cell.time} className={cell.cited ? "is-cited" : undefined} />)}
-        </div>
-      )}
-      <p>{!complete ? `Seen from ${supportedDays(fact)}` : seen.length === 1 ? `Seen on ${seen[0]}` : `Seen on ${seen.length} days, ${seen[0]} to ${seen[seen.length - 1]}`}</p>
+      <SeenDays fact={fact} />
       <ul className="fact-sources" aria-label="Sites and apps">
         {[...sources].slice(0, SOURCE_LIMIT).map(([name, source]) => {
           const Icon = SOURCE_ICONS[source];
@@ -185,10 +203,9 @@ function EvidenceRow({ item }: { item: PersonalFactEvidence }) {
   );
 }
 
-function WhyThis({ fact }: { fact: PersonalFact }) {
+function EvidenceList({ fact }: { fact: PersonalFact }) {
   return (
-    <details className="fact-drawer">
-      <summary aria-label={`Why this? ${fact.text}`}><ChevronRight size={14} aria-hidden="true" />Why this?</summary>
+    <>
       {fact.evidence.length > 0 && (
         <ul>{fact.evidence.map((item) => <EvidenceRow key={item.eventId} item={item} />)}</ul>
       )}
@@ -197,8 +214,23 @@ function WhyThis({ fact }: { fact: PersonalFact }) {
         : fact.evidenceHidden
           ? <p>The activity behind this is hidden by your exclusions.</p>
           : fact.evidence.length === 0 && <p>You confirmed this yourself. No activity is linked to it.</p>}
+    </>
+  );
+}
+
+function WhyThis({ fact }: { fact: PersonalFact }) {
+  return (
+    <details className="fact-drawer">
+      <summary aria-label={`Why this? ${fact.text}`}><ChevronRight size={14} aria-hidden="true" />Why this?</summary>
+      <EvidenceList fact={fact} />
     </details>
   );
+}
+
+/** A fact's exact words, its usual opening quieter than its subject. */
+function FactWords({ text }: { text: string }) {
+  const lead = LEAD_IN.exec(text)?.[0] ?? "";
+  return <span className="fact-line-text">{lead && <span className="fact-line-lead">{lead}</span>}{text.slice(lead.length)}</span>;
 }
 
 /** Runs one row's actions, keeping its busy and error state. */
@@ -357,14 +389,17 @@ function FactQuestion({ fact, act, onDone }: { fact: PersonalFact; act: Act; onD
 }
 
 /**
- * An approved fact or decision: edit it, or delete it after confirming. A
+ * An approved fact or decision: edit it, or delete it after confirming. A fact
+ * is one line that opens to why it is there and what can be done with it. A
  * decision can also be changed, which keeps the old one as history.
  */
 function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; onDone: OnDone }) {
+  const [open, setOpen] = useState(false);
   const [form, setForm] = useState<"edit" | "change">();
   const [deleting, setDeleting] = useState(false);
   const { busy, error, run } = useRowAction(fact, act, onDone);
   const editButton = useRef<HTMLButtonElement>(null);
+  const detailId = useId();
   const decision = isDecision(fact);
   const noun = decision ? "decision" : "fact";
   const details: DecisionDetails = { reason: fact.reason ?? "", ruledOut: fact.ruledOut ?? "", ...(fact.category === "plan" && { endsOn: fact.endsOn ?? "" }) };
@@ -377,60 +412,88 @@ function ConfirmedFact({ fact, act, onDone }: { fact: PersonalFact; act: Act; on
     void run("edit", text, next).then((saved) => { if (saved) close(); });
   };
   const provenance = [
-    fact.category === "decision" ? undefined : CATEGORY_WORDS[fact.category],
+    decision && fact.category !== "decision" ? CATEGORY_WORDS[fact.category] : undefined,
     fact.confirmedAt ? `You ${decision ? "decided" : "approved"} it ${day(fact.confirmedAt)}` : "You approved it",
     fact.userEdited ? "edited by you" : undefined,
-    fact.endsOn ? `ends ${calendarDay(fact.endsOn)}` : undefined,
+    decision && fact.endsOn ? `ends ${calendarDay(fact.endsOn)}` : undefined,
   ].filter(Boolean).join(" · ");
-  const actions = !form && (
-    <div className="fact-tools">
-      {decision && <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>}
-      <IconButton ref={editButton} variant="ghost" size="sm" label={`Edit ${noun}: ${fact.text}`} title={decision || !CHOICES.has(fact.category) ? "Edit" : fact.category === "plan" ? "Edit, or add its end or why" : "Edit, or add why"} icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
-      <IconButton variant="ghost" size="sm" label={`Delete ${noun}: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
-    </div>
+  const forms = (
+    <>
+      {form === "edit" && (
+        <FactForm
+          label="Edit the wording"
+          initial={{ text: fact.text, details: decision || CHOICES.has(fact.category) ? details : undefined }}
+          submitLabel="Save"
+          busy={busy}
+          onSubmit={edit}
+          onCancel={close}
+        />
+      )}
+      {form === "change" && (
+        <FactForm
+          label="What did you decide instead?"
+          initial={{ text: "", details: { reason: "", ruledOut: "" } }}
+          submitLabel="Save new decision"
+          busy={busy}
+          onSubmit={(text, next) => void run("change", text, next)}
+          onCancel={close}
+        />
+      )}
+      {error && <p className="now-error" role="alert">{error}</p>}
+    </>
   );
+  const deleteDialog = <DeleteDialog fact={fact} noun={noun} open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />;
+  if (decision) {
+    return (
+      <li className="decision-card">
+        <DecisionBody fact={fact} />
+        <div className="decision-foot">
+          <small>{provenance}</small>
+          {!form && (
+            <div className="fact-tools">
+              <Button size="sm" variant="ghost" aria-label={`Changed my mind: ${fact.text}`} disabled={busy} onClick={() => setForm("change")}>Changed my mind</Button>
+              <IconButton ref={editButton} variant="ghost" size="sm" label={`Edit decision: ${fact.text}`} title="Edit" icon={<Pencil size={15} />} disabled={busy} onClick={() => setForm("edit")} />
+              <IconButton variant="ghost" size="sm" label={`Delete decision: ${fact.text}`} title="Delete" icon={<Trash2 size={15} />} disabled={busy} onClick={() => setDeleting(true)} />
+            </div>
+          )}
+        </div>
+        <div className="fact-card-foot">
+          {forms}
+          {fact.category !== "decision" && <WhyThis fact={fact} />}
+        </div>
+        {deleteDialog}
+      </li>
+    );
+  }
   return (
-    <li className={decision ? "decision-card" : "fact-chip"}>
-      {decision ? (
-        <>
-          <DecisionBody fact={fact} />
-          <div className="decision-foot"><small>{provenance}</small>{actions}</div>
-        </>
-      ) : (
-        <div className="fact-chip-main">
-          <CategoryTile category={fact.category} />
-          <div className="fact-chip-body">
-            <span className="fact-chip-text">{fact.text}</span>
-            <small>{provenance}</small>
-          </div>
-          {actions}
+    <li className={`fact-line${open ? " is-open" : ""}`}>
+      <button type="button" className="fact-line-toggle" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => { setOpen(!open); setForm(undefined); }}>
+        <FactWords text={fact.text} />
+        {fact.endsOn && <small>ends {calendarDay(fact.endsOn)}</small>}
+        <ChevronRight size={15} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="fact-line-detail" id={detailId}>
+          {!form && (
+            <div className="fact-drawer">
+              <strong>Why this?</strong>
+              {fact.evidence.length > 0 && <div className="fact-glance"><SeenDays fact={fact} /></div>}
+              <EvidenceList fact={fact} />
+            </div>
+          )}
+          {forms}
+          {!form && (
+            <div className="fact-line-foot">
+              <small>{provenance}</small>
+              <div className="fact-tools">
+                <Button ref={editButton} size="sm" variant="ghost" icon={<Pencil size={14} />} aria-label={`Edit fact: ${fact.text}`} disabled={busy} onClick={() => setForm("edit")}>{!CHOICES.has(fact.category) ? "Edit" : fact.category === "plan" ? "Edit, or add its end or why" : "Edit, or add why"}</Button>
+                <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} aria-label={`Delete fact: ${fact.text}`} disabled={busy} onClick={() => setDeleting(true)}>Delete</Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
-      <div className="fact-card-foot">
-        {form === "edit" && (
-          <FactForm
-            label="Edit the wording"
-            initial={{ text: fact.text, details: decision || CHOICES.has(fact.category) ? details : undefined }}
-            submitLabel="Save"
-            busy={busy}
-            onSubmit={edit}
-            onCancel={close}
-          />
-        )}
-        {form === "change" && (
-          <FactForm
-            label="What did you decide instead?"
-            initial={{ text: "", details: { reason: "", ruledOut: "" } }}
-            submitLabel="Save new decision"
-            busy={busy}
-            onSubmit={(text, next) => void run("change", text, next)}
-            onCancel={close}
-          />
-        )}
-        {error && <p className="now-error" role="alert">{error}</p>}
-        {fact.category !== "decision" && <WhyThis fact={fact} />}
-      </div>
-      <DeleteDialog fact={fact} noun={noun} open={deleting} onOpenChange={setDeleting} onConfirm={() => run("delete").then(() => undefined)} />
+      {deleteDialog}
     </li>
   );
 }
@@ -657,12 +720,11 @@ function Decisions({ headingRef, current, act, add, onDone, onAdded }: { heading
     }
   };
   return (
-    <div className="memory-group fact-group">
-      <div className="fact-group-title">
-        <h3 ref={headingRef} tabIndex={-1}>Decisions</h3>
-        {!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
-      </div>
-      <p className="fact-group-note">Apps can get what you chose, why, and what you ruled out, so they don't suggest it again. A project's own decisions stay on its page in Projects.</p>
+    <SheetRow
+      icon={Split}
+      heading={<h3 ref={headingRef} tabIndex={-1}>Decisions</h3>}
+      action={!adding && <Button ref={addButton} size="sm" variant="ghost" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add decision</Button>}
+    >
       <ul className="decision-cards">
         {adding && (
           <li className="decision-card">
@@ -672,9 +734,35 @@ function Decisions({ headingRef, current, act, add, onDone, onAdded }: { heading
         )}
         {current.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}
       </ul>
-      {!current.length && !adding && <p className="fact-empty">No decisions yet. Add one, or say why when you approve a fact.</p>}
+      {!current.length && !adding && <p className="sheet-empty">No decisions yet. Add one, or say why when you approve a fact.</p>}
+      <p className="sheet-note">Apps can get what you chose, why, and what you ruled out, so they don't suggest it again. A project's own decisions stay on its page in Projects.</p>
+    </SheetRow>
+  );
+}
+
+/** One row of the profile: what kind of thing on the left, the things themselves on the right. */
+export function SheetRow({ icon: Icon, heading, action, children }: { icon: LucideIcon; heading: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="sheet-row memory-group">
+      <div className="sheet-label">
+        <div><Icon size={17} aria-hidden="true" />{heading}</div>
+        {action}
+      </div>
+      <div className="sheet-body">{children}</div>
     </div>
   );
+}
+
+/** Approved facts by kind, one row each. Kinds without a fact are left out. */
+function FactKinds({ facts, act, onDone }: { facts: PersonalFact[]; act: Act; onDone: OnDone }) {
+  return KINDS.map(([category, title]) => {
+    const list = facts.filter((fact) => fact.category === category);
+    return list.length > 0 && (
+      <SheetRow key={category} icon={CATEGORY_ICONS[category]} heading={<h4>{title}</h4>}>
+        <ul className="fact-lines-list">{list.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+      </SheetRow>
+    );
+  });
 }
 
 type Facts = ReturnType<typeof usePersonalFacts>;
@@ -702,25 +790,28 @@ export function WaitingFacts({ facts }: { facts: Facts }) {
   );
 }
 
-const byCategory = (facts: PersonalFact[]) => [...facts].sort((a, b) => CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category));
-
-/** About you, part two: approved facts, then decisions. */
-export function SharedFacts({ facts }: { facts: Facts }) {
+/** About you, part two, as one sheet: approved facts by kind, then decisions, then what the page adds. */
+export function SharedFacts({ facts, children }: { facts: Facts; children?: ReactNode }) {
   const { data, act, add } = facts;
   const { heading, decisionsHeading, message, setMessage, onDone } = useAnswerFeedback(data, act);
-  if (!data) return null;
-  const shared = data.confirmed.filter((fact) => fact.shared);
-  const plain = byCategory(shared.filter((fact) => !isDecision(fact)));
+  const shared = data?.confirmed.filter((fact) => fact.shared) ?? [];
+  const plain = shared.filter((fact) => !isDecision(fact));
   return (
     <>
       <p className="fact-status" role="status">{message}</p>
-      <div className="memory-group fact-group">
-        <h3 ref={heading} tabIndex={-1}>Facts</h3>
-        {plain.length > 0
-          ? <ul className="fact-chips">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
-          : <p className="fact-empty">No facts yet. The ones you say Yes to appear here.</p>}
+      <div className="profile-sheet">
+        {data && (
+          <>
+            <div className="memory-group sheet-facts">
+              <h3 ref={heading} tabIndex={-1} className="facts-sr">Facts</h3>
+              <FactKinds facts={plain} act={act} onDone={onDone} />
+              {!plain.length && <p className="sheet-empty">No facts yet. The ones you say Yes to appear here, grouped into plans, preferences, interests, skills and routines.</p>}
+            </div>
+            <Decisions headingRef={decisionsHeading as Ref<HTMLHeadingElement>} current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
+          </>
+        )}
+        {children}
       </div>
-      <Decisions headingRef={decisionsHeading as Ref<HTMLHeadingElement>} current={shared.filter(isDecision)} act={act} add={add} onDone={onDone} onAdded={() => setMessage("Decision saved. AI apps you let read your profile get it when it fits what they ask.")} />
     </>
   );
 }
@@ -731,15 +822,23 @@ export function UnsharedFacts({ facts }: { facts: Facts }) {
   const { heading, message, onDone } = useAnswerFeedback(data, act);
   const unshared = data?.confirmed.filter((fact) => !fact.shared) ?? [];
   if (!unshared.length && !message) return null;
-  const plain = byCategory(unshared.filter((fact) => !isDecision(fact)));
+  const plain = unshared.filter((fact) => !isDecision(fact));
   const decisions = unshared.filter(isDecision);
   return (
     <div className="memory-group fact-group">
       <h3 ref={heading} tabIndex={-1}>Approved, but not shared</h3>
       <p className="fact-group-note">These name an app or site you exclude.</p>
       <p className="fact-status" role="status">{message}</p>
-      {plain.length > 0 && <ul className="fact-chips">{plain.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
-      {decisions.length > 0 && <ul className="decision-cards">{decisions.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>}
+      {unshared.length > 0 && (
+        <div className="profile-sheet">
+          <FactKinds facts={plain} act={act} onDone={onDone} />
+          {decisions.length > 0 && (
+            <SheetRow icon={Split} heading={<h4>Decisions</h4>}>
+              <ul className="decision-cards">{decisions.map((fact) => <ConfirmedFact key={fact.id} fact={fact} act={act} onDone={onDone} />)}</ul>
+            </SheetRow>
+          )}
+        </div>
+      )}
     </div>
   );
 }

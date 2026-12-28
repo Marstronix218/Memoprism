@@ -112,7 +112,8 @@ fn refresh_sessions_once(db: &Database, now: i64) -> AppResult<Option<RefreshSta
     let settings = db.settings()?;
     let rules = Exclusions::from_settings(&settings);
     let projects = crate::projects::attribution_projects(db)?;
-    let fingerprint = fingerprint(&rules, &projects);
+    let corrections = crate::progress::project_corrections_in(&db.conn())?;
+    let fingerprint = fingerprint(&rules, &projects, &corrections);
     let previous = state(&db.conn(), SESSIONS_WATERMARK_KEY)?
         .and_then(|value| serde_json::from_str::<RefreshState>(&value).ok())
         .filter(|state| {
@@ -149,7 +150,17 @@ fn refresh_sessions_once(db: &Database, now: i64) -> AppResult<Option<RefreshSta
     let frozen = sessions::frozen_event_ids(&db.conn(), from)?;
     events.retain(|event| event.id.is_some_and(|id| !frozen.contains(&id)));
     let segments = crate::screen_context::segments_between(db, from, now)?;
-    let evidence = evidence::EvidenceSet::from_parts(events, segments, &rules);
+    let mut evidence = evidence::EvidenceSet::from_parts(events, segments, &rules);
+    evidence.corrected = corrections
+        .iter()
+        .filter_map(|(event, project)| match project {
+            Some(id) => projects
+                .iter()
+                .position(|project| project.id == *id)
+                .map(|index| (*event, Some(index))),
+            None => Some((*event, None)),
+        })
+        .collect();
     let rebuilt = sessions::reconstruct(&evidence, &projects, now);
     #[cfg(test)]
     tests::BEFORE_SESSION_WRITE.with(|slot| {
@@ -182,8 +193,18 @@ fn refresh_sessions_once(db: &Database, now: i64) -> AppResult<Option<RefreshSta
 }
 
 /// What reconstruction depends on besides stored evidence.
-fn fingerprint(rules: &Exclusions, projects: &[Project]) -> String {
+fn fingerprint(
+    rules: &Exclusions,
+    projects: &[Project],
+    corrections: &HashMap<i64, Option<String>>,
+) -> String {
     let mut digest = Sha256::new();
+    // Nothing is added without corrections, so an upgrade rebuilds nothing.
+    if !corrections.is_empty() {
+        let mut corrections = corrections.iter().collect::<Vec<_>>();
+        corrections.sort_unstable();
+        digest.update(format!("{corrections:?}").as_bytes());
+    }
     digest.update(format!("{SESSION_ALGORITHM_VERSION}|{rules:?}|{projects:?}").as_bytes());
     format!("{:x}", digest.finalize())
 }
@@ -337,6 +358,7 @@ pub(crate) fn reconcile(conn: &Connection) -> AppResult<()> {
     sessions::repair_after_deletion(conn, &rules, chrono::Utc::now().timestamp())?;
     memory_store::reconcile_memory(conn)?;
     personal_facts::reconcile_facts(conn)?;
+    crate::progress::reconcile_in(conn)?;
     Ok(())
 }
 

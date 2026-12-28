@@ -738,7 +738,7 @@ describe("profile corrections", () => {
     await renderRoute("#/profile");
     await screen.findByText(mockProfile.summary);
 
-    fireEvent.click(screen.getByRole("button", { name: "Add a note about you" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add note" }));
     const dialog = screen.getByRole("dialog", { name: "Add a note about you" });
     fireEvent.change(within(dialog).getByLabelText("What should Memoprism know?"), {
       target: { value: "Project Atlas is complete" },
