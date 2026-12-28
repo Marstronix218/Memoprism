@@ -16,24 +16,36 @@ desktop collection cannot resolve. See [PRD §4.6](memoprism_prd.md#46-optional-
 
 ## Check changes in the app
 
-After you change `apps/desktop`, run the click-through test on a Mac before you
-say the change works:
+While you work on `apps/desktop`, run only the tests that open no windows:
+
+```sh
+npm run test:rust
+npm test
+```
+
+The click-through test opens and closes the app several times and interrupts
+whoever is using the Mac. Run it only when you changed screens, wording, setup,
+or how the app starts, closes or reopens. Run it once, at the end, and ask
+first:
 
 ```sh
 npm run test:app
 ```
 
+For any other change, leave it to "App test" on GitHub, which runs on every pull
+request and every push to `main`. Say that you didn't run it locally. Suggest a
+pull request for risky changes, so the test runs before they reach `main`.
+
+When you do run it:
+
 1. Look at every picture in `apps/desktop/e2e/results`, not only at pass or
    fail. The test checks words and buttons; you check that the screens look
    right.
-2. Fix what fails or looks wrong, then run it again. Use `-- --no-build` only
+2. Fix everything that fails or looks wrong, then ask before you run it again. Use `-- --no-build` only
    when nothing but the test itself changed since the last build.
 3. When you change a screen or its wording on purpose, update
    `apps/desktop/e2e/first-days.e2e.ts` to match. Never skip or loosen a check
    to make it pass.
-
-Not on a Mac? Say that you didn't run it. "App test" on GitHub runs it on every
-pull request.
 
 A script answers in place of the on-device model, so a pass says nothing about
 how good real answers are. More in [docs/testing.md](docs/testing.md#click-through-test).
