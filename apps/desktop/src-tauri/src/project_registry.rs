@@ -2329,7 +2329,10 @@ pub(crate) fn merge_projects(
     target_id: &str,
 ) -> AppResult<ProjectRecord> {
     write(db, |conn, now| {
-        merge_in(conn, source_id.trim(), target_id.trim(), now)
+        // Where both say the same, one of two memory items goes.
+        crate::progress::review::merging(conn, || {
+            merge_in(conn, source_id.trim(), target_id.trim(), now)
+        })
     })?;
     get_project(db, target_id.trim())
 }

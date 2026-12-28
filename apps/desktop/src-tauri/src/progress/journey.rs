@@ -216,7 +216,7 @@ fn naming_the_work_keeps_every_total() {
 fn a_confirmed_draft_leaves_approval_open_everywhere_until_it_is_undone() {
     let (journey, db) = Journey::start();
     // A file alone, without a task it could finish, asks nothing.
-    assert!(review::candidates(&db, journey.now).unwrap().is_empty());
+    assert!(journey.load(&db).reviews.is_empty());
     tasks::import(&db, &journey.acme, "Client plan", &plan(), journey.now).unwrap();
 
     let before = journey.load(&db);
@@ -726,6 +726,7 @@ fn a_doubted_outcome_is_never_approved_however_many_questions_are_open() {
     tasks::import(&db, &acme, "Plan", &status("Done"), now + 10).unwrap();
     tasks::import(&db, &acme, "Plan", &status("Reopened"), now + 20).unwrap();
     assert!(approved(&db, &acme, now + 30).is_empty());
+    tasks::import(&db, &acme, "Plan", &status("Blocked"), now + 40).unwrap();
 
     for index in 0..review::MAX_CANDIDATES + 2 {
         let name = format!("Client{index}");
@@ -1176,4 +1177,1720 @@ fn a_merge_still_asks_about_a_task_that_goes_on() {
         work("Atlas", now - 4 * HOUR);
         assert_eq!(asked(now), 1, "{merged:?}");
     }
+}
+
+// ------------------------------------- confirmations against changed lists
+
+const PRICING: &str = "Pricing draft";
+const PRICED: &str = "Pricing draft finished";
+const DISAGREES: &str = "newer evidence disagrees";
+
+fn with_status(title: &str, id: &str, status: &str) -> TaskRow {
+    TaskRow {
+        status: (!status.is_empty()).then(|| status.into()),
+        ..listed(title, id)
+    }
+}
+
+fn brief(db: &Database, project: &str, include_tasks: bool, now: i64) -> report::Handoff {
+    let request = HandoffRequest {
+        project_id: project.into(),
+        range: PeriodKey::Week,
+        include_tasks,
+        include_time: false,
+    };
+    report::handoff(db, &request, now).unwrap()
+}
+
+/// What every view says about one project at one moment.
+#[derive(Debug, PartialEq)]
+struct Told {
+    /// Tasks and outcomes proposed as done, with the list and without it.
+    approved: Vec<String>,
+    private: Vec<String>,
+    /// Outcomes held back.
+    held: Vec<String>,
+    open: Vec<String>,
+    /// Done and total.
+    milestones: Option<(usize, usize)>,
+    /// Why a confirmed outcome is asked about again.
+    asked: Vec<String>,
+    /// What the review and the detail say about each confirmed outcome.
+    doubted: bool,
+    /// Unfinished listed tasks that no view has as open.
+    closed: Vec<String>,
+    /// How many tasks count as done only because the user said so.
+    counted: usize,
+}
+
+/// Reads every view and checks what has to hold whatever happened before.
+fn told(db: &Database, project: &str, now: i64) -> Told {
+    let detail = overview::detail(db, project, PeriodKey::Week, now).unwrap();
+    let [with, without] = [true, false].map(|tasks| brief(db, project, tasks, now));
+    for draft in [&with, &without] {
+        let (before, still) = draft
+            .text
+            .split_once("## Still open")
+            .unwrap_or((&draft.text, ""));
+        for change in &draft.approved {
+            let line = format!("- {}: mark as done.", change.task);
+            assert!(before.contains(&line), "{line}\n{}", draft.text);
+            let open = format!("{} (Task list", change.task);
+            assert!(!still.contains(&open), "{}", draft.text);
+        }
+        for fact in &draft.unconfirmed {
+            let held = before.split_once("## Not confirmed").unwrap().1;
+            assert!(held.contains(&fact.text), "{}", draft.text);
+        }
+        assert_eq!(draft.approved.is_empty(), draft.text.contains("Nothing. "));
+    }
+    let held = |draft: &report::Handoff| {
+        let outcomes = draft
+            .unconfirmed
+            .iter()
+            .filter(|fact| fact.source_label == "Confirmed by you earlier");
+        outcomes.map(|fact| fact.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(with.approved.len(), without.approved.len(), "{with:?}");
+    assert_eq!(held(&with).len(), held(&without).len());
+    let everything = format!(
+        "{}{}",
+        without.text,
+        serde_json::to_string(&without).unwrap()
+    );
+    let shared = |word: &str| PRICED.contains(word) || without.project_name.contains(word);
+    for list in &detail.task_lists {
+        assert!(!everything.contains(&list.source), "{everything}");
+        for task in &list.tasks {
+            // A bare number is in every date; an id is always in brackets.
+            let id = task.source_id.as_ref().map(|id| format!("({id})"));
+            for word in [Some(&task.title), task.status.as_ref(), id.as_ref()] {
+                let hidden = word.is_none_or(|word| shared(word) || !everything.contains(word));
+                assert!(hidden, "{word:?}\n{everything}");
+            }
+        }
+    }
+    let request = ReportRequest {
+        range: PeriodKey::Week,
+        project_ids: Some(vec![project.into()]),
+        ..Default::default()
+    };
+    let weekly = report::report(db, &request, now).unwrap().text;
+    let [doubted, unread] = ["something newer disagrees", "is not recognised"].map(|caveat| {
+        let shown = |fact: &super::ProgressFact| fact.source_label.contains(caveat);
+        let shown = detail.outcomes.iter().any(shown);
+        assert_eq!(shown, weekly.contains(caveat), "{weekly}");
+        shown
+    });
+    let open = detail
+        .open
+        .iter()
+        .map(|item| item.text.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(open.len(), detail.project.open_count);
+    // The comparison of all projects counts the same.
+    let all = overview::load(db, PeriodKey::Week, now).unwrap();
+    let compared = row(&all, project);
+    assert_eq!(compared.open_count, detail.project.open_count);
+    assert_eq!(compared.milestones, detail.project.milestones);
+    let ids = detail
+        .open
+        .iter()
+        .flat_map(|item| item.also.iter().chain([&item.id]))
+        .collect::<Vec<_>>();
+    let closed = detail
+        .task_lists
+        .iter()
+        .flat_map(|list| &list.tasks)
+        .filter(|task| task.in_latest && task.state.is_unfinished())
+        .filter(|task| !ids.contains(&&format!("task:{}", task.id)))
+        .map(|task| task.title.clone())
+        .collect::<Vec<_>>();
+    let counted = detail.project.milestones.as_ref().map_or(0, |count| {
+        let by_user = count.basis.strip_suffix(" by your confirmation)");
+        by_user.map_or(0, |basis| {
+            basis.rsplit_once('(').unwrap().1.parse::<usize>().unwrap()
+        })
+    });
+    assert!(counted >= closed.len(), "{detail:?}");
+    for text in &open {
+        assert!(weekly.contains(text), "{weekly}");
+        assert!(with.text.contains(text), "{}", with.text);
+    }
+    let asked = detail
+        .reviews
+        .iter()
+        .filter(|asked| asked.kind == review::CandidateKind::Recheck)
+        .map(|asked| asked.why.clone())
+        .collect::<Vec<_>>();
+    if !asked.is_empty() {
+        let state = detail.project.state.as_ref().unwrap();
+        assert_eq!(state.kind, WorkState::ReviewNeeded);
+        assert!(doubted != unread, "{detail:?}");
+    }
+    Told {
+        approved: with.approved.iter().map(|it| it.task.clone()).collect(),
+        private: without.approved.iter().map(|it| it.task.clone()).collect(),
+        held: held(&with),
+        open,
+        milestones: detail
+            .project
+            .milestones
+            .map(|count| (count.done, count.total)),
+        asked,
+        doubted,
+        closed,
+        counted,
+    }
+}
+
+impl Told {
+    /// The confirmation counts, for this task and nothing else.
+    fn assert_holds(&self, task: &str, milestones: (usize, usize)) {
+        assert_eq!(self.approved, [task], "{self:?}");
+        assert_eq!(self.private, [PRICED], "{self:?}");
+        assert_eq!(self.milestones, Some(milestones), "{self:?}");
+        assert!(self.held.is_empty() && self.asked.is_empty(), "{self:?}");
+        assert!(!self.doubted, "{self:?}");
+    }
+
+    /// Something newer disagrees: proposed nowhere, asked about once.
+    fn assert_doubted(&self) {
+        assert!(self.approved.is_empty(), "{self:?}");
+        assert_eq!(self.held, [format!("{PRICED} — {DISAGREES}")], "{self:?}");
+        assert_eq!(self.asked.len(), 1, "{self:?}");
+        assert!(self.doubted, "{self:?}");
+        assert!(self.closed.is_empty(), "{self:?}");
+        assert_eq!(self.counted, 0, "{self:?}");
+    }
+}
+
+/// Acme with "Pricing draft" (ACM-1) confirmed at the returned time.
+fn confirmed(db: &Database, status: &str) -> (String, i64) {
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(db, "Acme", None).unwrap().id;
+    finish(
+        db,
+        &acme,
+        "Plan",
+        &[with_status(PRICING, "ACM-1", status)],
+        now,
+    );
+    told(db, &acme, now).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    (acme, now)
+}
+
+/// The list's newest version has only this task.
+fn relist(db: &Database, project: &str, title: &str, status: &str, now: i64) {
+    let rows = [with_status(title, "ACM-1", status)];
+    tasks::import(db, project, "Plan", &rows, now).unwrap();
+}
+
+/// Answers the question about the confirmed outcome with "it still holds",
+/// with what is preselected ticked or with nothing ticked at all.
+fn holds_still(db: &Database, project: &str, ticked: bool, now: i64) -> String {
+    let detail = overview::detail(db, project, PeriodKey::Week, now).unwrap();
+    let question = detail
+        .reviews
+        .iter()
+        .find(|asked| asked.kind == review::CandidateKind::Recheck)
+        .expect("a question about the confirmed outcome");
+    let preselected = question.closes.iter().filter(|open| open.same_task);
+    let answer = ReviewAnswer {
+        decision: Decision::Confirmed,
+        text: None,
+        close: preselected
+            .filter(|_| ticked)
+            .map(|open| open.id.clone())
+            .collect(),
+    };
+    review::answer(db, &question.id, &answer, now).unwrap().id
+}
+
+#[test]
+fn every_later_status_is_weighed_against_the_confirmation() {
+    enum Then {
+        Holds,
+        Doubted,
+        /// Nothing left to change in the list; done of total.
+        Settled(Option<(usize, usize)>),
+        Unclear,
+    }
+    use Then::*;
+    for (before, after, then) in [
+        ("In progress", "In progress", Holds),
+        ("In progress", "in  PROGRESS", Holds),
+        ("To do", "todo", Holds),
+        ("In progress", "", Holds),
+        ("In progress", "Blocked", Doubted),
+        ("In progress", "Waiting", Doubted),
+        ("In progress", "Testing", Doubted),
+        ("In progress", "In review", Doubted),
+        ("In progress", "Reopened", Doubted),
+        ("In progress", "Open", Doubted),
+        ("To do", "Reopened", Doubted),
+        ("To do", "In progress", Doubted),
+        ("Waiting", "Blocked", Doubted),
+        ("In progress", "Done", Settled(Some((1, 1)))),
+        ("In progress", "Cancelled", Settled(None)),
+        ("In progress", "Icebox 7", Unclear),
+    ] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, before);
+        relist(&db, &acme, PRICING, after, now + 20);
+        let told = told(&db, &acme, now + 30);
+        match then {
+            Holds => {
+                told.assert_holds("Pricing draft (ACM-1)", (1, 1));
+                assert!(told.open.is_empty());
+            }
+            Doubted => {
+                told.assert_doubted();
+                assert_eq!(told.open, [PRICING]);
+                assert_eq!(told.milestones, Some((0, 1)));
+                assert!(told.asked[0].contains(&format!("“{after}”")), "{told:?}");
+            }
+            Settled(milestones) => {
+                assert!(told.approved.is_empty() && told.held.is_empty(), "{told:?}");
+                assert!(told.asked.is_empty() && told.open.is_empty(), "{told:?}");
+                assert_eq!(told.milestones, milestones);
+                assert!(!told.doubted);
+            }
+            Unclear => {
+                assert!(told.approved.is_empty() && !told.doubted, "{told:?}");
+                assert_eq!((told.held.len(), told.asked.len()), (1, 1), "{told:?}");
+                assert!(!told.held[0].contains(DISAGREES), "{told:?}");
+                assert!(told.asked[0].contains(&format!("“{after}”")), "{told:?}");
+                assert!(told.open.is_empty());
+                assert_eq!(told.milestones, Some((0, 1)));
+            }
+        }
+    }
+}
+
+/// "It still holds" settles the doubt, ticked or not, until the list says
+/// something else. All of it is on disk.
+#[test]
+fn confirming_again_settles_a_doubt_until_the_next_one() {
+    for ticked in [true, false] {
+        for renamed in [PRICING, "Quote for Mara"] {
+            let folder = tempfile::tempdir().unwrap();
+            let open = || Database::open(folder.path().join("memoprism.sqlite3")).unwrap();
+            let (acme, now) = confirmed(&open(), "In progress");
+            relist(&open(), &acme, renamed, "Blocked", now + 10);
+            told(&open(), &acme, now + 11).assert_doubted();
+            let again = holds_still(&open(), &acme, ticked, now + 20);
+            let name = format!("{renamed} (ACM-1)");
+            told(&open(), &acme, now + 21).assert_holds(&name, (1, 1));
+            relist(&open(), &acme, renamed, "Blocked", now + 30);
+            told(&open(), &acme, now + 31).assert_holds(&name, (1, 1));
+
+            review::undo(&open(), &again, now + 32).unwrap();
+            told(&open(), &acme, now + 33).assert_doubted();
+            holds_still(&open(), &acme, ticked, now + 34);
+            relist(&open(), &acme, renamed, "Waiting", now + 40);
+            told(&open(), &acme, now + 41).assert_doubted();
+            holds_still(&open(), &acme, ticked, now + 50);
+            told(&open(), &acme, now + 51).assert_holds(&name, (1, 1));
+        }
+    }
+}
+
+#[test]
+fn dismissing_a_doubt_or_still_working_never_proposes_the_change() {
+    for decision in [Decision::Dismissed, Decision::StillWorking] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        relist(&db, &acme, PRICING, "Blocked", now + 10);
+        let answer = recheck(&db, &acme, decision, now + 20);
+        let after = told(&db, &acme, now + 21);
+        assert!(after.approved.is_empty() && after.asked.is_empty());
+        assert_eq!(after.open, [PRICING]);
+        assert_eq!(after.milestones, Some((0, 1)));
+        // Working on it again takes the outcome back; a dismissal does not.
+        let dismissed = decision == Decision::Dismissed;
+        assert_eq!(
+            (after.held.len(), after.doubted),
+            (usize::from(dismissed), dismissed)
+        );
+        relist(&db, &acme, PRICING, "Blocked", now + 30);
+        assert!(told(&db, &acme, now + 31).approved.is_empty());
+        review::undo(&db, &answer, now + 40).unwrap();
+        told(&db, &acme, now + 41).assert_doubted();
+    }
+}
+
+/// Dismissing a later doubt keeps what an earlier "it still holds" settled.
+#[test]
+fn a_dismissal_leaves_an_earlier_confirmation_in_place() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    relist(&db, &acme, PRICING, "Blocked", now + 10);
+    holds_still(&db, &acme, false, now + 20);
+    relist(&db, &acme, PRICING, "Testing", now + 30);
+    recheck(&db, &acme, Decision::Dismissed, now + 40);
+    assert!(told(&db, &acme, now + 41).approved.is_empty());
+    relist(&db, &acme, PRICING, "Done", now + 50);
+    let done = told(&db, &acme, now + 51);
+    assert!(done.held.is_empty() && !done.doubted, "{done:?}");
+}
+
+#[test]
+fn a_task_the_user_left_open_is_not_proposed_as_done() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    finish_unticked(&db, &acme, now);
+    let left = told(&db, &acme, now + 1);
+    assert!(
+        left.approved.is_empty() && left.asked.is_empty(),
+        "{left:?}"
+    );
+    assert_eq!(left.open, [PRICING]);
+    assert_eq!(left.held.len(), 1);
+    assert!(
+        !left.held[0].contains(DISAGREES) && !left.doubted,
+        "{left:?}"
+    );
+    relist(&db, &acme, PRICING, "Blocked", now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+    let again = holds_still(&db, &acme, false, now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+
+    // Without its list it is still a task the user left open.
+    review::undo(&db, &again, now + 30).unwrap();
+    relist(&db, &acme, PRICING, "Done", now + 40);
+    tasks::remove(&db, &acme, "Plan").unwrap();
+    let gone = told(&db, &acme, now + 41);
+    assert!(gone.approved.is_empty() && !gone.doubted, "{gone:?}");
+    assert_eq!(gone.held.len(), 1);
+}
+
+/// "Pricing draft" (ACM-1) is confirmed, but its box was unticked.
+fn finish_unticked(db: &Database, project: &str, now: i64) {
+    let undone = finish(db, project, "Plan", &[listed(PRICING, "ACM-1")], now);
+    review::undo(db, &undone, now).unwrap();
+    let detail = overview::detail(db, project, PeriodKey::Week, now).unwrap();
+    let answer = ReviewAnswer {
+        decision: Decision::Confirmed,
+        ..Default::default()
+    };
+    review::answer(db, &detail.reviews[0].id, &answer, now).unwrap();
+}
+
+#[test]
+fn tasks_of_one_name_are_told_apart_by_their_ids() {
+    let both = |first: &str, second: &str| {
+        [("ACM-1", first), ("ACM-2", second)].map(|(id, status)| with_status(PRICING, id, status))
+    };
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    finish(&db, &acme, "Plan", &both("In progress", "In progress"), now);
+    told(&db, &acme, now + 1).assert_holds("Pricing draft (ACM-1)", (1, 2));
+    // The other one is another task, whatever happens to it.
+    for (step, status) in ["Blocked", "Done", "Reopened"].into_iter().enumerate() {
+        let at = now + 10 * (step as i64 + 1);
+        let rows = both("In progress", status);
+        tasks::import(&db, &acme, "Plan", &rows, at).unwrap();
+        let done = 1 + usize::from(status == "Done");
+        told(&db, &acme, at + 1).assert_holds("Pricing draft (ACM-1)", (done, 2));
+    }
+    let draft = brief(&db, &acme, true, now + 40).text;
+    assert!(
+        draft.contains("Pricing draft (ACM-2) (Task list"),
+        "{draft}"
+    );
+    let rows = both("Blocked", "Done");
+    tasks::import(&db, &acme, "Plan", &rows, now + 50).unwrap();
+    told(&db, &acme, now + 51).assert_doubted();
+}
+
+/// In another list of the project the same name may be the same thing; in
+/// another project it never is, whatever its id.
+#[test]
+fn a_task_of_the_same_name_elsewhere_doubts_only_within_the_project() {
+    let blocked = [with_status(PRICING, "ACM-1", "Blocked")];
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let atlas = create_project(&db, "Atlas", None).unwrap().id;
+    tasks::import(&db, &atlas, "Plan", &blocked, now + 10).unwrap();
+    told(&db, &acme, now + 11).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    assert_eq!(told(&db, &atlas, now + 11).open, [PRICING]);
+
+    let other = |status: &str, at: i64| {
+        let rows = [with_status(PRICING, "", status)];
+        tasks::import(&db, &acme, "Board", &rows, at).unwrap();
+    };
+    other("Blocked", now + 20);
+    told(&db, &acme, now + 21).assert_doubted();
+    // Removing that list does not make the doubt go away by itself.
+    tasks::remove(&db, &acme, "Board").unwrap();
+    told(&db, &acme, now + 22).assert_doubted();
+    holds_still(&db, &acme, true, now + 30);
+    told(&db, &acme, now + 31).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    other("Done", now + 40);
+    told(&db, &acme, now + 41).assert_holds("Pricing draft (ACM-1)", (2, 2));
+}
+
+/// A row that may be the confirmed task is not imported, but what it says
+/// still counts against the confirmation.
+#[test]
+fn an_ambiguous_row_with_another_status_holds_the_proposal_back() {
+    for (status, doubted) in [("Blocked", true), ("In progress", false), ("", false)] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
+        finish(&db, &acme, "Plan", &[listed(PRICING, "12")], now);
+        let rows = [with_status("Cost sheet", "12", status)];
+        assert_eq!(matches(&db, &acme, &rows), [tasks::RowMatch::Ambiguous]);
+        let mut rows = rows.to_vec();
+        rows.push(listed("Logo", "13"));
+        tasks::import(&db, &acme, "Plan", &rows, now + 10).unwrap();
+        let after = told(&db, &acme, now + 11);
+        if !doubted {
+            after.assert_holds("Pricing draft (12)", (1, 2));
+            continue;
+        }
+        after.assert_doubted();
+        for private in ["Blocked", "Plan", "Cost sheet"] {
+            assert!(!after.asked[0].contains(private), "{after:?}");
+        }
+        assert_eq!(after.milestones, Some((0, 2)));
+        holds_still(&db, &acme, false, now + 20);
+        told(&db, &acme, now + 21).assert_holds("Pricing draft (12)", (1, 2));
+    }
+}
+
+#[test]
+fn a_task_that_goes_missing_keeps_what_was_last_known() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let other = [listed("Logo", "ACM-7")];
+    let missing = |at: i64| tasks::import(&db, &acme, "Plan", &other, at).unwrap();
+    missing(now + 10);
+    told(&db, &acme, now + 11).assert_holds(PRICED, (0, 1));
+    relist(&db, &acme, PRICING, "In progress", now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    relist(&db, &acme, PRICING, "Blocked", now + 30);
+    missing(now + 40);
+    told(&db, &acme, now + 41).assert_doubted();
+    relist(&db, &acme, PRICING, "Blocked", now + 50);
+    told(&db, &acme, now + 51).assert_doubted();
+}
+
+#[test]
+fn removing_a_list_never_brings_a_doubted_proposal_back() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    tasks::remove(&db, &acme, "Plan").unwrap();
+    let kept = told(&db, &acme, now + 1);
+    assert_eq!((kept.approved, kept.held.len()), (vec![PRICED.into()], 0));
+
+    // Imported again it is a new task, still unfinished: asked about once.
+    relist(&db, &acme, PRICING, "In progress", now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+    let again = holds_still(&db, &acme, false, now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+
+    relist(&db, &acme, PRICING, "Blocked", now + 30);
+    tasks::remove(&db, &acme, "Plan").unwrap();
+    let after = told(&db, &acme, now + 31);
+    after.assert_doubted();
+    for private in ["Blocked", "Plan", "ACM-1"] {
+        assert!(!after.asked[0].contains(private), "{after:?}");
+    }
+    let settled = holds_still(&db, &acme, true, now + 40);
+    assert_eq!(told(&db, &acme, now + 41).approved, [PRICED]);
+    review::undo(&db, &settled, now + 50).unwrap();
+    told(&db, &acme, now + 51).assert_doubted();
+    review::undo(&db, &again, now + 60).unwrap();
+    told(&db, &acme, now + 61).assert_doubted();
+}
+
+/// A doubt that an answer settled is back when that answer is undone, also
+/// when its list went in between.
+#[test]
+fn undo_after_a_removal_brings_the_doubt_back() {
+    for decision in [Decision::Confirmed, Decision::StillWorking] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        relist(&db, &acme, PRICING, "Blocked", now + 10);
+        let answer = recheck(&db, &acme, decision, now + 20);
+        tasks::remove(&db, &acme, "Plan").unwrap();
+        review::undo(&db, &answer, now + 30).unwrap();
+        told(&db, &acme, now + 31).assert_doubted();
+    }
+}
+
+/// Excluding what a task names hides it at once and deletes it later. The
+/// doubt it raised outlasts both, without its words.
+#[test]
+fn an_excluded_task_still_holds_the_proposal_back() {
+    for (list, title, status, left) in [
+        ("Plan", PRICING, "Waiting for moneyhouse.com", PRICED),
+        ("Plan", "Moneyhouse pricing", "Blocked", PRICED),
+        ("Moneyhouse", PRICING, "Blocked", "Pricing draft (ACM-1)"),
+    ] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        let rows = [with_status(title, "ACM-1", status)];
+        tasks::import(&db, &acme, list, &rows, now + 10).unwrap();
+        told(&db, &acme, now + 11).assert_doubted();
+        let mut settings = db.settings().unwrap();
+        settings.excluded_domains = vec!["moneyhouse.com".into()];
+        db.save_settings(&settings).unwrap();
+        let silent = |at: i64| {
+            let after = told(&db, &acme, at);
+            after.assert_doubted();
+            let draft = brief(&db, &acme, true, at);
+            let all = format!("{}{after:?}{draft:?}", draft.text).to_lowercase();
+            for private in ["moneyhouse", "blocked", "waiting for"] {
+                assert!(!all.contains(private), "{private}\n{all}");
+            }
+        };
+        silent(now + 12);
+        db.purge_excluded_data(&crate::exclusions::Exclusions::from_settings(&settings))
+            .unwrap();
+        silent(now + 13);
+        let kept: String = db
+            .conn()
+            .query_row(
+                "SELECT GROUP_CONCAT(COALESCE(text,'')||COALESCE(prior_json,'')) FROM progress_reviews",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!kept.to_lowercase().contains("moneyhouse"), "{kept}");
+        holds_still(&db, &acme, false, now + 20);
+        assert_eq!(told(&db, &acme, now + 21).approved, [left]);
+    }
+}
+
+/// Clocks count seconds: an import and an answer can share one.
+#[test]
+fn within_one_second_the_order_of_answers_and_imports_still_counts() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    for status in ["Blocked", "Waiting", "Reopened"] {
+        relist(&db, &acme, PRICING, status, now);
+        told(&db, &acme, now).assert_doubted();
+        holds_still(&db, &acme, false, now);
+        told(&db, &acme, now).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    }
+}
+
+/// An outcome the user wrote down has no task of its own. One task of that
+/// name is it; of several, nobody knows which.
+#[test]
+fn an_outcome_without_a_task_is_matched_by_name_only_when_there_is_one() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    let rows = |statuses: &[&str]| {
+        let rows = statuses.iter().enumerate();
+        rows.map(|(index, status)| with_status(PRICING, &format!("ACM-{}", index + 1), status))
+            .collect::<Vec<_>>()
+    };
+    tasks::import(&db, &acme, "Plan", &rows(&["In progress"]), now - 100).unwrap();
+    let kind = memory_store::MemoryKind::Completed;
+    memory_store::add_user_item(&db, "Acme", kind, PRICED, now - 50).unwrap();
+    told(&db, &acme, now).assert_holds("Pricing draft (ACM-1)", (1, 1));
+
+    let two = rows(&["In progress", "In progress"]);
+    tasks::import(&db, &acme, "Plan", &two, now - 40).unwrap();
+    assert!(told(&db, &acme, now).approved.is_empty());
+    tasks::import(&db, &acme, "Plan", &rows(&["In progress"]), now - 30).unwrap();
+    relist(&db, &acme, PRICING, "Blocked", now - 20);
+    assert_eq!(told(&db, &acme, now).asked.len(), 1);
+    holds_still(&db, &acme, false, now - 10);
+    told(&db, &acme, now).assert_holds("Pricing draft (ACM-1)", (1, 1));
+}
+
+/// Closing the approval along with the draft was the user's own step. When
+/// the list has it open again, "the draft still holds" does not repeat it.
+#[test]
+fn a_reopened_approval_stays_open_unless_it_is_ticked_again() {
+    for ticked in [false, true] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
+        let approval = "Client approval of the pricing draft";
+        let rows = |status: &str| {
+            let second = with_status(approval, "ACM-2", status);
+            [listed(PRICING, "ACM-1"), second]
+        };
+        let answer_all = |all: bool, at: i64| {
+            let detail = overview::detail(&db, &acme, PeriodKey::Week, at).unwrap();
+            let closes = &detail.reviews[0].closes;
+            let first = closes.iter().find(|open| open.text == approval).unwrap();
+            assert!(!first.same_task, "an approval is never preselected");
+            let close = closes
+                .iter()
+                .filter(|open| all || open.same_task)
+                .map(|open| open.id.clone())
+                .collect();
+            let answer = ReviewAnswer {
+                decision: Decision::Confirmed,
+                text: None,
+                close,
+            };
+            review::answer(&db, &detail.reviews[0].id, &answer, at).unwrap();
+        };
+        let first = finish(&db, &acme, "Plan", &rows("Waiting"), now);
+        review::undo(&db, &first, now).unwrap();
+        answer_all(true, now);
+        told(&db, &acme, now).assert_holds("Pricing draft (ACM-1)", (2, 2));
+        tasks::import(&db, &acme, "Plan", &rows("Blocked"), now + 10).unwrap();
+        let reopened = told(&db, &acme, now + 11);
+        reopened.assert_doubted();
+        // The draft it was closed with is open as well until the user answers.
+        assert_eq!(reopened.open, [approval, PRICING]);
+        answer_all(ticked, now + 20);
+        let after = told(&db, &acme, now + 21);
+        let done = 1 + usize::from(ticked);
+        after.assert_holds("Pricing draft (ACM-1)", (done, 2));
+        assert_eq!(after.open.len(), 2 - done);
+    }
+}
+
+/// What an agent reported against it counts until the user says it holds;
+/// dismissing the question is not saying so.
+#[test]
+fn a_dismissed_report_still_holds_the_proposal_back() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let report = memory_store::AgentReport {
+        open_items: vec!["Pricing draft failed the accessibility check".into()],
+        ..Default::default()
+    };
+    review::tests::agent_says(&db, "1", report, now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+    let dismissed = recheck(&db, &acme, Decision::Dismissed, now + 20);
+    let after = told(&db, &acme, now + 21);
+    assert!(after.approved.is_empty() && after.asked.is_empty());
+    assert!(after.doubted);
+    review::undo(&db, &dismissed, now + 22).unwrap();
+    holds_still(&db, &acme, false, now + 30);
+    told(&db, &acme, now + 31).assert_holds("Pricing draft (ACM-1)", (1, 1));
+}
+
+/// A name two lists share, with one id or none, is told apart by the list.
+#[test]
+fn a_proposed_task_names_its_list_when_another_has_the_name() {
+    for (id, board, plan) in [
+        ("", "(in Board)", "(in Plan)"),
+        ("ACM-1", "(ACM-1, in Board)", "(ACM-1, in Plan)"),
+    ] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
+        finish(&db, &acme, "Plan", &[listed(PRICING, id)], now);
+        let rows = [with_status(PRICING, id, "Blocked")];
+        tasks::import(&db, &acme, "Board", &rows, now + 10).unwrap();
+        told(&db, &acme, now + 11).assert_doubted();
+        // It holds for the one on the plan; the board's is left unticked.
+        holds_still(&db, &acme, false, now + 20);
+        told(&db, &acme, now + 21).assert_holds(&format!("{PRICING} {plan}"), (1, 2));
+        let draft = brief(&db, &acme, true, now + 21).text;
+        let open = format!("- Waiting: {PRICING} {board} (Task list");
+        assert!(draft.contains(&open), "{draft}");
+    }
+}
+
+/// A guess the user confirms, leaving its task unticked, is about that task.
+#[test]
+fn a_confirmed_guess_remembers_the_task_left_open() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
+    review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
+    relist(&db, &acme, PRICING, "In progress", now - 2 * HOUR);
+    let question = overview::detail(&db, &acme, PeriodKey::Week, now)
+        .unwrap()
+        .reviews
+        .remove(0);
+    assert_eq!(question.kind, review::CandidateKind::Guessed);
+    let answer = ReviewAnswer {
+        decision: Decision::Confirmed,
+        ..Default::default()
+    };
+    review::answer(&db, &question.id, &answer, now).unwrap();
+    let left = told(&db, &acme, now + 1);
+    assert!(
+        left.approved.is_empty() && left.asked.is_empty(),
+        "{left:?}"
+    );
+    assert_eq!((left.open.len(), left.held.len()), (1, 1));
+    relist(&db, &acme, "Quote for Mara", "Blocked", now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+}
+
+// ------------------------------------------- doubts whose source goes away
+
+const FAILED: &str = "Pricing draft failed the check on moneyhouse.com";
+const REJECTED: &str = "Pricing draft was rejected by the client";
+
+fn agent_report(open: &[&str], resolved: &[&str]) -> memory_store::AgentReport {
+    let words = |list: &[&str]| list.iter().map(|text| text.to_string()).collect();
+    memory_store::AgentReport {
+        open_items: words(open),
+        resolved: words(resolved),
+        ..Default::default()
+    }
+}
+
+/// Who says the confirmed draft is not finished.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Says {
+    Agent,
+    /// Guessed from a mail.
+    Activity,
+    User,
+}
+
+/// Raises a doubt at `at`. Returns the id of the report or memory item.
+fn disagree(db: &Database, says: Says, at: i64) -> String {
+    match says {
+        Says::Agent => review::tests::agent_says(db, "1", agent_report(&[FAILED], &[]), at),
+        Says::Activity => {
+            let event = focus(db, "Mail", "Acme pricing draft rejected", at - 70, 30);
+            review::tests::guess(db, "blocker", REJECTED, event, at)
+        }
+        Says::User => {
+            let kind = memory_store::MemoryKind::Blocker;
+            memory_store::add_user_item(db, "Acme", kind, FAILED, at)
+                .unwrap()
+                .id
+        }
+    }
+}
+
+/// Excludes the mail app and the site the doubts name.
+fn exclude(db: &Database, excluded: bool) -> crate::exclusions::Exclusions {
+    let mut settings = db.settings().unwrap();
+    settings
+        .excluded_domains
+        .retain(|it| it != "moneyhouse.com");
+    settings.excluded_apps.retain(|it| it != "Mail");
+    if excluded {
+        settings.excluded_domains.push("moneyhouse.com".into());
+        settings.excluded_apps.push("Mail".into());
+    }
+    db.save_settings(&settings).unwrap();
+    crate::exclusions::Exclusions::from_settings(&settings)
+}
+
+/// Everything recorded so far is past its retention.
+fn expire(db: &Database, now: i64) {
+    let days = crate::intelligence::dates::ACTIVITY_DAYS + 1;
+    db.purge_expired(now + days * 86_400, true).unwrap();
+}
+
+fn act(db: &Database, item: &str, action: memory_store::UserAction, now: i64) {
+    memory_store::apply_user_action(db, item, action, now).unwrap();
+}
+
+/// The memory item of what somebody said is open.
+fn noted(db: &Database) -> String {
+    db.conn()
+        .query_row(
+            "SELECT id FROM project_memory_items WHERE kind IN ('blocker','open_question')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// What answers keep, and whether one remembers a doubt.
+fn kept(db: &Database) -> (String, bool) {
+    let kept: String = db
+        .conn()
+        .query_row(
+            "SELECT GROUP_CONCAT(COALESCE(text,'')||COALESCE(prior_json,'')) FROM progress_reviews",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let doubted = !kept.contains("\"withheld\":null");
+    (kept.to_lowercase(), doubted)
+}
+
+/// Whoever disagreed, and however that is hidden or removed: the change stays
+/// held back, without a word of why, until the user says it still holds.
+#[test]
+fn a_doubt_outlasts_the_report_or_item_that_raised_it() {
+    for says in [Says::Agent, Says::Activity, Says::User] {
+        for how in ["stale", "excluded", "expired", "forgotten", "deleted"] {
+            let db = Database::in_memory().unwrap();
+            let (acme, now) = confirmed(&db, "In progress");
+            let id = disagree(&db, says, now + 10);
+            told(&db, &acme, now + 11).assert_doubted();
+            match (how, says) {
+                ("stale", _) => {
+                    memory_store::mark_stale(&db.conn(), now + 22 * 86_400).unwrap();
+                    told(&db, &acme, now + 12).assert_doubted();
+                    continue;
+                }
+                ("excluded", _) => {
+                    let rules = exclude(&db, true);
+                    told(&db, &acme, now + 12).assert_doubted();
+                    exclude(&db, false);
+                    told(&db, &acme, now + 13).assert_doubted();
+                    exclude(&db, true);
+                    db.purge_excluded_data(&rules).unwrap();
+                }
+                // What the user noted does not expire.
+                ("expired", Says::User) => continue,
+                ("expired", _) => expire(&db, now),
+                ("forgotten", Says::Agent) => {
+                    // The report itself still says it.
+                    act(&db, &noted(&db), memory_store::UserAction::Forget, now + 12);
+                    told(&db, &acme, now + 13).assert_doubted();
+                    memory_store::delete_agent_report(&db, &id).unwrap();
+                }
+                ("forgotten", _) => act(&db, &id, memory_store::UserAction::Forget, now + 12),
+                (_, Says::Agent) => {
+                    memory_store::delete_agent_report(&db, &id).unwrap();
+                }
+                _ => continue,
+            }
+            let after = told(&db, &acme, now + 14);
+            after.assert_doubted();
+            let (words, _) = kept(&db);
+            let draft = brief(&db, &acme, true, now + 14);
+            for text in [&words, &after.asked[0], &draft.text] {
+                for private in ["moneyhouse", "rejected", "failed", "Mail"] {
+                    assert!(!text.contains(private), "{says:?} {how} {text}");
+                }
+            }
+            if how == "excluded" {
+                exclude(&db, false);
+                told(&db, &acme, now + 15).assert_doubted();
+            }
+            let again = holds_still(&db, &acme, true, now + 20);
+            let task = "Pricing draft (ACM-1)";
+            told(&db, &acme, now + 21).assert_holds(task, (1, 1));
+            review::undo(&db, &again, now + 30).unwrap();
+            told(&db, &acme, now + 31).assert_doubted();
+        }
+    }
+}
+
+/// Resolving it, by hand or by a later report, is an answer to the doubt.
+/// What then happens to it is of no interest.
+#[test]
+fn a_resolved_blocker_settles_the_doubt_it_raised() {
+    use memory_store::UserAction::{Dispute, Resolve};
+    // "That is not true" settles it as well.
+    for (says, settle) in [
+        (Says::Agent, Resolve),
+        (Says::Activity, Resolve),
+        (Says::User, Resolve),
+        (Says::Agent, Dispute),
+        (Says::Activity, Dispute),
+    ] {
+        for later in ["excluded", "expired", "deleted", "reopened"] {
+            let settle = settle.clone();
+            let db = Database::in_memory().unwrap();
+            let (acme, now) = confirmed(&db, "In progress");
+            let id = disagree(&db, says, now + 10);
+            let item = noted(&db);
+            told(&db, &acme, now + 11).assert_doubted();
+            act(&db, &item, settle, now + 12);
+            let holds = |at: i64| {
+                told(&db, &acme, at).assert_holds("Pricing draft (ACM-1)", (1, 1));
+                assert!(!kept(&db).1, "{says:?} {later}");
+            };
+            holds(now + 13);
+            match (later, says) {
+                ("excluded", _) => {
+                    let rules = exclude(&db, true);
+                    holds(now + 14);
+                    db.purge_excluded_data(&rules).unwrap();
+                }
+                ("expired", _) => expire(&db, now),
+                ("reopened", _) => {
+                    act(&db, &item, memory_store::UserAction::Reopen, now + 14);
+                    told(&db, &acme, now + 15).assert_doubted();
+                    continue;
+                }
+                (_, Says::Agent) => {
+                    memory_store::delete_agent_report(&db, &id).unwrap();
+                }
+                _ => act(&db, &item, memory_store::UserAction::Forget, now + 14),
+            }
+            holds(now + 15);
+        }
+    }
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    disagree(&db, Says::Agent, now + 10);
+    let resolved = agent_report(&[], &[FAILED]);
+    let second = review::tests::agent_says(&db, "2", resolved, now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    memory_store::delete_agent_report(&db, &second).unwrap();
+    told(&db, &acme, now + 22).assert_doubted();
+}
+
+/// Retention and deletions of what says nothing against it change nothing.
+#[test]
+fn what_never_disagreed_goes_without_a_trace() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    let before = focus(
+        &db,
+        "Mail",
+        "Acme pricing draft rejected",
+        now - 9 * HOUR,
+        30,
+    );
+    review::tests::guess(&db, "blocker", REJECTED, before, now - 9 * HOUR);
+    finish(&db, &acme, "Plan", &[listed(PRICING, "ACM-1")], now);
+    let event = focus(&db, "Mail", "Acme logo rejected", now + 1, 30);
+    review::tests::guess(&db, "blocker", "Logo was rejected", event, now + 10);
+    let report = agent_report(&["Icon export failed on moneyhouse.com"], &[]);
+    let report = review::tests::agent_says(&db, "1", report, now + 10);
+    let holds = |at: i64| {
+        told(&db, &acme, at).assert_holds("Pricing draft (ACM-1)", (1, 1));
+        assert!(!kept(&db).1);
+    };
+    holds(now + 11);
+    let rules = exclude(&db, true);
+    db.purge_excluded_data(&rules).unwrap();
+    holds(now + 12);
+    memory_store::delete_agent_report(&db, &report).unwrap();
+    expire(&db, now);
+    holds(now + 13);
+}
+
+/// An answer about the doubt that is undone after its source went.
+#[test]
+fn undo_after_a_deleted_report_brings_the_doubt_back() {
+    for says in [Says::Agent, Says::Activity, Says::User] {
+        for decision in [Decision::Confirmed, Decision::StillWorking] {
+            let db = Database::in_memory().unwrap();
+            let (acme, now) = confirmed(&db, "In progress");
+            let id = disagree(&db, says, now + 10);
+            let answer = recheck(&db, &acme, decision, now + 20);
+            match says {
+                Says::Agent => assert!(memory_store::delete_agent_report(&db, &id).unwrap()),
+                _ => act(&db, &id, memory_store::UserAction::Forget, now + 21),
+            }
+            review::undo(&db, &answer, now + 30).unwrap();
+            told(&db, &acme, now + 31).assert_doubted();
+        }
+    }
+}
+
+/// The user kept a question of the very name open. Without it the outcome
+/// is asked about, not taken as settled.
+#[test]
+fn a_question_left_open_does_not_settle_itself_by_going_away() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    let kind = memory_store::MemoryKind::OpenQuestion;
+    let id = memory_store::add_user_item(&db, "Acme", kind, "Pricing draft", now - 9 * HOUR)
+        .unwrap()
+        .id;
+    let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
+    review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
+    let question = overview::detail(&db, &acme, PeriodKey::Week, now)
+        .unwrap()
+        .reviews
+        .remove(0);
+    review::answer(&db, &question.id, &unticked(), now).unwrap();
+    let left = told(&db, &acme, now + 1);
+    assert!(left.approved.is_empty() && !left.doubted, "{left:?}");
+    act(&db, &id, memory_store::UserAction::Forget, now + 2);
+    told(&db, &acme, now + 3).assert_doubted();
+}
+
+fn unticked() -> ReviewAnswer {
+    ReviewAnswer {
+        decision: Decision::Confirmed,
+        ..Default::default()
+    }
+}
+
+/// Merged into a project that says the same but had it earlier, a blocker
+/// is dropped. What it said about the confirmation is not.
+#[test]
+fn a_merge_keeps_the_doubt_of_a_blocker_it_drops() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let atlas = create_project(&db, "Atlas", None).unwrap().id;
+    let kind = memory_store::MemoryKind::Blocker;
+    memory_store::add_user_item(&db, "Atlas", kind, FAILED, now - HOUR).unwrap();
+    disagree(&db, Says::Activity, now + 10);
+    memory_store::add_user_item(&db, "Atlas", kind, REJECTED, now - HOUR).unwrap();
+    told(&db, &acme, now + 11).assert_doubted();
+    merge_projects(&db, &acme, &atlas).unwrap();
+    told(&db, &atlas, now + 12).assert_doubted();
+}
+
+/// "It still holds" answers what was known then. Seen again after that, the
+/// blocker is asked about; after a dismissal only when it stays for a week.
+#[test]
+fn a_blocker_seen_again_is_asked_about_but_not_every_time() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let id = disagree(&db, Says::Activity, now + 10);
+    let seen = |at: i64| {
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET last_supported_at=?2 WHERE id=?1",
+                rusqlite::params![id, at],
+            )
+            .unwrap();
+    };
+    holds_still(&db, &acme, true, now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    seen(now + 30);
+    told(&db, &acme, now + 31).assert_doubted();
+    let dismissed = recheck(&db, &acme, Decision::Dismissed, now + 40);
+    let asked = |at: i64| {
+        let reviews = overview::detail(&db, &acme, PeriodKey::Week, at).unwrap();
+        reviews.reviews.len()
+    };
+    for (after, times) in [(1, 0), (HOUR, 0), (6 * 86_400, 0), (7 * 86_400, 1)] {
+        let at = now + 40 + after;
+        seen(at);
+        assert_eq!(asked(at + 1), times, "{after}");
+        if after == 1 {
+            let quiet = told(&db, &acme, at + 1);
+            assert!(quiet.approved.is_empty() && quiet.doubted, "{quiet:?}");
+        }
+    }
+    seen(now + 41);
+    assert_eq!(asked(now + 42), 0);
+    // Another blocker is news.
+    let event = focus(&db, "Mail", "Acme pricing draft", now - 60, 30);
+    let other = "Pricing draft is blocked by legal";
+    review::tests::guess(&db, "blocker", other, event, now + 50);
+    assert_eq!(asked(now + 51), 1);
+    review::undo(&db, &dismissed, now + 60).unwrap();
+    assert_eq!(asked(now + 61), 1);
+}
+
+/// Agents repeat what is open in every report.
+#[test]
+fn a_report_that_says_the_same_again_is_not_a_new_question() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let again = |request: &str, at: i64| {
+        review::tests::agent_says(&db, request, agent_report(&[FAILED], &[]), at);
+    };
+    again("1", now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+    recheck(&db, &acme, Decision::Dismissed, now + 20);
+    again("2", now + 30);
+    let quiet = told(&db, &acme, now + 31);
+    assert!(
+        quiet.approved.is_empty() && quiet.asked.is_empty(),
+        "{quiet:?}"
+    );
+    again("3", now + 21 + 7 * 86_400);
+    let later = now + 22 + 7 * 86_400;
+    let detail = overview::detail(&db, &acme, PeriodKey::Week, later).unwrap();
+    assert_eq!(detail.reviews.len(), 1);
+
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    disagree(&db, Says::Agent, now + 10);
+    holds_still(&db, &acme, true, now + 20);
+    review::tests::agent_says(&db, "2", agent_report(&[FAILED], &[]), now + 30);
+    told(&db, &acme, now + 31).assert_doubted();
+}
+
+/// The mail turns out to be about another project: its blocker goes, and so
+/// far nobody said the draft is fine.
+#[test]
+fn moving_the_work_behind_a_doubt_leaves_it_until_it_is_answered() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let atlas = create_project(&db, "Atlas", None).unwrap().id;
+    disagree(&db, Says::Activity, now + 10);
+    told(&db, &acme, now + 11).assert_doubted();
+    let mail: i64 = db
+        .conn()
+        .query_row(
+            "SELECT id FROM activity_events WHERE app_name='Mail'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let correction = TimeCorrection {
+        event_ids: vec![mail],
+        project: Some(ProjectTarget { id: Some(atlas) }),
+        ..Default::default()
+    };
+    let moved = correct_time(&db, &correction, now + 12).unwrap();
+    let after = told(&db, &acme, now + 13);
+    after.assert_doubted();
+    assert!(!after.asked[0].contains("rejected"), "{after:?}");
+    undo_time(&db, &moved).unwrap();
+    let back = told(&db, &acme, now + 14);
+    back.assert_doubted();
+    assert!(back.asked[0].contains("rejected"), "{back:?}");
+}
+
+/// Acme with a guess confirmed as finished while no box was ticked.
+fn confirm_guess(db: &Database, project: &str, close: &[&str], now: i64) -> String {
+    let detail = overview::detail(db, project, PeriodKey::Week, now).unwrap();
+    let guessed = |asked: &&review::ReviewCandidate| asked.kind == review::CandidateKind::Guessed;
+    let question = detail.reviews.iter().find(guessed).unwrap();
+    let answer = ReviewAnswer {
+        close: question
+            .closes
+            .iter()
+            .filter(|open| close.iter().any(|id| open.text.contains(id)))
+            .map(|open| open.id.clone())
+            .collect(),
+        ..unticked()
+    };
+    review::answer(db, &question.id, &answer, now).unwrap().id
+}
+
+fn guessed(db: &Database, now: i64) -> String {
+    let acme = create_project(db, "Acme", None).unwrap().id;
+    let event = focus(db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
+    review::tests::guess(db, "completed", PRICED, event, now - HOUR);
+    acme
+}
+
+/// Two tasks have the name and the user picked neither. That one of them
+/// goes or is renamed says nothing about the other.
+#[test]
+fn an_ambiguous_confirmation_is_never_passed_on_to_the_task_that_is_left() {
+    let row = |id: &str, title: &str| with_status(title, id, "In progress");
+    let both = [row("ACM-1", PRICING), row("ACM-2", PRICING)];
+    let left = [row("ACM-2", PRICING)];
+    let renamed = [row("ACM-2", PRICING), row("ACM-1", "Quote for Mara")];
+    for (next, total) in [(&left[..], 1), (&renamed[..], 2)] {
+        for first in ["before", "after"] {
+            let db = Database::in_memory().unwrap();
+            let now = chrono::Utc::now().timestamp();
+            let acme = guessed(&db, now);
+            let import = |rows: &[TaskRow], at: i64| {
+                tasks::import(&db, &acme, "Plan", rows, at).unwrap();
+            };
+            if first == "before" {
+                import(&both, now - 2 * HOUR);
+                confirm_guess(&db, &acme, &[], now);
+            } else {
+                // Imported after the answer, the tasks are news: asked about.
+                confirm_guess(&db, &acme, &[], now);
+                import(&both, now + 1);
+                told(&db, &acme, now + 2).assert_doubted();
+                holds_still(&db, &acme, true, now + 3);
+            }
+            let unsettled = |at: i64, total: usize| {
+                let told = told(&db, &acme, at);
+                assert!(
+                    told.approved.is_empty() && told.asked.is_empty(),
+                    "{told:?}"
+                );
+                assert_eq!((told.held.len(), told.counted), (1, 0), "{told:?}");
+                assert_eq!(told.milestones, Some((0, total)));
+                assert!(told.closed.is_empty() && !told.doubted, "{told:?}");
+            };
+            unsettled(now + 4, 2);
+            import(next, now + 10);
+            unsettled(now + 11, total);
+            tasks::remove(&db, &acme, "Plan").unwrap();
+            let gone = told(&db, &acme, now + 12);
+            assert!(gone.approved.is_empty(), "{gone:?}");
+            // Again it is news, and the question names the only one there is.
+            import(&left, now + 20);
+            told(&db, &acme, now + 21).assert_doubted();
+            holds_still(&db, &acme, true, now + 30);
+            told(&db, &acme, now + 31).assert_holds("Pricing draft (ACM-2)", (1, 1));
+        }
+    }
+}
+
+#[test]
+fn picking_one_of_two_tasks_settles_which_it_was() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = guessed(&db, now);
+    let rows = ["ACM-1", "ACM-2"].map(|id| with_status(PRICING, id, "In progress"));
+    tasks::import(&db, &acme, "Plan", &rows, now - 2 * HOUR).unwrap();
+    let first = confirm_guess(&db, &acme, &[], now);
+    review::undo(&db, &first, now + 1).unwrap();
+    confirm_guess(&db, &acme, &["ACM-2"], now + 2);
+    told(&db, &acme, now + 3).assert_holds("Pricing draft (ACM-2)", (1, 2));
+    tasks::import(&db, &acme, "Plan", &rows[1..], now + 10).unwrap();
+    told(&db, &acme, now + 11).assert_holds("Pricing draft (ACM-2)", (1, 1));
+}
+
+/// A task of another project was never meant, also not after a merge.
+#[test]
+fn a_merge_does_not_hand_a_confirmation_to_the_other_projects_task() {
+    for confirmed_in_target in [true, false] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = guessed(&db, now);
+        let atlas = create_project(&db, "Atlas", None).unwrap().id;
+        let rows = [with_status(PRICING, "ATL-1", "In progress")];
+        tasks::import(&db, &atlas, "Atlas list", &rows, now - 2 * HOUR).unwrap();
+        confirm_guess(&db, &acme, &[], now);
+        assert_eq!(told(&db, &acme, now + 1).approved, [PRICED]);
+        let (from, into) = if confirmed_in_target {
+            (&atlas, &acme)
+        } else {
+            (&acme, &atlas)
+        };
+        merge_projects(&db, from, into).unwrap();
+        let after = told(&db, into, now + 2);
+        assert!(after.approved.is_empty(), "{after:?}");
+        assert_eq!((after.held.len(), after.counted), (1, 0), "{after:?}");
+        assert_eq!(after.open, [PRICING]);
+    }
+}
+
+/// The list has the task twice, once with another status.
+#[test]
+fn a_repeated_row_with_another_status_counts_against_the_confirmation() {
+    for (id, second, doubted) in [
+        ("", "Blocked", true),
+        ("ACM-1", "Blocked", true),
+        ("", "In progress", false),
+        ("", "", false),
+        ("", "Done", false),
+    ] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
+        finish(&db, &acme, "Plan", &[listed(PRICING, id)], now);
+        let rows = ["In progress", second].map(|status| with_status(PRICING, id, status));
+        let preview = tasks::preview(&db, &acme, "Plan", &rows).unwrap();
+        assert_eq!(preview.rows[1].matched, tasks::RowMatch::Duplicate);
+        assert!(preview.rows[1].candidates.is_empty());
+        tasks::import(&db, &acme, "Plan", &rows, now + 10).unwrap();
+        let name = if id.is_empty() {
+            PRICING.to_string()
+        } else {
+            format!("{PRICING} ({id})")
+        };
+        let after = told(&db, &acme, now + 11);
+        if !doubted {
+            after.assert_holds(&name, (1, 1));
+            continue;
+        }
+        after.assert_doubted();
+        assert!(!after.asked[0].contains("Blocked"), "{after:?}");
+        holds_still(&db, &acme, true, now + 20);
+        told(&db, &acme, now + 21).assert_holds(&name, (1, 1));
+    }
+}
+
+/// Nobody can read "Icebox 7", so nothing disagrees, but it is asked about.
+/// The user's word then counts until the list says something else.
+#[test]
+fn an_unreadable_status_can_be_answered() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let task = "Pricing draft (ACM-1)";
+    relist(&db, &acme, PRICING, "Icebox 7", now + 10);
+    let unread = |at: i64| {
+        let told = told(&db, &acme, at);
+        assert!(told.approved.is_empty() && !told.doubted, "{told:?}");
+        assert_eq!((told.asked.len(), told.held.len()), (1, 1), "{told:?}");
+        assert_eq!((told.milestones, told.counted), (Some((0, 1)), 0));
+        told
+    };
+    assert!(unread(now + 11).asked[0].contains("“Icebox 7”"));
+    let again = holds_still(&db, &acme, false, now + 20);
+    told(&db, &acme, now + 21).assert_holds(task, (1, 1));
+    relist(&db, &acme, PRICING, "Icebox 7", now + 30);
+    told(&db, &acme, now + 31).assert_holds(task, (1, 1));
+    review::undo(&db, &again, now + 32).unwrap();
+    unread(now + 33);
+    let dismissed = recheck(&db, &acme, Decision::Dismissed, now + 40);
+    let quiet = told(&db, &acme, now + 41);
+    assert!(quiet.approved.is_empty() && quiet.asked.is_empty());
+    review::undo(&db, &dismissed, now + 42).unwrap();
+    holds_still(&db, &acme, true, now + 50);
+    relist(&db, &acme, PRICING, "Icebox 8", now + 60);
+    unread(now + 61);
+    // Gone from the list or with it, the question remains.
+    tasks::import(&db, &acme, "Plan", &[listed("Logo", "ACM-7")], now + 70).unwrap();
+    let missing = told(&db, &acme, now + 71);
+    assert!(missing.approved.is_empty(), "{missing:?}");
+    assert_eq!(missing.asked.len(), 1);
+    tasks::remove(&db, &acme, "Plan").unwrap();
+    told(&db, &acme, now + 72).assert_doubted();
+    holds_still(&db, &acme, true, now + 80);
+    assert_eq!(told(&db, &acme, now + 81).approved, [PRICED]);
+    // Imported once more it is another task, known only by its name.
+    relist(&db, &acme, PRICING, "Icebox 7", now + 90);
+    unread(now + 91);
+    tasks::remove(&db, &acme, "Plan").unwrap();
+    told(&db, &acme, now + 92).assert_doubted();
+}
+
+/// One "it still holds" is enough, whatever else was in doubt.
+#[test]
+fn an_unreadable_status_is_settled_along_with_another_doubt() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    relist(&db, &acme, PRICING, "Icebox 7", now + 10);
+    disagree(&db, Says::Agent, now + 20);
+    told(&db, &acme, now + 21).assert_doubted();
+    holds_still(&db, &acme, false, now + 30);
+    told(&db, &acme, now + 31).assert_holds("Pricing draft (ACM-1)", (1, 1));
+}
+
+/// An outcome without a task of its own, and one of its name in a state
+/// nobody can read.
+#[test]
+fn an_unreadable_task_found_by_its_name_can_be_answered_too() {
+    for imported in [-2 * HOUR, 10] {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let acme = guessed(&db, now);
+        let rows = [with_status(PRICING, "ACM-1", "Icebox 7")];
+        let import = |at: i64| tasks::import(&db, &acme, "Plan", &rows, at).unwrap();
+        if imported < 0 {
+            import(now + imported);
+        }
+        confirm_guess(&db, &acme, &[], now);
+        if imported > 0 {
+            import(now + imported);
+        }
+        let asked = told(&db, &acme, now + 11);
+        assert!(asked.approved.is_empty(), "{asked:?}");
+        assert_eq!((asked.asked.len(), asked.held.len()), (1, 1), "{asked:?}");
+        holds_still(&db, &acme, true, now + 20);
+        told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    }
+}
+
+/// What the user removed is not kept in memory until the next view either.
+#[test]
+fn removed_words_leave_the_kept_view_at_once() {
+    type Remove = fn(&Database, &str, &str);
+    let ways: [Remove; 3] = [
+        |db, acme, _| tasks::remove(db, acme, "Plan").unwrap(),
+        |db, _, report| {
+            memory_store::delete_agent_report(db, report).unwrap();
+        },
+        |db, _, _| {
+            let action = memory_store::UserAction::Forget;
+            act(db, &noted(db), action, chrono::Utc::now().timestamp());
+        },
+    ];
+    for remove in ways {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        let report = disagree(&db, Says::Agent, now + 10);
+        let view =
+            std::sync::Arc::downgrade(&overview::shared(&db, PeriodKey::Week, now + 11).unwrap());
+        assert!(view.upgrade().is_some());
+        remove(&db, &acme, &report);
+        assert!(view.upgrade().is_none());
+    }
+}
+
+/// The other project's answer in the same words was not given about this
+/// doubt: after a merge the user is still asked, once.
+#[test]
+fn a_merge_does_not_answer_a_doubt_with_the_other_projects_confirmation() {
+    for how in ["reported", "deleted", "dismissed"] {
+        for other in ["the same task", "another task"] {
+            for into_acme in [true, false] {
+                let case = format!("{how}, {other}, into Acme: {into_acme}");
+                let db = Database::in_memory().unwrap();
+                let (acme, now) = confirmed(&db, "In progress");
+                let id = disagree(&db, Says::Agent, now + 10);
+                told(&db, &acme, now + 11).assert_doubted();
+                match how {
+                    "deleted" => {
+                        memory_store::delete_agent_report(&db, &id).unwrap();
+                    }
+                    "dismissed" => {
+                        recheck(&db, &acme, Decision::Dismissed, now + 12);
+                    }
+                    _ => {}
+                }
+                let atlas = create_project(&db, "Atlas", None).unwrap().id;
+                let theirs = if other == "the same task" {
+                    let rows = [with_status(PRICING, "ATL-1", "In progress")];
+                    finish(&db, &atlas, "Atlas list", &rows, now + 20)
+                } else {
+                    finish_as(&db, &atlas, "Checkout", PRICED, now + 20)
+                };
+                let (from, into) = if into_acme {
+                    (&atlas, &acme)
+                } else {
+                    (&acme, &atlas)
+                };
+                merge_projects(&db, from, into).unwrap();
+                let asked = || {
+                    let brief = brief(&db, into, true, now + 31);
+                    let detail = overview::detail(&db, into, PeriodKey::Week, now + 31).unwrap();
+                    let again =
+                        |it: &&review::ReviewCandidate| it.kind == review::CandidateKind::Recheck;
+                    assert_eq!(detail.reviews.iter().filter(again).count(), 1, "{case}");
+                    let done = detail.project.milestones.map(|count| count.done);
+                    (brief.approved.len(), done)
+                };
+                assert_eq!(asked(), (0, Some(0)), "{case}");
+                // Without the other answer the doubt is what it was. The
+                // project that was merged has the newer answer: it goes first.
+                let undone = review::undo(&db, &theirs, now + 32);
+                assert!(undone.is_ok() == into_acme, "{case}: {undone:?}");
+                assert_eq!(asked().0, 0, "{case}");
+            }
+        }
+    }
+    // One answer is enough.
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    disagree(&db, Says::Agent, now + 10);
+    let atlas = create_project(&db, "Atlas", None).unwrap().id;
+    finish_as(&db, &atlas, "Checkout", PRICED, now + 20);
+    merge_projects(&db, &atlas, &acme).unwrap();
+    holds_still(&db, &acme, true, now + 40);
+    let detail = overview::detail(&db, &acme, PeriodKey::Week, now + 41).unwrap();
+    assert!(detail
+        .reviews
+        .iter()
+        .all(|asked| asked.kind != review::CandidateKind::Recheck));
+    assert_eq!(brief(&db, &acme, true, now + 41).approved.len(), 1);
+}
+
+/// An answer given before the doubt says nothing about it either way: the
+/// merge leaves no trace that resolving the blocker would not clear.
+#[test]
+fn a_merge_with_an_older_answer_leaves_the_doubt_as_it_is() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let atlas = create_project(&db, "Atlas", None).unwrap().id;
+    finish_as(&db, &atlas, "Checkout", PRICED, now + 5);
+    disagree(&db, Says::Agent, now + 10);
+    merge_projects(&db, &atlas, &acme).unwrap();
+    assert!(!kept(&db).1);
+    let resolved = memory_store::UserAction::Resolve;
+    act(&db, &noted(&db), resolved, now + 20);
+    assert_eq!(brief(&db, &acme, true, now + 21).approved.len(), 1);
+}
+
+/// A dismissal was about what could be read then. Once that is gone, the
+/// user is asked one last time, or nothing could ever settle it.
+#[test]
+fn a_dismissed_doubt_is_asked_about_once_more_when_its_source_goes() {
+    for (says, how) in [
+        (Says::Agent, "expired"),
+        (Says::Agent, "deleted"),
+        (Says::Activity, "forgotten"),
+        (Says::User, "forgotten"),
+        (Says::Activity, "resolved"),
+    ] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        let id = disagree(&db, says, now + 10);
+        recheck(&db, &acme, Decision::Dismissed, now + 20);
+        assert!(told(&db, &acme, now + 21).asked.is_empty());
+        match how {
+            "expired" => expire(&db, now),
+            "deleted" => {
+                memory_store::delete_agent_report(&db, &id).unwrap();
+            }
+            "forgotten" => act(&db, &noted(&db), memory_store::UserAction::Forget, now + 21),
+            _ => {
+                act(
+                    &db,
+                    &noted(&db),
+                    memory_store::UserAction::Resolve,
+                    now + 21,
+                );
+                told(&db, &acme, now + 22).assert_holds("Pricing draft (ACM-1)", (1, 1));
+                continue;
+            }
+        }
+        told(&db, &acme, now + 22).assert_doubted();
+        // Dismissed again it stays quiet, and is still not proposed.
+        let dismissed = recheck(&db, &acme, Decision::Dismissed, now + 23);
+        let quiet = told(&db, &acme, now + 24);
+        assert!(quiet.asked.is_empty() && quiet.approved.is_empty());
+        review::undo(&db, &dismissed, now + 25).unwrap();
+        holds_still(&db, &acme, true, now + 26);
+        told(&db, &acme, now + 27).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    }
+}
+
+/// Said in two reports, it is still said when one of them goes. The user
+/// can then resolve it as if there had only been the other.
+#[test]
+fn resolving_a_blocker_settles_it_after_one_of_its_reports_is_gone() {
+    for gone in [0, 1] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        let reports = [10, 20].map(|at| {
+            let says = agent_report(&[FAILED], &[]);
+            review::tests::agent_says(&db, &at.to_string(), says, now + at)
+        });
+        memory_store::delete_agent_report(&db, &reports[gone]).unwrap();
+        told(&db, &acme, now + 21).assert_doubted();
+        let resolved = memory_store::UserAction::Resolve;
+        act(&db, &noted(&db), resolved, now + 30);
+        told(&db, &acme, now + 31).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    }
+    // Confirmed again between the two, the older one no longer disagrees.
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let says = || agent_report(&[FAILED], &[]);
+    review::tests::agent_says(&db, "1", says(), now + 10);
+    holds_still(&db, &acme, true, now + 15);
+    let newer = review::tests::agent_says(&db, "2", says(), now + 20);
+    told(&db, &acme, now + 21).assert_doubted();
+    memory_store::delete_agent_report(&db, &newer).unwrap();
+    told(&db, &acme, now + 22).assert_doubted();
+}
+
+/// Ticked in the list but left open as a question of the very name: held
+/// back in the hand-off, so not counted as done anywhere else.
+#[test]
+fn a_ticked_task_does_not_count_while_a_question_of_its_name_is_open() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    let kind = memory_store::MemoryKind::OpenQuestion;
+    let question = memory_store::add_user_item(&db, "Acme", kind, PRICING, now - 9 * HOUR)
+        .unwrap()
+        .id;
+    let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
+    review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
+    relist(&db, &acme, PRICING, "In progress", now - 2 * HOUR);
+    let asked = overview::detail(&db, &acme, PeriodKey::Week, now)
+        .unwrap()
+        .reviews
+        .remove(0);
+    let tasks = asked
+        .closes
+        .iter()
+        .filter(|open| open.id.starts_with("task:"));
+    let answer = ReviewAnswer {
+        close: tasks.map(|open| open.id.clone()).collect(),
+        ..unticked()
+    };
+    assert_eq!(answer.close.len(), 1);
+    review::answer(&db, &asked.id, &answer, now).unwrap();
+    let held = told(&db, &acme, now + 1);
+    assert!(held.approved.is_empty() && !held.doubted, "{held:?}");
+    assert_eq!(held.held.len(), 1);
+    assert_eq!((held.counted, held.milestones), (0, Some((0, 1))));
+    assert!(held.closed.is_empty(), "{held:?}");
+    act(&db, &question, memory_store::UserAction::Resolve, now + 2);
+    told(&db, &acme, now + 3).assert_holds("Pricing draft (ACM-1)", (1, 1));
+}
+
+/// A report about the outcome does not turn a task the user left open into
+/// a finished one: "it still holds" leaves that choice to them.
+#[test]
+fn it_still_holds_leaves_a_task_open_that_was_left_open() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    finish_unticked(&db, &acme, now);
+    disagree(&db, Says::Agent, now + 10);
+    let asked = overview::detail(&db, &acme, PeriodKey::Week, now + 11)
+        .unwrap()
+        .reviews
+        .remove(0);
+    let task = asked
+        .closes
+        .iter()
+        .find(|open| open.id.starts_with("task:"))
+        .unwrap();
+    assert!(!task.same_task, "{asked:?}");
+    let again = holds_still(&db, &acme, true, now + 20);
+    let left = told(&db, &acme, now + 21);
+    assert_eq!((left.approved.len(), left.asked.len()), (0, 0), "{left:?}");
+    assert!(left.open.contains(&PRICING.to_string()), "{left:?}");
+
+    // Ticked this time, it is done.
+    review::undo(&db, &again, now + 22).unwrap();
+    let answer = ReviewAnswer {
+        close: vec![task.id.clone()],
+        ..unticked()
+    };
+    review::answer(&db, &asked.id, &answer, now + 23).unwrap();
+    told(&db, &acme, now + 24).assert_holds("Pricing draft (ACM-1)", (1, 1));
+
+    // One that was ticked before follows from the answer.
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    disagree(&db, Says::Agent, now + 10);
+    let asked = overview::detail(&db, &acme, PeriodKey::Week, now + 11)
+        .unwrap()
+        .reviews
+        .remove(0);
+    assert!(asked.closes.iter().any(|open| open.same_task));
+
+    // Also after the list changed, answered twice and sent without a tick.
+    for (step, status) in [(20, Some("Reopened")), (30, None)] {
+        match status {
+            Some(status) => relist(&db, &acme, PRICING, status, now + step),
+            None => {
+                review::tests::agent_says(&db, "2", agent_report(&[FAILED], &[]), now + step);
+            }
+        }
+        told(&db, &acme, now + step + 1).assert_doubted();
+        holds_still(&db, &acme, false, now + step + 2);
+        told(&db, &acme, now + step + 3).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    }
+}
+
+/// However many hidden reports say it, that is one question: which of them
+/// it was may not be said, so one dismissal is enough.
+#[test]
+fn hidden_copies_of_a_report_are_one_question() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    for at in 10..13 {
+        let says = agent_report(&[FAILED], &[]);
+        review::tests::agent_says(&db, &at.to_string(), says, now + at);
+    }
+    exclude(&db, true);
+    told(&db, &acme, now + 20).assert_doubted();
+    recheck(&db, &acme, Decision::Dismissed, now + 21);
+    let quiet = |at| {
+        let quiet = told(&db, &acme, at);
+        assert!(quiet.asked.is_empty() && quiet.approved.is_empty());
+    };
+    quiet(now + 22);
+    // Purged, it is still what the user dismissed.
+    let rules = exclude(&db, true);
+    db.purge_excluded_data(&rules).unwrap();
+    quiet(now + 23);
+}
+
+/// Two lists have the task and the user picked neither. A later doubt does
+/// not pick for them: both keep their box, and a yes alone closes none.
+#[test]
+fn it_still_holds_does_not_choose_between_two_lists() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = guessed(&db, now);
+    for (list, id) in [("Plan", "ACM-1"), ("Board", "B-1")] {
+        let rows = [with_status(PRICING, id, "In progress")];
+        tasks::import(&db, &acme, list, &rows, now - 2 * HOUR).unwrap();
+    }
+    confirm_guess(&db, &acme, &[], now);
+    disagree(&db, Says::Agent, now + 10);
+    let asked = overview::detail(&db, &acme, PeriodKey::Week, now + 11)
+        .unwrap()
+        .reviews
+        .remove(0);
+    assert!(asked.closes.iter().all(|open| !open.same_task), "{asked:?}");
+    holds_still(&db, &acme, true, now + 20);
+    let after = told(&db, &acme, now + 21);
+    assert_eq!((after.approved.len(), after.counted), (0, 0), "{after:?}");
 }

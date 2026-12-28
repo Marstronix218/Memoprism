@@ -67,12 +67,12 @@ function Deliverable({ projectId, item, tone, others, comparable, onChanged }: {
   const id = item.id;
   const target = others.find((other) => other.id === targetId);
 
-  const edit = async (change: DeliverableEdit, message: string) => {
+  const edit = async (change: DeliverableEdit, message: string, plainMessage: string) => {
     if (!id) return;
     setBusy(true);
     setError("");
     try {
-      offerUndo(await api.editProjectDeliverable(projectId, id, change), message, onChanged);
+      offerUndo(await api.editProjectDeliverable(projectId, id, change), message, onChanged, plainMessage);
       edited.current = undefined;
       setEditing(undefined);
       toggle.current?.focus({ preventScroll: true });
@@ -86,7 +86,7 @@ function Deliverable({ projectId, item, tone, others, comparable, onChanged }: {
   const rename = (event: FormEvent) => {
     event.preventDefault();
     const next = name.trim();
-    if (next && next !== item.name) void edit({ action: "rename", name: next }, `Renamed ${item.name} to ${next}.`);
+    if (next && next !== item.name) void edit({ action: "rename", name: next }, `Renamed ${item.name} to ${next}.`, "Renamed a deliverable.");
   };
 
   return (
@@ -122,14 +122,14 @@ function Deliverable({ projectId, item, tone, others, comparable, onChanged }: {
                 ) : editing === "merge" ? (
                   <div key="merge" className="deliverable-form">
                     <Select label={`Merge ${item.name} into`} options={others.map((other) => ({ value: other.id!, label: other.name }))} value={targetId} onChange={setTargetId} />
-                    <Button size="sm" variant="primary" disabled={busy || !target} loading={busy} onClick={() => target?.id && void edit({ action: "merge", targetId: target.id }, `Merged ${item.name} into ${target.name}.`)}>Merge</Button>
+                    <Button size="sm" variant="primary" disabled={busy || !target} loading={busy} onClick={() => target?.id && void edit({ action: "merge", targetId: target.id }, `Merged ${item.name} into ${target.name}.`, "Merged two deliverables.")}>Merge</Button>
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(undefined)}>Cancel</Button>
                   </div>
                 ) : (
                   <div key="actions" className="deliverable-actions">
                     <Button data-edit="rename" size="sm" variant="secondary" disabled={busy} onClick={() => { setName(item.name); setEditing("rename"); }}>Rename</Button>
                     {others.length > 0 && <Button data-edit="merge" size="sm" variant="secondary" disabled={busy} onClick={() => { setTargetId(others[0].id!); setEditing("merge"); }}>Merge…</Button>}
-                    <Button size="sm" variant="ghost" disabled={busy} title="Its time moves to Other project work" onClick={() => void edit({ action: "dismiss" }, `Dismissed ${item.name}. Its time is under Other project work.`)}>Not a deliverable</Button>
+                    <Button size="sm" variant="ghost" disabled={busy} title="Its time moves to Other project work" onClick={() => void edit({ action: "dismiss" }, `Dismissed ${item.name}. Its time is under Other project work.`, "Dismissed a deliverable. Its time is under Other project work.")}>Not a deliverable</Button>
                   </div>
                 )}
               </>

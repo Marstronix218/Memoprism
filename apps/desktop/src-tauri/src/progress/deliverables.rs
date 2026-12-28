@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::{
     classify::{self, FileKind, Place},
     keyed_id,
-    time::{self, OTHER_WORK, SITTING_GAP_SECONDS},
+    time::{self, Recorded, OTHER_WORK, SITTING_GAP_SECONDS},
     ProjectRef, WorkType,
 };
 use crate::{
@@ -864,7 +864,15 @@ pub(crate) fn correct_time(
     {
         return invalid("Choose what to change.");
     }
-    changing(db, &events, |conn| {
+    let made = correction.deliverable.as_ref();
+    let named = made.is_some_and(|target| target.id.is_some() || target.name.is_some());
+    // Only a move to another project reaches past the answers about time.
+    let touched = if correction.project.is_some() {
+        TABLES.len()
+    } else {
+        ANSWERS_ABOUT_TIME
+    };
+    changing(db, touched, named.then_some(now), &|conn, recorded| {
         let rules = Exclusions::from_settings(&read_settings(conn)?);
         let ids = serde_json::to_string(&events)?;
         let allowed = {
@@ -903,7 +911,7 @@ pub(crate) fn correct_time(
                 name: None,
             }) => Some(None),
             Some(target) => {
-                let recorded = time::recorded(conn, now)?;
+                let recorded = known(recorded)?;
                 let owner = match project {
                     Some(target) => target.map(str::to_string),
                     None => recorded.project_of(&events)?,
@@ -1101,9 +1109,9 @@ pub(crate) fn edit_deliverable(
     edit: &DeliverableEdit,
     now: i64,
 ) -> AppResult<TimeUndo> {
-    changing(db, &[], |conn| {
+    changing(db, NAMES, Some(now), &|conn, recorded| {
         let rules = Exclusions::from_settings(&read_settings(conn)?);
-        let recorded = time::recorded(conn, now)?;
+        let recorded = known(recorded)?;
         if recorded.find_project(project_id).is_none() {
             return invalid("That project no longer exists.");
         }
@@ -1193,36 +1201,28 @@ const TABLES: &[(&str, &[&str])] = &[
         &["item_id", "ref_kind", "ref_id"],
     ),
     ("project_decision_details", &["item_id"]),
+    // An answer loses its words together with the item it confirmed.
+    ("progress_reviews", &["id"]),
 ];
+/// How many of them, from the first, an edit of a name can change…
+const NAMES: usize = 1;
+/// …a correction that leaves the project alone…
+const ANSWERS_ABOUT_TIME: usize = 2;
+/// …and which are the user's answers; the rest is project memory.
 const ANSWER_TABLES: usize = 3;
 const DELIVERABLES: usize = 0;
 const CORRECTIONS: usize = 1;
 const MEMORY_ITEMS: usize = 3;
+const ANSWERS: usize = 6;
 
-type Snapshot = (Vec<String>, BTreeMap<String, Row>);
-
-fn snapshot(conn: &Connection, table: usize) -> AppResult<Snapshot> {
-    let (name, keys) = TABLES[table];
-    let mut statement = conn.prepare(&format!("SELECT * FROM {name}"))?;
-    let columns = statement
+/// The columns of `table`, in the order its rows are kept in.
+fn columns_of(conn: &Connection, table: &str) -> AppResult<Vec<String>> {
+    Ok(conn
+        .prepare(&format!("SELECT * FROM main.{table}"))?
         .column_names()
         .into_iter()
         .map(str::to_string)
-        .collect::<Vec<_>>();
-    let mut rows = statement.query([])?;
-    let mut found = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let row = Row((0..columns.len())
-            .map(|column| row.get(column))
-            .collect::<Result<_, _>>()?);
-        let key = keys
-            .iter()
-            .map(|key| format!("{:?}", cell(&columns, &row, key)))
-            .collect::<Vec<_>>()
-            .join("|");
-        found.insert(key, row);
-    }
-    Ok((columns, found))
+        .collect())
 }
 
 fn cell<'a>(columns: &[String], row: &'a Row, name: &str) -> &'a Value {
@@ -1232,43 +1232,153 @@ fn cell<'a>(columns: &[String], row: &'a Row, name: &str) -> &'a Value {
         .map_or(&Value::Null, |at| &row.0[at])
 }
 
-/// Runs `change` in one transaction and returns what undoes it. Project
-/// memory is compared only when some of it cites `events`, the ones that may
-/// move: only then can a move withdraw any.
+/// How often a change is worked out again before it is settled under the lock.
+const ATTEMPTS: usize = 3;
+
+/// Runs `change` in one transaction and returns what undoes it. With
+/// `recorded_at`, it is given everything recorded: working that out takes far
+/// longer than the change, so it happens before the database is locked, and
+/// again if anything was written in between.
 fn changing(
     db: &Database,
-    events: &[i64],
-    change: impl FnOnce(&Connection) -> AppResult<()>,
+    tables: usize,
+    recorded_at: Option<i64>,
+    change: &dyn Fn(&Connection, Option<&Recorded>) -> AppResult<()>,
 ) -> AppResult<TimeUndo> {
-    let mut conn = db.conn();
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let cited: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_memory_evidence
-           WHERE ref_kind='event' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?1)))",
-        [serde_json::to_string(events)?],
-        |row| row.get(0),
-    )?;
-    let tables = if cited { TABLES.len() } else { ANSWER_TABLES };
-    let before = (0..tables)
-        .map(|table| snapshot(&tx, table))
-        .collect::<AppResult<Vec<_>>>()?;
-    change(&tx)?;
+    let mut attempts = 0;
+    loop {
+        let prepared = match recorded_at.filter(|_| attempts < ATTEMPTS) {
+            Some(now) => match time::recording(db, now) {
+                // It waited long enough already.
+                Err(AppError::ProgressOutOfDate(_)) => None,
+                recording => Some(recording?),
+            },
+            None => None,
+        };
+        #[cfg(test)]
+        tests::BEFORE_LOCK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(db);
+            }
+        });
+        let mut conn = db.conn();
+        // What an edit replaces can be private, and must not reach a file.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let undo = match (&prepared, recorded_at) {
+            (Some((recorded, revision)), _) if revision.is_current(&tx)? => {
+                capturing(&tx, tables, || change(&tx, Some(recorded)))?
+            }
+            (Some(_), _) => {
+                attempts += 1;
+                continue;
+            }
+            // Recording never paused long enough: nothing can write now.
+            (None, Some(now)) => {
+                let recorded = time::recorded(&tx, now)?;
+                capturing(&tx, tables, || change(&tx, Some(&recorded)))?
+            }
+            (None, None) => capturing(&tx, tables, || change(&tx, None))?,
+        };
+        tx.commit()?;
+        return Ok(undo);
+    }
+}
+
+fn known(recorded: Option<&Recorded>) -> AppResult<&Recorded> {
+    recorded
+        .ok_or_else(|| AppError::InvalidInput("Recorded time could not be read. Try again.".into()))
+}
+
+/// Runs `change` and returns the rows it changed in the first `tables` of
+/// [`TABLES`], as they were and as they are. Triggers keep each row the first
+/// time it changes, also where a deletion cascades, so the cost follows the
+/// change and not what else is stored. They last until the end of this call,
+/// or go with the transaction when it fails.
+fn capturing(
+    tx: &Connection,
+    tables: usize,
+    change: impl FnOnce() -> AppResult<()>,
+) -> AppResult<TimeUndo> {
+    let mut watched = Vec::with_capacity(tables);
+    for (table, (name, keys)) in TABLES.iter().enumerate().take(tables) {
+        let columns = columns_of(tx, name)?;
+        let list = columns.join(",");
+        let same = |row: &str| {
+            keys.iter()
+                .map(|key| format!("k.{key}={row}.{key}"))
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        };
+        let of = |row: &str| {
+            columns
+                .iter()
+                .map(|column| format!("{row}.{column}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let keep = |event: &str, row: &str, existed: u8| {
+            format!(
+                "CREATE TEMP TRIGGER undo_{name}_{existed}_{} {event} ON main.{name} BEGIN
+                   INSERT INTO undo_{name}(undo_existed,{list}) SELECT {existed},{}
+                   WHERE NOT EXISTS (SELECT 1 FROM undo_{name} k WHERE {});
+                 END;",
+                event.replace(' ', "_"),
+                of(row),
+                same(row),
+            )
+        };
+        tx.execute_batch(&format!(
+            "CREATE TEMP TABLE undo_{name} AS SELECT 0 AS undo_existed,* FROM main.{name} WHERE 0;
+             CREATE INDEX temp.undo_{name}_key ON undo_{name}({});
+             {}{}{}",
+            keys.join(","),
+            keep("AFTER INSERT", "NEW", 0),
+            keep("BEFORE UPDATE", "OLD", 1),
+            keep("BEFORE DELETE", "OLD", 1),
+        ))?;
+        watched.push((table, columns));
+    }
+    change()?;
     let mut undo = TimeUndo::default();
-    for (table, (columns, before)) in before.into_iter().enumerate() {
-        let (_, after) = snapshot(&tx, table)?;
-        for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-            let (old, new) = (before.get(key), after.get(key));
-            if old != new {
-                undo.changes.push(RowChange {
-                    table,
-                    columns: columns.clone(),
-                    before: old.cloned(),
-                    after: new.cloned(),
-                });
+    for (table, columns) in watched {
+        let name = TABLES[table].0;
+        let kept = {
+            let mut statement = tx.prepare(&format!(
+                "SELECT undo_existed,{} FROM temp.undo_{name} ORDER BY rowid",
+                columns.join(",")
+            ))?;
+            let rows = statement.query_map([], |row| {
+                let cells = (1..=columns.len())
+                    .map(|column| row.get(column))
+                    .collect::<Result<_, _>>()?;
+                Ok((row.get::<_, bool>(0)?, Row(cells)))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        // Dropping the table drops nothing else; its triggers are on ours.
+        tx.execute_batch(&format!(
+            "DROP TRIGGER temp.undo_{name}_0_AFTER_INSERT;
+             DROP TRIGGER temp.undo_{name}_1_BEFORE_UPDATE;
+             DROP TRIGGER temp.undo_{name}_1_BEFORE_DELETE;
+             DROP TABLE temp.undo_{name};"
+        ))?;
+        for (existed, row) in kept {
+            let mut change = RowChange {
+                table,
+                columns: columns.clone(),
+                before: Some(row),
+                after: None,
+            };
+            change.after = current(tx, &change)?;
+            if !existed {
+                change.before = None;
+            }
+            if change.before != change.after {
+                undo.changes.push(change);
             }
         }
     }
-    tx.commit()?;
     Ok(undo)
 }
 
@@ -1286,7 +1396,7 @@ pub(crate) fn undo_time(db: &Database, undo: &TimeUndo) -> AppResult<()> {
             if change.table == DELIVERABLES && still_used(&tx, undo, change)? {
                 // More time was put there since: it stays, without this move.
                 skipped.insert(row_key(change));
-            } else if [DELIVERABLES, MEMORY_ITEMS].contains(&change.table)
+            } else if [DELIVERABLES, MEMORY_ITEMS, ANSWERS].contains(&change.table)
                 && names_excluded(change, &rules)
             {
                 skipped.insert(row_key(change));
@@ -1406,7 +1516,7 @@ fn names_excluded(change: &RowChange, rules: &Exclusions) -> bool {
             // The user's own word for it: there an app's name is an ordinary word.
             return matches!(cell(&change.columns, row, "name"), Value::Text(name) if rules.mentions_excluded_site(name));
         }
-        ["text", "reasoning"].iter().any(|column| {
+        ["text", "reasoning", "reason", "ruled_out", "prior_json"].iter().any(|column| {
             matches!(cell(&change.columns, row, column), Value::Text(text) if rules.mentions_excluded(text))
         })
     })
@@ -1462,6 +1572,13 @@ mod tests {
         project_registry::{create_project, reassign_work_session},
     };
 
+    type Hook = Box<dyn Fn(&Database)>;
+    thread_local! {
+        /// Runs when a change was worked out and the database is not locked yet.
+        pub(super) static BEFORE_LOCK: std::cell::RefCell<Option<Hook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     const MINUTE: i64 = 60;
     const HOUR: i64 = 3_600;
     const DAY: i64 = 86_400;
@@ -1469,7 +1586,7 @@ mod tests {
     const NOW: i64 = 1_797_422_400;
 
     fn report(db: &Database, range: PeriodKey) -> TimeReport {
-        refresh(db, NOW);
+        refresh(db, NOW).unwrap();
         measure(db, &Period::local(range, NOW), NOW).unwrap()
     }
 
@@ -1987,12 +2104,192 @@ mod tests {
         assert_eq!(names(&db, &acme), [row("Pricing", 60), row(OTHER_WORK, 90)]);
     }
 
+    /// Every row of the tables from `first` on, as text.
+    fn stored(db: &Database, first: usize) -> String {
+        let conn = db.conn();
+        let mut text = String::new();
+        for (name, keys) in &TABLES[first..] {
+            let columns = columns_of(&conn, name).unwrap();
+            let mut statement = conn
+                .prepare(&format!("SELECT * FROM {name} ORDER BY {}", keys.join(",")))
+                .unwrap();
+            let mut rows = statement.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let cells = (0..columns.len())
+                    .map(|column| row.get_unwrap::<_, Value>(column))
+                    .collect::<Vec<_>>();
+                text.push_str(&format!("{name} {columns:?} {cells:?}\n"));
+            }
+        }
+        text
+    }
+
     /// Project memory, evidence included, as text.
     fn memory(db: &Database) -> String {
-        let conn = db.conn();
-        (MEMORY_ITEMS..TABLES.len())
-            .map(|table| format!("{:?}\n", snapshot(&conn, table).unwrap()))
-            .collect()
+        stored(db, MEMORY_ITEMS)
+    }
+
+    fn temporary(db: &Database) -> i64 {
+        db.conn()
+            .query_row("SELECT COUNT(*) FROM temp.sqlite_master", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+
+    /// Calls `hook` each time a change is about to be stored, while `work` runs.
+    fn before_lock<T>(hook: impl Fn(&Database) + 'static, work: impl FnOnce() -> T) -> T {
+        BEFORE_LOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        let value = work();
+        BEFORE_LOCK.with(|slot| slot.borrow_mut().take());
+        value
+    }
+
+    /// An answer that confirmed the outcome `remember` stores.
+    fn answered(db: &Database) {
+        db.conn()
+            .execute(
+                "INSERT INTO progress_reviews(id,project_id,subject_key,evidence_key,decision,
+                   text,item_id,prior_json,decided_at)
+                 SELECT 'answer',id,'subject','evidence','still_working',NULL,'guess',
+                   '{\"place\":1}',5 FROM projects WHERE name='Acme'",
+                [],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn undo_keeps_only_the_rows_a_change_touched() {
+        let db = Database::in_memory().unwrap();
+        self::acme(&db);
+        let atlas = create_project(&db, "Atlas", None).unwrap().id;
+        let first = focus(&db, "Figma", "Acme pricing", NOW - DAY, 10 * MINUTE);
+        for index in 1..=300 {
+            focus(&db, "Notes", "Plans", NOW - DAY - index * 60, 30);
+        }
+        remember(&db, first);
+        answered(&db);
+        db.conn()
+            .execute_batch(&format!(
+                "INSERT INTO activity_corrections(event_id,work_type,created_at)
+                   SELECT id,'design',1 FROM activity_events WHERE id<>{first};
+                 INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                     status,certainty,created_at,last_supported_at,updated_at)
+                   SELECT 'other-'||id,'acme','completed','Outcome '||id,'outcome '||id,
+                     'inferred','recorded','high',1,1,1 FROM activity_events WHERE id<>{first};
+                 INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
+                   SELECT 'other-'||id,'event',CAST(id AS TEXT),0 FROM activity_events
+                   WHERE id<>{first};"
+            ))
+            .unwrap();
+        let start = stored(&db, 0);
+
+        let undo = correct_time(&db, &to_project(first, &atlas), NOW).unwrap();
+        // The correction, the guess and its evidence, what the guess had
+        // resolved, and the answer about it.
+        assert_eq!(
+            undo.changes
+                .iter()
+                .map(|change| TABLES[change.table].0)
+                .collect::<Vec<_>>(),
+            [
+                "activity_corrections",
+                "project_memory_items",
+                "project_memory_items",
+                "project_memory_evidence",
+                "progress_reviews"
+            ]
+        );
+        assert_ne!(stored(&db, 0), start);
+        undo_time(&db, &undo).unwrap();
+        assert_eq!(stored(&db, 0), start);
+
+        let kind = TimeCorrection {
+            event_ids: vec![first],
+            work_type: Some(WorkType::Research),
+            ..Default::default()
+        };
+        let undo = correct_time(&db, &kind, NOW).unwrap();
+        assert_eq!(undo.changes.len(), 1);
+        undo_time(&db, &undo).unwrap();
+        assert_eq!(stored(&db, 0), start);
+        assert_eq!(temporary(&db), 0);
+    }
+
+    #[test]
+    fn a_failed_correction_changes_nothing_and_the_next_one_works() {
+        let db = Database::in_memory().unwrap();
+        let acme = acme(&db);
+        let atlas = create_project(&db, "Atlas", None).unwrap().id;
+        let first = focus(&db, "Figma", "Acme pricing", NOW - DAY, 10 * MINUTE);
+        remember(&db, first);
+        let start = stored(&db, 0);
+        // The last step of a move fails: withdrawing what memory guessed.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fails BEFORE DELETE ON project_memory_items
+                 BEGIN SELECT RAISE(ABORT,'no'); END;",
+            )
+            .unwrap();
+        assert!(correct_time(&db, &to_project(first, &atlas), NOW).is_err());
+        assert_eq!(stored(&db, 0), start);
+        assert_eq!(temporary(&db), 0);
+        db.conn().execute_batch("DROP TRIGGER fails;").unwrap();
+        correct_time(&db, &to_project(first, &atlas), NOW).unwrap();
+        let time = report(&db, PeriodKey::Week).projects;
+        assert_eq!(time[&atlas].seconds, 10 * MINUTE);
+        assert!(!time.contains_key(&acme));
+    }
+
+    #[test]
+    fn a_name_is_worked_out_again_when_something_is_recorded_meanwhile() {
+        use std::{cell::Cell, rc::Rc};
+        let db = Database::in_memory().unwrap();
+        let acme = acme(&db);
+        let first = focus(&db, "Figma", "Acme sketch", NOW - DAY, 10 * MINUTE);
+        refresh(&db, NOW).unwrap();
+        for (interruptions, expected, name) in
+            [(1, 2, "Field map"), (usize::MAX, ATTEMPTS + 1, "Icon set")]
+        {
+            let (runs, seen) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let count = runs.clone();
+            before_lock(
+                move |db| {
+                    count.set(count.get() + 1);
+                    if count.get() <= interruptions {
+                        let at = NOW - HOUR - 100 * (expected * 10 + count.get()) as i64;
+                        focus(db, "Notes", "Plans", at, 30);
+                    }
+                    seen.set(count.get());
+                },
+                || correct_time(&db, &to_deliverable(first, None, Some(name)), NOW).unwrap(),
+            );
+            assert_eq!(runs.get(), expected);
+            assert_eq!(names(&db, &acme)[0], row(name, 10));
+        }
+    }
+
+    #[test]
+    fn a_deliverable_that_goes_meanwhile_is_not_used() {
+        let db = Database::in_memory().unwrap();
+        let acme = acme(&db);
+        let first = focus(&db, "Figma", "Acme sketch", NOW - DAY, 10 * MINUTE);
+        refresh(&db, NOW).unwrap();
+        correct_time(&db, &to_deliverable(first, None, Some("Field map")), NOW).unwrap();
+        let id = id_of(&db, &acme, "Field map");
+        let gone = id.clone();
+        let result = before_lock(
+            move |db| {
+                db.conn()
+                    .execute("DELETE FROM project_deliverables WHERE id=?1", [&gone])
+                    .unwrap();
+                db.conn()
+                    .execute("DELETE FROM activity_corrections", [])
+                    .unwrap();
+            },
+            || correct_time(&db, &to_deliverable(first, Some(&id), None), NOW),
+        );
+        assert!(result.is_err());
     }
 
     fn remember(db: &Database, event: i64) {
@@ -2020,7 +2317,7 @@ mod tests {
             NOW - DAY + 10 * MINUTE,
             10 * MINUTE,
         );
-        refresh(&db, NOW);
+        refresh(&db, NOW).unwrap();
         // The whole session was moved before, and only one event moves now.
         let session: String = db
             .conn()

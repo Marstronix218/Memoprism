@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import { clearResourceCache, RESOURCE_FRESH_MS, useResource } from "./useResource";
@@ -132,5 +132,64 @@ describe("useResource cache", () => {
     render(<Setter value="unused" />);
     expect(screen.queryByText("Pre-purge read")).not.toBeInTheDocument();
     expect(await screen.findByText("Loaded")).toBeInTheDocument();
+  });
+});
+
+describe("useResource after a change", () => {
+  it("asks again without a cache key too, when a change landed during the request", async () => {
+    const stale = deferred<string>();
+    const load = vi.fn<() => Promise<string>>().mockReturnValueOnce(stale.promise).mockResolvedValueOnce("Without excluded app");
+    render(<Resource revision={1} load={load} />);
+    act(() => clearResourceCache("save_settings"));
+    await act(async () => stale.resolve("With excluded app"));
+    expect(await screen.findByText("Without excluded app")).toBeInTheDocument();
+    expect(screen.queryByText("With excluded app")).not.toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  const failing = (dropWithdrawn = false) => {
+    const load = vi.fn<() => Promise<string>>().mockResolvedValueOnce("Loaded").mockRejectedValueOnce(new Error("Busy"));
+    return { load, view: renderHook(() => useResource(load, [], undefined, { dropWithdrawn })) };
+  };
+
+  it("keeps a failure through the next request, and forgets it once one succeeds", async () => {
+    const { load, view } = failing();
+    await waitFor(() => expect(view.result.current.data).toBe("Loaded"));
+    await act(() => view.result.current.reload());
+    expect(view.result.current).toMatchObject({ failure: "Busy", error: "Busy", data: "Loaded" });
+    const retry = deferred<string>();
+    load.mockReturnValueOnce(retry.promise);
+    act(() => void view.result.current.reload());
+    expect(view.result.current).toMatchObject({ failure: "Busy", error: undefined, loading: true });
+    await act(async () => retry.resolve("Again"));
+    expect(view.result.current).toMatchObject({ failure: undefined, data: "Again" });
+  });
+
+  it.each([
+    ["save_settings", undefined],
+    ["remove_project_tasks", undefined],
+    ["undo_change", undefined],
+    ["a_command_added_later", undefined],
+    ["correct_project_time", "Loaded"],
+  ])("after %s and a failed reload shows %s", async (command, shown) => {
+    const { view } = failing(true);
+    await waitFor(() => expect(view.result.current.data).toBe("Loaded"));
+    act(() => clearResourceCache(command));
+    expect(view.result.current.data).toBe("Loaded");
+    await act(() => view.result.current.reload());
+    expect(view.result.current).toMatchObject({ failure: "Busy", data: shown });
+  });
+
+  it("joins a request on its way, but not one from before a change", async () => {
+    const requests = [deferred<string>(), deferred<string>()];
+    const load = vi.fn<() => Promise<string>>().mockReturnValueOnce(requests[0].promise).mockReturnValueOnce(requests[1].promise);
+    const view = renderHook(() => useResource(load, []));
+    act(() => void view.result.current.refresh());
+    expect(load).toHaveBeenCalledTimes(1);
+    act(() => { clearResourceCache("correct_project_time"); void view.result.current.refresh(); });
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => requests[1].resolve("New"));
+    await act(async () => requests[0].resolve("Old"));
+    expect(view.result.current.data).toBe("New");
   });
 });

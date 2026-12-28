@@ -1,15 +1,15 @@
 import { Info } from "lucide-react";
 import { useId, useState } from "react";
-import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { updateProjectsView, useProjectsView, useUnassignedTime } from "../../../hooks/useProjectProgress";
 import {
-  comparedWith, comparisonShown, count, gapNotes, modeOptions, periodDates, previousDates, RANGE_OPTIONS, readableDuration, WORK_TYPES,
+  comparedWith, comparisonShown, count, gapNotes, modeOptions, NOTHING_BEFORE_30_DAYS, periodDates, previousDates, RANGE_OPTIONS, readableDuration, shownMode, WORK_TYPES,
 } from "../../../lib/progressFormat";
 import type { DeliverableRow, ProgressRange, ProjectProgressRow, ProjectsProgress } from "../../../types";
 import { useCaptureSummary } from "../../CaptureControls";
 import { Segmented } from "../../ui";
 import { RecordedWork } from "./RecordedWork";
+import { RefreshProblem } from "./RefreshProblem";
 import { Legend } from "./TimeBar";
 import "./progress.css";
 
@@ -29,12 +29,12 @@ function totalText(shown: Shown): string {
 }
 
 /** The total, the dates it covers, what it is compared with and what it leaves out. */
-export function ComparisonSummary({ progress, shown, loading, error, onRetry, deliverablesOf }: {
+export function ComparisonSummary({ progress, shown, failure, onRetry, deliverablesOf }: {
   progress?: ProjectsProgress;
   shown: Shown;
-  loading: boolean;
-  error?: string;
-  onRetry: () => void;
+  /** Why the figures couldn't be loaded, or are from earlier. */
+  failure?: string;
+  onRetry: () => Promise<unknown>;
   deliverablesOf: (projectId: string) => DeliverableRow[];
 }) {
   const { range } = useProjectsView();
@@ -42,7 +42,7 @@ export function ComparisonSummary({ progress, shown, loading, error, onRetry, de
   const panelId = useId();
   const totals = progress?.totals;
   return (
-    <section className="compare-summary" aria-labelledby="projects-time-title">
+    <section tabIndex={-1} className="compare-summary refresh-home" aria-labelledby="projects-time-title">
       <h2 id="projects-time-title" className="sr-only">Recorded time</h2>
       <div className="compare-summary-head">
         <div>
@@ -51,15 +51,15 @@ export function ComparisonSummary({ progress, shown, loading, error, onRetry, de
               <p className="compare-total"><strong>{readableDuration(shown.seconds)}</strong> {totalText(shown)}</p>
               <p><Dates progress={progress} shown={shown} /></p>
             </>
-          ) : error && !loading ? (
-            <p className="error-message" role="alert">Couldn't add up your recorded time: {error} Your projects are still listed below. <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button></p>
+          ) : failure ? (
+            <RefreshProblem shared what="Couldn't add up your recorded time" error={failure} note="Your projects are still listed below." onRetry={onRetry} />
           ) : <p className="progress-quiet" role="status"><Spinner size={14} /> Adding up recorded time…</p>}
         </div>
         <Segmented label="Time range" value={range} onChange={(value) => updateProjectsView({ range: value })} options={RANGE_OPTIONS} />
       </div>
       {progress && totals && (
         <>
-          {error && !loading && <p className="error-message" role="alert">Couldn't refresh these figures: {error} <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button></p>}
+          {failure && <RefreshProblem shared what="Couldn't refresh these figures" error={failure} since={progress.period.end} onRetry={onRetry} />}
           <div className="compare-asides">
             <LeftOut totals={totals} shown={shown} assigning={assigning} panelId={panelId} onAssign={() => setAssigning((open) => !open)} />
             <CaptureNotes progress={progress} />
@@ -74,6 +74,8 @@ export function ComparisonSummary({ progress, shown, loading, error, onRetry, de
 function Dates({ progress, shown }: { progress: ProjectsProgress; shown: Shown }) {
   const { period, coverage } = progress;
   const dates = <strong>{period.range === "today" ? `Today, ${periodDates(period)}` : periodDates(period)}</strong>;
+  // Said where the comparison would be chosen.
+  if (period.range === "30d") return dates;
   if (!comparisonShown(coverage)) return <>{dates} · {coverage.comparisonNote ?? "There is no full earlier period to compare with."}</>;
   const before = `${period.range === "today" ? "yesterday, " : ""}${previousDates(period)}`;
   return <>{dates} · {comparedWith(shown.seconds, shown.previousSeconds, before)}, up to the same time</>;
@@ -123,14 +125,14 @@ function CaptureNotes({ progress }: { progress: ProjectsProgress }) {
 }
 
 function UnassignedTime({ id, range, deliverablesOf }: { id: string; range: ProgressRange; deliverablesOf: (projectId: string) => DeliverableRow[] }) {
-  const { data, error, loading, reload } = useUnassignedTime(range);
+  const { data, failure, retry } = useUnassignedTime(range);
   const blocks = data?.range === range ? data.blocks : undefined;
   return (
-    <div id={id} className="unassigned-time">
+    <div id={id} tabIndex={-1} className="unassigned-time refresh-home">
       <p className="progress-quiet">Memoprism couldn't tell which project this belongs to. Assigning it adds it to that project's total.</p>
+      {failure && <RefreshProblem shared what={blocks ? "Couldn't refresh unassigned time" : "Couldn't load unassigned time"} error={failure} since={blocks && data?.at} onRetry={retry} />}
       {blocks ? <RecordedWork projectId={null} blocks={blocks} deliverables={[]} deliverablesOf={deliverablesOf} />
-        : error && !loading ? <p className="error-message" role="alert">Couldn't load unassigned time: {error} <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></p>
-        : <p className="progress-quiet" role="status"><Spinner size={14} /> Loading unassigned time…</p>}
+        : !failure && <p className="progress-quiet" role="status"><Spinner size={14} /> Loading unassigned time…</p>}
     </div>
   );
 }
@@ -138,22 +140,30 @@ function UnassignedTime({ id, range, deliverablesOf }: { id: string; range: Prog
 /** How to compare the rows, and what the marks in them mean. */
 export function ComparisonModes({ progress, rows }: { progress?: ProjectsProgress; rows: ProjectProgressRow[] }) {
   const view = useProjectsView();
-  const { mode } = view;
   // While another range loads, the labels stay with the figures they name.
   const range = progress?.period.range ?? view.range;
+  const mode = shownMode(view.mode, range);
   const types = new Set(rows.flatMap((row) => row.workTypes.filter((item) => item.seconds > 0).map((item) => item.workType)));
   const used = WORK_TYPES.filter((item) => types.has(item.value));
   const dates = progress && periodDates(progress.period);
   const known = progress && progress.coverage.comparison !== "unavailable";
+  const comparing = view.mode === "compare";
+  const status = dates && [
+    comparing && mode === "compare" && !known ? `Showing ${dates}.` : `Showing ${dates}, ${modeOptions(range).find((item) => item.value === mode)?.label.toLowerCase()}.`,
+    comparing && !comparisonShown(progress.coverage) && (range === "30d" ? NOTHING_BEFORE_30_DAYS : progress.coverage.comparisonNote),
+  ].filter(Boolean).join(" ");
   return (
     <div className="compare-modes">
-      <Segmented label="Compare project time" value={mode} onChange={(value) => updateProjectsView({ mode: value })} options={modeOptions(range)} />
+      <div className="compare-choice">
+        <Segmented label="Compare project time" value={mode} onChange={(value) => updateProjectsView({ mode: value })} options={modeOptions(range)} />
+        {range === "30d" && <p className="progress-quiet">{NOTHING_BEFORE_30_DAYS}</p>}
+      </div>
       {progress && dates && (
         mode === "workType" ? used.length > 0 && <Legend items={used.map((item) => ({ tone: item.value, label: item.label }))} />
           : mode === "deliverable" ? <p className="progress-quiet">Colors follow the order within a project.</p>
           : <Legend items={[{ tone: "current", label: dates }, ...(known ? [{ tone: "previous" as const, label: previousDates(progress.period) }] : [])]} />
       )}
-      <p className="sr-only" role="status">{dates ? `Showing ${dates}, ${modeOptions(range).find((item) => item.value === mode)?.label.toLowerCase()}` : ""}</p>
+      <p className="sr-only" role="status">{status}</p>
     </div>
   );
 }

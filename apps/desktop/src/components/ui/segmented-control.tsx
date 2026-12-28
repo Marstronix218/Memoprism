@@ -184,9 +184,14 @@ export function SegmentedControl<T extends string = string>({
     const s = scroller.current;
     if (!t || !s) return;
     const sync = () => {
+      // A hidden or covered window draws no frames, so widths would stay mid-glide and the pill
+      // would be placed by the old ones: there they change at once
+      const still = document.hidden && root.current?.hasAttribute("data-ready");
+      if (still) root.current?.removeAttribute("data-ready");
       measure();
       place(false);
       fades();
+      if (still) root.current?.setAttribute("data-ready", "");
     };
     sync();
     // Width transitions only after the first measure, so nothing grows in on load

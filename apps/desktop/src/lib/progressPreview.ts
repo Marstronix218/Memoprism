@@ -4,6 +4,7 @@
  * totals the way the app's own measurement does. Synthetic data only.
  */
 import { previewListProjects } from "./mockData";
+import { NOTHING_BEFORE_30_DAYS } from "./progressFormat";
 import type {
   DeliverableEdit, ProgressFact, ProgressHandoff, ProgressHandoffRequest, ProgressOpenItem, ProgressPeriod, ProgressRange, ProgressReport,
   ProgressReportRequest, ProjectProgressDetail, ProjectProgressRow, ProjectsProgress, ProjectWorkState, ReportSectionId, ReviewAnswer,
@@ -212,7 +213,7 @@ function coverage(range: ProgressRange): ProjectsProgress["coverage"] {
   return {
     recordedSince: now() - 28 * DAY, collectionEnabled: true, pausedSeconds: range === "7d" ? 2_700 : 0, previousPausedSeconds: 0, emptyDays: [], titlesMissing: false,
     comparison: range === "30d" ? "unavailable" : "full",
-    comparisonNote: range === "30d" ? "Memoprism keeps activity for 30 days, so there is nothing to compare this range with." : null,
+    comparisonNote: range === "30d" ? NOTHING_BEFORE_30_DAYS : null,
   };
 }
 

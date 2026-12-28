@@ -1690,10 +1690,20 @@ fn report_limit(
 /// caller then runs [`super::reconcile`], which removes the items only
 /// those reports supported. Returns how many reports were deleted.
 pub(crate) fn expire_agent_reports(conn: &Connection, cutoff: i64) -> AppResult<usize> {
-    Ok(conn.execute(
-        "DELETE FROM agent_project_reports WHERE received_at < ?1",
+    let expired: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_project_reports WHERE received_at < ?1)",
         [cutoff],
-    )?)
+        |row| row.get(0),
+    )?;
+    if !expired {
+        return Ok(0);
+    }
+    review::keeping_doubts(conn, || {
+        Ok(conn.execute(
+            "DELETE FROM agent_project_reports WHERE received_at < ?1",
+            [cutoff],
+        )?)
+    })
 }
 
 /// Deletes an agent report: its content is wiped (the request id is kept so
@@ -1703,15 +1713,20 @@ pub(crate) fn expire_agent_reports(conn: &Connection, cutoff: i64) -> AppResult<
 pub(crate) fn delete_agent_report(db: &Database, id: &str) -> AppResult<bool> {
     let mut conn = db.conn();
     let tx = conn.transaction()?;
-    let changed = tx.execute(
-        "UPDATE agent_project_reports SET status='deleted',payload_json='{}'
-         WHERE id=?1 AND status='active'",
-        [id],
-    )?;
-    if changed > 0 {
-        reconcile_memory(&tx)?;
-    }
+    let changed = review::keeping_doubts(&tx, || {
+        let changed = tx.execute(
+            "UPDATE agent_project_reports SET status='deleted',payload_json='{}'
+             WHERE id=?1 AND status='active'",
+            [id],
+        )?;
+        if changed > 0 {
+            reconcile_items(&tx)?;
+        }
+        Ok(changed)
+    })?;
     tx.commit()?;
+    drop(conn);
+    db.progress().forget();
     Ok(changed > 0)
 }
 
@@ -1804,12 +1819,14 @@ pub(crate) fn apply_user_action(
                         params![item.id, successor],
                     )?;
                 }
-                tx.execute(
-                    "DELETE FROM project_memory_evidence WHERE item_id=?1",
-                    [&item.id],
-                )?;
-                tx.execute("DELETE FROM project_memory_items WHERE id=?1", [&item.id])?;
-                reconcile_memory(&tx)?;
+                review::keeping_doubts(&tx, || {
+                    tx.execute(
+                        "DELETE FROM project_memory_evidence WHERE item_id=?1",
+                        [&item.id],
+                    )?;
+                    tx.execute("DELETE FROM project_memory_items WHERE id=?1", [&item.id])?;
+                    reconcile_items(&tx)
+                })?;
             }
             UserAction::Resolve => {
                 if !item.kind.is_open_kind() {
@@ -1835,6 +1852,7 @@ pub(crate) fn apply_user_action(
         }
         tx.commit()?;
     }
+    db.progress().forget();
     item_by_id(db, item_id)
 }
 
@@ -2463,8 +2481,13 @@ pub(crate) fn undo_outcome(
 /// back to `inferred` when other observed evidence remains and are deleted
 /// otherwise; observed and inferred items without non-model evidence are
 /// deleted; items resolved or superseded by an item that is gone (or
-/// disputed) are restored.
+/// disputed) are restored. A deleted item that disagreed with an outcome the
+/// user confirmed leaves that in doubt.
 pub(crate) fn reconcile_memory(conn: &Connection) -> AppResult<()> {
+    review::keeping_doubts(conn, || reconcile_items(conn))
+}
+
+fn reconcile_items(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         "DELETE FROM project_memory_items
            WHERE provenance<>'user_confirmed' AND id IN (
@@ -2631,6 +2654,61 @@ pub(crate) fn items_for_projects(
     Ok(items)
 }
 
+/// The blockers and questions stored under one of `keys`, what those disagree
+/// with, and `outcomes`, whatever is excluded and without evidence: for what
+/// follows from them, never to show. Everything else there can be a lot.
+pub(crate) fn disputable_items(
+    conn: &Connection,
+    keys: &[String],
+    outcomes: &[&str],
+) -> AppResult<Vec<MemoryItem>> {
+    query_items(
+        conn,
+        &format!(
+            "WITH raised AS (
+               SELECT id,conflicts_with FROM project_memory_items
+               WHERE project_key IN (SELECT value FROM json_each(?1))
+                 AND kind IN ('blocker','open_question'))
+             SELECT {ITEM_COLUMNS} FROM project_memory_items
+             WHERE id IN (SELECT id FROM raised UNION SELECT conflicts_with FROM raised
+                          UNION SELECT value FROM json_each(?2))
+               AND project_key IN (SELECT value FROM json_each(?1)) ORDER BY created_at,id"
+        ),
+        [
+            serde_json::to_string(keys)?,
+            serde_json::to_string(outcomes)?,
+        ],
+    )
+}
+
+/// The blockers and questions [`items_for_projects`] leaves out, until they
+/// are deleted. Only for whether they disagree with something, never to show.
+pub(crate) fn hidden_open_items(
+    conn: &Connection,
+    keys: &[String],
+    rules: &Exclusions,
+) -> AppResult<Vec<MemoryItem>> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = items_of_kind(conn, keys, MemoryKind::Blocker)?;
+    items.extend(items_of_kind(conn, keys, MemoryKind::OpenQuestion)?);
+    let hidden = hidden_by_rules(conn, &items, rules)?;
+    items.retain(|item| text_excluded(rules, item) || hidden.contains(&item.id));
+    Ok(items)
+}
+
+/// What an item says, whatever is excluded.
+pub(crate) fn text_of(conn: &Connection, id: &str) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT text FROM project_memory_items WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(crate) fn item_by_id(db: &Database, id: &str) -> AppResult<Option<MemoryItem>> {
     let rules = Exclusions::from_settings(&db.settings()?);
     let conn = db.conn();
@@ -2787,18 +2865,22 @@ pub(crate) fn withdraw_moved(
     events: &[i64],
     project: Option<&str>,
 ) -> AppResult<usize> {
-    let withdrawn = conn.execute(
-        "DELETE FROM project_memory_items
+    // Compared as the text it is stored as, so that the index on it serves.
+    let moved = "FROM project_memory_items
          WHERE provenance IN ('observed','inferred')
            AND id IN (SELECT item_id FROM project_memory_evidence
-             WHERE ref_kind='event' AND CAST(ref_id AS INTEGER) IN (SELECT value FROM json_each(?1)))
-           AND project_key NOT IN (SELECT key FROM project_names WHERE project_id IS ?2)",
-        params![serde_json::to_string(events)?, project],
-    )?;
-    if withdrawn > 0 {
-        reconcile_memory(conn)?;
+             WHERE ref_kind='event' AND ref_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1)))
+           AND project_key NOT IN (SELECT key FROM project_names WHERE project_id IS ?2)";
+    let values = params![serde_json::to_string(events)?, project];
+    // Most moves withdraw nothing.
+    if !conn.prepare(&format!("SELECT 1 {moved}"))?.exists(values)? {
+        return Ok(0);
     }
-    Ok(withdrawn)
+    review::keeping_doubts(conn, || {
+        let withdrawn = conn.execute(&format!("DELETE {moved}"), values)?;
+        reconcile_items(conn)?;
+        Ok(withdrawn)
+    })
 }
 
 /// Reads the evidence links of `items` (the newest [`MAX_EVIDENCE_PER_ITEM`]

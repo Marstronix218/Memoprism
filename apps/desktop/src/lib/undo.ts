@@ -5,7 +5,9 @@
  * module only keeps the offer on screen. In memory only.
  */
 import { useSyncExternalStore } from "react";
+import { onResourceCacheClear } from "../hooks/useResource";
 import { api } from "./api";
+import { withdraws } from "./privacyEvents";
 
 /** How long the offer stays up. The app itself allows a little longer. */
 export const UNDO_OFFER_MS = 10_000;
@@ -15,6 +17,8 @@ const LIMIT = 3;
 export interface UndoOffer {
   undoId: string;
   message: string;
+  /** The same without names from recorded work, for when those may no longer be shown. */
+  plainMessage?: string;
   /** Reloads what the change showed, once it is undone. */
   onUndone: () => unknown;
 }
@@ -28,9 +32,15 @@ function update(next: UndoOffer[]) {
 }
 
 /** Shows an Undo for a change that returned an `undoId`; without one there is nothing to offer. */
-export function offerUndo(undoId: string | undefined, message: string, onUndone: () => unknown) {
-  if (undoId) update([...offers, { undoId, message, onUndone }].slice(-LIMIT));
+export function offerUndo(undoId: string | undefined, message: string, onUndone: () => unknown, plainMessage?: string) {
+  if (undoId) update([...offers, { undoId, message, plainMessage, onUndone }].slice(-LIMIT));
 }
+
+// The offer itself stays: only its wording may have lost its permission. Undoing one change says nothing about the others.
+onResourceCacheClear((command) => {
+  if (command === "undo_change" || !withdraws(command) || !offers.some((offer) => offer.plainMessage)) return;
+  update(offers.map(({ plainMessage, ...offer }) => ({ ...offer, message: plainMessage ?? offer.message })));
+});
 
 export function dismissUndo(undoId: string) {
   update(offers.filter((offer) => offer.undoId !== undoId));

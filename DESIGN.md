@@ -167,9 +167,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Weekly workflow
 
-1. Open **Projects**: recorded time, what changed, the present state and the next open item, project by project. The range is today, the last 7 days or the last 30, compared with the same stretch before it.
+1. Open **Projects**: recorded time, what changed, the present state and the next open item, project by project. The range is today, the last 7 days or the last 30. Today and the last 7 days can be compared with the same stretch before them. The last 30 days can't, because activity is only kept that long, and the page says so instead of offering it.
 2. Expand a project to see the work behind its time, by work type and by deliverable. Move or rename what Memoprism got wrong; a correction holds.
-3. Answer the few questions about work that may be finished. Confirming one outcome never closes delivery or approval.
+3. Answer the few questions about work that may be finished. Confirming one outcome never closes delivery or approval. When a newer list, blocker or report disagrees, the outcome stops counting as done until the user says it still holds.
 4. Prepare a weekly review: choose projects and sections, edit the text, copy it. For one project, prepare an update for the tracker you already use. Memoprism sends nothing and never claims a tracker changed.
 
 Time says where work happened, never how well or how far along it is. There is no completion percentage, score or billable total. A count of tasks appears only for an imported list, which it names.

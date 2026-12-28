@@ -81,4 +81,29 @@ describe("time and progress on a project's Overview", () => {
     fireEvent.click(section.getByRole("button", { name: "Try again" }));
     expect(await section.findByText("2h 55m")).toBeVisible();
   });
+
+  it("dates the figures when a refresh fails, claims nothing about now, and recovers", async () => {
+    const { section } = await openOverview();
+    expect(await section.findByText("2h 55m")).toBeVisible();
+    const open = screen.getByRole("heading", { name: "Still open" }).closest("section")!;
+    expect(open).toHaveTextContent("Finish case study draft");
+    fireEvent.click(screen.getByRole("button", { name: "Review: Is the case study draft finished?" }));
+    const load = vi.spyOn(api, "projectProgress").mockRejectedValue(new Error("Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again."));
+    fireEvent.focus(window);
+
+    expect(await section.findByRole("alert")).toHaveTextContent(/Couldn't refresh these figures: Memoprism couldn't match your latest activity to your projects\. What you see is from today, /);
+    expect(section.getByText("2h 55m")).toBeVisible();
+    expect(section.queryByText("1 of 2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Yes, it's finished" })).toBeDisabled();
+    expect(open).not.toHaveTextContent("Finish case study draft");
+    expect(open).toHaveTextContent("Open tasks from your lists can't be checked right now.");
+    expect(open).not.toHaveTextContent("Nothing open");
+
+    load.mockRestore();
+    fireEvent.click(section.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(section.queryByRole("alert")).not.toBeInTheDocument());
+    expect(section.getAllByText("2h 55m")).toHaveLength(1);
+    expect(open).toHaveTextContent("Finish case study draft");
+    expect(screen.getByRole("button", { name: "Yes, it's finished" })).toBeEnabled();
+  });
 });

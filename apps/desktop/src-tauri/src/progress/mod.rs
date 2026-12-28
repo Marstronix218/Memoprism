@@ -6,11 +6,14 @@
 //! produced, [`review`] finds outcomes worth asking about and keeps the
 //! user's answers, [`tasks`] holds imported task lists, [`facts`] states what
 //! changed and where each project stands, and [`report`] words the review and
-//! the hand-off. Everything is deterministic and works without a model.
+//! the hand-off. [`snapshot`] lets all of them share one reading of the
+//! activity. Everything is deterministic and works without a model.
 //!
 //! Nothing here is served to agents: a confirmed outcome reaches them only as
 //! project memory, through the existing consent checks.
 
+#[cfg(test)]
+mod bench;
 pub(crate) mod classify;
 pub(crate) mod deliverables;
 pub(crate) mod facts;
@@ -20,6 +23,7 @@ pub(crate) mod overview;
 pub(crate) mod period;
 pub(crate) mod report;
 pub(crate) mod review;
+pub(crate) mod snapshot;
 pub(crate) mod tasks;
 pub(crate) mod time;
 
@@ -194,13 +198,22 @@ pub(crate) struct Milestones {
     pub basis: String,
 }
 
+/// Matches new activity to projects and measures it, as every view does.
+#[cfg(test)]
+pub(crate) fn refresh(db: &Database, now: i64) -> AppResult<()> {
+    snapshot::matched(db, now).map(|_| ())
+}
+
 /// Matches newly recorded activity to projects before anything is measured.
-/// When collection keeps writing meanwhile, the stored sessions still serve:
-/// what they miss is measured as unassigned until the next look.
-pub(crate) fn refresh(db: &Database, now: i64) {
-    if let Err(error) = crate::intelligence::refresh_sessions(db, now) {
-        eprintln!("project activity refresh did not complete: {error}");
+/// Without it, time and questions would rest on sessions that may be out of
+/// date, so [`snapshot`] turns a failure into the caller's
+/// [`crate::error::AppError::ProgressOutOfDate`]: nothing is shown as current.
+fn refresh_sessions(db: &Database, now: i64) -> AppResult<crate::intelligence::RefreshStats> {
+    #[cfg(test)]
+    if let Some(error) = tests::REFRESH_FAILURES.with(|errors| errors.borrow_mut().pop_front()) {
+        return Err(error);
     }
+    crate::intelligence::refresh_sessions(db, now)
 }
 
 /// A registry project, with every key its memory and sessions may be under.
@@ -331,12 +344,27 @@ pub(crate) fn reconcile_in(conn: &Connection) -> AppResult<()> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::{cell::RefCell, collections::VecDeque};
+
     use super::*;
     use crate::{
+        error::AppError,
         intelligence::{memory_store, refresh_sessions, sessions},
         models::{ActivityEvent, ActivitySource},
         project_registry::{create_project, merge_projects, reassign_work_session},
     };
+
+    thread_local! {
+        /// What the next attempts to match new activity fail with.
+        pub(super) static REFRESH_FAILURES: RefCell<VecDeque<AppError>> =
+            const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// Makes the next attempts on this thread to match new activity to
+    /// projects fail, one per error.
+    pub(crate) fn fail_refresh(errors: impl IntoIterator<Item = AppError>) {
+        REFRESH_FAILURES.with(|slot| *slot.borrow_mut() = errors.into_iter().collect());
+    }
 
     /// Foreground time in `app` with `title`; returns the event's id.
     pub(crate) fn focus(db: &Database, app: &str, title: &str, start: i64, seconds: i64) -> i64 {

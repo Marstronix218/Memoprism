@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DeliverableRow, ProgressCoverage, ProgressFact, ProgressPeriod, TimeBlock } from "../types";
 import {
   activities, comparedWith, comparisonShown, dayLabel, deliverableSegments, differenceLabel, dueLabel, gapNotes, modeOptions, outcomesOf, periodDates, previousDates, readableDuration,
-  segmentsText, workTypeSegments,
+  segmentsText, shownMode, workTypeSegments,
 } from "./progressFormat";
 
 const at = (month: number, day: number, hour = 0) => Math.floor(new Date(2026, month - 1, day, hour).getTime() / 1000);
@@ -47,8 +47,11 @@ describe("dates", () => {
     expect(dueLabel("2026-01-01")).toMatch(/\b1\b/);
   });
 
-  it("names the comparison after the range", () => {
-    expect((["today", "7d", "30d"] as const).map((range) => modeOptions(range)[2].label)).toEqual(["Today vs yesterday", "Week over week", "30 days vs previous 30"]);
+  it("names the comparison after the range, and offers none where nothing earlier is kept", () => {
+    expect((["today", "7d"] as const).map((range) => modeOptions(range)[2].label)).toEqual(["Today vs yesterday", "Week over week"]);
+    expect(modeOptions("30d").map((item) => item.value)).toEqual(["workType", "deliverable"]);
+    expect((["today", "7d", "30d"] as const).map((range) => shownMode("compare", range))).toEqual(["compare", "compare", "workType"]);
+    expect(shownMode("deliverable", "30d")).toBe("deliverable");
   });
 });
 

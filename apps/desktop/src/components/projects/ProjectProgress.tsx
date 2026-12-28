@@ -1,16 +1,17 @@
 import { ListChecks, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { updateProjectsView, useFocusAfterChange, useProjectsView, type useProjectProgress } from "../../hooks/useProjectProgress";
 import { api } from "../../lib/api";
-import { comparedWith, comparisonShown, count, dayLabel, dueLabel, gapNotes, periodDates, previousDates, RANGE_OPTIONS, readableDuration } from "../../lib/progressFormat";
+import { comparedWith, comparisonShown, count, dayLabel, dueLabel, gapNotes, pastOnly, periodDates, previousDates, RANGE_OPTIONS, readableDuration } from "../../lib/progressFormat";
 import type { ProjectRecord, TaskList } from "../../types";
 import { errorMessage, Segmented } from "../ui";
 import { DeliverableList } from "./progress/DeliverableActions";
 import { Outcomes } from "./progress/Outcomes";
 import { DetailBlock } from "./progress/ProjectRowDetail";
 import { RecordedWork } from "./progress/RecordedWork";
+import { RefreshProblem } from "./progress/RefreshProblem";
 import { WorkTypes } from "./progress/WorkTypes";
 import { ProjectUpdateDialog } from "./ProjectUpdateDialog";
 import "./progress/progress.css";
@@ -23,23 +24,25 @@ import "./project-progress.css";
  */
 export function ProjectProgress({ project, progress, onChanged }: { project: ProjectRecord; progress: ReturnType<typeof useProjectProgress>; onChanged: () => Promise<void> }) {
   const { range } = useProjectsView();
-  const { data, error, loading, reload } = progress;
+  const { data, failure, retry } = progress;
   const [preparing, setPreparing] = useState(false);
   // Another range's figures never stand in for this one's.
-  const detail = data?.period.range === range ? data : undefined;
+  const current = data?.period.range === range ? data : undefined;
+  const outdated = Boolean(failure);
+  const detail = useMemo(() => (current && outdated ? { ...current, project: pastOnly(current.project) } : current), [current, outdated]);
   const comparable = Boolean(detail && comparisonShown(detail.coverage));
   const milestones = detail?.project.milestones;
   const lists = useRef<HTMLDivElement>(null);
   const listsChanged = useFocusAfterChange(lists, detail?.taskLists);
 
   return (
-    <section className="home-block project-progress" aria-labelledby="overview-progress">
+    <section tabIndex={-1} className="home-block project-progress refresh-home" aria-labelledby="overview-progress">
       <div className="home-block-head">
         <h2 id="overview-progress">Time and progress</h2>
         <Segmented label="Time range" value={range} onChange={(value) => updateProjectsView({ range: value })} options={RANGE_OPTIONS} />
       </div>
-      {error && !loading && <p className="error-message" role="alert">Couldn't load recorded work: {error} <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></p>}
-      {!detail && !error && <p className="progress-quiet" role="status"><Spinner size={14} /> Loading recorded work…</p>}
+      {failure && <RefreshProblem what={detail ? "Couldn't refresh these figures" : "Couldn't load recorded work"} error={failure} since={detail?.period.end} onRetry={retry} />}
+      {!detail && !failure && <p className="progress-quiet" role="status"><Spinner size={14} /> Loading recorded work…</p>}
       {detail && (
         <>
           <div className="project-progress-total">

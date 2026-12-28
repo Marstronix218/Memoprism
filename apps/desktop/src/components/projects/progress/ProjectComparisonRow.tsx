@@ -31,6 +31,8 @@ export interface Comparison {
   comparable: boolean;
   /** Whether anything is known about the period before. */
   previousKnown: boolean;
+  /** Whether the figures are from before a refresh that failed, so nobody knows where the work stands now. */
+  outdated: boolean;
 }
 
 /** One project: its time, what changed, where it stands. Opening it, expanding it and preparing a brief are separate. */
@@ -83,6 +85,7 @@ export function ProjectComparisonRow({ project, progress, comparison, loading, e
         </div>
         <div className="compare-state">
           <span className="compare-label">Where it stands</span>
+          {comparison?.outdated && <span className="progress-quiet">Can't be checked right now</span>}
           {state && StateIcon && (
             <>
               <span className={`work-state is-${state.kind}`}><StateIcon size={15} aria-hidden="true" />{state.label}{progress && progress.openCount > 1 && <small>{progress.openCount} open</small>}</span>
@@ -104,7 +107,7 @@ export function ProjectComparisonRow({ project, progress, comparison, loading, e
         </div>
       )}
       {expanded && (
-        <div id={`${id}-detail`} role="group" aria-label={`Details of ${project.name}`}>
+        <div id={`${id}-detail`} tabIndex={-1} className="refresh-home" role="group" aria-label={`Details of ${project.name}`}>
           <ProjectRowDetail project={project} range={range} deliverablesOf={deliverablesOf} />
         </div>
       )}
@@ -128,7 +131,9 @@ function Time({ progress, comparison }: { progress: ProjectProgressRow; comparis
     <>
       <span className="compare-figures">{total}{comparable && (seconds > 0 || previousSeconds > 0) && <small>{differenceLabel(seconds, previousSeconds)}</small>}</span>
       <TimeBar segments={[{ key: "current", label: comparison.dates, seconds, tone: "current" }]} scale={scale} label={`${comparison.dates}: ${readableDuration(seconds)}`} />
-      {previousKnown && (
+      {/* Part of the period before wasn't recorded, so nothing found in it is not the same as no work. */}
+      {previousKnown && !comparable && previousSeconds <= 0 && <small>No earlier recording</small>}
+      {previousKnown && (comparable || previousSeconds > 0) && (
         <span className="compare-previous">
           <TimeBar segments={[{ key: "previous", label: comparison.previousDates, seconds: previousSeconds, tone: "previous" }]} scale={scale} label={`${comparison.previousDates}: ${readableDuration(previousSeconds)}`} />
           <small aria-hidden="true">{readableDuration(previousSeconds)}</small>

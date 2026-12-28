@@ -2,13 +2,14 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog } from "@/components/ui/dialog";
-import { useResource } from "../../hooks/useResource";
+import { usePreparedText } from "../../hooks/useProjectProgress";
 import { useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
 import { projectHref } from "../../lib/routes";
 import type { ProgressFact, ProgressRange } from "../../types";
 import { EvidenceLinks, relativeSeconds } from "../ProjectMemory";
 import { DraftEditor, useDraftGuard } from "./DraftEditor";
+import { RefreshProblem } from "./progress/RefreshProblem";
 import "./project-update.css";
 
 const RANGE_WORDS: Record<ProgressRange, string> = { today: "today", "7d": "the last 7 days", "30d": "the last 30 days" };
@@ -25,7 +26,7 @@ function Support({ fact, now }: { fact: ProgressFact; now: Date }) {
 export function ProjectUpdateDialog({ projectId, name, range, onClose }: { projectId: string; name: string; range: ProgressRange; onClose: () => void }) {
   const [includeTasks, setIncludeTasks] = useState(false);
   const [includeTime, setIncludeTime] = useState(false);
-  const handoff = useResource(() => api.progressHandoff({ projectId, range, includeTasks, includeTime }), [projectId, range, includeTasks, includeTime]);
+  const handoff = usePreparedText(() => api.progressHandoff({ projectId, range, includeTasks, includeTime }), [projectId, range, includeTasks, includeTime]);
   const now = useNow(60_000);
   const data = handoff.data;
   const guard = useDraftGuard(onClose);
@@ -35,14 +36,14 @@ export function ProjectUpdateDialog({ projectId, name, range, onClose }: { proje
       description={`From ${RANGE_WORDS[range]}, about this project only. Paste it into an assistant that can open your tracker, or send it yourself.`}
       closeOnBackdrop={false} onOpenChange={(open) => { if (!open) guard.requestClose(); }}
       footer={guard.question || <Button variant="secondary" onClick={guard.requestClose}>Close</Button>}>
-      <div className="project-update">
+      <div tabIndex={-1} className="project-update refresh-home">
         <fieldset className="now-brief-sections">
           <legend>Include</legend>
           <Checkbox label="Recorded time" checked={includeTime} onChange={(event) => setIncludeTime(event.target.checked)} />
           <Checkbox label="My imported task list" checked={includeTasks} onChange={(event) => setIncludeTasks(event.target.checked)} />
         </fieldset>
-        {handoff.error && <p className="now-error" role="alert">Couldn't prepare the update: {handoff.error} <Button variant="secondary" size="sm" onClick={() => void handoff.reload()}>Try again</Button></p>}
-        {data && !handoff.error && <>
+        {handoff.failure && <RefreshProblem className="now-error" what="Couldn't prepare the update" error={handoff.failure} onRetry={handoff.reload} />}
+        {data && !handoff.failure && <>
           <section aria-labelledby="update-approved">
             <h3 id="update-approved">Changes to propose</h3>
             {data.approved.length ? (
@@ -66,7 +67,7 @@ export function ProjectUpdateDialog({ projectId, name, range, onClose }: { proje
           )}
         </>}
         {/* It stays through an error, with what the user wrote; text for other choices does not. */}
-        <DraftEditor label="Update text" prepared={handoff.error ? undefined : data?.text} loading={handoff.loading} copyLabel="Copy update" onUnsavedChange={guard.onUnsavedChange} />
+        <DraftEditor label="Update text" prepared={handoff.failure ? undefined : data?.text} loading={handoff.loading} unchecked={Boolean(handoff.failure)} copyLabel="Copy update" onUnsavedChange={guard.onUnsavedChange} />
         <p className="now-muted now-brief-local">
           Copying changes nothing in your tracker, and Memoprism can't tell whether it was applied.{" "}
           <a className="now-link" href={projectHref(projectId, "agents")}>See what an AI app can access</a>

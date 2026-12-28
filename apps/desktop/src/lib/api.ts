@@ -147,7 +147,8 @@ export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|s
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
-  if (invalidates) clearResourceCache(command);
+  // The preview has already made its change.
+  if (invalidates) clearResourceCache(command, !isTauri());
   if (!isTauri()) {
     return fallback === undefined ? (undefined as T) : structuredClone(fallback);
   }

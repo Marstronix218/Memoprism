@@ -212,7 +212,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   return (
     <div className="project-overview">
       <ProjectAsk projectId={project.id} name={project.name} />
-      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} onChanged={corrected} />}
+      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} paused={Boolean(progress.failure)} onChanged={corrected} />}
 
       <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
         {/* Above what loads, so the buttons never move. */}
@@ -264,7 +264,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
             <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
           </Section>
         )}
-        <StillOpen project={project} understanding={data} listed={progress.data?.open ?? []} state={state} onChanged={corrected} />
+        <StillOpen project={project} understanding={data} listed={progress.failure ? undefined : progress.data?.open ?? []} state={state} onChanged={corrected} />
       </div>
 
       <ProjectProgress project={project} progress={progress} onChanged={projectChanged} />
@@ -371,7 +371,7 @@ function ObjectiveSection({ project, context, inferred, state, onCorrected }: {
   );
 }
 
-function StillOpen({ project, understanding, listed, state, onChanged }: { project: ProjectRecord; understanding?: ProjectUnderstanding; listed: ProgressOpenItem[]; state: LoadState; onChanged: () => Promise<void> }) {
+function StillOpen({ project, understanding, listed, state, onChanged }: { project: ProjectRecord; understanding?: ProjectUnderstanding; listed?: ProgressOpenItem[]; state: LoadState; onChanged: () => Promise<void> }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -381,8 +381,9 @@ function StillOpen({ project, understanding, listed, state, onChanged }: { proje
   const stale = understanding?.stale ?? [];
   const known = new Set([...open, ...stale].map((item) => `item:${item.id}`));
   // Mostly unfinished tasks of an imported list, which project memory does not hold.
-  // What both hold stays once, as the memory item the user can edit here.
-  const more = listed.filter((item) => ![item.id, ...item.also].some((id) => known.has(id)));
+  // What both hold stays once, as the memory item the user can edit here. Without
+  // `listed` nobody knows whether those are still open, which the section says.
+  const more = (listed ?? []).filter((item) => ![item.id, ...item.also].some((id) => known.has(id)));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -426,10 +427,11 @@ function StillOpen({ project, understanding, listed, state, onChanged }: { proje
           limit={CLAIM_LIMIT}
           render={(item) => item}
         />
-      ) : !adding && (state === "ready"
+      ) : !adding && listed && (state === "ready"
         ? <p className="overview-empty"><CircleCheck size={17} aria-hidden="true" />Nothing open. Add a question or blocker to keep track of it.</p>
         : <p className="overview-empty">{state === "failed" ? "Couldn't load open items." : "Loading…"}</p>
       )}
+      {!listed && <p className="overview-quiet">Open tasks from your lists can't be checked right now.</p>}
     </Section>
   );
 }

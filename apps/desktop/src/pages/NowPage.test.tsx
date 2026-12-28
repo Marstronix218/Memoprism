@@ -1,11 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { requestAskFocus } from "./NowPage";
 import App from "../App";
 import { clearResourceCache } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { mockAgentReports, mockBrowsers, mockContextOverview, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings } from "../lib/mockData";
-import type { AgentProjectReport, CaptureState, ChatRunResult, McpClient, McpOverview, ProjectMemory, ProjectMemoryItem, ProjectRecord, WorkSearchResult } from "../types";
+import type { AgentProjectReport, CaptureState, ChatRunResult, McpClient, McpOverview, ProjectMemory, ProjectMemoryItem, ProjectRecord, ProjectsProgress, WorkSearchResult } from "../types";
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -457,7 +457,7 @@ describe("Now: needs your attention", () => {
     expect(await screen.findByRole("link", { name: "Review: 2 possible project updates to check" })).toHaveAttribute("href", "#/projects");
   });
 
-  it("shows a project's next open item, and nothing extra when progress can't load", async () => {
+  it("shows a project's next open item, and keeps the projects when progress can't load", async () => {
     vi.mocked(api.listProjects).mockResolvedValue([project("prj_portfolio", "Portfolio Website", { lastActiveAt: nowSeconds() - 600 })]);
     const first = await renderNow();
     expect(await within(section("Continue working")).findByText("Client approval of the case study")).toBeVisible();
@@ -466,7 +466,7 @@ describe("Now: needs your attention", () => {
     vi.spyOn(api, "projectsProgress").mockRejectedValue(new Error("Busy"));
     await renderNow();
     expect(await within(section("Continue working")).findByText("Portfolio Website")).toBeVisible();
-    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    expect(await within(section("Continue working")).findByRole("alert")).toHaveTextContent("Couldn't check for next steps and updates to review: Busy");
     expect(screen.queryByText("Still open:")).not.toBeInTheDocument();
   });
 
@@ -1261,5 +1261,108 @@ describe("Now labs prediction", () => {
     await renderNow();
 
     await waitFor(() => expect(api.predictionsDashboard).toHaveBeenCalled());
+  });
+});
+
+describe("Now: keeping next steps and updates current", () => {
+  const UNMATCHED = "Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again.";
+  const REVIEW = "Review: Atlas: Is the case study draft finished?";
+  let base: ProjectsProgress;
+  let load: MockInstance<typeof api.projectsProgress>;
+  /** One question and one next step about Atlas. */
+  const busy = (step: string): ProjectsProgress => ({
+    ...base,
+    reviews: [{ ...base.reviews[0], projectId: "prj_atlas" }],
+    projects: [{ ...base.projects[0], projectId: "prj_atlas", next: { id: "task:1", text: step, kind: "task", source: "task_list", sourceLabel: "Task list · Plan", at: 1, dueOn: null, overdue: false, also: [] } }],
+  });
+  const quiet = () => ({ ...base, reviews: [], projects: [] });
+
+  beforeEach(async () => {
+    stubApi();
+    vi.spyOn(api, "listProjects").mockResolvedValue([project("prj_atlas", "Atlas", { lastActiveAt: nowSeconds() - 600 })]);
+    base = await api.projectsProgress("7d");
+    load = vi.spyOn(api, "projectsProgress").mockResolvedValue(quiet());
+  });
+  const loaded = async () => {
+    await renderNow();
+    await within(section("Continue working")).findByText("Atlas");
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    // Lets the first answer in, so what follows is a new request.
+    await act(async () => {});
+  };
+
+  it("shows a new question and next step when the window is focused again", async () => {
+    await loaded();
+    expect(screen.queryByRole("link", { name: REVIEW })).not.toBeInTheDocument();
+    load.mockResolvedValue(busy("Send the invoice"));
+    fireEvent(document, new Event("visibilitychange"));
+    fireEvent.focus(window);
+    expect(await screen.findByRole("link", { name: REVIEW })).toBeInTheDocument();
+    expect(within(section("Continue working")).getByText("Send the invoice")).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows a change elsewhere in the app without a remount", async () => {
+    await loaded();
+    load.mockResolvedValue(busy("Send the invoice"));
+    act(() => clearResourceCache("import_project_tasks"));
+    expect(await screen.findByText("Send the invoice")).toBeVisible();
+    load.mockResolvedValue(quiet());
+    act(() => clearResourceCache("answer_progress_review"));
+    await waitFor(() => expect(screen.queryByRole("link", { name: REVIEW })).not.toBeInTheDocument());
+    expect(screen.queryByText("Send the invoice")).not.toBeInTheDocument();
+  });
+
+  it("asks nothing by itself in a hidden window, and once when it shows again", async () => {
+    await loaded();
+    load.mockResolvedValue(busy("Send the invoice"));
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(180_000));
+      expect(load).toHaveBeenCalledTimes(1);
+      hidden.mockRestore();
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent.focus(window);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getByText("Send the invoice")).toBeVisible();
+  });
+
+  it("keeps the newest answer when an older one arrives last", async () => {
+    await loaded();
+    const answers: ((value: ProjectsProgress) => void)[] = [];
+    load.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    fireEvent.focus(window);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    act(() => clearResourceCache("import_project_tasks"));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => answers[1](busy("Newer step")));
+    await act(async () => answers[0](busy("Older step")));
+    expect(screen.getByText("Newer step")).toBeVisible();
+    expect(screen.queryByText("Older step")).not.toBeInTheDocument();
+  });
+
+  it("says when it couldn't check, shows no earlier step as current, and recovers", async () => {
+    load.mockResolvedValue(busy("Send the invoice"));
+    await loaded();
+    expect(await screen.findByText("Send the invoice")).toBeVisible();
+    load.mockRejectedValue(new Error(UNMATCHED));
+    fireEvent.focus(window);
+    const alert = await within(section("Continue working")).findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't check for next steps and updates to review: Memoprism couldn't match your latest activity to your projects.");
+    expect(screen.queryByText("Send the invoice")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: REVIEW })).not.toBeInTheDocument();
+    expect(within(section("Continue working")).getByText("Atlas")).toBeVisible();
+
+    load.mockResolvedValue(busy("Send the invoice"));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("link", { name: REVIEW })).toBeInTheDocument();
+    expect(screen.getAllByText("Send the invoice")).toHaveLength(1);
+    expect(alert).not.toBeInTheDocument();
   });
 });

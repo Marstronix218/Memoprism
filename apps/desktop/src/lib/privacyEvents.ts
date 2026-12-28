@@ -28,3 +28,15 @@ export const PRIVACY_COMMANDS: ReadonlySet<string> = new Set([
   FORGET_MEMORY_EVENT,
   FORGET_FACT_EVENT,
 ]);
+
+/** Corrections and answers: they change figures, but take nothing out of what may be shown. */
+const KEEPS_IN_VIEW: ReadonlySet<string> = new Set(["correct_project_time", "edit_project_deliverable", "answer_progress_review", "undo_progress_review"]);
+
+/**
+ * Whether what was loaded before `command` may hold something that must not be
+ * shown after it. Any command not known to be harmless counts, so a new one
+ * (or `remove_project_tasks`, which deletes a private list) can't be missed.
+ */
+export function withdraws(command?: string): boolean {
+  return command === undefined || !KEEPS_IN_VIEW.has(command);
+}

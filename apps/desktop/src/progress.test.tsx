@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { ProjectRowDetail } from "./components/projects/progress/ProjectRowDetail";
 import { ReviewQueue } from "./components/projects/progress/ReviewQueue";
 import { resetProjectsView } from "./hooks/useProjectProgress";
+import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
 import { previewProjectsProgress } from "./lib/progressPreview";
 import { chooseOption } from "./test/select";
@@ -27,6 +28,11 @@ const time = (name: string) => row(name).querySelector<HTMLElement>(".compare-ti
 const totalLine = () => document.querySelector<HTMLElement>(".compare-total")!;
 const summary = () => screen.getByRole("region", { name: "Recorded time" });
 const pick = (name: string | RegExp) => fireEvent.click(main().getByRole("radio", { name }));
+const modes = () => within(main().getByRole("radiogroup", { name: "Compare project time" })).getAllByRole("radio").map((item) => item.querySelector(".ui-seg__text")!.textContent);
+const modeStatus = () => document.querySelector<HTMLElement>(".compare-modes > [role=status]")!;
+const NOTHING_BEFORE = "Memoprism keeps activity for 30 days, so there is nothing to compare this range with.";
+/** What every progress read says when recent activity couldn't be matched. */
+const UNMATCHED = "Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again.";
 const order = () => [...document.querySelectorAll(".compare-name a")].map((link) => link.textContent);
 
 /** The preview's own figures with some of them changed. */
@@ -96,17 +102,78 @@ describe("comparing projects", () => {
 
     pick("Last 30 days");
     await waitFor(() => expect(totalLine()).toHaveTextContent("16h 50m"));
-    expect(main().getByRole("radio", { name: "30 days vs previous 30" })).toBeInTheDocument();
     expect(main().getByRole("button", { name: "30-day review" })).toBeInTheDocument();
   });
 
-  it("says why there is no comparison, and shows no difference then", async () => {
+  it("offers no comparison for 30 days, and says why where it would be chosen", async () => {
+    // The app measures a number for the time before, but nothing is left of it to compare with.
+    progressWith((data) => ({ ...data, projects: data.projects.map((item) => ({ ...item, previousSeconds: 7_200 })) }));
     await openProjects();
+    expect(screen.queryByText(NOTHING_BEFORE)).not.toBeInTheDocument();
     pick("Last 30 days");
-    await waitFor(() => expect(summary()).toHaveTextContent("Memoprism keeps activity for 30 days, so there is nothing to compare this range with."));
-    pick("30 days vs previous 30");
-    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
+    await waitFor(() => expect(totalLine()).toHaveTextContent("16h 50m"));
+    expect(modes()).toEqual(["By work type", "By deliverable"]);
+    expect(within(document.querySelector<HTMLElement>(".compare-choice")!).getByText(NOTHING_BEFORE)).toBeVisible();
+    expect(screen.getAllByText(NOTHING_BEFORE)).toHaveLength(1);
     expect(main().queryByText(/\d[hm] (more|less)|about the same/)).not.toBeInTheDocument();
+  });
+
+  it("falls back to work types at 30 days, says so once, and brings the comparison back with a range that has one", async () => {
+    await openProjects();
+    pick("Week over week");
+    const status = modeStatus();
+    expect(status).toHaveTextContent(/^Showing .+, week over week\.$/);
+    const said: string[] = [];
+    const watch = new MutationObserver(() => said.push(status.textContent!));
+    watch.observe(status, { childList: true, characterData: true, subtree: true });
+    pick("Last 30 days");
+    await waitFor(() => expect(main().getByRole("radio", { name: "By work type" })).toBeChecked());
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
+    await waitFor(() => expect(said).toHaveLength(1));
+    expect(said[0]).toMatch(/^Showing .+, by work type\. Memoprism keeps activity for 30 days/);
+    watch.disconnect();
+
+    pick("Today");
+    await waitFor(() => expect(main().getByRole("radio", { name: "Today vs yesterday" })).toBeChecked());
+    pick("Last 7 days");
+    await waitFor(() => expect(main().getByRole("radio", { name: "Week over week" })).toBeChecked());
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(2);
+  });
+
+  it("keeps a mode chosen at 30 days when the range changes", async () => {
+    await openProjects();
+    pick("Week over week");
+    pick("Last 30 days");
+    await waitFor(() => expect(modes()).toHaveLength(2));
+    pick("By deliverable");
+    pick("Last 7 days");
+    await waitFor(() => expect(modes()).toHaveLength(3));
+    expect(main().getByRole("radio", { name: "By deliverable" })).toBeChecked();
+  });
+
+  it("moves through the modes with the keyboard at 30 days, with one stop for Tab", async () => {
+    await openProjects();
+    pick("Week over week");
+    pick("Last 30 days");
+    await waitFor(() => expect(modes()).toHaveLength(2));
+    const group = main().getByRole("radiogroup", { name: "Compare project time" });
+    const [byType, byDeliverable] = within(group).getAllByRole("radio");
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key });
+    const at = (option: HTMLElement) => {
+      expect(option).toHaveFocus();
+      expect(option).toBeChecked();
+      expect(within(group).getAllByRole("radio").filter((item) => item.tabIndex === 0)).toEqual([option]);
+    };
+    byType.focus();
+    at(byType);
+    press("ArrowRight");
+    at(byDeliverable);
+    press("ArrowRight");
+    at(byType);
+    press("End");
+    at(byDeliverable);
+    press("Home");
+    at(byType);
   });
 
   it("names the state's own item and source, and the next item apart from it", async () => {
@@ -138,6 +205,33 @@ describe("comparing projects", () => {
     expect(summary()).toHaveTextContent("Capture was off for part of the week before.");
     expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(2);
     expect(main().queryByText(/\d[hm] (more|less)|about the same/)).not.toBeInTheDocument();
+    expect(modeStatus()).toHaveTextContent(/, week over week\. Capture was off for part of the week before\.$/);
+  });
+
+  it("never shows missing earlier recording as zero time", async () => {
+    const change = (comparison: "full" | "partial") => (data: ProjectsProgress) => ({
+      ...data, coverage: { ...data.coverage, comparison }, projects: data.projects.map((item) => (item.projectId === "prj_memoprism" ? { ...item, previousSeconds: 0 } : item)),
+    });
+    const load = progressWith(change("partial"));
+    await openProjects();
+    pick("Week over week");
+    expect(time("Memoprism")).toHaveTextContent("6h 5mNo earlier recording");
+    expect(time("Memoprism")).not.toHaveTextContent(/(^|\D)0m/);
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
+
+    // With the whole week before recorded, nothing in it is a fact.
+    load.mockImplementation(async (range) => change("full")(previewProjectsProgress(range)));
+    fireEvent.focus(window);
+    await waitFor(() => expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(2));
+    expect(time("Memoprism")).not.toHaveTextContent("No earlier recording");
+  });
+
+  it("does not announce a comparison that isn't there", async () => {
+    progressWith((data) => ({ ...data, coverage: { ...data.coverage, comparison: "unavailable", comparisonNote: "Recording began on Dec 24." } }));
+    await openProjects();
+    pick("Week over week");
+    expect(modeStatus()).toHaveTextContent(/^Showing [^,]+\. Recording began on Dec 24\.$/);
+    expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
   });
 
   it("sorts by time or by most recent, pinned projects first either way", async () => {
@@ -292,6 +386,22 @@ describe("the review queue", () => {
     await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Recorded work"));
   });
 
+  it("offers no choice about the task that a doubted outcome is itself about", async () => {
+    const review: ReviewCandidate = {
+      id: "review-again", projectId: "prj_portfolio", kind: "recheck", question: "Is the case study draft still finished?", text: "Case study draft finished",
+      why: "You confirmed this earlier. A later list says “Reopened”.", source: "task_list", at: 1, evidence: [],
+      closes: [{ id: "task:draft", text: "Finish case study draft", sameTask: true }, { id: "task:approval", text: "Client approval", sameTask: false }],
+    };
+    const send = vi.spyOn(api, "answerProgressReview").mockResolvedValue({ id: "answer-1", projectId: "prj_portfolio", decision: "confirmed", text: "Case study draft finished", decidedAt: 2 } as ReviewDecision);
+    render(<ReviewQueue reviews={[review]} decisions={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: `Review: ${review.question}` }));
+    expect(screen.getByText("If it still holds, this counts as done: Finish case study draft.")).toBeInTheDocument();
+    expect(screen.getAllByRole("checkbox")).toEqual([screen.getByRole("checkbox", { name: "Client approval" })]);
+    fireEvent.click(screen.getByRole("button", { name: "Yes, it still holds" }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith("review-again", { decision: "confirmed", text: "Case study draft finished", close: ["task:draft"] }));
+    expect(await screen.findByText("Confirmed: Case study draft finished. Still open: Client approval.")).toBeInTheDocument();
+  });
+
   it.each([
     ["Still working", "still_working", `Still in progress: “${QUESTION}”`],
     ["Dismiss", "dismissed", `Dismissed: “${QUESTION}”`],
@@ -308,6 +418,26 @@ describe("the review queue", () => {
     expect(await queue().findByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` })).toBeInTheDocument();
     await waitFor(() => expect(row(PORTFOLIO)).toHaveTextContent("Review needed"));
     expect(main().queryByText(text)).not.toBeInTheDocument();
+  });
+
+  it("tells answers given within one minute apart", () => {
+    const decisions = [1, 2].map((second): ReviewDecision => ({ id: `quick${second}`, projectId: "p", decision: "dismissed", text: null, decidedAt: new Date(2026, 5, 1, 9, 30, second).getTime() / 1000 }));
+    render(<ReviewQueue reviews={[]} decisions={decisions} projectNames={new Map([["p", "Acme"]])} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 earlier answers" }));
+    const names = screen.getAllByRole("button", { name: /^Undo: You dismissed a suggestion, Acme · Jun 1, / }).map((button) => button.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(2);
+  });
+
+  it("follows the suggestion's wording until the user writes their own", () => {
+    const item: ReviewCandidate = { id: "r", projectId: "p", kind: "finished", question: "Is it finished?", text: "First wording", why: "Seen", source: "inferred", at: 1, evidence: [], closes: [] };
+    const { rerender } = render(<ReviewQueue reviews={[item]} decisions={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review: Is it finished?" }));
+    const field = screen.getByRole("textbox", { name: "Record it as" });
+    rerender(<ReviewQueue reviews={[{ ...item, text: "Second wording" }]} decisions={[]} />);
+    expect(field).toHaveValue("Second wording");
+    fireEvent.change(field, { target: { value: "My words" } });
+    rerender(<ReviewQueue reviews={[{ ...item, text: "Third wording" }]} decisions={[]} />);
+    expect(field).toHaveValue("My words");
   });
 
   it("tells older answers without words apart by project and time", () => {
@@ -547,6 +677,55 @@ describe("the review to copy", () => {
     expect(sources).toHaveTextContent("Portfolio Website: Is the case study draft finished? Not confirmed.");
   });
 
+  it("offers nothing to copy after a failure, keeps the user's own text with a warning, and recovers", async () => {
+    const { dialog, text } = await openReview();
+    await waitFor(() => expect(text.value).toContain("Memoprism: 6h 5m recorded"));
+    const load = vi.spyOn(api, "progressReport").mockRejectedValue(new Error(UNMATCHED));
+    fireEvent.click(dialog.getByRole("checkbox", { name: "Memoprism" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Couldn't prepare the text: Memoprism couldn't match your latest activity to your projects. Try again");
+    expect(text).toHaveValue("");
+    expect(dialog.getByRole("button", { name: "Copy review" })).toBeDisabled();
+    expect(dialog.queryByText("Where each line comes from")).not.toBeInTheDocument();
+
+    fireEvent.change(text, { target: { value: "My own summary" } });
+    expect(dialog.getByText(/couldn't be checked against your latest activity/)).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Copy review" })).toBeEnabled();
+    load.mockRestore();
+    fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Replace my edits" }));
+    expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+    expect(text.value).toContain("Portfolio Website: 2h 55m recorded");
+    expect(text.value.match(/Portfolio Website: 2h 55m recorded/g)).toHaveLength(1);
+    expect(dialog.getByText("Where each line comes from")).toBeVisible();
+  });
+
+  it("prepares the text again when the work changes while it is open", async () => {
+    const { dialog, text } = await openReview();
+    await waitFor(() => expect(text.value).toContain("Memoprism: 6h 5m recorded"));
+    await act(async () => { await api.correctProjectTime({ eventIds: [3], project: { id: "prj_research_copilot" } }); });
+    await waitFor(() => expect(text.value).toContain("Memoprism: 5h 10m recorded"));
+    fireEvent.change(text, { target: { value: "My own summary" } });
+    await act(async () => { await api.correctProjectTime({ eventIds: [3], project: { id: "prj_memoprism" } }); });
+    expect(await dialog.findByText(/Your edited text doesn't include the latest changes/)).toBeVisible();
+    expect(text).toHaveValue("My own summary");
+    fireEvent.click(dialog.getByRole("button", { name: "Replace my edits" }));
+    expect(text.value).toContain("Memoprism: 6h 5m recorded");
+  });
+
+  it("drops the prepared text and its sources when something is excluded, and warns about edited text", async () => {
+    const { dialog, text } = await openReview();
+    await waitFor(() => expect(text.value).toContain("Memoprism: 6h 5m recorded"));
+    vi.spyOn(api, "progressReport").mockRejectedValue(new Error(UNMATCHED));
+    await act(async () => { await api.saveSettings({ excludedDomains: ["restricted-client.example"] }); });
+    expect(await dialog.findByRole("alert")).toBeVisible();
+    expect(text).toHaveValue("");
+    expect(dialog.queryByText(/6h 5m/)).not.toBeInTheDocument();
+    fireEvent.change(text, { target: { value: "My own summary" } });
+    await act(async () => { await api.saveSettings({ excludedDomains: [] }); });
+    expect(text).toHaveValue("My own summary");
+    expect(dialog.getByText(/holds nothing you have since removed or excluded/)).toBeVisible();
+  });
+
   it("asks for a choice when everything is left out", async () => {
     const { dialog } = await openReview();
     for (const box of within(dialog.getByRole("group", { name: "Projects" })).getAllByRole("checkbox")) fireEvent.click(box);
@@ -624,5 +803,188 @@ describe("when figures are missing", () => {
     vi.spyOn(api, "captureState").mockResolvedValue({ ...(await api.captureState()), state: "paused", label: "Paused" });
     fireEvent.focus(window);
     await waitFor(() => expect(summary()).toHaveTextContent("Capture is paused, so new work isn't added until it resumes."));
+  });
+});
+
+describe("when recent activity can't be matched", () => {
+  const failAll = () => {
+    const loads = [vi.spyOn(api, "projectsProgress"), vi.spyOn(api, "projectProgress"), vi.spyOn(api, "unassignedTime")];
+    for (const load of loads) load.mockRejectedValue(new Error(UNMATCHED));
+    return () => loads.forEach((load) => load.mockRestore());
+  };
+
+  it("says so on the page, in open projects and for unassigned time, announces it once, and recovers together", async () => {
+    await openProjects();
+    const memoprism = await expand("Memoprism");
+    const portfolio = await expand(PORTFOLIO);
+    fireEvent.click(main().getByRole("button", { name: "See and assign" }));
+    await main().findByRole("button", { name: "Assign 1h in Inbox" });
+    const recover = failAll();
+    fireEvent.focus(window);
+
+    expect(await screen.findByText(/^Couldn't refresh these figures: Memoprism couldn't match your latest activity to your projects\. What you see is from today, /)).toBeInTheDocument();
+    expect(memoprism.getByText(/^Couldn't refresh this project's figures: /)).toBeVisible();
+    expect(portfolio.getByText(/^Couldn't refresh this project's figures: /)).toBeVisible();
+    expect(main().getByText(/^Couldn't refresh unassigned time: .+ What you see is from today, /)).toBeVisible();
+    expect(main().getAllByRole("alert")).toHaveLength(1);
+
+    // What was recorded stays; what it says about now doesn't.
+    expect(totalLine()).toHaveTextContent("11h");
+    expect(row("Memoprism").querySelector(".compare-state")).toHaveTextContent("Can't be checked right now");
+    expect(row(PORTFOLIO).querySelector(".compare-state")).not.toHaveTextContent("Review needed");
+    expect(main().queryByText("Test permissions on a clean Mac")).not.toBeInTheDocument();
+    expect(memoprism.getByRole("region", { name: "Still open and next" })).toHaveTextContent("What is open can't be checked right now.");
+
+    recover();
+    fireEvent.click(within(summary()).getAllByRole("button", { name: "Try again" })[0]);
+    await waitFor(() => expect(screen.queryByText(/couldn't match your latest activity/)).not.toBeInTheDocument());
+    expect(totalLine()).toHaveTextContent("11h recorded in 4 active projects");
+    expect(time("Memoprism")).toHaveTextContent("6h 5m");
+    expect(summary()).toHaveTextContent("1h 15m unassigned");
+    expect(row("Memoprism").querySelector(".compare-state")).toHaveTextContent("Open items");
+    expect(memoprism.getAllByRole("region", { name: "Recorded work" })).toHaveLength(1);
+  });
+
+  it("lets questions be read, but not answered, until it can check", async () => {
+    await openProjects();
+    fireEvent.click(queue().getByRole("button", { name: /^Review: / }));
+    fireEvent.change(queue().getByRole("textbox", { name: "Record it as" }), { target: { value: "My words" } });
+    const recover = failAll();
+    fireEvent.focus(window);
+    expect(await queue().findByText("You can answer once Memoprism can check your latest activity.")).toBeVisible();
+    for (const name of ["Yes, it's finished", "Still working", "Dismiss"]) expect(queue().getByRole("button", { name })).toBeDisabled();
+    recover();
+    fireEvent.click(within(summary()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(queue().getByRole("button", { name: "Yes, it's finished" })).toBeEnabled());
+    expect(queue().getByRole("textbox", { name: "Record it as" })).toHaveValue("My words");
+  });
+
+  it("keeps one warning through retries in the background, and says when the user's own retry fails", async () => {
+    await openProjects();
+    failAll();
+    fireEvent.focus(window);
+    const alert = await main().findByRole("alert");
+    const words = alert.textContent;
+    const said: (string | null)[] = [];
+    const watch = new MutationObserver(() => said.push(alert.textContent));
+    watch.observe(alert, { childList: true, characterData: true, subtree: true });
+    const calls = vi.mocked(api.projectsProgress).mock.calls.length;
+    fireEvent.focus(window);
+    await waitFor(() => expect(api.projectsProgress).toHaveBeenCalledTimes(calls + 1));
+    await act(async () => {});
+    expect(main().getByRole("alert")).toBe(alert);
+    expect(said).toEqual([]);
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(alert).toHaveTextContent("Trying again…");
+    await waitFor(() => expect(alert.textContent).toBe(words));
+    watch.disconnect();
+  });
+
+  it("moves the keyboard to the figures when a retry takes the button away", async () => {
+    await openProjects();
+    const recover = failAll();
+    fireEvent.focus(window);
+    const button = within(await main().findByRole("alert")).getByRole("button", { name: "Try again" });
+    button.focus();
+    recover();
+    fireEvent.click(button);
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    expect(summary()).toHaveFocus();
+  });
+
+  it("doesn't leave figures from before an exclusion on screen when the reload fails", async () => {
+    await openProjects();
+    const detail = await expand("Memoprism");
+    expect(detail.getByRole("link", { name: "Memoprism onboarding v3" })).toBeInTheDocument();
+    const recover = failAll();
+    await act(async () => { await api.saveSettings({ excludedApps: ["Figma"] }); });
+    expect(await screen.findByText(/^Couldn't add up your recorded time: Memoprism couldn't match your latest activity to your projects\. Your projects are still listed below\./)).toBeInTheDocument();
+    expect(main().queryByText("Memoprism onboarding v3")).not.toBeInTheDocument();
+    expect(document.querySelector(".review-queue-root")).not.toBeInTheDocument();
+    expect(row("Memoprism")).toHaveTextContent("Time not available");
+    recover();
+    fireEvent.click(within(summary()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(totalLine()).toHaveTextContent("11h"));
+  });
+});
+
+describe("the wording of an answered question", () => {
+  const QUESTION = "Is restricted-client.example pricing ready?";
+  const PRIVATE = /restricted-client\.example/;
+  const review = (): ReviewCandidate => ({ ...previewProjectsProgress("7d").reviews[0], question: QUESTION, text: "restricted-client.example pricing ready" });
+  const names = new Map([["prj_portfolio", PORTFOLIO]]);
+
+  /** Answers the question and shows the answer the way the app returns it: without its words. */
+  async function answer(button: string, decision: ReviewDecision["decision"]) {
+    const stored: ReviewDecision = { id: "answer-1", projectId: "prj_portfolio", decision, text: null, decidedAt: Date.now() / 1000 };
+    vi.spyOn(api, "answerProgressReview").mockResolvedValue(stored);
+    const view = render(<ReviewQueue reviews={[review()]} decisions={[]} projectNames={names} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Review:/ }));
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Close:/ })).not.toBeInTheDocument());
+    const after = <ReviewQueue reviews={[]} decisions={[stored]} projectNames={names} />;
+    view.rerender(after);
+    return { view, after };
+  }
+  const undo = () => screen.getByRole("button", { name: /^Undo: / });
+
+  const ANSWERS = [
+    ["Dismiss", "dismissed", "You dismissed a suggestion"],
+    ["Still working", "still_working", "You said it's still in progress"],
+  ] as const;
+  const CHANGES: [string, () => Promise<unknown>][] = [
+    ["a task list is removed", () => api.removeProjectTasks("prj_portfolio", "Launch plan")],
+    ["a site is excluded", () => api.saveSettings({ excludedDomains: ["restricted-client.example"] })],
+    ["a project is deleted", () => api.deleteProject("prj_portfolio", true)],
+    ["everything cached is cleared", async () => clearResourceCache("set_exclusions")],
+  ];
+
+  describe.each(ANSWERS)("%s", (button, decision, generic) => {
+    it.each(CHANGES)("leaves the text and the button's name when %s", async (_when, change) => {
+      await answer(button, decision);
+      expect(undo()).toHaveAccessibleName(expect.stringContaining(QUESTION));
+      await act(async () => { await change(); });
+      expect(document.body).not.toHaveTextContent(PRIVATE);
+      expect(undo().getAttribute("aria-label")).toMatch(new RegExp(`^Undo: ${generic}, ${PORTFOLIO} · today, \\d`));
+    });
+
+    it.each(CHANGES)("doesn't come back on another visit after %s", async (_when, change) => {
+      const { view, after } = await answer(button, decision);
+      view.unmount();
+      await change();
+      render(after);
+      fireEvent.click(screen.getByRole("button", { name: "Show 1 earlier answer" }));
+      expect(document.body).not.toHaveTextContent(PRIVATE);
+      expect(undo()).toHaveAccessibleName(expect.stringContaining(generic));
+      expect(undo().getAttribute("aria-label")).not.toMatch(PRIVATE);
+    });
+  });
+
+  it("is not kept when something is excluded while the answer is being saved", async () => {
+    const saving = vi.spyOn(api, "answerProgressReview").mockImplementation(async () => {
+      await api.saveSettings({ excludedDomains: ["restricted-client.example"] });
+      return { id: "answer-1", projectId: "prj_portfolio", decision: "dismissed", text: null, decidedAt: Date.now() / 1000 };
+    });
+    const { rerender } = render(<ReviewQueue reviews={[review()]} decisions={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Review:/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Your answer is saved."));
+    rerender(<ReviewQueue reviews={[]} decisions={[await saving.mock.results[0].value as ReviewDecision]} />);
+    expect(document.body).not.toHaveTextContent(PRIVATE);
+    expect(undo().getAttribute("aria-label")).not.toMatch(PRIVATE);
+  });
+
+  it("goes from the announcement too, and an undone answer leaves nothing behind", async () => {
+    await openProjects();
+    fireEvent.click(queue().getByRole("button", { name: /^Review: / }));
+    fireEvent.click(queue().getByRole("button", { name: "Yes, it's finished" }));
+    const said = await screen.findByText(/^Confirmed: Case study draft finished\. Still open: Client approval of the case study\.$/);
+    fireEvent.click(await queue().findByRole("button", { name: /^Undo: You confirmed/ }));
+    await waitFor(() => expect(said).toHaveTextContent("Undone. The question is open again."));
+    fireEvent.click(await queue().findByRole("button", { name: /^Review: / }));
+    fireEvent.click(queue().getByRole("button", { name: "Yes, it's finished" }));
+    await waitFor(() => expect(said).toHaveTextContent(/^Confirmed: /));
+    await act(async () => { await api.removeProjectTasks("prj_portfolio", "Launch plan"); });
+    expect(said).toBeEmptyDOMElement();
   });
 });

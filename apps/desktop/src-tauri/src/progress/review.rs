@@ -16,9 +16,9 @@ use super::{
     facts::{self, Open},
     keyed_id,
     report::{short_date, spoken},
-    tasks::{self, TaskList, TaskState},
+    tasks::{self, ProjectTask, TaskList, TaskState},
     time::{self, Slice, TimeReport},
-    EvidenceLink, FactSource, Period, PeriodKey, ProjectRef, WorkType,
+    EvidenceLink, FactSource, PeriodKey, ProjectRef, WorkType,
 };
 use crate::{
     db::Database,
@@ -121,8 +121,19 @@ pub(crate) struct ReviewDecision {
 
 /// Every open question, newest evidence first. Independent of the period on
 /// screen, which shows [`MAX_CANDIDATES`].
-pub(crate) fn candidates(db: &Database, now: i64) -> AppResult<Vec<ReviewCandidate>> {
-    Ok(look(db, now)?
+pub(super) fn candidates(
+    db: &Database,
+    projects: &[ProjectRef],
+    known: &Known,
+    lists: &[TaskList],
+    now: i64,
+) -> AppResult<Vec<ReviewCandidate>> {
+    let active = projects
+        .iter()
+        .filter(|project| project.lifecycle == "active")
+        .cloned()
+        .collect::<Vec<_>>();
+    Ok(look_at(db, &active, known, lists, now)?
         .into_iter()
         .map(|found| found.candidate)
         .collect())
@@ -456,6 +467,12 @@ struct Prior {
     tasks: Vec<String>,
     /// The imported task the question was about.
     about: Option<String>,
+    /// Several tasks may be the one, and none was picked. It stays that way
+    /// when only one of them is left.
+    unsure: bool,
+    /// When something disagreed with this confirmation whose evidence is gone
+    /// since. Without it, removing a list would make a doubt a claim again.
+    withheld: Option<i64>,
     /// The answer on the same subject that this one replaced.
     previous: Option<Box<Saved>>,
 }
@@ -483,6 +500,29 @@ impl Saved {
 
     fn place(&self) -> i64 {
         self.prior.as_ref().map_or(0, |prior| prior.place)
+    }
+
+    /// The memory item it confirms, if it is a confirmation.
+    fn confirms(&self) -> Option<&str> {
+        self.item_id
+            .as_deref()
+            .filter(|_| self.decision == Decision::Confirmed)
+    }
+
+    /// Remembers that something disagreed at `at`, if that is news to it.
+    fn withhold(&mut self, at: i64) {
+        if at > self.decided_at {
+            let prior = self.prior.get_or_insert_default();
+            prior.withheld = prior.withheld.max(Some(at));
+        }
+    }
+
+    /// The answer that counts here: a dismissed doubt changes nothing, so it
+    /// leaves the one it replaced in place.
+    fn standing(&self) -> &Saved {
+        self.versions()
+            .find(|saved| saved.decision != Decision::Dismissed || saved.changed().is_some())
+            .unwrap_or(self)
     }
 
     /// The memory item it changed, which a merge may have replaced since.
@@ -614,6 +654,327 @@ fn insert(conn: &Connection, project: &str, subject: &str, saved: &Saved) -> App
         ],
     )?;
     Ok(())
+}
+
+/// When the project's last answer was given.
+pub(super) fn last_answer_in(conn: &Connection, project: &str) -> AppResult<Option<i64>> {
+    Ok(conn.query_row(
+        "SELECT MAX(decided_at) FROM progress_reviews WHERE project_id=?1",
+        [project],
+        |row| row.get(0),
+    )?)
+}
+
+/// Before tasks go, or a row about one is left out: confirmations they
+/// disagree with remember when, and nothing else. `lists` are all of the
+/// project's, `against` the tasks with their list and what is said of them.
+pub(super) fn withhold_in(
+    conn: &Connection,
+    project: &str,
+    lists: &[TaskList],
+    against: &[(&str, ProjectTask)],
+) -> AppResult<()> {
+    if against.is_empty() {
+        return Ok(());
+    }
+    let rows = rows_in(conn)?;
+    let mut since: HashMap<String, i64> = HashMap::new();
+    for row in rows.iter().filter(|row| row.project_id == project) {
+        for saved in row.saved.versions() {
+            let Some(item) = saved.confirms().filter(|item| !since.contains_key(*item)) else {
+                continue;
+            };
+            let links = Links::of(&rows, item);
+            let words = memory_store::text_of(conn, item)?
+                .map(|text| full_words(&text))
+                .unwrap_or_default();
+            let own = links.own_lists(lists, &words);
+            // Without its own task, one of its name nobody can read counts.
+            let gone = !lists
+                .iter()
+                .flat_map(|list| &list.tasks)
+                .any(|task| task.in_latest && links.has(&task.id));
+            let newest = against
+                .iter()
+                .filter(|(list, task)| {
+                    if links.has(&task.id) {
+                        !task.state.is_over()
+                    } else {
+                        (task.state.is_unfinished() || (gone && !task.state.is_over()))
+                            && !own.contains(list)
+                            && full_words(&task.title) == words
+                    }
+                })
+                .map(|(_, task)| task.state_since)
+                .max();
+            since.insert(item.to_string(), newest.unwrap_or(i64::MIN));
+        }
+    }
+    // Every version it is newer than: undo can bring an earlier one back.
+    rewrite(conn, |saved| {
+        if let Some(at) = saved.confirms().and_then(|item| since.get(item)) {
+            saved.withhold(*at);
+        }
+        Ok(())
+    })
+}
+
+/// An open item or report that disagrees with an answer.
+struct Dispute {
+    answer: String,
+    at: i64,
+    /// What it says, to find it said elsewhere.
+    words: Vec<String>,
+    source: Source,
+    /// It holds the answer back because it was left open, not for its date.
+    left_open: bool,
+}
+
+enum Source {
+    Item(String),
+    /// A report, and which of its open items.
+    Report(String, String),
+}
+
+impl Source {
+    fn is_gone(&self, conn: &Connection) -> AppResult<bool> {
+        Ok(match self {
+            Self::Item(id) => !conn
+                .prepare_cached("SELECT 1 FROM project_memory_items WHERE id=?1")?
+                .exists([id])?,
+            Self::Report(id, text) => {
+                let payload = conn
+                    .prepare_cached(
+                        "SELECT payload_json FROM agent_project_reports
+                         WHERE id=?1 AND status='active'",
+                    )?
+                    .query_row([id], |row| row.get::<_, String>(0))
+                    .optional()?;
+                !payload.is_some_and(|payload| open_items_of(&payload).contains(text))
+            }
+        })
+    }
+}
+
+/// Runs `change`, which may delete open items and reports for whatever
+/// reason. Confirmations that one of those disagreed with remember when, and
+/// nothing else, or the change they hold back would be proposed again.
+pub(crate) fn keeping_doubts<T>(
+    conn: &Connection,
+    change: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    let disputes = disputes_in(conn)?;
+    if disputes.is_empty() {
+        return change();
+    }
+    // Not every caller has a transaction, and one goes with the other.
+    conn.execute_batch("SAVEPOINT keeping_doubts")?;
+    let done = change().and_then(|value| {
+        withhold_gone(conn, &disputes)?;
+        Ok(value)
+    });
+    if done.is_err() {
+        // The error that led here says more than one about this would.
+        let _ = conn.execute_batch("ROLLBACK TO keeping_doubts; RELEASE keeping_doubts");
+        return done;
+    }
+    conn.execute_batch("RELEASE keeping_doubts")?;
+    done
+}
+
+fn withhold_gone(conn: &Connection, disputes: &[Dispute]) -> AppResult<()> {
+    let mut gone = Vec::new();
+    for dispute in disputes {
+        if dispute.source.is_gone(conn)? {
+            gone.push(dispute);
+        }
+    }
+    if gone.is_empty() {
+        return Ok(());
+    }
+    // What still says the same disagrees for itself, and can be resolved.
+    let left = disputes_in(conn)?;
+    let said = |dispute: &Dispute| {
+        left.iter()
+            .any(|it| it.answer == dispute.answer && it.words == dispute.words)
+    };
+    let mut since: HashMap<&str, i64> = HashMap::new();
+    for dispute in gone.into_iter().filter(|dispute| !said(dispute)) {
+        let at = since.entry(&dispute.answer).or_insert(dispute.at);
+        *at = dispute.at.max(*at);
+    }
+    if since.is_empty() {
+        return Ok(());
+    }
+    rewrite(conn, |saved| {
+        if let Some(at) = since.get(saved.id.as_str()) {
+            saved.withhold(*at);
+        }
+        Ok(())
+    })
+}
+
+/// What memory and reports have against any confirmation, whatever the
+/// exclusions, also against one that undo can bring back.
+fn disputes_in(conn: &Connection) -> AppResult<Vec<Dispute>> {
+    let rows = rows_in(conn)?;
+    let confirmed = |row: &Row| row.saved.versions().any(|saved| saved.confirms().is_some());
+    if !rows.iter().any(confirmed) {
+        return Ok(Vec::new());
+    }
+    let now = chrono::Utc::now().timestamp();
+    let reports = agent_open_items(conn, &Exclusions::default())?;
+    let mut disputes = Vec::new();
+    for project in super::projects_in(conn)? {
+        let rows = rows
+            .iter()
+            .filter(|row| row.project_id == project.id && confirmed(row))
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            continue;
+        }
+        let outcomes = rows
+            .iter()
+            .flat_map(|row| row.saved.versions())
+            .filter_map(Saved::confirms)
+            .collect::<Vec<_>>();
+        let items = memory_store::disputable_items(conn, &project.keys, &outcomes)?;
+        let raised = Raised::new(&project, &items, &[], &reports);
+        for saved in rows.iter().flat_map(|row| row.saved.versions()) {
+            let Some(item) = saved
+                .confirms()
+                .and_then(|id| items.iter().find(|item| item.id == id))
+            else {
+                continue;
+            };
+            let words = full_words(&item.text);
+            // Holding it back needed no newer date: it does from now on.
+            let held = raised.left_open(&words, &items).map(|open| Doubt {
+                at: now.max(saved.decided_at + 1),
+                against: Against::Item(open),
+            });
+            let against = raised.against(item, &words, saved.decided_at);
+            let against = against.into_iter().map(|doubt| (doubt, false));
+            let held = held.map(|doubt| (doubt, true));
+            disputes.extend(against.chain(held).filter_map(|(doubt, left_open)| {
+                let (text, source) = match doubt.against {
+                    Against::Item(open) => (&open.text, Source::Item(open.id.clone())),
+                    Against::Report(report) => (
+                        &report.text,
+                        Source::Report(report.report_id.clone(), report.text.clone()),
+                    ),
+                    Against::Task(_) | Against::Withheld => return None,
+                };
+                Some(Dispute {
+                    answer: saved.id.clone(),
+                    at: doubt.at,
+                    words: full_words(text),
+                    source,
+                    left_open,
+                })
+            }));
+        }
+    }
+    Ok(disputes)
+}
+
+/// Runs `merge`, which may leave one outcome where two projects had their
+/// own. A doubt about one was not answered by confirming the other, however
+/// much later that was, so it is asked about again.
+pub(crate) fn merging<T>(conn: &Connection, merge: impl FnOnce() -> AppResult<T>) -> AppResult<T> {
+    let doubted = unanswered_in(conn)?;
+    let done = keeping_doubts(conn, merge)?;
+    if doubted.is_empty() {
+        return Ok(done);
+    }
+    let rows = rows_in(conn)?;
+    rewrite(conn, |saved| {
+        let since = doubted.get(&saved.id).copied();
+        let newest = saved.confirms().and_then(|item| newest_answer(&rows, item));
+        if let (Some(since), Some(newest)) = (since, newest) {
+            if newest >= since {
+                saved.withhold(newest + 1);
+            }
+        }
+        Ok(())
+    })?;
+    Ok(done)
+}
+
+/// Confirmations that something disagreed with since the outcome was last
+/// confirmed, and when it did.
+fn unanswered_in(conn: &Connection) -> AppResult<HashMap<String, i64>> {
+    let rows = rows_in(conn)?;
+    let disputes = disputes_in(conn)?;
+    let mut doubted = HashMap::new();
+    for saved in rows.iter().flat_map(|row| row.saved.versions()) {
+        let Some(item) = saved.confirms() else {
+            continue;
+        };
+        let answered = newest_answer(&rows, item).unwrap_or(saved.decided_at);
+        let since = disputes
+            .iter()
+            .filter(|dispute| dispute.answer == saved.id && !dispute.left_open)
+            .map(|dispute| dispute.at)
+            .chain(saved.prior.as_ref().and_then(|prior| prior.withheld))
+            .max()
+            .filter(|since| *since > answered);
+        doubted.extend(since.map(|since| (saved.id.clone(), since)));
+    }
+    Ok(doubted)
+}
+
+/// When an outcome was last confirmed by an answer that still counts.
+fn newest_answer(rows: &[Row], item: &str) -> Option<i64> {
+    rows.iter()
+        .map(|row| row.saved.standing())
+        .filter(|saved| saved.confirms() == Some(item))
+        .map(|saved| saved.decided_at)
+        .max()
+}
+
+/// Before two projects become one: a confirmation that is about no task in
+/// particular is not about one of the other project's that has its name.
+pub(super) fn keep_apart(
+    conn: &Connection,
+    lists: &[TaskList],
+    (from, into): (&str, &str),
+) -> AppResult<()> {
+    let rows = rows_in(conn)?;
+    let mut unsure = HashSet::new();
+    for (project, other) in [(from, into), (into, from)] {
+        let named = lists
+            .iter()
+            .filter(|list| list.project_id == other)
+            .flat_map(|list| &list.tasks)
+            .filter(|task| !task.state.is_over())
+            .map(|task| full_words(&task.title))
+            .collect::<HashSet<_>>();
+        for saved in rows
+            .iter()
+            .filter(|row| row.project_id == project)
+            .flat_map(|row| row.saved.versions())
+        {
+            let Some(item) = saved.confirms() else {
+                continue;
+            };
+            let text = memory_store::text_of(conn, item)?;
+            if Links::of(&rows, item).is_empty()
+                && text.is_some_and(|text| named.contains(&full_words(&text)))
+            {
+                unsure.insert(saved.id.clone());
+            }
+        }
+    }
+    if unsure.is_empty() {
+        return Ok(());
+    }
+    rewrite(conn, |saved| {
+        if unsure.contains(&saved.id) {
+            saved.prior.get_or_insert_default().unsure = true;
+        }
+        Ok(())
+    })
 }
 
 /// Memory items the user confirmed in a review.
@@ -824,7 +1185,13 @@ pub(super) struct Known {
     pub rules: Exclusions,
     /// Project id → its memory, history included.
     pub items: HashMap<String, Vec<MemoryItem>>,
+    /// Open items that may not be shown, which can still disagree.
+    hidden_items: HashMap<String, Vec<MemoryItem>>,
     rows: Vec<Row>,
+    /// What agents reported as open.
+    reports: Vec<ReportedOpen>,
+    /// Tasks that may not be shown, which can still disagree.
+    hidden: Vec<TaskList>,
 }
 
 impl Known {
@@ -834,16 +1201,26 @@ impl Known {
             .flat_map(|project| project.keys.iter().map(|key| (key.as_str(), &project.id)))
             .collect::<HashMap<_, _>>();
         let keys = by_key.keys().map(|key| key.to_string()).collect::<Vec<_>>();
-        let mut items: HashMap<String, Vec<MemoryItem>> = HashMap::new();
-        for item in memory_store::items_for_projects(db, &keys, true)? {
-            if let Some(project) = by_key.get(item.project_key.as_str()) {
-                items.entry((*project).clone()).or_default().push(item);
+        let by_project = |found: Vec<MemoryItem>| {
+            let mut items: HashMap<String, Vec<MemoryItem>> = HashMap::new();
+            for item in found {
+                if let Some(project) = by_key.get(item.project_key.as_str()) {
+                    items.entry((*project).clone()).or_default().push(item);
+                }
             }
-        }
+            items
+        };
+        let items = by_project(memory_store::items_for_projects(db, &keys, true)?);
+        let rules = Exclusions::from_settings(&db.settings()?);
+        let hidden = tasks::hidden(db, &rules)?;
+        let conn = db.conn();
         Ok(Self {
-            rules: Exclusions::from_settings(&db.settings()?),
+            reports: agent_open_items(&conn, &rules)?,
+            hidden_items: by_project(memory_store::hidden_open_items(&conn, &keys, &rules)?),
+            hidden,
+            rows: rows_in(&conn)?,
+            rules,
             items,
-            rows: rows_in(&db.conn())?,
         })
     }
 
@@ -851,19 +1228,62 @@ impl Known {
         self.items.get(project).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether the user's confirmation closed this task, and the list has
-    /// not said something else since.
-    pub(super) fn closed(&self, task: &tasks::ProjectTask) -> bool {
-        self.rows
-            .iter()
-            .filter(|row| row.saved.decision == Decision::Confirmed && row.stands)
-            .filter(|row| {
-                row.saved
-                    .prior
-                    .as_ref()
-                    .is_some_and(|prior| prior.tasks.contains(&task.id))
-            })
-            .any(|row| task.state_since <= row.saved.decided_at)
+    /// Confirmations that count now, of whatever outcome still stands.
+    fn confirmations(&self) -> impl Iterator<Item = (&str, &Saved)> {
+        self.rows.iter().filter_map(|row| {
+            let saved = row.saved.standing();
+            let item = saved.confirms()?;
+            let stands = if saved.id == row.saved.id {
+                row.stands
+            } else {
+                self.recorded(item)
+            };
+            stands.then_some((item, saved))
+        })
+    }
+
+    fn recorded(&self, item: &str) -> bool {
+        self.items
+            .values()
+            .flatten()
+            .any(|other| other.id == item && other.status == "recorded")
+    }
+
+    /// The user's newest confirmation of an outcome, also as an answer to a
+    /// doubt about it. One written down without a question counts as well.
+    fn authorised_at(&self, item: &MemoryItem) -> i64 {
+        self.confirmations()
+            .filter(|(id, _)| *id == item.id)
+            .map(|(_, saved)| saved.decided_at)
+            .max()
+            .unwrap_or(item.updated_at)
+    }
+
+    /// The outcomes whose confirmation closed this task, unless the list or
+    /// something that is gone said otherwise since.
+    fn closing<'a>(&'a self, task: &'a ProjectTask) -> impl Iterator<Item = &'a str> {
+        self.confirmations().filter_map(|(item, saved)| {
+            let ticked = |prior: &Prior| prior.tasks.contains(&task.id);
+            (saved.prior.as_ref().is_some_and(ticked)
+                && task.state_since <= saved.decided_at
+                && self.withheld_since(item).is_none())
+            .then_some(item)
+        })
+    }
+
+    fn closed(&self, task: &ProjectTask) -> bool {
+        self.closing(task).next().is_some()
+    }
+
+    /// When something that is gone now last disagreed with this outcome, if
+    /// the user has not confirmed it again after that.
+    fn withheld_since(&self, item: &str) -> Option<i64> {
+        let own = || self.confirmations().filter(|(id, _)| *id == item);
+        let at = own().map(|(_, saved)| saved.decided_at).max()?;
+        own()
+            .filter_map(|(_, saved)| saved.prior.as_ref()?.withheld)
+            .max()
+            .filter(|since| *since > at)
     }
 
     /// When the user confirmed the outcome in a review.
@@ -875,21 +1295,544 @@ impl Known {
             .map(|row| row.saved.decided_at)
     }
 
-    /// The imported task a confirmed outcome was matched to.
-    pub(super) fn task_of(&self, item_id: &str) -> Option<&str> {
-        self.rows
-            .iter()
-            .filter(|row| row.saved.item_id.as_deref() == Some(item_id))
-            .filter_map(|row| row.saved.prior.as_ref())
-            .find_map(|prior| prior.about.as_deref())
-    }
-
     fn row(&self, project: &str, subject_key: &str) -> Option<&Saved> {
         self.rows
             .iter()
             .find(|row| row.project_id == project && row.subject_key == subject_key)
             .map(|row| &row.saved)
     }
+}
+
+// ------------------------------------------------------------ what still holds
+
+/// The imported tasks the user's confirmations of one outcome were about.
+/// Kept when an answer is replaced: which task it was does not change.
+#[derive(Default)]
+struct Links<'a> {
+    about: HashSet<&'a str>,
+    ticked: HashSet<&'a str>,
+    /// See [`Prior::unsure`].
+    unsure: bool,
+}
+
+impl<'a> Links<'a> {
+    fn of(rows: &'a [Row], item: &str) -> Self {
+        let mut links = Self::default();
+        for prior in rows
+            .iter()
+            .flat_map(|row| row.saved.versions())
+            .filter(|saved| saved.confirms() == Some(item))
+            .filter_map(|saved| saved.prior.as_ref())
+        {
+            links.about.extend(prior.about.as_deref());
+            links.ticked.extend(prior.tasks.iter().map(String::as_str));
+            links.unsure |= prior.unsure;
+        }
+        links
+    }
+
+    fn has(&self, task: &str) -> bool {
+        self.about.contains(task) || self.ticked.contains(task)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.about.is_empty() && self.ticked.is_empty()
+    }
+
+    /// Lists that hold the task itself. Another task of its name there is
+    /// another task; in any other list it may be the same thing.
+    fn own_lists<'b>(&self, lists: &'b [TaskList], words: &[String]) -> HashSet<&'b str> {
+        let own = |task: &ProjectTask| {
+            self.about.contains(task.id.as_str())
+                || (self.ticked.contains(task.id.as_str()) && full_words(&task.title) == words)
+        };
+        lists
+            .iter()
+            .filter(|list| list.tasks.iter().any(own))
+            .map(|list| list.source.as_str())
+            .collect()
+    }
+}
+
+/// An imported task, with the words of its name.
+struct Listed<'a> {
+    list: &'a TaskList,
+    task: &'a ProjectTask,
+    words: Vec<String>,
+    /// It may not be shown, only counted.
+    hidden: bool,
+}
+
+/// What memory and agents have as open in one project, with the words of it.
+struct Raised<'a> {
+    noted: Vec<Noted<'a>>,
+    reported: Vec<(&'a ReportedOpen, Vec<String>)>,
+    /// Words of the project's own names.
+    own: HashSet<String>,
+}
+
+/// A blocker or question in memory, whatever became of it.
+struct Noted<'a> {
+    item: &'a MemoryItem,
+    words: Vec<String>,
+    /// It may not be shown, only counted.
+    hidden: bool,
+}
+
+impl Noted<'_> {
+    fn is_open(&self) -> bool {
+        matches!(self.item.status.as_str(), "open" | "stale")
+    }
+}
+
+impl<'a> Raised<'a> {
+    fn new(
+        project: &ProjectRef,
+        items: &'a [MemoryItem],
+        hidden: &'a [MemoryItem],
+        reports: &'a [ReportedOpen],
+    ) -> Self {
+        let noted = |items: &'a [MemoryItem], hidden| {
+            items
+                .iter()
+                .filter(|item| matches!(item.kind, MemoryKind::Blocker | MemoryKind::OpenQuestion))
+                .map(move |item| Noted {
+                    item,
+                    words: full_words(&item.text),
+                    hidden,
+                })
+        };
+        Self {
+            noted: noted(items, false).chain(noted(hidden, true)).collect(),
+            reported: reports
+                .iter()
+                .filter(|report| project.keys.contains(&report.project_key))
+                .map(|report| (report, full_words(&report.text)))
+                .collect(),
+            own: project_words(project),
+        }
+    }
+
+    /// Memory still has the very thing as open.
+    fn left_open(&self, words: &[String], items: &[MemoryItem]) -> Option<&'a MemoryItem> {
+        self.noted
+            .iter()
+            .find(|it| it.is_open() && it.words == words && !facts::disputed(it.item, items))
+            .map(|it| it.item)
+    }
+
+    /// What disagrees with an outcome after `at`: it names the same thing and
+    /// says that is broken, or is that very task. A new question about it is
+    /// not one, and nothing for three weeks does not settle a blocker.
+    fn against(&self, outcome: &MemoryItem, words: &[String], at: i64) -> Vec<Doubt<'a>> {
+        let newer = self.noted.iter().any(|it| it.item.last_supported_at > at)
+            || self.reported.iter().any(|(report, _)| report.at > at);
+        if !newer {
+            return Vec::new();
+        }
+        let subject = specific_words(&outcome.text, &self.own);
+        let disagrees = |text: &str, other: &[String], blocker: bool| {
+            if hands_over(text) && !hands_over(&outcome.text) {
+                return false;
+            }
+            let trouble = blocker || has_failure_marker(text) || reopened(text);
+            other == words
+                || (trouble && about(&subject, other))
+                || (!text.trim_end().ends_with(['?', '？'])
+                    && !subject.is_empty()
+                    && alike(words, other) >= 0.6)
+        };
+        let by_outcome = |open: &MemoryItem| open.resolved_by.as_ref() == Some(&outcome.id);
+        let items = self.noted.iter().filter(|it| {
+            let (open, blocker) = (it.item, it.item.kind == MemoryKind::Blocker);
+            open.last_supported_at > at
+                && (it.is_open() || by_outcome(open))
+                && disagrees(&open.text, &it.words, blocker)
+                && facts::shown(open).is_some()
+        });
+        let reports = self.reported.iter().filter(|(report, other)| {
+            report.at > at
+                && disagrees(&report.text, other, false)
+                // Settled in memory since, by the user or something newer.
+                && !self.noted.iter().any(|it| {
+                    it.words == *other
+                        && !it.is_open()
+                        && !by_outcome(it.item)
+                        && it.item.updated_at >= report.at
+                })
+        });
+        items
+            .map(|it| Doubt {
+                at: it.item.last_supported_at,
+                against: if it.hidden {
+                    Against::Withheld
+                } else {
+                    Against::Item(it.item)
+                },
+            })
+            .chain(reports.map(|(report, _)| Doubt {
+                at: report.at,
+                against: if report.hidden {
+                    Against::Withheld
+                } else {
+                    Against::Report(report)
+                },
+            }))
+            .collect()
+    }
+}
+
+/// What disagrees with a confirmed outcome.
+enum Against<'a> {
+    Task(&'a Listed<'a>),
+    Item(&'a MemoryItem),
+    Report(&'a ReportedOpen),
+    /// It is hidden or gone: when is all that may be said.
+    Withheld,
+}
+
+struct Doubt<'a> {
+    at: i64,
+    against: Against<'a>,
+}
+
+/// What a confirmed outcome is worth now.
+enum Standing<'a> {
+    /// Nothing newer disagrees. With the task to mark as done, if one is
+    /// known and may be named.
+    Holds(Option<&'a Listed<'a>>),
+    /// The list has it done or cancelled already.
+    Settled,
+    /// The user left its task open, or one that can't be told from it is.
+    LeftOpen,
+    /// Its task has a status nobody can read, since when.
+    Unrecognised(Doubt<'a>),
+    /// Several tasks had its name, and none was ever chosen.
+    Ambiguous,
+    /// Something newer disagrees, newest first.
+    Doubted(Vec<Doubt<'a>>),
+}
+
+/// What a hand-off may do with a confirmed outcome.
+pub(super) enum Verdict<'a> {
+    /// Propose it, for this task if there is one.
+    Propose(Option<(&'a TaskList, &'a ProjectTask)>),
+    /// Say nothing: there is nothing to change.
+    Skip,
+    /// Hold it back: why, and the same without a word about the lists.
+    Hold {
+        why: &'static str,
+        private: &'static str,
+    },
+}
+
+/// One project's lists held against what the user confirmed. Every view asks
+/// this one, so none says "done" where another says "open".
+pub(super) struct Standings<'a> {
+    known: &'a Known,
+    project: &'a ProjectRef,
+    tasks: Vec<Listed<'a>>,
+    /// Places in `tasks`, by id and by the words of the name.
+    by_id: HashMap<&'a str, usize>,
+    by_name: HashMap<Vec<String>, Vec<usize>>,
+    raised: Raised<'a>,
+}
+
+impl<'a> Standings<'a> {
+    pub(super) fn new(known: &'a Known, project: &'a ProjectRef, lists: &'a [TaskList]) -> Self {
+        let mut standings = Self {
+            known,
+            project,
+            tasks: Vec::new(),
+            by_id: HashMap::new(),
+            by_name: HashMap::new(),
+            raised: Raised::new(project, &[], &[], &[]),
+        };
+        // Without a confirmed outcome there is nothing to compare.
+        if standings.outcomes().next().is_none() {
+            return standings;
+        }
+        for (lists, hidden) in [(lists, false), (&known.hidden[..], true)] {
+            for list in lists.iter().filter(|list| list.project_id == project.id) {
+                standings.tasks.extend(list.tasks.iter().map(|task| Listed {
+                    list,
+                    task,
+                    words: full_words(&task.title),
+                    hidden,
+                }));
+            }
+        }
+        for (place, it) in standings.tasks.iter().enumerate() {
+            standings.by_id.insert(&it.task.id, place);
+            let named = standings.by_name.entry(it.words.clone()).or_default();
+            named.push(place);
+        }
+        let hidden = known.hidden_items.get(&project.id);
+        standings.raised = Raised::new(
+            project,
+            known.items(&project.id),
+            hidden.map_or(&[], Vec::as_slice),
+            &known.reports,
+        );
+        standings
+    }
+
+    /// Outcomes the user confirmed, here or in project memory.
+    fn outcomes(&self) -> impl Iterator<Item = &'a MemoryItem> {
+        self.known.items(&self.project.id).iter().filter(|item| {
+            item.kind == MemoryKind::Completed
+                && item.status == "recorded"
+                && item.provenance == Provenance::UserConfirmed
+        })
+    }
+
+    /// Listed tasks that count as finished because the user said so. While
+    /// something disagrees with an outcome, or memory still has it as open,
+    /// none of those it closed does.
+    pub(super) fn closed(&self) -> HashSet<&str> {
+        let mut closed = HashSet::new();
+        let mut held = HashSet::new();
+        let items = self.known.items(&self.project.id);
+        for item in self.outcomes() {
+            let open = || self.raised.left_open(&full_words(&item.text), items);
+            match self.of(item) {
+                Standing::Holds(task) => closed.extend(task.map(|it| it.task.id.as_str())),
+                Standing::Doubted(_) => {
+                    held.insert(item.id.as_str());
+                }
+                // Unlike a task left unticked, which says nothing of the rest.
+                Standing::LeftOpen if open().is_some() => {
+                    held.insert(item.id.as_str());
+                }
+                _ => {}
+            }
+        }
+        let ticked = self.tasks.iter().map(|listed| listed.task).filter(|task| {
+            let mut closing = self.known.closing(task);
+            closing.any(|item| !held.contains(item))
+        });
+        closed.extend(ticked.map(|task| task.id.as_str()));
+        closed
+    }
+
+    /// What to add wherever this confirmed outcome is shown, while the user
+    /// is asked about it again.
+    pub(super) fn caveat(&self, item: &MemoryItem) -> Option<&'static str> {
+        match self.of(item) {
+            Standing::Doubted(_) => Some("but something newer disagrees"),
+            Standing::Unrecognised(_) => Some("but the status of its task is not recognised"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn verdict(&self, item_id: &str) -> Verdict<'_> {
+        let held = |why| Verdict::Hold {
+            why,
+            private: "not settled yet",
+        };
+        let Some(item) = self.outcomes().find(|item| item.id == item_id) else {
+            return held("no longer confirmed");
+        };
+        match self.of(item) {
+            Standing::Holds(task) => Verdict::Propose(task.map(|it| (it.list, it.task))),
+            Standing::Settled => Verdict::Skip,
+            Standing::LeftOpen => held("its task is still open"),
+            Standing::Unrecognised(_) => held("the status of its task is not recognised"),
+            Standing::Ambiguous => held("it may be about more than one task"),
+            Standing::Doubted(_) => Verdict::Hold {
+                why: "newer evidence disagrees",
+                private: "newer evidence disagrees",
+            },
+        }
+    }
+
+    /// The tasks linked to an outcome and those of its name, as listed.
+    fn related(&self, links: &Links, words: &[String]) -> Vec<&Listed<'a>> {
+        let linked = links.about.iter().chain(&links.ticked);
+        let mut places = linked
+            .filter_map(|id| self.by_id.get(id))
+            .chain(self.by_name.get(words).into_iter().flatten())
+            .copied()
+            .collect::<Vec<_>>();
+        places.sort_unstable();
+        places.dedup();
+        places.into_iter().map(|at| &self.tasks[at]).collect()
+    }
+
+    fn of(&self, item: &MemoryItem) -> Standing<'_> {
+        let at = self.known.authorised_at(item);
+        let links = Links::of(&self.known.rows, &item.id);
+        let words = full_words(&item.text);
+        let related = self.related(&links, &words);
+        let linked = |it: &Listed| links.has(&it.task.id);
+        let itself = |it: &Listed| {
+            links.about.contains(it.task.id.as_str()) || (linked(it) && it.words == words)
+        };
+        let own_lists = related
+            .iter()
+            .filter(|it| itself(it))
+            .map(|it| it.list.source.as_str())
+            .collect::<HashSet<_>>();
+        let namesake = |it: &Listed| {
+            !linked(it) && it.words == words && !own_lists.contains(it.list.source.as_str())
+        };
+
+        let mut doubts = Vec::new();
+        // From a task the newest list left out, or that is gone altogether.
+        let mut past = Vec::new();
+        for &it in related.iter().filter(|it| {
+            it.task.state.is_unfinished()
+                && it.task.state_since > at
+                && (linked(it) || namesake(it))
+                && !self.known.closed(it.task)
+        }) {
+            let doubt = Doubt {
+                at: it.task.state_since,
+                against: Against::Task(it),
+            };
+            if it.task.in_latest {
+                doubts.push(doubt);
+            } else {
+                past.push(doubt);
+            }
+        }
+        doubts.extend(self.raised.against(item, &words, at));
+
+        let subject = subject(&related, &links, &words);
+        let over =
+            |tasks: &[&Listed]| !tasks.is_empty() && tasks.iter().all(|it| it.task.state.is_over());
+        let ours = related
+            .iter()
+            .copied()
+            .filter(|it| linked(it))
+            .collect::<Vec<_>>();
+        let alike = related
+            .iter()
+            .copied()
+            .filter(|it| it.task.in_latest && !linked(it) && it.words == words)
+            .collect::<Vec<_>>();
+        let settled = over(&subject) || (subject.is_empty() && (over(&ours) || over(&alike)));
+        if !settled {
+            doubts.append(&mut past);
+            doubts.extend(self.known.withheld_since(&item.id).map(|at| Doubt {
+                at,
+                against: Against::Withheld,
+            }));
+        }
+        if !doubts.is_empty() {
+            doubts.sort_by_key(|doubt| std::cmp::Reverse(doubt.at));
+            return Standing::Doubted(doubts);
+        }
+        if settled {
+            return Standing::Settled;
+        }
+        let items = self.known.items(&self.project.id);
+        if self.raised.left_open(&words, items).is_some() {
+            return Standing::LeftOpen;
+        }
+        if links.is_empty() && (links.unsure || subject.len() > 1) {
+            return Standing::Ambiguous;
+        }
+        // A status nobody can read is taken for open once the user said so.
+        let finished = |it: &&&Listed| {
+            (links.is_empty() && it.task.state.is_unfinished())
+                || (!it.task.state.is_over() && self.known.closed(it.task))
+        };
+        if let Some(task) = subject.iter().find(finished) {
+            return Standing::Holds(Some(*task).filter(|it| !it.hidden));
+        }
+        // Gone from the lists, a task the user left unticked is still that.
+        if subject.is_empty() && !links.about.is_empty() && links.ticked.is_empty() {
+            return Standing::LeftOpen;
+        }
+        // Without a task of its own, any of its name would be taken for it.
+        let rest = if subject.is_empty() {
+            ours.iter()
+                .filter(|it| itself(it) && it.task.state == TaskState::Unknown)
+                .chain(&alike)
+                .copied()
+                .collect()
+        } else {
+            subject
+        };
+        let unread = rest
+            .iter()
+            .filter(|it| it.task.state == TaskState::Unknown && !self.known.closed(it.task))
+            .max_by_key(|it| it.task.state_since);
+        if let Some(&it) = unread {
+            Standing::Unrecognised(Doubt {
+                at: it.task.state_since,
+                against: Against::Task(it),
+            })
+        } else if rest
+            .iter()
+            .any(|it| it.task.state.is_unfinished() && !self.known.closed(it.task))
+        {
+            Standing::LeftOpen
+        } else {
+            Standing::Holds(None)
+        }
+    }
+
+    /// Tasks that a "still finished" settles: those it was about, or the only
+    /// one of its name when they are gone. An approval that was ticked along
+    /// is only closed again when it is ticked again.
+    fn resolved_by_yes(&self, item: &MemoryItem, doubts: &[Doubt]) -> Vec<String> {
+        let links = Links::of(&self.known.rows, &item.id);
+        let words = full_words(&item.text);
+        let related = self.related(&links, &words);
+        let gone = !related.iter().any(|it| links.has(&it.task.id));
+        let only = gone && related.iter().filter(|it| it.task.in_latest).count() == 1;
+        let doubted = |it: &Listed| {
+            doubts.iter().any(|doubt| match doubt.against {
+                Against::Task(other) => other.task.id == it.task.id,
+                _ => false,
+            })
+        };
+        related
+            .iter()
+            // While something is in doubt, a status nobody can read is not
+            // asked about by itself.
+            .filter(|it| it.task.state == TaskState::Unknown || doubted(it))
+            .filter(|it| {
+                links.about.contains(it.task.id.as_str())
+                    || (links.has(&it.task.id) && !hands_over(&it.task.title))
+                    || (only && it.task.in_latest)
+            })
+            .map(|it| it.task.id.clone())
+            .collect()
+    }
+}
+
+/// The task an outcome would be marked done for, in the newest lists: the
+/// one the question was about, or a ticked one. By its name only if no
+/// task was ever linked to it.
+fn subject<'a>(related: &[&'a Listed<'a>], links: &Links, words: &[String]) -> Vec<&'a Listed<'a>> {
+    let among = |test: &dyn Fn(&Listed) -> bool| {
+        related
+            .iter()
+            .copied()
+            .filter(|it| it.task.in_latest && test(it))
+            .collect::<Vec<_>>()
+    };
+    if links.is_empty() {
+        return among(&|it| it.words == words);
+    }
+    let about = among(&|it| links.about.contains(it.task.id.as_str()));
+    if !about.is_empty() {
+        return about;
+    }
+    let ticked = |it: &Listed| links.ticked.contains(it.task.id.as_str());
+    let named = among(&|it| ticked(it) && it.words == words);
+    if !named.is_empty() || !links.about.is_empty() {
+        return named;
+    }
+    // It may have been renamed since; an approval ticked along is not it.
+    let mut other = among(&|it| ticked(it) && !hands_over(&it.task.title));
+    if other.len() > 1 {
+        other.clear();
+    }
+    other
 }
 
 // ------------------------------------------------------------ questions
@@ -905,6 +1848,8 @@ struct Found {
     item_id: Option<String>,
     /// The imported task it is about.
     task_id: Option<String>,
+    /// Tasks a Yes settles, whether or not they are ticked.
+    settles: Vec<String>,
     /// Activity that supports a Yes, and when it happened.
     events: Vec<i64>,
 }
@@ -919,6 +1864,8 @@ fn recheck_key(secret: &str, subject_key: &str) -> String {
 
 /// Work this long on a task has to come before its file.
 const MIN_WORK_SECONDS: i64 = 10 * 60;
+/// What was dismissed is asked about again once it is still said this much later.
+const QUIET_SECONDS: i64 = 7 * 86_400;
 /// The file was seen this recently.
 const RECENT_SECONDS: i64 = 14 * 86_400;
 
@@ -927,14 +1874,25 @@ fn look(db: &Database, now: i64) -> AppResult<Vec<Found>> {
     let projects = active(db)?;
     let known = Known::load(db, &projects)?;
     let lists = tasks::lists(db, None)?;
+    look_at(db, &projects, &known, &lists, now)
+}
+
+fn look_at(
+    db: &Database,
+    projects: &[ProjectRef],
+    known: &Known,
+    lists: &[TaskList],
+    now: i64,
+) -> AppResult<Vec<Found>> {
+    let secret = memory_store::tombstone_secret(&db.conn())?;
+    let looks = looks(projects, known, lists, &secret, now);
     // Time is only measured when there is a task it could be about.
-    let measure = projects
-        .iter()
-        .any(|project| !askable(project, &known, &lists, now).is_empty());
+    let measure = looks.iter().any(|look| look.askable().next().is_some());
+    // Whatever range is on screen, evidence is looked for in all of it.
     let report = measure
-        .then(|| time::measure(db, &Period::local(PeriodKey::Month, now), now))
+        .then(|| time::shared(db, PeriodKey::Month, now))
         .transpose()?;
-    look_in(db, &projects, &known, &lists, report.as_ref(), now)
+    Ok(ask(&looks, report.as_deref()))
 }
 
 fn active(db: &Database) -> AppResult<Vec<ProjectRef>> {
@@ -943,28 +1901,34 @@ fn active(db: &Database) -> AppResult<Vec<ProjectRef>> {
     Ok(projects)
 }
 
-fn look_in(
-    db: &Database,
-    projects: &[ProjectRef],
-    known: &Known,
-    lists: &[TaskList],
-    report: Option<&TimeReport>,
+fn looks<'a>(
+    projects: &'a [ProjectRef],
+    known: &'a Known,
+    lists: &'a [TaskList],
+    secret: &'a str,
     now: i64,
-) -> AppResult<Vec<Found>> {
-    let secret = memory_store::tombstone_secret(&db.conn())?;
-    let reports = agent_open_items(db, &known.rules)?;
+) -> Vec<Look<'a>> {
+    projects
+        .iter()
+        .map(|project| {
+            let standings = Standings::new(known, project, lists);
+            Look {
+                project,
+                known,
+                secret,
+                own: project_words(project),
+                open: facts::open_items(project, known, &standings.closed(), lists, now),
+                standings,
+                now,
+            }
+        })
+        .collect()
+}
+
+fn ask(looks: &[Look], report: Option<&TimeReport>) -> Vec<Found> {
     let mut all = Vec::new();
-    for project in projects {
-        let look = Look {
-            project,
-            known,
-            lists,
-            secret: &secret,
-            own: project_words(project),
-            open: facts::open_items(project, known, lists, now),
-            now,
-        };
-        let mut found = look.rechecks(&reports);
+    for look in looks {
+        let mut found = look.rechecks();
         if let Some(report) = report {
             found.extend(look.finished(report));
         }
@@ -983,22 +1947,7 @@ fn look_in(
     all.sort_by(|left, right| {
         (right.candidate.at, &left.candidate.id).cmp(&(left.candidate.at, &right.candidate.id))
     });
-    Ok(all)
-}
-
-/// Open tasks that finishing could be asked about.
-fn askable(project: &ProjectRef, known: &Known, lists: &[TaskList], now: i64) -> Vec<Open> {
-    let own = project_words(project);
-    facts::open_items(project, known, lists, now)
-        .into_iter()
-        .filter(|open| {
-            !hands_over(&open.item.text)
-                && !open.item.text.trim_end().ends_with(['?', '？'])
-                && open.item.kind != "blocker"
-                && (open.item.kind != "waiting" || open.list.is_some())
-                && !specific_words(&open.item.text, &own).is_empty()
-        })
-        .collect()
+    all
 }
 
 /// What an agent reported as open, per project key, with when and which report.
@@ -1008,10 +1957,16 @@ struct ReportedOpen {
     agent: String,
     at: i64,
     text: String,
+    /// It names an exclusion: it may not be shown, only counted.
+    hidden: bool,
 }
 
-fn agent_open_items(db: &Database, rules: &Exclusions) -> AppResult<Vec<ReportedOpen>> {
-    let conn = db.conn();
+fn open_items_of(payload: &str) -> Vec<String> {
+    let report = serde_json::from_str::<memory_store::AgentReport>(payload);
+    report.unwrap_or_default().open_items
+}
+
+fn agent_open_items(conn: &Connection, rules: &Exclusions) -> AppResult<Vec<ReportedOpen>> {
     let mut statement = conn.prepare(
         "SELECT project_key,id,client_name,received_at,payload_json FROM agent_project_reports
          WHERE status='active' ORDER BY received_at DESC,id",
@@ -1030,16 +1985,14 @@ fn agent_open_items(db: &Database, rules: &Exclusions) -> AppResult<Vec<Reported
     Ok(rows
         .into_iter()
         .flat_map(|(project_key, report_id, agent, at, payload)| {
-            serde_json::from_str::<memory_store::AgentReport>(&payload)
-                .unwrap_or_default()
-                .open_items
+            open_items_of(&payload)
                 .into_iter()
-                .filter(|text| !rules.mentions_excluded(text))
                 .map(move |text| ReportedOpen {
                     project_key: project_key.clone(),
                     report_id: report_id.clone(),
                     agent: memory_store::agent_display_name(&agent),
                     at,
+                    hidden: rules.mentions_excluded(&text),
                     text,
                 })
         })
@@ -1122,7 +2075,7 @@ fn link(slice: &Slice) -> EvidenceLink {
 struct Look<'a> {
     project: &'a ProjectRef,
     known: &'a Known,
-    lists: &'a [TaskList],
+    standings: Standings<'a>,
     secret: &'a str,
     /// Words of the project's own names.
     own: HashSet<String>,
@@ -1171,6 +2124,7 @@ impl Look<'_> {
             evidence_key,
             item_id: None,
             task_id: None,
+            settles: Vec::new(),
             events: Vec::new(),
         }
     }
@@ -1181,19 +2135,58 @@ impl Look<'_> {
         keyed_id("evidence", self.secret, &all)
     }
 
-    /// Open items about the same thing. Only the very task is ticked; what
-    /// hands it over or approves it never is.
-    fn closes(&self, text: &str) -> Vec<Closable> {
+    /// Open tasks that finishing could be asked about.
+    fn askable(&self) -> impl Iterator<Item = &Open> {
+        self.open.iter().filter(|open| {
+            !hands_over(&open.item.text)
+                && !open.item.text.trim_end().ends_with(['?', '？'])
+                && open.item.kind != "blocker"
+                && (open.item.kind != "waiting" || open.list.is_some())
+                && !specific_words(&open.item.text, &self.own).is_empty()
+        })
+    }
+
+    /// How many open tasks of the same list go by this one's name.
+    fn of_its_name(&self, open: &Open) -> usize {
+        let words = full_words(&open.item.text);
+        self.open
+            .iter()
+            .filter(|other| other.source() == open.source() && other.source().is_some())
+            .filter(|other| full_words(&other.item.text) == words)
+            .count()
+    }
+
+    /// A task's name, with its id where the list has two of that name.
+    fn called(&self, open: &Open) -> String {
+        match &open.source_id {
+            Some(id) if self.of_its_name(open) > 1 => format!("{} ({id})", open.item.text),
+            _ => open.item.text.clone(),
+        }
+    }
+
+    /// Open items about the same thing. Only the very task is ticked, `asked`
+    /// if it is known: a second one of its name in a list is another task.
+    /// What hands it over or approves it never is.
+    fn closes(&self, text: &str, asked: &[String]) -> Vec<Closable> {
         let subject = specific_words(text, &self.own);
         let words = full_words(text);
+        let asked = |open: &Open| {
+            let task = open.item.id.strip_prefix("task:");
+            task.is_some_and(|id| asked.iter().any(|other| other == id))
+        };
         self.open
             .iter()
             .filter_map(|open| {
                 let other = full_words(&open.item.text);
-                let same_task = other == words && !hands_over(&open.item.text);
-                (same_task || about(&subject, &other)).then(|| Closable {
+                let alone = || {
+                    let mut others = self.open.iter().filter(|it| asked(it));
+                    self.of_its_name(open) <= 1 && !others.any(|it| it.source() == open.source())
+                };
+                let same_task =
+                    asked(open) || (other == words && !hands_over(&open.item.text) && alone());
+                (same_task || other == words || about(&subject, &other)).then(|| Closable {
                     id: open.item.id.clone(),
-                    text: open.item.text.clone(),
+                    text: self.called(open),
                     same_task,
                 })
             })
@@ -1220,20 +2213,21 @@ impl Look<'_> {
                     .map(move |key| (key.as_str(), row.subject_key.as_str()))
             })
             .collect::<Vec<_>>();
+        let confirmed = self
+            .standings
+            .outcomes()
+            .map(|item| full_words(&item.text))
+            .collect::<HashSet<_>>();
         // By artifact: the question about the task that fits it best.
         let mut best: HashMap<String, (f64, bool, Found)> = HashMap::new();
-        for open in askable(self.project, self.known, self.lists, self.now) {
+        for open in self.askable() {
             let title = open.item.text.as_str();
             let subject = specific_words(title, &self.own);
             let key = subject_key(self.secret, &full_words(title));
             let row = self.known.row(&self.project.id, &key);
-            let confirmed = self.known.items(&self.project.id).iter().any(|item| {
-                item.kind == MemoryKind::Completed
-                    && item.status == "recorded"
-                    && item.provenance == Provenance::UserConfirmed
-                    && same_words(&item.text, title)
-            });
-            if confirmed || row.is_some_and(|row| row.decision == Decision::Confirmed) {
+            if confirmed.contains(&full_words(title))
+                || row.is_some_and(|row| row.decision == Decision::Confirmed)
+            {
                 continue;
             }
             let ours = slices
@@ -1293,10 +2287,13 @@ impl Look<'_> {
             }
             let file = shown.file_name.as_deref().unwrap_or(&artifact.name);
             let known_from = match &open.list {
-                Some((list, _)) => format!("“{title}” is on your list {list}."),
+                Some((list, _)) => {
+                    format!("“{}” is on your list {list}.", self.called(open))
+                }
                 None => format!("“{title}” is open in this project."),
             };
             let (question, text) = finished_words(title, self.project);
+            let task = open.item.id.strip_prefix("task:").map(str::to_string);
             let mut found = self.found(
                 CandidateKind::Finished,
                 key,
@@ -1315,9 +2312,9 @@ impl Look<'_> {
                 FactSource::Observed,
                 shown.start,
                 vec![link(longest), link(shown)],
-                self.closes(title),
+                self.closes(title, task.as_slice()),
             );
-            found.task_id = open.item.id.strip_prefix("task:").map(str::to_string);
+            found.task_id = task;
             let mut longest_first = work;
             longest_first.sort_by_key(|slice| std::cmp::Reverse(slice.end - slice.start));
             found.events = std::iter::once(shown.event_id)
@@ -1395,35 +2392,41 @@ impl Look<'_> {
                     FactSource::Inferred,
                     item.last_supported_at,
                     facts::links(item),
-                    self.closes(&text),
+                    self.closes(&text, &[]),
                 );
                 found.item_id = Some(item.id.clone());
+                // Unticked too, it stays known which task this was about.
+                let mut tasks = found
+                    .candidate
+                    .closes
+                    .iter()
+                    .filter(|open| open.same_task)
+                    .filter_map(|open| open.id.strip_prefix("task:"));
+                found.task_id = tasks
+                    .next()
+                    .filter(|_| tasks.next().is_none())
+                    .map(str::to_string);
                 Some(found)
             })
             .collect()
     }
 
-    /// Outcomes the user confirmed that something newer disagrees with. The
-    /// decision stands until they answer.
-    fn rechecks(&self, reports: &[ReportedOpen]) -> Vec<Found> {
-        let items = self.known.items(&self.project.id);
-        items
-            .iter()
-            .filter(|item| {
-                item.kind == MemoryKind::Completed
-                    && item.status == "recorded"
-                    && item.provenance == Provenance::UserConfirmed
-            })
-            .filter_map(|item| self.recheck(item, items, reports))
+    /// Outcomes the user confirmed that something newer disagrees with, or
+    /// whose task nobody can read any more. The decision stands until they
+    /// answer.
+    fn rechecks(&self) -> Vec<Found> {
+        self.standings
+            .outcomes()
+            .filter_map(|item| self.recheck(item))
             .collect()
     }
 
-    fn recheck(
-        &self,
-        item: &MemoryItem,
-        items: &[MemoryItem],
-        reports: &[ReportedOpen],
-    ) -> Option<Found> {
+    fn recheck(&self, item: &MemoryItem) -> Option<Found> {
+        let doubts = match self.standings.of(item) {
+            Standing::Doubted(doubts) => doubts,
+            Standing::Unrecognised(doubt) => vec![doubt],
+            _ => return None,
+        };
         let rows = || {
             self.known
                 .rows
@@ -1431,147 +2434,161 @@ impl Look<'_> {
                 .filter(|row| row.project_id == self.project.id)
         };
         let recheck_of = |key: &str| recheck_key(self.secret, key);
-        // The answer that confirmed it; an outcome confirmed elsewhere has none.
-        // Several can say the same: the newest counts, and all they closed.
-        let confirming = || {
-            rows().filter(|row| {
-                row.saved.decision == Decision::Confirmed
-                    && row.saved.item_id.as_deref() == Some(item.id.as_str())
-                    && !rows().any(|main| recheck_of(&main.subject_key) == row.subject_key)
-            })
-        };
-        let own = confirming().max_by_key(|row| row.saved.decided_at);
-        let words = full_words(&item.text);
-        let key = own.map_or_else(
-            || subject_key(self.secret, &words),
-            |row| row.subject_key.clone(),
-        );
-        let settled = self.known.row(&self.project.id, &recheck_of(&key));
-        let since = own
-            .map_or(item.updated_at, |row| row.saved.decided_at)
-            .max(settled.map_or(i64::MIN, |row| row.decided_at));
-        let closed = confirming()
-            .filter_map(|row| row.saved.prior.as_ref())
-            .flat_map(|prior| &prior.tasks)
-            .collect::<HashSet<_>>();
-        let subject = specific_words(&item.text, &self.own);
-        // An open item disagrees when it names the same thing and says it is
-        // broken, or is that very task. A new question about it does not.
-        let disagrees = |text: &str, blocker: bool| {
-            if hands_over(text) && !hands_over(&item.text) {
-                return false;
-            }
-            let other = full_words(text);
-            let trouble = blocker || has_failure_marker(text) || reopened(text);
-            other == words
-                || (trouble && about(&subject, &other))
-                || (!text.trim_end().ends_with(['?', '？'])
-                    && !subject.is_empty()
-                    && alike(&words, &other) >= 0.6)
-        };
-        let mut newest: Option<Found> = None;
-        let mut offer = |at: i64, evidence_key: String, make: &dyn Fn() -> (String, FactSource)| {
-            if at <= since
-                || settled.is_some_and(|row| row.evidence.contains(&evidence_key))
-                || newest
-                    .as_ref()
-                    .is_some_and(|other| other.candidate.at >= at)
-            {
-                return;
-            }
-            let (said, source) = make();
-            let text = item.text.clone();
-            let mut found = self.found(
-                CandidateKind::Recheck,
-                key.clone(),
-                evidence_key,
-                (
-                    recheck_question(&text, self.project),
-                    text,
-                    format!(
-                        "You confirmed this on {}. On {}, {said}.",
-                        short_date(own.map_or(item.updated_at, |row| row.saved.decided_at)),
-                        short_date(at)
-                    ),
-                ),
-                source,
-                at,
-                facts::links(item),
-                Vec::new(),
-            );
-            found.item_id = Some(item.id.clone());
-            newest = Some(found);
-        };
-        for list in self
-            .lists
+        // The answers that confirmed it; an outcome confirmed elsewhere has
+        // none. Several can say the same: the newest names the subject.
+        let confirming = rows()
+            .filter(|row| row.saved.confirms() == Some(item.id.as_str()))
+            .filter(|row| !rows().any(|main| recheck_of(&main.subject_key) == row.subject_key))
+            .collect::<Vec<_>>();
+        let key = confirming
             .iter()
-            .filter(|list| list.project_id == self.project.id)
-        {
-            for task in list.tasks.iter().filter(|task| {
-                task.in_latest
-                    && matches!(task.state, TaskState::Open | TaskState::InProgress)
-                    && (closed.contains(&task.id) || full_words(&task.title) == words)
-            }) {
-                offer(
-                    task.state_since,
-                    self.evidence_key("task", &[&task.id, &task.state_since.to_string()]),
-                    &|| {
-                        let status = task.status.as_deref().unwrap_or("open");
-                        (
-                            format!(
-                                "your list {} said “{}” is “{status}”",
-                                list.source, task.title
-                            ),
-                            FactSource::TaskList,
-                        )
-                    },
-                );
+            .max_by_key(|row| row.saved.decided_at)
+            .map_or_else(
+                || subject_key(self.secret, &full_words(&item.text)),
+                |row| row.subject_key.clone(),
+            );
+        // What was said about earlier doubts, whichever answer they were about.
+        let keys = confirming
+            .iter()
+            .map(|row| recheck_of(&row.subject_key))
+            .chain([recheck_of(&key)])
+            .collect::<HashSet<_>>();
+        let settled = rows()
+            .filter(|row| keys.contains(&row.subject_key))
+            .map(|row| &row.saved)
+            .collect::<Vec<_>>();
+        // All that may be said of what is hidden or gone is when, so the
+        // newest speaks for the rest.
+        let unread = |doubt: &&Doubt| matches!(doubt.against, Against::Withheld);
+        let newest = doubts.iter().find(unread).map(|doubt| doubt.at);
+        let mut asking = doubts
+            .iter()
+            .filter(|doubt| !unread(doubt) || Some(doubt.at) == newest);
+        let (doubt, evidence_key) = asking.find_map(|doubt| {
+            let key = self.doubt_key(item, doubt);
+            let answered = settled.iter().any(|saved| {
+                // A dismissal was about what could be read then. Once that is
+                // gone nothing else can settle it, so it is asked once more.
+                let unread = saved.decision == Decision::Dismissed
+                    && matches!(doubt.against, Against::Withheld);
+                (doubt.at <= saved.decided_at && !unread)
+                    || (saved.evidence.contains(&key)
+                        && match doubt.against {
+                            // The same thing said again may be news by now.
+                            Against::Item(_) | Against::Report(_) => {
+                                saved.decision == Decision::Dismissed
+                                    && doubt.at < saved.decided_at + QUIET_SECONDS
+                            }
+                            _ => true,
+                        })
+            });
+            (!answered).then_some((doubt, key))
+        })?;
+        let (said, source) = self.said(doubt);
+        let mut settles = self.standings.resolved_by_yes(item, &doubts);
+        let links = Links::of(&self.known.rows, &item.id);
+        let mut closes = self.closes(&item.text, &settles);
+        // What the user left open before stays their choice.
+        for open in closes.iter_mut().filter(|open| open.same_task) {
+            open.same_task = match open.id.split_once(':') {
+                Some(("task", id)) => {
+                    (links.is_empty() && !links.unsure)
+                        || links.ticked.contains(id)
+                        || settles.iter().any(|other| other == id)
+                }
+                Some(("item", id)) => doubts
+                    .iter()
+                    .any(|doubt| matches!(doubt.against, Against::Item(it) if it.id == id)),
+                _ => true,
+            };
+        }
+        // The question says that these count as done, so a yes is enough.
+        for open in closes.iter().filter(|open| open.same_task) {
+            if let Some(("task", id)) = open.id.split_once(':') {
+                if !settles.iter().any(|other| other == id) {
+                    settles.push(id.to_string());
+                }
             }
         }
-        for open in items.iter().filter(|open| {
-            matches!(open.kind, MemoryKind::Blocker | MemoryKind::OpenQuestion)
-                && (open.status == "open" || open.resolved_by.as_deref() == Some(item.id.as_str()))
-                && disagrees(&open.text, open.kind == MemoryKind::Blocker)
-        }) {
-            let Some(text) = facts::shown(open) else {
-                continue;
-            };
-            offer(
-                open.last_supported_at,
-                self.evidence_key("item", &[&open.id]),
-                &|| {
-                    let (source, _) = facts::source_of(open);
-                    let who = match source {
-                        FactSource::AgentReported => format!(
-                            "{} reported",
-                            memory_store::agent_display_name(
-                                open.source_agent_name.as_deref().unwrap_or_default()
-                            )
-                        ),
-                        FactSource::UserConfirmed => "you noted".into(),
-                        _ => "your activity suggested".into(),
-                    };
-                    (format!("{who} “{text}”"), source)
-                },
-            );
-        }
-        for report in reports.iter().filter(|report| {
-            self.project.keys.contains(&report.project_key) && disagrees(&report.text, false)
-        }) {
-            offer(
-                report.at,
-                self.evidence_key("report", &[&report.report_id, &report.text]),
-                &|| {
-                    (
-                        format!("{} reported “{}”", report.agent, report.text),
-                        FactSource::AgentReported,
-                    )
-                },
-            );
-        }
-        let mut found = newest?;
-        found.candidate.closes = self.closes(&item.text);
+        let text = item.text.clone();
+        let mut found = self.found(
+            CandidateKind::Recheck,
+            key,
+            evidence_key,
+            (
+                recheck_question(&text, self.project),
+                text,
+                format!(
+                    "You confirmed this on {}. On {}, {said}.",
+                    short_date(self.known.authorised_at(item)),
+                    short_date(doubt.at)
+                ),
+            ),
+            source,
+            doubt.at,
+            facts::links(item),
+            closes,
+        );
+        found.item_id = Some(item.id.clone());
+        found.settles = settles;
         Some(found)
+    }
+
+    fn doubt_key(&self, item: &MemoryItem, doubt: &Doubt) -> String {
+        let at = doubt.at.to_string();
+        match &doubt.against {
+            Against::Task(it) => self.evidence_key("task", &[&it.task.id, &at]),
+            // What is said, by whomever and however often.
+            Against::Item(MemoryItem { text, .. }) | Against::Report(ReportedOpen { text, .. }) => {
+                self.evidence_key("said", &[&full_words(text).join(" ")])
+            }
+            Against::Withheld => self.evidence_key("withheld", &[&item.id, &at]),
+        }
+    }
+
+    /// Who disagreed, in words that fit "On Dec 22, …".
+    fn said(&self, doubt: &Doubt) -> (String, FactSource) {
+        match &doubt.against {
+            Against::Task(it) if !it.hidden => {
+                let (list, title) = (&it.list.source, &it.task.title);
+                let said = match (&it.task.status, it.task.state) {
+                    (Some(status), TaskState::Unknown) => format!(
+                        "your list {list} gave “{title}” a status Memoprism does not know: “{status}”"
+                    ),
+                    (None, TaskState::Unknown) => {
+                        format!("your list {list} gave “{title}” a status that is not kept")
+                    }
+                    (status, _) => {
+                        let status = status.as_deref().unwrap_or("open");
+                        format!("your list {list} said “{title}” is “{status}”")
+                    }
+                };
+                (said, FactSource::TaskList)
+            }
+            Against::Task(_) | Against::Withheld => (
+                "something disagreed that is no longer shown here".into(),
+                FactSource::TaskList,
+            ),
+            Against::Item(open) => {
+                let (source, _) = facts::source_of(open);
+                let who = match source {
+                    FactSource::AgentReported => format!(
+                        "{} reported",
+                        memory_store::agent_display_name(
+                            open.source_agent_name.as_deref().unwrap_or_default()
+                        )
+                    ),
+                    FactSource::UserConfirmed => "you noted".into(),
+                    _ => "your activity suggested".into(),
+                };
+                let text = facts::shown(open).unwrap_or_default();
+                (format!("{who} “{text}”"), source)
+            }
+            Against::Report(report) => (
+                format!("{} reported “{}”", report.agent, report.text),
+                FactSource::AgentReported,
+            ),
+        }
     }
 }
 
@@ -1817,6 +2834,14 @@ fn store(
     } else {
         found.subject_key.clone()
     };
+    // The user saw the lists as they are: imports can be dated a little ahead.
+    let imported: Option<i64> = tx.query_row(
+        "SELECT MAX(imported_at) FROM project_tasks WHERE project_id=?1",
+        [&candidate.project_id],
+        |row| row.get(0),
+    )?;
+    let doubted = recheck.then_some(candidate.at);
+    let decided_at = now.max(imported.unwrap_or(now)).max(doubted.unwrap_or(now));
     let mut prior = Prior {
         place: next_place(&rows_in(&tx)?),
         ..Default::default()
@@ -1861,6 +2886,16 @@ fn store(
         text = Some(stored);
         prior.outcome = Some(undo);
         prior.about = found.task_id.clone();
+        prior.unsure = tasks::of_name(
+            &tx,
+            &candidate.project_id,
+            &full_words(text.as_deref().unwrap_or_default()),
+        )? > 1;
+        for id in &found.settles {
+            if !prior.tasks.contains(id) {
+                prior.tasks.push(id.clone());
+            }
+        }
     } else if let Some(id) = found
         .item_id
         .as_deref()
@@ -1895,7 +2930,7 @@ fn store(
         text,
         item_id,
         prior: Some(prior),
-        decided_at: now,
+        decided_at,
     };
     insert(&tx, &candidate.project_id, &subject_key, &saved)?;
     tx.commit()?;
@@ -1934,6 +2969,7 @@ pub(super) mod tests {
             tasks::{import, TaskRow},
             tests::focus,
             time::{Comparison, Coverage, ProjectTime, WorkTypeTime},
+            Period,
         },
         project_registry::{create_project, delete_project, merge_projects},
     };
@@ -2035,7 +3071,11 @@ pub(super) mod tests {
         let known = Known::load(db, &projects).unwrap();
         let lists = tasks::lists(db, None).unwrap();
         let report = measured(PeriodKey::Month, slices.to_vec(), now);
-        look_in(db, &projects, &known, &lists, Some(&report), now).unwrap()
+        let secret = memory_store::tombstone_secret(&db.conn()).unwrap();
+        ask(
+            &looks(&projects, &known, &lists, &secret, now),
+            Some(&report),
+        )
     }
 
     /// Answers the only question there is.

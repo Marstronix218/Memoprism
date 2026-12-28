@@ -24,6 +24,7 @@
 
 .progress-quiet { margin: 0; color: var(--text-3); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .progress-quiet .ui-spinner { vertical-align: -2px; }
+.refresh-home:focus { outline: none; }
 
 /* The page ------------------------------------------------------------------- */
 /* Wider than a reading column where the window allows: the columns are read across. */
@@ -55,6 +56,7 @@
 .compare { transition: opacity var(--duration-base) ease; }
 .compare[aria-busy="true"] { opacity: .55; }
 .compare-modes { margin-bottom: var(--space-1); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.compare-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; }
 .compare .projects-section, .projects-page .compare .projects-section { margin-top: 0; }
 .projects-page .compare .projects-section-head { padding: var(--space-2) var(--space-3) var(--space-1); }
 .projects-page .compare .projects-section-head h2 { color: var(--text-3); font-size: var(--text-xs); font-weight: var(--weight-medium); letter-spacing: 0; }
@@ -176,6 +178,7 @@
 .review-queue h2 { margin: 0 0 var(--space-1-5); color: var(--text-2); font-size: var(--text-xs); font-weight: var(--weight-medium); }
 .review-queue .now-link { font-size: var(--text-xs); }
 .review-queue .progress-quiet { color: var(--text-2); }
+.review-queue > .progress-quiet:has(+ .review-list) { margin-bottom: var(--space-2); }
 .review-queue.is-quiet { padding: 0; background: none; }
 .review-queue.is-quiet h2 { display: inline; margin-right: var(--space-2); }
 .review-list, .review-answers { margin: 0; padding: 0; list-style: none; }

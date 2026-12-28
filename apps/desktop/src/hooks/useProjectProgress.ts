@@ -1,31 +1,72 @@
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { api } from "../lib/api";
+import { withdraws } from "../lib/privacyEvents";
 import type { ProgressMode, ProgressSort } from "../lib/progressFormat";
 import type { ProgressRange } from "../types";
-import { useAutoRefresh } from "./useAutoRefresh";
 import { onResourceCacheClear, useResource } from "./useResource";
 
 const REFRESH_MS = 60_000;
-/** A change clears the cache before and after it lands; one reload covers both. */
+/** Focus, the window showing again and a change often come together; one reload covers them. */
 const SETTLE_MS = 40;
 
-/** Recorded time and what follows from it: reloads after any stored change, on focus and every minute. */
+interface ProgressView {
+  refresh: () => Promise<void>;
+  drop: () => void;
+}
+
+/** Every mounted view of recorded time. They reload together, so the app can measure once for all of them. */
+const views = new Set<ProgressView>();
+let settling: number | undefined;
+let stopRefreshing: (() => void) | undefined;
+
+const refreshViews = async () => { await Promise.all([...views].map((view) => view.refresh())); };
+
+/** Reloads after any stored change, on focus, when the window shows again and every minute. A hidden window, which a covered one is too, only follows changes. */
+function startRefreshing() {
+  let changed = false;
+  const run = () => {
+    window.clearTimeout(settling);
+    settling = window.setTimeout(() => {
+      if (document.hidden && !changed) return;
+      changed = false;
+      void refreshViews();
+    }, SETTLE_MS);
+  };
+  const timer = window.setInterval(run, REFRESH_MS);
+  window.addEventListener("focus", run);
+  document.addEventListener("visibilitychange", run);
+  const stopClears = onResourceCacheClear((command, landed) => {
+    // Timers may stand still until the window shows again, and it must not open on what was taken out meanwhile.
+    if (document.hidden && withdraws(command)) views.forEach((view) => view.drop());
+    if (!landed) return;
+    changed = true;
+    run();
+  });
+  return () => {
+    window.clearTimeout(settling);
+    window.clearInterval(timer);
+    window.removeEventListener("focus", run);
+    document.removeEventListener("visibilitychange", run);
+    stopClears();
+  };
+}
+
+/** Recorded time and what follows from it, kept current. `retry` is for a failure: the views share its cause, so all of them try again. */
 function useProgressResource<T>(load: () => Promise<T>, key: string) {
-  const resource = useResource(load, [key], key);
-  const { reload } = resource;
+  const resource = useResource(load, [key], key, { dropWithdrawn: true });
+  const { refresh, setData } = resource;
   useEffect(() => {
-    let timer: number | undefined;
-    const stop = onResourceCacheClear(() => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => void reload(), SETTLE_MS);
-    });
+    const view: ProgressView = { refresh, drop: () => setData(undefined) };
+    views.add(view);
+    stopRefreshing ??= startRefreshing();
     return () => {
-      window.clearTimeout(timer);
-      stop();
+      views.delete(view);
+      if (views.size) return;
+      stopRefreshing?.();
+      stopRefreshing = undefined;
     };
-  }, [reload]);
-  useAutoRefresh(() => void reload(), REFRESH_MS);
-  return resource;
+  }, [refresh, setData]);
+  return { ...resource, retry: refreshViews };
 }
 
 /** Every project over one range, in one request. */
@@ -39,7 +80,22 @@ export function useProjectProgress(projectId: string, range: ProgressRange) {
 }
 
 export function useUnassignedTime(range: ProgressRange) {
-  return useProgressResource(async () => ({ range, blocks: await api.unassignedTime(range) }), `unassigned-time:${range}`);
+  return useProgressResource(async () => ({ range, blocks: await api.unassignedTime(range), at: Math.floor(Date.now() / 1000) }), `unassigned-time:${range}`);
+}
+
+/**
+ * A text prepared from recorded work, for a dialog. It is prepared again when
+ * the choices or the stored data change, but not by the clock: the user is
+ * reading it. What was prepared before something was taken out goes at once.
+ */
+export function usePreparedText<T>(load: () => Promise<T>, choices: unknown[]) {
+  const resource = useResource(load, choices, undefined, { dropWithdrawn: true });
+  const { refresh, setData } = resource;
+  useEffect(() => onResourceCacheClear((command) => {
+    if (withdraws(command)) setData(undefined);
+    void refresh();
+  }), [refresh, setData]);
+  return resource;
 }
 
 /* What Projects shows -------------------------------------------------------- */

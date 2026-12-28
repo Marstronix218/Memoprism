@@ -9,7 +9,7 @@ use super::{
     report::short_date,
     review::{
         about, alike, full_words, hands_over, project_words, same_words, specific_words, Known,
-        ReviewCandidate,
+        ReviewCandidate, Standings,
     },
     tasks::{TaskList, TaskState},
     time::TimeReport,
@@ -35,24 +35,26 @@ const DUE_SOON_DAYS: i64 = 7;
 pub(super) const SEEN: &str = "Seen in your activity";
 
 /// Facts of every project in `projects`, by id, with one batch of queries.
-pub(crate) fn load(
+pub(super) fn load(
     db: &Database,
+    known: &Known,
     projects: &[ProjectRef],
     report: &TimeReport,
     candidates: &[ReviewCandidate],
     lists: &[TaskList],
     now: i64,
 ) -> AppResult<HashMap<String, ProjectFacts>> {
-    let known = Known::load(db, projects)?;
-    let mut merged = merges(db, &known, projects, &report.period)?;
+    let mut merged = merges(db, known, projects, &report.period)?;
     let last = last_work(db, projects)?;
     Ok(projects
         .iter()
         .map(|project| {
-            let mut outcomes = outcomes(project, &known, lists, report);
+            let standings = Standings::new(known, project, lists);
+            let closed = standings.closed();
+            let mut outcomes = outcomes(project, known, &standings, lists, report);
             outcomes.extend(merged.remove(&project.id).unwrap_or_default());
             outcomes.sort_by(|left, right| (right.at, &left.text).cmp(&(left.at, &right.text)));
-            let open = open_items(project, &known, lists, now);
+            let open = open_items(project, known, &closed, lists, now);
             let state = state(
                 candidates
                     .iter()
@@ -73,7 +75,7 @@ pub(crate) fn load(
                     .or_else(|| worked_in(project, report)),
                 outcomes,
                 state: Some(state),
-                milestones: milestones(project, &known, lists),
+                milestones: milestones(project, &closed, lists),
                 open: without_repeats(open),
             };
             (project.id.clone(), facts)
@@ -146,6 +148,7 @@ pub(super) fn disputed(item: &MemoryItem, items: &[MemoryItem]) -> bool {
 fn outcomes(
     project: &ProjectRef,
     known: &Known,
+    standings: &Standings,
     lists: &[TaskList],
     report: &TimeReport,
 ) -> Vec<ProgressFact> {
@@ -194,6 +197,12 @@ fn outcomes(
                     "{source_label}, for work from {}",
                     short_date(item.last_supported_at)
                 );
+            }
+            // What the user said stays, with what became of it.
+            if source == FactSource::UserConfirmed {
+                if let Some(caveat) = standings.caveat(item) {
+                    source_label.push_str(&format!(", {caveat}"));
+                }
             }
             Some(ProgressFact {
                 text: shown(item)?,
@@ -379,9 +388,17 @@ pub(super) struct Open {
     pub item: OpenItem,
     /// From an imported list: its name and the task's status as written.
     pub list: Option<(String, Option<String>)>,
+    /// The list's own id for it.
+    pub source_id: Option<String>,
     state: Option<TaskState>,
     /// Nothing has supported it for three weeks.
     stale: bool,
+}
+
+impl Open {
+    pub(super) fn source(&self) -> Option<&str> {
+        self.list.as_ref().map(|(list, _)| list.as_str())
+    }
 }
 
 fn awaits_someone(text: &str) -> bool {
@@ -402,11 +419,18 @@ fn today(now: i64) -> chrono::NaiveDate {
         .date_naive()
 }
 
-/// Everything unresolved in the project, the next one first. The same thing
-/// may be there twice, from memory and from a list ([`without_repeats`]).
+/// What memory alone has as open, for a draft that says nothing of the lists.
+pub(super) fn open_in_memory(project: &ProjectRef, known: &Known, now: i64) -> Vec<OpenItem> {
+    without_repeats(open_items(project, known, &HashSet::new(), &[], now))
+}
+
+/// Everything unresolved in the project, the next one first, without the
+/// tasks the user `closed`. The same thing may be there twice, from memory
+/// and from a list ([`without_repeats`]).
 pub(super) fn open_items(
     project: &ProjectRef,
     known: &Known,
+    closed: &HashSet<&str>,
     lists: &[TaskList],
     now: i64,
 ) -> Vec<Open> {
@@ -445,17 +469,16 @@ pub(super) fn open_items(
                     also: Vec::new(),
                 },
                 list: None,
+                source_id: None,
                 state: None,
                 stale: item.status == "stale",
             })
         })
         .collect::<Vec<_>>();
     for list in of(project, lists) {
-        for task in list
-            .tasks
-            .iter()
-            .filter(|task| task.in_latest && task.state.is_unfinished() && !known.closed(task))
-        {
+        for task in list.tasks.iter().filter(|task| {
+            task.in_latest && task.state.is_unfinished() && !closed.contains(task.id.as_str())
+        }) {
             let due = task
                 .due_on
                 .as_deref()
@@ -478,6 +501,7 @@ pub(super) fn open_items(
                     also: Vec::new(),
                 },
                 list: Some((list.source.clone(), task.status.clone())),
+                source_id: task.source_id.clone(),
                 state: Some(task.state),
                 stale: false,
             });
@@ -533,9 +557,8 @@ fn without_repeats(open: Vec<Open>) -> Vec<OpenItem> {
                 continue;
             }
             let (a, b) = (&open[left], &open[right]);
-            let from = |open: &Open| open.list.as_ref().map(|(list, _)| list.clone());
             // Two tasks of one list are two tasks, whatever they are called.
-            if from(a) == from(b) && a.list.is_some() {
+            if a.source() == b.source() && a.list.is_some() {
                 continue;
             }
             let same = words[left] == words[right]
@@ -668,7 +691,11 @@ fn last_work(db: &Database, projects: &[ProjectRef]) -> AppResult<HashMap<String
 }
 
 /// Finished tasks of the imported lists, and what that is a count of.
-fn milestones(project: &ProjectRef, known: &Known, lists: &[TaskList]) -> Option<Milestones> {
+fn milestones(
+    project: &ProjectRef,
+    closed: &HashSet<&str>,
+    lists: &[TaskList],
+) -> Option<Milestones> {
     let (mut done, mut total, mut confirmed) = (0, 0, 0);
     let mut names = Vec::new();
     for list in of(project, lists) {
@@ -684,7 +711,7 @@ fn milestones(project: &ProjectRef, known: &Known, lists: &[TaskList]) -> Option
         for task in counted {
             if task.state == TaskState::Done {
                 done += 1;
-            } else if known.closed(task) {
+            } else if closed.contains(task.id.as_str()) {
                 done += 1;
                 confirmed += 1;
             }
@@ -731,6 +758,7 @@ mod tests {
         let projects = crate::progress::projects_in(&db.conn()).unwrap();
         load(
             db,
+            &Known::load(db, &projects).unwrap(),
             &projects,
             &measured(range, slices.to_vec(), now),
             &questions(db, slices, now),

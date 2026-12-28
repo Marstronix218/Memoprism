@@ -1,13 +1,17 @@
 //! The comparison the Projects page shows, and one project's detail: both
 //! built from the same measurement, facts and questions.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use serde::Serialize;
 
 use super::{
     facts,
-    review::{self, ReviewCandidate, ReviewDecision},
+    review::{self, Known, ReviewCandidate, ReviewDecision},
+    snapshot::{self, Snapshot},
     tasks::{self, TaskList},
     time::{self, Coverage, DeliverableTime, ProjectTime, TimeBlock, TimeReport, WorkTypeTime},
     Milestones, OpenItem, Period, PeriodKey, ProgressFact, ProjectFacts, ProjectRef, ProjectState,
@@ -88,26 +92,49 @@ pub(crate) struct ProjectDetail {
     pub task_lists: Vec<TaskList>,
 }
 
-/// Everything the views and the review need, read once.
+/// Everything the views and the review need, all from one state of the
+/// database.
 pub(super) struct Loaded {
     pub projects: Vec<ProjectRef>,
-    pub report: TimeReport,
+    /// Project memory and answers the rest was built from.
+    pub known: Known,
+    pub report: Arc<TimeReport>,
     pub reviews: Vec<ReviewCandidate>,
     pub decisions: Vec<ReviewDecision>,
     pub lists: Vec<TaskList>,
     pub facts: HashMap<String, ProjectFacts>,
 }
 
-pub(super) fn load_all(db: &Database, range: PeriodKey, now: i64) -> AppResult<Loaded> {
-    super::refresh(db, now);
+/// Shared by the list, every detail, the review and the hand-off until
+/// something is written.
+pub(super) fn shared(db: &Database, range: PeriodKey, now: i64) -> AppResult<Arc<Loaded>> {
+    snapshot::view(db, range, now, |snapshot| derive(db, snapshot, range))
+}
+
+fn derive(db: &Database, snapshot: &Snapshot, range: PeriodKey) -> AppResult<Loaded> {
+    let now = snapshot.now;
+    let report = snapshot.report(range);
     let projects = super::projects_in(&db.conn())?;
-    let report = time::measure(db, &Period::local(range, now), now)?;
-    let reviews = review::candidates(db, now)?;
-    let decisions = review::decisions_since(db, now - DECISIONS_SECONDS)?;
-    let lists = tasks::lists(db, None)?;
-    let facts = facts::load(db, &projects, &report, &reviews, &lists, now)?;
+    let known = Known::load(db, &projects)?;
+    // Questions look at the whole month whatever is shown, so the view of
+    // another range already has them.
+    let (decisions, lists, reviews) = match snapshot.any_view() {
+        Some(other) => (
+            other.decisions.clone(),
+            other.lists.clone(),
+            other.reviews.clone(),
+        ),
+        None => {
+            let lists = tasks::lists(db, None)?;
+            let reviews = review::candidates(db, &projects, &known, &lists, now)?;
+            let decisions = review::decisions_since(db, now - DECISIONS_SECONDS)?;
+            (decisions, lists, reviews)
+        }
+    };
+    let facts = facts::load(db, &known, &projects, &report, &reviews, &lists, now)?;
     Ok(Loaded {
         projects,
+        known,
         report,
         reviews,
         decisions,
@@ -117,7 +144,8 @@ pub(super) fn load_all(db: &Database, range: PeriodKey, now: i64) -> AppResult<L
 }
 
 pub(crate) fn load(db: &Database, range: PeriodKey, now: i64) -> AppResult<ProjectsProgress> {
-    let mut loaded = load_all(db, range, now)?;
+    let loaded = shared(db, range, now)?;
+    let nothing = ProjectFacts::default();
     let mut totals = Totals {
         unassigned_seconds: loaded.report.unassigned_seconds,
         previous_unassigned_seconds: loaded.report.previous_unassigned_seconds,
@@ -128,7 +156,8 @@ pub(crate) fn load(db: &Database, range: PeriodKey, now: i64) -> AppResult<Proje
         let time = loaded
             .report
             .projects
-            .remove(&project.id)
+            .get(&project.id)
+            .cloned()
             .unwrap_or_default();
         match project.lifecycle.as_str() {
             "active" => {
@@ -138,17 +167,21 @@ pub(crate) fn load(db: &Database, range: PeriodKey, now: i64) -> AppResult<Proje
             "suggested" => totals.suggested_seconds += time.seconds,
             _ => totals.archived_seconds += time.seconds,
         }
-        let facts = loaded.facts.remove(&project.id).unwrap_or_default();
-        rows.push(row(project, time, &facts));
+        let facts = loaded.facts.get(&project.id).unwrap_or(&nothing);
+        rows.push(row(project, time, facts));
     }
-    loaded.reviews.truncate(review::MAX_CANDIDATES);
     Ok(ProjectsProgress {
         period: loaded.report.period,
-        coverage: loaded.report.coverage,
+        coverage: loaded.report.coverage.clone(),
         totals,
         projects: rows,
-        reviews: loaded.reviews,
-        decisions: loaded.decisions,
+        reviews: loaded
+            .reviews
+            .iter()
+            .take(review::MAX_CANDIDATES)
+            .cloned()
+            .collect(),
+        decisions: loaded.decisions.clone(),
     })
 }
 
@@ -158,7 +191,7 @@ pub(crate) fn detail(
     range: PeriodKey,
     now: i64,
 ) -> AppResult<ProjectDetail> {
-    let mut loaded = load_all(db, range, now)?;
+    let loaded = shared(db, range, now)?;
     let project = loaded
         .projects
         .iter()
@@ -168,39 +201,42 @@ pub(crate) fn detail(
     let time = loaded
         .report
         .projects
-        .remove(project_id)
+        .get(project_id)
+        .cloned()
         .unwrap_or_default();
-    let facts = loaded.facts.remove(project_id).unwrap_or_default();
+    let facts = loaded.facts.get(project_id).cloned().unwrap_or_default();
     Ok(ProjectDetail {
         period: loaded.report.period,
-        coverage: loaded.report.coverage,
+        coverage: loaded.report.coverage.clone(),
         project: row(project, time, &facts),
         blocks,
         outcomes: facts.outcomes,
         open: facts.open,
         reviews: loaded
             .reviews
-            .into_iter()
+            .iter()
             .filter(|review| review.project_id == project_id)
             .take(review::MAX_CANDIDATES)
+            .cloned()
             .collect(),
         decisions: loaded
             .decisions
-            .into_iter()
+            .iter()
             .filter(|decision| decision.project_id == project_id)
+            .cloned()
             .collect(),
         task_lists: loaded
             .lists
-            .into_iter()
+            .iter()
             .filter(|list| list.project_id == project_id)
+            .cloned()
             .collect(),
     })
 }
 
 /// Recorded work that belongs to no project, newest first.
 pub(crate) fn unassigned(db: &Database, range: PeriodKey, now: i64) -> AppResult<Vec<TimeBlock>> {
-    super::refresh(db, now);
-    let report = time::measure(db, &Period::local(range, now), now)?;
+    let report = snapshot::matched(db, now)?.report(range);
     Ok(time::blocks(&report, None))
 }
 

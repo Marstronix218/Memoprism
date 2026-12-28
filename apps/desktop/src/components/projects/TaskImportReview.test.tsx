@@ -37,6 +37,21 @@ describe("task list import", () => {
     expect(api.addProjectImport).not.toHaveBeenCalled();
   });
 
+  it("tries again when the lists already here couldn't be read, and imports then", async () => {
+    vi.spyOn(api, "projectProgress").mockRejectedValueOnce(new Error("Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again."));
+    openTasks();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't check for earlier lists: Memoprism couldn't match your latest activity to your projects\. Try again$/);
+    expect(screen.getByRole("button", { name: "Import privately" })).toBeDisabled();
+    const retry = within(alert).getByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(alert).toHaveTextContent("Trying again…");
+    expect(await screen.findByRole("button", { name: "Import 2 tasks privately" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Review tasks" })).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("updates the earlier list on a repeated import and says what changed and what is missing", async () => {
     const first = openTasks();
     fireEvent.click(await screen.findByRole("button", { name: "Import 2 tasks privately" }));

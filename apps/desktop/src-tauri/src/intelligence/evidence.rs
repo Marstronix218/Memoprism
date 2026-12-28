@@ -18,7 +18,7 @@ use crate::{
     platform::is_memoprism_app,
     screen_context,
     threading::semantic_topics,
-    work_threads::{clean_titles, is_navigation_event, EventTopics},
+    work_threads::{clean_titles, is_navigation_event, page_text, EventTopics, PageText},
 };
 
 /// Most events one load reads (newest first); older ones in the range are left out.
@@ -182,26 +182,14 @@ pub(crate) fn site_label(domain: &str) -> Option<String> {
 impl EvidenceSet {
     /// Filters and normalizes stored `events` (any order) and screen `segments`.
     pub(crate) fn from_parts(
-        mut events: Vec<ActivityEvent>,
+        events: Vec<ActivityEvent>,
         segments: Vec<screen_context::Segment>,
         rules: &Exclusions,
     ) -> Self {
-        events.retain(|event| {
-            event.id.is_some()
-                && !rules.matches_event(event)
-                && !is_memoprism_app(&event.app_name, None)
-        });
-        events.sort_by_key(|event| (event.occurred_at, event.id));
-        let semantic = semantic_topics(&events);
-        let topics = thread_event_topics(&events, &semantic, rules);
-        let titles = clean_titles(&events);
-        let mut memo = Memo::default();
-        let items = events
-            .iter()
-            .zip(titles)
-            .map(|(event, title)| normalize(event, title, &mut memo))
-            .collect();
-        let segments = segments
+        let mut set = Self::without_topics(events, rules);
+        let semantic = semantic_topics(&set.events);
+        set.topics = thread_event_topics(&set.events, &semantic, rules);
+        set.segments = segments
             .into_iter()
             .filter(|segment| segment_allowed(segment, rules))
             .filter_map(|segment| {
@@ -221,12 +209,29 @@ impl EvidenceSet {
                 })
             })
             .collect();
+        set
+    }
+
+    /// [`Self::from_parts`] with `topics` left empty, for readers that match
+    /// no projects: finding topics takes longer than all the rest.
+    pub(crate) fn without_topics(mut events: Vec<ActivityEvent>, rules: &Exclusions) -> Self {
+        events.retain(|event| {
+            event.id.is_some()
+                && !rules.matches_event(event)
+                && !is_memoprism_app(&event.app_name, None)
+        });
+        events.sort_by_key(|event| (event.occurred_at, event.id));
+        let titles = clean_titles(&events);
+        let mut memo = Memo::default();
+        let items = events
+            .iter()
+            .zip(titles)
+            .map(|(event, title)| normalize(event, title, &mut memo))
+            .collect();
         Self {
             items,
             events,
-            topics,
-            segments,
-            corrected: HashMap::new(),
+            ..Default::default()
         }
     }
 }
@@ -248,13 +253,14 @@ pub(crate) fn segment_allowed(segment: &screen_context::Segment, rules: &Exclusi
 /// Results of the pure per-string cleaning in [`normalize`], reused within
 /// one load: app names, titles and URLs repeat across many events.
 #[derive(Default)]
-struct Memo {
+struct Memo<'a> {
     /// By `max_chars`, then by input.
     text: HashMap<usize, HashMap<String, Option<String>>>,
     urls: HashMap<String, (Option<String>, Option<String>)>,
+    navigation: HashMap<PageText<'a>, bool>,
 }
 
-impl Memo {
+impl<'a> Memo<'a> {
     fn clean(&mut self, value: &str, max_chars: usize) -> Option<String> {
         let known = self.text.entry(max_chars).or_default();
         if let Some(cleaned) = known.get(value) {
@@ -263,6 +269,13 @@ impl Memo {
         let cleaned = clean_text(value, max_chars);
         known.insert(value.to_string(), cleaned.clone());
         cleaned
+    }
+
+    fn is_navigation(&mut self, event: &'a ActivityEvent) -> bool {
+        *self
+            .navigation
+            .entry(page_text(event))
+            .or_insert_with(|| is_navigation_event(event))
     }
 
     /// The sanitized URL and its host without `www.`.
@@ -282,7 +295,11 @@ impl Memo {
     }
 }
 
-fn normalize(event: &ActivityEvent, clean_title: Option<String>, memo: &mut Memo) -> EvidenceItem {
+fn normalize<'a>(
+    event: &'a ActivityEvent,
+    clean_title: Option<String>,
+    memo: &mut Memo<'a>,
+) -> EvidenceItem {
     let (start, end) = event_interval(event);
     let observed = matches!(
         event.source,
@@ -323,7 +340,7 @@ fn normalize(event: &ActivityEvent, clean_title: Option<String>, memo: &mut Memo
         workspace: None,
         branch: None,
         changed_files: Vec::new(),
-        navigation: is_navigation_event(event),
+        navigation: memo.is_navigation(event),
     };
     if kind == EvidenceKind::Edit {
         // Editor saves: window title "{workspace} — {relative path}", page title the path.

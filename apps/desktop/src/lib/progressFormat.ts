@@ -10,14 +10,27 @@ export const RANGE_OPTIONS: { value: ProgressRange; label: string }[] = [
   { value: "30d", label: "Last 30 days" },
 ];
 
-const COMPARE_LABELS: Record<ProgressRange, string> = { today: "Today vs yesterday", "7d": "Week over week", "30d": "30 days vs previous 30" };
+/** Activity is kept for 30 days, so nothing is left of the 30 before them. */
+const COMPARE_LABELS: Partial<Record<ProgressRange, string>> = { today: "Today vs yesterday", "7d": "Week over week" };
+export const NOTHING_BEFORE_30_DAYS = "Memoprism keeps activity for 30 days, so there is nothing to compare this range with.";
 
 export function modeOptions(range: ProgressRange): { value: ProgressMode; label: string }[] {
+  const compare = COMPARE_LABELS[range];
   return [
     { value: "workType", label: "By work type" },
     { value: "deliverable", label: "By deliverable" },
-    { value: "compare", label: COMPARE_LABELS[range] },
+    ...(compare ? [{ value: "compare" as const, label: compare }] : []),
   ];
+}
+
+/** The chosen mode, or work types where the range has no such mode. The choice itself is kept, so it is back with the next range that has it. */
+export function shownMode(mode: ProgressMode, range: ProgressRange): ProgressMode {
+  return modeOptions(range).some((item) => item.value === mode) ? mode : "workType";
+}
+
+/** `row` when it could not be refreshed: what was recorded stays, but nothing it says about the present, which may have changed. */
+export function pastOnly(row: ProjectProgressRow): ProjectProgressRow {
+  return { ...row, state: null, next: null, openCount: 0, milestones: null, deliverables: row.deliverables.map((item) => ({ ...item, openIssue: null })) };
 }
 
 export const REVIEW_TITLES: Record<ProgressRange, string> = { today: "Daily review", "7d": "Weekly review", "30d": "30-day review" };
@@ -73,6 +86,7 @@ const date = (seconds: number) => new Date(seconds * 1000);
 const dates = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const { hour12 } = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions();
 const times = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12 });
+const exactTimes = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12 });
 
 export function dayRange(start: number, end: number): string {
   return dates.formatRange(date(start), date(end));
@@ -105,6 +119,11 @@ export function dayLabel(seconds: number, now = new Date()): string {
 /** "today, 2:05 PM". */
 export function momentLabel(seconds: number, now = new Date()): string {
   return `${dayLabel(seconds, now)}, ${times.format(date(seconds))}`;
+}
+
+/** The same to the second, to tell apart what was done in one minute. */
+export function exactMomentLabel(seconds: number, now = new Date()): string {
+  return `${dayLabel(seconds, now)}, ${exactTimes.format(date(seconds))}`;
 }
 
 /** A task list's own date, which has no time zone. */

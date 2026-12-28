@@ -178,10 +178,11 @@ function MoveForm({ id, projectId, block, deliverablesOf, onClose, onChanged }: 
     const message = moved ? `Moved ${time} to ${project === UNASSIGNED ? "Unassigned" : choices.find((item) => item.id === project)?.name ?? "another project"}.`
       : deliverableChanged ? `Moved ${time} to ${deliverable === NEW ? name.trim() : fixed.find((item) => item.value === deliverable)?.label}.`
       : `Changed ${time} to ${workTypeLabel(workType)}.`;
+    const plainMessage = moved ? `Moved ${time} to ${project === UNASSIGNED ? "Unassigned" : "another project"}.` : deliverableChanged ? `Moved ${time} to another deliverable.` : undefined;
     setBusy(true);
     setError("");
     try {
-      offerUndo(await api.correctProjectTime(correction), message, onChanged);
+      offerUndo(await api.correctProjectTime(correction), message, onChanged, plainMessage);
       onClose();
       await onChanged();
     } catch (cause) {

@@ -13,10 +13,12 @@ import { FactsToReview, FirstFactsNote } from "../components/PersonalFacts";
 import { conflictOf, decisionLabel } from "../components/ProjectMemory";
 import { PredictionSection } from "../components/PredictionSection";
 import { provenanceWords, relativeSeconds } from "../components/ProjectMemory";
+import { RefreshProblem } from "../components/projects/progress/RefreshProblem";
 import { ProjectMark } from "../components/projects/ProjectMark";
 import { requestCreateProject } from "../components/projects/projectShared";
 import { errorMessage } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
+import { useProjectsProgress } from "../hooks/useProjectProgress";
 import { useResource } from "../hooks/useResource";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
@@ -91,8 +93,9 @@ export function requestAskFocus() {
 export function NowPage() {
   const chatting = useConversation().length > 0;
   const activity = useNowActivity();
-  // Next steps and questions only add to what is here, so a failure stays quiet; Projects reports it.
-  const progress = useResource(() => api.projectsProgress("7d"), [], "projects-progress:7d").data;
+  const { data, failure, retry } = useProjectsProgress("7d");
+  // Next steps and questions are about the present: without a check, older ones are not shown.
+  const progress = failure ? undefined : data;
   return (
     <div className={`page now-page home-page${chatting ? " is-chatting" : ""}`}>
       <header className="now-header">
@@ -101,7 +104,7 @@ export function NowPage() {
       </header>
       <AskPanel activity={activity.data} />
       {!chatting && <RecentWork activity={activity} />}
-      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} />
+      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} failure={failure} onRetry={retry} />
       {!chatting && <FactsToReview />}
       {!chatting && <FirstFactsNote />}
       <HomeMemory reviews={progress?.reviews ?? []} />
@@ -128,7 +131,7 @@ export function continueWorking(projects: ProjectRecord[]): ProjectRecord[] {
     .slice(0, CONTINUE_LIMIT);
 }
 
-function ContinueWorking({ showingRecent, progress }: { showingRecent: boolean; progress?: ProjectsProgress }) {
+function ContinueWorking({ showingRecent, progress, failure, onRetry }: { showingRecent: boolean; progress?: ProjectsProgress; failure?: string; onRetry: () => Promise<unknown> }) {
   const { projects } = useAppStatus();
   const capture = useCaptureSummary();
   const now = useNow(60_000);
@@ -147,7 +150,7 @@ function ContinueWorking({ showingRecent, progress }: { showingRecent: boolean; 
   };
 
   return (
-    <section className="home-block" aria-labelledby="home-continue-title">
+    <section tabIndex={-1} className="home-block refresh-home" aria-labelledby="home-continue-title">
       <div className="home-block-head">
         <h2 id="home-continue-title">Continue working</h2>
         {list.length > 0 && <a className="now-link" href="#/projects">All projects <ChevronRight size={14} aria-hidden="true" /></a>}
@@ -167,6 +170,7 @@ function ContinueWorking({ showingRecent, progress }: { showingRecent: boolean; 
         </div>
       ) : (
         <>
+          {failure && <RefreshProblem className="now-error" what="Couldn't check for next steps and updates to review" error={failure} onRetry={onRetry} />}
           <ul ref={cardsRef} className="home-cards" data-count={list.length}>
             {list.map((project, index) => {
               const next = progress?.projects.find((row) => row.projectId === project.id)?.next;

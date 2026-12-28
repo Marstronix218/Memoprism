@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::review::{alike, full_words};
+use super::review::{self, alike, full_words};
 use crate::{
     db::Database,
     error::{AppError, AppResult},
@@ -71,6 +71,11 @@ impl TaskState {
             self,
             Self::Open | Self::InProgress | Self::Waiting | Self::Testing
         )
+    }
+
+    /// Nothing is left to do about it in the list.
+    pub(crate) fn is_over(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
     }
 }
 
@@ -148,7 +153,8 @@ pub(crate) struct ProjectTask {
     pub due_on: Option<String>,
     /// The newest import still had it.
     pub in_latest: bool,
-    /// When an import first showed the present state.
+    /// When an import first showed the present state, or, while it is not
+    /// over, the present status text ("To do", then "Reopened").
     pub state_since: i64,
     /// What an earlier import showed before that; `None` if it never changed.
     #[serde(skip)]
@@ -180,7 +186,7 @@ pub(crate) fn preview(
         missing: plan
             .missing
             .iter()
-            .filter(|task| allowed(&rules, task))
+            .filter(|task| allowed(&rules, &task.task))
             .map(choice)
             .collect(),
     })
@@ -205,8 +211,15 @@ pub(crate) fn import(
                 "None of these tasks can be imported as they are.".into(),
             ));
         }
-        // Later than the last version, even within one second.
-        let at = now.max(plan.imported_at.map_or(now, |last| last + 1));
+        // Later than the last version and than what the user last answered,
+        // even within one second: this list is news to both.
+        let answered = review::last_answer_in(&tx, project_id)?;
+        let at = [plan.imported_at, answered]
+            .into_iter()
+            .flatten()
+            .fold(now, |at, last| at.max(last + 1));
+        let before = grouped(stored(&tx, Some(project_id), None)?);
+        let mut unsettled = Vec::new();
         let mut keys = plan.keys;
         if plan.by_name {
             // None of the stored numbers names its task any more.
@@ -226,6 +239,7 @@ pub(crate) fn import(
                             params![candidate.id, at, plan.imported_at],
                         )?;
                     }
+                    unsettled.extend(may_disagree(row, &before, &plan.source, at));
                 }
                 Target::Create => {
                     let key = free_key(&mut keys, &task.title, task.source_id.as_deref());
@@ -247,12 +261,12 @@ pub(crate) fn import(
                         ],
                     )?;
                 }
-                Target::Update(id) => {
+                Target::Update { id, moved } => {
                     tx.execute(
                         "UPDATE project_tasks SET title=?2,
                            source_id=COALESCE(?3,source_id),status=?4,
-                           previous_state=CASE WHEN state=?5 THEN previous_state ELSE state END,
-                           state_since=CASE WHEN state=?5 THEN state_since ELSE ?7 END,
+                           previous_state=CASE WHEN ?8 THEN state ELSE previous_state END,
+                           state_since=CASE WHEN ?8 THEN ?7 ELSE state_since END,
                            state=?5,due_on=?6,imported_at=?7 WHERE id=?1",
                         params![
                             id,
@@ -261,12 +275,14 @@ pub(crate) fn import(
                             task.status,
                             task.state.as_str(),
                             task.due_on,
-                            at
+                            at,
+                            moved
                         ],
                     )?;
                 }
             }
         }
+        review::withhold_in(&tx, project_id, &before, &unsettled)?;
         tx.commit()?;
         plan.source
     };
@@ -279,67 +295,172 @@ pub(crate) fn import(
 /// The lists of one project, or of all, newest import first.
 pub(crate) fn lists(db: &Database, project_id: Option<&str>) -> AppResult<Vec<TaskList>> {
     let rules = Exclusions::from_settings(&db.settings()?);
-    let mut found: Vec<(TaskList, Vec<Stored>)> = Vec::new();
-    let mut at = HashMap::new();
-    for task in stored(&db.conn(), project_id, None)? {
-        let index = *at
-            .entry((task.project_id.clone(), task.source.clone()))
-            .or_insert_with(|| {
-                found.push((
-                    TaskList {
-                        project_id: task.project_id.clone(),
-                        source: task.source.clone(),
-                        imported_at: 0,
-                        tasks: Vec::new(),
-                    },
-                    Vec::new(),
-                ));
-                found.len() - 1
-            });
-        let (list, tasks) = &mut found[index];
-        list.imported_at = list.imported_at.max(task.imported_at);
-        tasks.push(task);
+    let mut lists = grouped(stored(&db.conn(), project_id, None)?);
+    lists.retain(|list| !rules.mentions_excluded_site(&list.source));
+    for list in &mut lists {
+        list.tasks.retain(|task| allowed(&rules, task));
     }
-    let mut lists = found
-        .into_iter()
-        .filter(|(list, _)| !rules.mentions_excluded_site(&list.source))
-        .map(|(mut list, stored)| {
-            for row in stored.into_iter().filter(|task| allowed(&rules, task)) {
-                list.tasks.push(ProjectTask {
-                    in_latest: row.imported_at == list.imported_at,
-                    ..row.task
-                });
-            }
-            list.tasks.sort_by_key(|task| !task.in_latest);
-            list
-        })
-        .collect::<Vec<_>>();
-    lists.sort_by_key(|list| std::cmp::Reverse(list.imported_at));
     Ok(lists)
 }
 
+/// What [`lists`] leaves out: tasks that name an excluded site, until they are
+/// deleted. Only for whether they disagree with a confirmation, never shown.
+pub(super) fn hidden(db: &Database, rules: &Exclusions) -> AppResult<Vec<TaskList>> {
+    if rules.domains().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut lists = grouped(stored(&db.conn(), None, None)?);
+    for list in &mut lists {
+        if !rules.mentions_excluded_site(&list.source) {
+            list.tasks.retain(|task| !allowed(rules, task));
+        }
+    }
+    lists.retain(|list| !list.tasks.is_empty());
+    Ok(lists)
+}
+
+/// How many tasks of this name the newest lists of a project have that may
+/// still be open, shown or not.
+pub(super) fn of_name(conn: &Connection, project_id: &str, words: &[String]) -> AppResult<usize> {
+    Ok(grouped(stored(conn, Some(project_id), None)?)
+        .iter()
+        .flat_map(|list| &list.tasks)
+        .filter(|task| task.in_latest && !task.state.is_over())
+        .filter(|task| full_words(&task.title) == words)
+        .count())
+}
+
+/// Stored tasks as their lists, whatever is excluded.
+fn grouped(rows: Vec<Stored>) -> Vec<TaskList> {
+    let mut lists: Vec<TaskList> = Vec::new();
+    let mut at = HashMap::new();
+    let mut seen = Vec::with_capacity(rows.len());
+    for row in rows {
+        let index = *at
+            .entry((row.project_id.clone(), row.source.clone()))
+            .or_insert_with(|| {
+                lists.push(TaskList {
+                    project_id: row.project_id,
+                    source: row.source,
+                    imported_at: 0,
+                    tasks: Vec::new(),
+                });
+                lists.len() - 1
+            });
+        lists[index].imported_at = lists[index].imported_at.max(row.imported_at);
+        seen.push((index, row.imported_at, row.task));
+    }
+    for (index, imported_at, task) in seen {
+        let list = &mut lists[index];
+        list.tasks.push(ProjectTask {
+            in_latest: imported_at == list.imported_at,
+            ..task
+        });
+    }
+    for list in &mut lists {
+        list.tasks.sort_by_key(|task| !task.in_latest);
+    }
+    lists.sort_by_key(|list| std::cmp::Reverse(list.imported_at));
+    lists
+}
+
 /// Removes a list. Questions about its tasks end with it; an outcome the
-/// user confirmed is their own statement and stays.
+/// user confirmed is their own statement and stays, as doubtful as it was.
 pub(crate) fn remove(db: &Database, project_id: &str, source: &str) -> AppResult<()> {
-    db.conn().execute(
+    remove_in(&mut db.conn(), project_id, source)?;
+    db.progress().forget();
+    Ok(())
+}
+
+fn remove_in(conn: &mut Connection, project_id: &str, source: &str) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    let source = source.trim();
+    let lists = grouped(stored(&tx, Some(project_id), None)?);
+    let gone = lists
+        .iter()
+        .filter(|list| list.source == source)
+        .flat_map(|list| list.tasks.iter().map(|task| (source, task.clone())))
+        .collect::<Vec<_>>();
+    review::withhold_in(&tx, project_id, &lists, &gone)?;
+    tx.execute(
         "DELETE FROM project_tasks WHERE project_id=?1 AND source=?2",
-        [project_id, source.trim()],
+        [project_id, source],
     )?;
+    tx.commit()?;
     Ok(())
 }
 
 /// Deletes the tasks and lists that name an excluded site. As in the user's
 /// own notes, an excluded app's name is an ordinary word here.
 pub(crate) fn purge_in(conn: &Connection, exclusions: &Exclusions) -> AppResult<()> {
-    if exclusions.is_empty() {
+    if exclusions.domains().is_empty() {
         return Ok(());
     }
-    for task in stored(conn, None, None)? {
-        if !allowed(exclusions, &task) || exclusions.mentions_excluded_site(&task.source) {
-            conn.execute("DELETE FROM project_tasks WHERE id=?1", [&task.task.id])?;
+    let mut projects: HashMap<String, Vec<TaskList>> = HashMap::new();
+    for list in grouped(stored(conn, None, None)?) {
+        let project = projects.entry(list.project_id.clone()).or_default();
+        project.push(list);
+    }
+    for (project, lists) in &projects {
+        let gone = lists
+            .iter()
+            .flat_map(|list| {
+                let all = exclusions.mentions_excluded_site(&list.source);
+                list.tasks
+                    .iter()
+                    .filter(move |task| all || !allowed(exclusions, task))
+                    .map(|task| (list.source.as_str(), task.clone()))
+            })
+            .collect::<Vec<_>>();
+        review::withhold_in(conn, project, lists, &gone)?;
+        for (_, task) in &gone {
+            conn.execute("DELETE FROM project_tasks WHERE id=?1", [&task.id])?;
         }
     }
     Ok(())
+}
+
+/// A row nobody placed yet may be any of its candidates, and a repeated one is
+/// about the task of the first. Where it says one is not finished, in other
+/// words than the stored ones, that counts against what the user confirmed
+/// about it.
+fn may_disagree<'a>(
+    planned: &Planned,
+    lists: &[TaskList],
+    source: &'a str,
+    at: i64,
+) -> Vec<(&'a str, ProjectTask)> {
+    let Planned { preview: row, .. } = planned;
+    let silent = row.status.is_none() && row.state == TaskState::Open;
+    if silent || row.state.is_over() {
+        return Vec::new();
+    }
+    lists
+        .iter()
+        .filter(|list| list.source == source)
+        .flat_map(|list| &list.tasks)
+        .filter(|task| planned.may_be.contains(&task.id))
+        .filter(|task| moves(task, row.state, row.status.as_deref()))
+        .map(|task| {
+            let task = ProjectTask {
+                state: row.state,
+                state_since: at,
+                ..task.clone()
+            };
+            (source, task)
+        })
+        .collect()
+}
+
+/// Whether this status is a change. Any other word is, while the task is not
+/// over: "To do" and "Reopened" are both open. "Done" and "Closed" are one.
+fn moves(task: &ProjectTask, state: TaskState, status: Option<&str>) -> bool {
+    let plain = |status: Option<&str>| {
+        let status = status.unwrap_or_default();
+        let words = normal(status).to_lowercase();
+        words.split_whitespace().collect::<String>()
+    };
+    task.state != state || (!state.is_over() && plain(task.status.as_deref()) != plain(status))
 }
 
 /// Moves a project's lists to the one it is merged into. Two lists of one name
@@ -351,6 +472,9 @@ pub(crate) fn merge_in(conn: &Connection, from: &str, name: &str, into: &str) ->
         let rows = statement.query_map([project], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     };
+    let mut lists = grouped(stored(conn, Some(from), None)?);
+    lists.extend(grouped(stored(conn, Some(into), None)?));
+    review::keep_apart(conn, &lists, (from, into))?;
     let own = sources(from)?;
     let mut taken = sources(into)?
         .iter()
@@ -428,11 +552,11 @@ fn stored(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn allowed(rules: &Exclusions, task: &Stored) -> bool {
+fn allowed(rules: &Exclusions, task: &ProjectTask) -> bool {
     [
-        Some(&task.task.title),
-        task.task.source_id.as_ref(),
-        task.task.status.as_ref(),
+        Some(&task.title),
+        task.source_id.as_ref(),
+        task.status.as_ref(),
     ]
     .into_iter()
     .flatten()
@@ -449,7 +573,11 @@ fn choice(task: &Stored) -> TaskChoice {
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
     Create,
-    Update(String),
+    Update {
+        id: String,
+        /// The row says something else about it than the last one did.
+        moved: bool,
+    },
     /// Ambiguous, repeated or not storable: nothing is written.
     Leave,
 }
@@ -457,6 +585,8 @@ enum Target {
 struct Planned {
     preview: TaskPreviewRow,
     target: Target,
+    /// Stored tasks a row that is left out may be about.
+    may_be: Vec<String>,
 }
 
 struct Plan {
@@ -546,17 +676,21 @@ fn plan(
         .map(|row| normal(&row.title))
         .collect::<HashSet<_>>();
     let mut taken: HashSet<String> = HashSet::new();
-    let mut seen: Vec<(Option<String>, String)> = Vec::new();
+    // Id and name of each row so far, and the stored tasks it may be.
+    let mut seen: Vec<(Option<String>, String, Vec<String>)> = Vec::new();
     let mut unclear: HashSet<String> = HashSet::new();
     let mut planned = Vec::with_capacity(rows.len());
     for row in rows {
         let title = one_line(&row.title);
         let id = source_id(row);
-        let status = row
+        let said = row
             .status
             .as_deref()
             .map(one_line)
-            .filter(|status| !status.is_empty() && not_storable(rules, status).is_none())
+            .filter(|status| !status.is_empty());
+        let status = said
+            .as_deref()
+            .filter(|status| not_storable(rules, status).is_none())
             .map(|status| status.chars().take(MAX_STATUS_CHARS).collect::<String>());
         let (due_on, note) = match row
             .due
@@ -571,7 +705,11 @@ fn plan(
             None => (None, None),
         };
         let mut preview = TaskPreviewRow {
-            state: task_state(status.as_deref()),
+            state: match (&said, &status) {
+                // There is one, but it may not be stored: nothing to claim.
+                (Some(_), None) => TaskState::Unknown,
+                _ => task_state(status.as_deref()),
+            },
             title,
             source_id: id,
             status,
@@ -598,25 +736,26 @@ fn plan(
             planned.push(Planned {
                 preview,
                 target: Target::Leave,
+                may_be: Vec::new(),
             });
             continue;
         }
         let name = normal(&preview.title);
         let own_id = preview.source_id.as_ref().map(|id| id.to_lowercase());
-        let repeated = seen.iter().any(|(id, title)| match (id, &own_id) {
+        let repeated = seen.iter().find(|(id, title, _)| match (id, &own_id) {
             (Some(left), Some(right)) => left == right,
             // Told apart by nothing but a row number: the user says which is which.
             _ => *title == name && !by_name,
         });
-        if repeated && row.same_as.is_none() {
+        if let Some((.., first)) = repeated.filter(|_| row.same_as.is_none()) {
             preview.matched = RowMatch::Duplicate;
             planned.push(Planned {
                 preview,
                 target: Target::Leave,
+                may_be: first.clone(),
             });
             continue;
         }
-        seen.push((own_id.clone(), name.clone()));
         let free = || old.iter().filter(|task| !taken.contains(&task.task.id));
         let found = match row.same_as.as_deref().map(str::trim) {
             Some("") => Found::New,
@@ -637,7 +776,14 @@ fn plan(
             Found::New => Target::Create,
             Found::Same(task) => {
                 let old = &task.task;
-                let same = old.title == preview.title
+                if said.is_none() {
+                    // A row without a status says nothing new about it.
+                    preview.status = old.status.clone();
+                    preview.state = old.state;
+                }
+                let moved = moves(old, preview.state, preview.status.as_deref());
+                let same = !moved
+                    && old.title == preview.title
                     && old.status == preview.status
                     && old.due_on == preview.due_on
                     && (preview.source_id.is_none() || old.source_id == preview.source_id);
@@ -650,7 +796,10 @@ fn plan(
                     RowMatch::Updated
                 };
                 taken.insert(old.id.clone());
-                Target::Update(old.id.clone())
+                Target::Update {
+                    id: old.id.clone(),
+                    moved,
+                }
             }
             Found::Unclear(candidates) => {
                 preview.matched = RowMatch::Ambiguous;
@@ -664,7 +813,16 @@ fn plan(
                 Target::Leave
             }
         };
-        planned.push(Planned { preview, target });
+        let may_be = match &target {
+            Target::Update { id, .. } => vec![id.clone()],
+            _ => preview.candidates.iter().map(|it| it.id.clone()).collect(),
+        };
+        seen.push((own_id, name, may_be.clone()));
+        planned.push(Planned {
+            preview,
+            target,
+            may_be,
+        });
     }
     Ok(Plan {
         source,
@@ -1266,6 +1424,43 @@ mod tests {
         assert!(back.tasks.iter().all(|task| task.in_latest));
         assert!(back.imported_at > 300);
         assert_eq!(back.tasks.len(), 3);
+    }
+
+    /// When a status was first seen decides what an answer was about.
+    #[test]
+    fn a_state_is_dated_by_its_words_until_the_task_is_over() {
+        use TaskState::*;
+        for (before, after, moved, state) in [
+            ("To do", "Reopened", true, Open),
+            ("Waiting", "Blocked", true, Waiting),
+            ("Icebox 7", "Icebox 8", true, Unknown),
+            ("Done", "Reopened", true, Open),
+            ("To do", " to  DO ", false, Open),
+            ("To do", "todo", false, Open),
+            ("Done", "Closed", false, Done),
+            ("Cancelled", "Won't do", false, Cancelled),
+            // No status is no news; one that may not be stored is unknown.
+            ("Done", "", false, Done),
+            ("Blocked", "", false, Waiting),
+            ("To do", "Ask for password=hunter2-hunter2", true, Unknown),
+        ] {
+            let (db, id) = acme();
+            let status = |status: &str| [row("Homepage", "A-1", status, "")];
+            import(&db, &id, "Plan", &status(before), 100).unwrap();
+            let shown = preview(&db, &id, "Plan", &status(after)).unwrap();
+            assert_eq!(shown.rows[0].state, state, "{before} → {after}");
+            let list = import(&db, &id, "Plan", &status(after), 200).unwrap();
+            let task = &list.tasks[0];
+            assert_eq!(task.state, state, "{before} → {after}");
+            assert_eq!(task.state_since, if moved { 200 } else { 100 }, "{after}");
+            let previous = moved.then(|| task_state(Some(before)));
+            assert_eq!(task.previous_state, previous, "{before} → {after}");
+            assert!(!format!("{list:?}{shown:?}").contains("hunter2"));
+            if after.is_empty() {
+                assert_eq!(task.status.as_deref(), Some(before));
+                assert_eq!(shown.rows[0].matched, RowMatch::Unchanged);
+            }
+        }
     }
 
     #[test]

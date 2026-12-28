@@ -39,6 +39,25 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   cargo test --manifest-path "$M" --lib eval_real_model_report -- --ignored --nocapture
 ```
 
+## Project progress timing
+
+Synthetic histories of 1,400, 15,000 and 30,000 events. Repeated views (`warm_…`)
+are answered from memory, so look at the other lines too: cold, the first read
+after a write, a result that got too old, and a range nobody looked at yet. The digests in the output stay the same when
+the figures do, so compare them before and after a change. Run it in a release
+build with nothing else busy:
+
+```sh
+MEMOPRISM_BENCH_SIZE=large \
+  cargo test --release --manifest-path "$M" --lib progress::bench::views -- --ignored --exact --nocapture
+# How long corrections and undo hold the database:
+cargo test --release --manifest-path "$M" --lib progress::bench::corrections -- --ignored --exact --nocapture
+```
+
+`MEMOPRISM_BENCH_SIZE` is `small`, `medium` or `large`. `MEMOPRISM_BENCH_NOW`
+(Unix seconds) fixes the clock, which the digests need. `MEMOPRISM_BENCH_HARD=1`
+makes every window title different and archives a project, the slowest case.
+
 ## Automated coverage
 
 - Backup and migration, including v9 fixtures, clean reopens and divergent
@@ -63,7 +82,11 @@ MEMOPRISM_TEST_MODEL_PATH=/path/to/Qwen3-4B-Instruct-2507-Q4_K_M.gguf \
   and restarts; that an exported file alone never completes anything; task list
   re-imports; one-project updates without other projects or totals; removal on
   exclusion and deletion. `progress/journey.rs` follows one example from
-  recorded windows to the review.
+  recorded windows to the review, and checks that every status a later list can
+  have is weighed the same way in the list, review and hand-off.
+- Shared measurement (`progress/snapshot.rs`): one reading for all views, a new
+  one after every write, exclusion, midnight and clock change; nothing kept that
+  was computed during a write; failures shown and retried.
 - Desktop onboarding, local model, capture controls, agents and scopes,
   approval modals, audit/export, workflow review, Now ask/search and brief, and reporting controls.
 - Extension policy, active-tab tracking, transport and automatic resume.
@@ -75,7 +98,8 @@ you, Ask, Settings, closing the window, opening it again and deleting
 everything. It checks the screen and the database after each step and saves
 pictures. A second run (`e2e/progress.e2e.ts`) follows two projects without a
 model: recorded time, a correction, a task list, a confirmed draft, the weekly
-review, a project update and undo, with restarts in between.
+review, a project update, undo and a task that is blocked again, with restarts
+in between.
 
 ```sh
 npm run test:app                 # builds the test copy first

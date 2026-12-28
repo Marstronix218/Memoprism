@@ -1,0 +1,139 @@
+--- a/apps/desktop/src-tauri/src/progress/time.rs
++++ b/apps/desktop/src-tauri/src/progress/time.rs
+@@ -1697,6 +1697,71 @@
+             work();
+             sqlite3_trace_v2(handle, 0, None, std::ptr::null_mut());
+             *Box::from_raw(count)
++        }
++    }
++
++    #[test]
++    fn audit_timings_synthetic() {
++        use crate::progress::{overview, tasks::{self,TaskRow},report};
++        use std::time::Instant;
++        fn timed<T>(label:&str, mut f:impl FnMut()->T) {
++            let mut times=Vec::new();
++            for _ in 0..5 {
++                let then=Instant::now();
++                std::hint::black_box(f());
++                times.push(then.elapsed().as_secs_f64()*1000.);
++            }
++            times.sort_by(f64::total_cmp);
++            eprintln!("AUDIT {label} median={:.1}ms min={:.1} max={:.1}",times[2],times[0],times[4]);
++        }
++        for (projects, events, days) in [(4,1400,14),(15,15000,14),(15,30000,30)] {
++            let temp=tempfile::tempdir().unwrap();
++            let db=Database::open(temp.path().join("test.sqlite3")).unwrap();
++            let mut ids=Vec::new();
++            for i in 0..projects {
++                ids.push(create_project(&db,&format!("Studio{i}"),None).unwrap().id);
++            }
++            let apps=["Figma","Preview","Notes","Cursor","Keynote","Numbers"];
++            let topics=["Pricing","Homepage","Gallery","Settings","Checkout","Signup"];
++            let daily=events/days;
++            let batch:Vec<_>=(0..events).map(|idx:i64|{
++                let day=idx%daily;
++                let start=now()-(idx/daily)*86400-1-(day+1)*21600/daily;
++                let stop=start+21600/daily;
++                let name=(idx as usize/40)%(projects+1);
++                let topic=topics[(idx as usize/17)%topics.len()];
++                let app=apps[(idx as usize/3)%apps.len()];
++                let title=if name==projects {format!("New window {}",idx%500)}else{format!("Studio{name} {topic} v{}",idx%9)};
++                (ActivityEvent{id:None,occurred_at:start,ended_at:Some(stop),duration_seconds:stop-start,app_name:app.into(),window_title:Some(title),url:None,page_title:None,search_query:None,browser_profile_id:None,source:ActivitySource::AppFocus,is_bootstrap:false},format!("evt-{idx}"))
++            }).collect();
++            db.insert_events(&batch).unwrap();
++            let then=Instant::now();
++            let first=overview::load(&db,PeriodKey::Week,now()).unwrap();
++            eprintln!("AUDIT P={projects} N={events} days={days} first_ms={:.1} total_secs={} other={} rows={}",then.elapsed().as_secs_f64()*1000.,first.totals.assigned_seconds,first.totals.unassigned_seconds,first.projects.len());
++            drop(batch);
++            let list=|| serde_json::to_vec(&overview::load(&db,PeriodKey::Week,now()).unwrap()).unwrap();
++            let detail=|| serde_json::to_vec(&overview::detail(&db,&ids[0],PeriodKey::Week,now()).unwrap()).unwrap();
++            timed("week",list);
++            timed("detail",detail);
++            for id in &ids {
++                let row=TaskRow{title:"Pricing draft".into(),source_id:Some("A-01".into()),status:Some("In progress".into()),..Default::default()};
++                tasks::import(&db,id,"Plan",&[row],now()-86400*4).unwrap();
++            }
++            timed("week_with_tasks",list);
++            timed("today_with_tasks",||overview::load(&db,PeriodKey::Today,now()).unwrap());
++            timed("detail_with_tasks",detail);
++            timed("month_with_tasks",||overview::load(&db,PeriodKey::Month,now()).unwrap());
++            timed("review_with_tasks",||report::report(&db,&report::ReportRequest{range:PeriodKey::Week,..Default::default()},now()).unwrap());
++            timed("week_plus_3_open_rows_parallel",||std::thread::scope(|s|{
++                let dashboard=s.spawn(list);
++                let mut workers=Vec::new();
++                for id in ids.iter().take(3) {
++                    let db=&db;
++                    workers.push(s.spawn(move ||overview::detail(db,id,PeriodKey::Week,now()).unwrap()));
++                }
++                for worker in workers {worker.join().unwrap();}
++                dashboard.join().unwrap()
++            }));
+         }
+     }
+ 
+--- a/apps/desktop/src-tauri/src/progress/journey.rs
++++ b/apps/desktop/src-tauri/src/progress/journey.rs
+@@ -1177,3 +1177,21 @@
+         assert_eq!(asked(now), 1, "{merged:?}");
+     }
+ }
++
++#[test]
++fn audit_reopened_task() {
++    for state in ["Blocked","In review","Waiting","Testing","Reopened","Cancelled","Done"] {
++        let db = Database::in_memory().unwrap();
++        let now = chrono::Utc::now().timestamp();
++        let acme = create_project(&db, "Acme", None).unwrap().id;
++        let rows = [listed("Pricing draft", "ACM-1")];
++        finish(&db, &acme, "Plan", &rows, now);
++        let mut updated = listed("Pricing draft","ACM-1");
++        updated.status = Some(state.to_string());
++        tasks::import(&db, &acme, "Plan", &[updated], now + 20).unwrap();
++        let handoff = report::handoff(&db, &HandoffRequest {project_id: acme.clone(), range: PeriodKey::Week, include_tasks: true, include_time: false}, now+30).unwrap();
++        let d=overview::detail(&db,&acme,PeriodKey::Week,now+30).unwrap();
++        eprintln!("CHECK state={state} open={} reviews={} approved={} snippet={:?}",d.open.len(),d.reviews.len(),handoff.approved.len(),handoff.approved.iter().map(|a| &a.change).collect::<Vec<_>>());
++        if state=="Blocked" {eprintln!("full text: {}",handoff.text);}
++    }
++}
+--- a/apps/desktop/src/pages/NowPage.test.tsx
++++ b/apps/desktop/src/pages/NowPage.test.tsx
+@@ -1263,3 +1263,15 @@
+     await waitFor(() => expect(api.predictionsDashboard).toHaveBeenCalled());
+   });
+ });
++
++it("AUDIT visible Now receives a fresh review on refocus",async()=>{
++ const progress=await api.projectsProgress("7d");
++ const load=vi.spyOn(api,"projectsProgress").mockResolvedValue({...progress,reviews:[]});
++ await renderNow();
++ await waitFor(()=>expect(load).toHaveBeenCalled());
++ const before=load.mock.calls.length;
++ load.mockResolvedValue({...progress,reviews:[{...progress.reviews[0],projectId:"prj_atlas"}]});
++ await act(async()=>{clearResourceCache("report_project_update");window.dispatchEvent(new Event('focus')); await new Promise(resolve=>setTimeout(resolve,500))});
++ console.log("AUDIT Now requests before/after",before,load.mock.calls.length);
++ expect(load.mock.calls.length).toBeGreaterThan(before);
++});
+--- a/apps/desktop/src/progress.test.tsx
++++ b/apps/desktop/src/progress.test.tsx
+@@ -626,3 +626,20 @@
+     await waitFor(() => expect(summary()).toHaveTextContent("Capture is paused, so new work isn't added until it resumes."));
+   });
+ });
++
++it("AUDIT dismissed wording after privacy cache clear", async () => {
++  const {clearResourceCache}=await import("./hooks/useResource");
++  const probe={...previewProjectsProgress("7d").reviews[0],question:"Is restricted-client.example pricing ready?"};
++  const redacted:ReviewDecision={id:"privacy-audit",projectId:probe.projectId,decision:"dismissed",text:null,decidedAt:Date.now()/1000};
++  vi.spyOn(api,"answerProgressReview").mockResolvedValue(redacted);
++  let view=render(<ReviewQueue reviews={[probe]} decisions={[]}/>);
++  fireEvent.click(screen.getByRole("button", {name:/^Review:/}));
++  fireEvent.click(screen.getByRole("button", {name:"Dismiss"}));
++  await waitFor(()=>expect(screen.queryByRole('button',{name:/^Close:/})).toBeNull());
++  view.unmount();
++  clearResourceCache("set_exclusions");
++  render(<ReviewQueue reviews={[]} decisions={[redacted]}/>);
++  fireEvent.click(screen.getByRole("button", {name:/^Show 1 earlier answer/}));
++  console.log("AUDIT text after clearing cache and remount:",document.body.textContent);
++  expect(screen.queryByText(/restricted-client\.example/)).toBeNull();
++});

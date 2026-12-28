@@ -435,6 +435,17 @@ pub(crate) fn attribute_events(
     topics: &[EventTopics],
     projects: &[Project],
 ) -> Vec<Option<usize>> {
+    attribute_some_events(events, topics, projects, |_| true)
+}
+
+/// [`attribute_events`], leaving out the events `wanted` says no to. What is
+/// learned from all events, like a site's own name in its titles, still is.
+pub(crate) fn attribute_some_events(
+    events: &[ActivityEvent],
+    topics: &[EventTopics],
+    projects: &[Project],
+    wanted: impl Fn(&ActivityEvent) -> bool,
+) -> Vec<Option<usize>> {
     // A project matches by its current name or any earlier one, since old
     // window titles still say the old name.
     let matchers = projects
@@ -455,6 +466,9 @@ pub(crate) fn attribute_events(
         .iter()
         .enumerate()
         .map(|(index, event)| {
+            if !wanted(event) {
+                return None;
+            }
             let topic = topics
                 .get(index)
                 .and_then(|topic| topic.matchable.as_deref());
@@ -497,25 +511,45 @@ pub(crate) fn attribute_events(
 /// calendar navigation views and for empty titles.
 pub(crate) fn clean_titles(events: &[ActivityEvent]) -> Vec<Option<String>> {
     let chrome = SiteChrome::learn(events);
+    let mut known: HashMap<PageText<'_>, Option<String>> = HashMap::new();
     events
         .iter()
         .map(|event| {
-            let title = [event.page_title.as_deref(), event.window_title.as_deref()]
-                .into_iter()
-                .flatten()
-                .find(|title| !title.trim().is_empty())?;
-            let host = event_host(event);
-            let segments = title_segments(title);
-            if is_navigation_view(&segments, host.as_deref()) {
-                return None;
-            }
-            let mut kept = &segments[..without_account(&segments)];
-            if let Some(host) = host.as_deref() {
-                kept = &kept[..chrome.kept(host, kept)];
-            }
-            Some(kept.join(" - ")).filter(|title| !title.is_empty())
+            known
+                .entry(page_text(event))
+                .or_insert_with(|| clean_title(event, &chrome))
+                .clone()
         })
         .collect()
+}
+
+fn clean_title(event: &ActivityEvent, chrome: &SiteChrome) -> Option<String> {
+    let title = [event.page_title.as_deref(), event.window_title.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|title| !title.trim().is_empty())?;
+    let host = event_host(event);
+    let segments = title_segments(title);
+    if is_navigation_view(&segments, host.as_deref()) {
+        return None;
+    }
+    let mut kept = &segments[..without_account(&segments)];
+    if let Some(host) = host.as_deref() {
+        kept = &kept[..chrome.kept(host, kept)];
+    }
+    Some(kept.join(" - ")).filter(|title| !title.is_empty())
+}
+
+/// An event's address, page title and window title. Many events have the
+/// same ones, and what they say is then only worked out once.
+pub(crate) type PageText<'a> = [Option<&'a str>; 3];
+
+pub(crate) fn page_text(event: &ActivityEvent) -> PageText<'_> {
+    [
+        event.url.as_deref(),
+        event.page_title.as_deref(),
+        event.window_title.as_deref(),
+    ]
 }
 
 /// Whether the event is a mail or calendar navigation view (inbox, label,
@@ -793,7 +827,11 @@ struct SiteChrome {
 impl SiteChrome {
     fn learn(events: &[ActivityEvent]) -> Self {
         let mut titles: HashMap<String, HashSet<Vec<String>>> = HashMap::new();
-        for event in events {
+        let mut known = HashSet::new();
+        for event in events
+            .iter()
+            .filter(|event| event.url.is_some() && known.insert(page_text(event)))
+        {
             let Some(host) = event_host(event) else {
                 continue;
             };
@@ -1049,6 +1087,38 @@ mod tests {
 
     fn save(id: i64, at: i64, title: &str) -> ActivityEvent {
         event(id, at, ActivitySource::EditorHistory, "Code", title, 0)
+    }
+
+    #[test]
+    fn a_repeated_page_gets_the_same_title_as_when_cleaned_alone() {
+        let page = |id: i64, url: Option<&str>, title: &str| ActivityEvent {
+            url: url.map(str::to_string),
+            page_title: (id % 2 == 0).then(|| title.to_string()),
+            ..focus(id, NOW, "Google Chrome", title, 60)
+        };
+        let hub = Some("https://hub.example.org/board");
+        let mail = Some("https://mail.example.org/u/0");
+        let events = (0..60)
+            .map(|id| match id % 7 {
+                0 => page(id, hub, "Atlas board | Example Hub"),
+                1 => page(id, hub, "Acme board | Example Hub"),
+                2 => page(id, hub, "Orion board | Example Hub"),
+                3 => page(id, None, "Atlas board | Example Hub"),
+                4 => page(id, mail, "Inbox (3) - me@example.org - Example Mail"),
+                5 => page(id, None, " "),
+                _ => page(id, mail, "Atlas plan - me@example.org - Example Mail"),
+            })
+            .collect::<Vec<_>>();
+        let chrome = SiteChrome::learn(&events);
+        let alone = events
+            .iter()
+            .map(|event| clean_title(event, &chrome))
+            .collect::<Vec<_>>();
+        assert_eq!(clean_titles(&events), alone);
+        assert_eq!(alone[0].as_deref(), Some("Atlas board"));
+        assert_eq!(alone[3].as_deref(), Some("Atlas board - Example Hub"));
+        assert_eq!((&alone[4], &alone[5]), (&None, &None));
+        assert_eq!(alone[6].as_deref(), Some("Atlas plan"));
     }
 
     fn projects(values: &[&str]) -> Vec<Project> {

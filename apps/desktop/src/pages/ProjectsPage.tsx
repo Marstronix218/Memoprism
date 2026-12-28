@@ -14,7 +14,7 @@ import { errorMessage, PageHeader, ResourceState, Segmented } from "../component
 import { updateProjectsView, useProjectsProgress, useProjectsView } from "../hooks/useProjectProgress";
 import { useNow } from "../lib/activityDetails";
 import { api } from "../lib/api";
-import { comparisonShown, periodDates, previousDates, readableDuration, REVIEW_TITLES, type ProgressSort } from "../lib/progressFormat";
+import { comparisonShown, pastOnly, periodDates, previousDates, readableDuration, REVIEW_TITLES, shownMode, type ProgressSort } from "../lib/progressFormat";
 import { projectHref } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
 import type { ProjectRecord } from "../types";
@@ -42,7 +42,7 @@ const SORT_OPTIONS: { value: ProgressSort; label: string }[] = [
  */
 export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
   const { projects } = useAppStatus();
-  const { range, mode, sort, expanded } = useProjectsView();
+  const { range, mode: chosenMode, sort, expanded } = useProjectsView();
   const time = useProjectsProgress(range);
   const [reviewing, setReviewing] = useState(false);
   const [query, setQuery] = useState("");
@@ -61,7 +61,10 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
 
   const list = useMemo(() => (projects.data ?? []).filter((project) => matches(project, query)), [projects.data, query]);
   // While another range loads, the last one stays with its own dates; after a failure it doesn't.
-  const progress = time.data && (time.data.period.range === range || !time.error) ? time.data : undefined;
+  const latest = time.data && (time.data.period.range === range || !time.failure) ? time.data : undefined;
+  const outdated = Boolean(time.failure);
+  const progress = useMemo(() => (latest && outdated ? { ...latest, projects: latest.projects.map(pastOnly) } : latest), [latest, outdated]);
+  const mode = shownMode(chosenMode, progress?.period.range ?? range);
   const switching = progress !== undefined && progress.period.range !== range;
   const rows = useMemo(() => new Map(progress?.projects.map((row) => [row.projectId, row])), [progress]);
   const names = useMemo(() => new Map(projects.data?.map((project) => [project.id, project.name])), [projects.data]);
@@ -92,6 +95,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
     previousDates: previousDates(progress.period),
     comparable: comparisonShown(progress.coverage),
     previousKnown: progress.coverage.comparison !== "unavailable",
+    outdated,
   };
   const deliverablesOf = (projectId: string) => rows.get(projectId)?.deliverables ?? [];
   const compared = (project: ProjectRecord) => (
@@ -100,7 +104,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
       project={project}
       progress={rows.get(project.id)}
       comparison={comparison}
-      loading={time.loading}
+      loading={time.loading && !time.failure}
       expanded={expanded.includes(project.id)}
       onExpand={(open) => updateProjectsView({ expanded: open ? [...expanded, project.id] : expanded.filter((id) => id !== project.id) })}
       deliverablesOf={deliverablesOf}
@@ -133,9 +137,9 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
           </>
         )}
       />
-      {progress && <ReviewQueue reviews={progress.reviews} decisions={progress.decisions} projectNames={names} />}
+      {progress && <ReviewQueue reviews={progress.reviews} decisions={progress.decisions} projectNames={names} paused={outdated} />}
       {projects.data && projects.data.length > 0 && (
-        <ComparisonSummary progress={progress} shown={shown} loading={time.loading} error={time.error} onRetry={() => void time.reload()} deliverablesOf={deliverablesOf} />
+        <ComparisonSummary progress={progress} shown={shown} failure={time.failure} onRetry={time.retry} deliverablesOf={deliverablesOf} />
       )}
       <div className="projects-toolbar">
         <TextField

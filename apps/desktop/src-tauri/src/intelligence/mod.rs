@@ -389,6 +389,17 @@ pub(crate) fn purge_derived(
     events: &[i64],
     segments: &[i64],
 ) -> AppResult<()> {
+    crate::progress::review::keeping_doubts(conn, || {
+        purge_derived_rows(conn, exclusions, events, segments)
+    })
+}
+
+fn purge_derived_rows(
+    conn: &Connection,
+    exclusions: &Exclusions,
+    events: &[i64],
+    segments: &[i64],
+) -> AppResult<()> {
     let events_json = serde_json::to_string(events)?;
     let segments_json = serde_json::to_string(segments)?;
     conn.execute(

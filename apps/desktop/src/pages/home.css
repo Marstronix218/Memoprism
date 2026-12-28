@@ -38,6 +38,7 @@
 /* Recent work: the title links to the timeline. Opening a page or app is separate. */
 .home-recent .home-block-head { align-items: center; margin-bottom: var(--space-2); }
 .home-recent .now-link { margin-left: auto; }
+.home-block > .now-error:has(+ .home-cards) { margin: 0 0 var(--space-3); }
 .recent-toggle { display: inline-flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-1-5); border: 0; border-radius: var(--radius-sm); color: var(--text-3); background: transparent; font: inherit; font-size: var(--text-xs); cursor: pointer; }
 .recent-toggle:hover { color: var(--text); background: var(--surface-tint-strong); }
 .recent-list { padding: 0; margin: 0; list-style: none; }

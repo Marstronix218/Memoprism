@@ -1,15 +1,16 @@
 import { ArrowUpRight, ChevronRight } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useProjectProgress } from "../../../hooks/useProjectProgress";
 import { api, isDesktopRuntime } from "../../../lib/api";
-import { comparisonShown, dayLabel, dueLabel, previousDates, readableDuration } from "../../../lib/progressFormat";
+import { comparisonShown, dayLabel, dueLabel, pastOnly, previousDates, readableDuration } from "../../../lib/progressFormat";
 import { projectHref } from "../../../lib/routes";
 import type { DeliverableRow, ProgressOpenItem, ProgressRange, ProjectProgressDetail, ProjectRecord } from "../../../types";
 import { DeliverableList } from "./DeliverableActions";
 import { Outcomes } from "./Outcomes";
 import { RecordedWork } from "./RecordedWork";
+import { RefreshProblem } from "./RefreshProblem";
 import { ReviewQueue } from "./ReviewQueue";
 import { WorkTypes } from "./WorkTypes";
 import "./progress.css";
@@ -32,20 +33,22 @@ export function ProjectRowDetail({ project, range, deliverablesOf }: {
   range: ProgressRange;
   deliverablesOf?: (projectId: string) => DeliverableRow[];
 }) {
-  const { data, error, loading, reload } = useProjectProgress(project.id, range);
+  const { data, failure, retry } = useProjectProgress(project.id, range);
   // Another range's figures never stand in for this one's.
-  const detail = data?.period.range === range ? data : undefined;
+  const current = data?.period.range === range ? data : undefined;
+  const outdated = Boolean(failure);
+  const detail = useMemo(() => (current && outdated ? { ...current, project: pastOnly(current.project) } : current), [current, outdated]);
   if (!detail) {
-    return error && !loading
-      ? <p className="error-message" role="alert">Couldn't load this project's recorded work: {error} <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></p>
+    return failure
+      ? <RefreshProblem shared what="Couldn't load this project's recorded work" error={failure} onRetry={retry} />
       : <p className="progress-quiet" role="status"><Spinner size={14} /> Loading recorded work…</p>;
   }
   const comparable = comparisonShown(detail.coverage);
   const { project: row } = detail;
   return (
     <div className="row-detail">
-      {error && !loading && <p className="error-message is-wide" role="alert">Couldn't refresh this project's figures: {error} <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button></p>}
-      <div className="is-wide row-review"><ReviewQueue reviews={detail.reviews} decisions={detail.decisions} /></div>
+      {failure && <RefreshProblem shared className="error-message is-wide" what="Couldn't refresh this project's figures" error={failure} since={detail.period.end} onRetry={retry} />}
+      <div className="is-wide row-review"><ReviewQueue reviews={detail.reviews} decisions={detail.decisions} paused={outdated} /></div>
       {(project.description || project.latestHeadline) && (
         <p className="detail-about">{project.description}{project.description && project.latestHeadline && " "}{project.latestHeadline && <span>Latest: {project.latestHeadline}</span>}</p>
       )}
@@ -58,7 +61,7 @@ export function ProjectRowDetail({ project, range, deliverablesOf }: {
       </DetailBlock>
       <DetailBlock title="What moved forward"><Outcomes outcomes={detail.outcomes} /></DetailBlock>
       <DetailBlock title="Still open and next">
-        <StillOpen detail={detail} />
+        {outdated ? <p className="progress-quiet">What is open can't be checked right now.</p> : <StillOpen detail={detail} />}
         <Resume project={project} app={detail.blocks[0]?.app} />
       </DetailBlock>
       <DetailBlock title="Recorded work" wide>

@@ -61,8 +61,10 @@ app was in front, and counts every moment once. To go straight to one project,
 click the arrow beside **Projects** in the sidebar and pick it from the list.
 
 1. Choose **Today**, **Last 7 days** or **Last 30 days**, then **By work type**,
-   **By deliverable** or **Week over week**. All bars share one scale. Time that
-   belongs to no project is shown separately, never added to one.
+   **By deliverable** or a comparison with the time before. All bars share one
+   scale. Time that belongs to no project is shown separately, never added to
+   one. If your latest activity can't be matched to projects, the page says so
+   and offers **Try again**.
 2. Open a row's details to see what the time and each statement rest on. Click
    a work type for the windows and pages behind it, and any outcome based on
    them. Put misplaced time in another project, deliverable or work type; the total stays
@@ -71,6 +73,8 @@ click the arrow beside **Projects** in the sidebar and pick it from the list.
 3. **Review updates** asks when something may be finished, such as a planned
    draft you exported after working on it. Nothing counts as finished until you
    say so. A confirmed draft leaves its approval open unless you tick that too.
+   If a later task list says otherwise, such as “Blocked” or “Reopened”, it no
+   longer counts as finished and Memoprism asks you again.
    The same evidence is never asked about twice.
 4. **Import a source → Task list** reads a CSV export or pasted rows from your
    tracker. Check the columns and matches before saving. Import the list again
@@ -82,7 +86,7 @@ click the arrow beside **Projects** in the sidebar and pick it from the list.
 
 Time is what this Mac recorded, not billable hours. Work away from it, and
 anything paused or excluded, is missing. Activity is kept for 30 days, so the
-last 30 days have no earlier period to compare with.
+last 30 days have no earlier period to compare with and no comparison there.
 
 ## Memoprism screenshots
 

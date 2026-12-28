@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { UndoBar } from "./components/UndoBar";
+import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
 import { offerUndo, UNDO_OFFER_MS } from "./lib/undo";
 
@@ -50,4 +51,18 @@ it("says so when it was too late", async () => {
   expect(bar.getByText("It's too late to undo that.")).toBeInTheDocument();
   expect(bar.queryByRole("button", { name: /^Undo:/ })).not.toBeInTheDocument();
   expect(reload).not.toHaveBeenCalled();
+});
+
+it("keeps the offer but not its names once those may no longer be shown", async () => {
+  const undone = vi.spyOn(api, "undoChange").mockResolvedValue(undefined);
+  render(<UndoBar />);
+  act(() => offerUndo("one", "Moved 55m to Acme.", vi.fn(), "Moved 55m to another project."));
+  offer("two", "Removed a note.");
+  act(() => { clearResourceCache("undo_change"); clearResourceCache("correct_project_time"); });
+  expect(screen.getByRole("button", { name: "Undo: Moved 55m to Acme." })).toBeInTheDocument();
+  act(() => clearResourceCache("remove_project_tasks"));
+  expect(document.body).not.toHaveTextContent("Acme");
+  expect(screen.getByRole("button", { name: "Undo: Removed a note." })).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Undo: Moved 55m to another project." })); });
+  expect(undone).toHaveBeenCalledExactlyOnceWith("one");
 });

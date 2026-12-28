@@ -170,9 +170,16 @@ time and no unrelated interruption in that app overlaps them.
 ## Where projects stand
 
 Project time, suggested deliverables, work types, states and “is this
-finished?” questions are computed from the activity already kept, each time
-they are shown. They use no model, collect nothing new and are not stored, so
-they go when that activity expires, is excluded or is deleted.
+finished?” questions are computed from the activity already kept, when
+the activity changes. They use no model, collect nothing new and are not
+stored, so they go when that activity expires, is excluded or is deleted.
+
+While the app is open, the latest result stays in its memory so that the views
+don't each measure again. It is used only while nothing in the database has
+changed, and is dropped at once when activity is excluded, purged or deleted.
+The window also drops what it was showing, such as a question's wording. If new
+activity can't be matched to projects, the views show a warning and **Try
+again** rather than old figures as if they were current.
 
 What is stored is your answers:
 
@@ -184,7 +191,9 @@ What is stored is your answers:
   subject and evidence, so the same evidence isn't asked about again. The wording
   you confirmed is project memory. What Undo needs is kept beside the answer, so
   it works after a restart. It is cleared when the memory item or the activity
-  behind it is gone.
+  behind it is gone. If a task list, blocker or AI app's update that disagreed
+  with your answer is removed, excluded or expires, only the time it disagreed is
+  kept, so the outcome isn't proposed as done again until you confirm it.
 
 These totals, names, questions and task lists are for the app's own screens. No
 agent tool returns them, and a project grant gives access to none of them.

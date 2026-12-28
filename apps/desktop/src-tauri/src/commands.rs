@@ -404,7 +404,18 @@ pub(crate) fn thread_event_topics(
     semantic: &HashMap<i64, String>,
     rules: &Exclusions,
 ) -> Vec<crate::work_threads::EventTopics> {
-    let allowed = |topic: Option<String>| topic.filter(|value| !rules.mentions_excluded(value));
+    // Few topics, many events: each is only looked up in the exclusions once.
+    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut allowed = |topic: Option<String>| {
+        topic.filter(|value| match known.get(value) {
+            Some(allowed) => *allowed,
+            None => {
+                let allowed = !rules.mentions_excluded(value);
+                known.insert(value.clone(), allowed);
+                allowed
+            }
+        })
+    };
     history
         .iter()
         .map(|event| {
@@ -1272,11 +1283,10 @@ fn with_undo(mut value: Value, undo: Option<String>) -> AppResult<Value> {
 /// Takes back one of the last few one-click removals, by the `undoId` its
 /// command returned. Under the policy lock, like the removal.
 #[tauri::command]
-pub fn undo_change(undo_id: String, state: State<'_, AppState>) -> AppResult<()> {
+pub async fn undo_change(undo_id: String, state: State<'_, AppState>) -> AppResult<()> {
     let change = state.undo.take(&undo_id)?;
-    state
-        .mcp
-        .with_policy_write(|| crate::undo::restore(&state.db, &change, unix_now()))
+    let (db, hub) = (state.db.clone(), state.mcp.clone());
+    blocking(move || hub.with_policy_write(|| crate::undo::restore(&db, &change, unix_now()))).await
 }
 
 #[tauri::command]

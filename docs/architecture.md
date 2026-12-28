@@ -16,6 +16,7 @@ hosted backend.
 | `project_resources.rs` | Rust core | Notes, pasted text, imported text files, folder and link references attached to a project; limits, secrets denylist, refresh and removal |
 | `project_agents.rs` | Rust core | Per-project agent access (read and report), allowlist edits, and the side-effect-free preview of what an agent would receive |
 | `intelligence/` | Rust core | Evidence loading, work sessions, validated session summaries, project memory lifecycle, project understanding, scoped search, briefs and agent context |
+| `progress/` | Rust core | Project time, deliverables, task lists, questions about finished work, review and hand-off for the app's own screens. `snapshot.rs` measures once per state of the database for all of them; `review.rs` alone decides whether a confirmed outcome still holds |
 | `mcp/` | Rust core | Tool catalog, wire framing, consent evaluation, storage, payload minimization, audit and Unix transport |
 | `commands.rs` (`search_work`) | Rust core | Local, model-free search over activity, on-device screen summaries, approved facts and decisions, and Memory for Now; honors exclusions, strips URL query strings, applies the same redaction as chat |
 | `bin/memoprism-mcp.rs` | Separate binary | MCP stdio server, forwarding to Memoprism on its protected Unix socket |

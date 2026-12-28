@@ -18,6 +18,10 @@ pub enum AppError {
     /// starts with `conflict:` so the app can tell it apart.
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Recent activity could not be matched to projects, so figures and
+    /// questions built on it would be out of date: none are returned.
+    #[error("Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again.")]
+    ProgressOutOfDate(#[source] Box<AppError>),
 }
 
 pub type AppResult<T> = Result<T, AppError>;

@@ -909,6 +909,7 @@ fn prune_backups(dir: &Path, keep: usize) -> AppResult<()> {
 pub struct Database {
     connection: Mutex<Connection>,
     session_refresh: Mutex<()>,
+    progress: crate::progress::snapshot::Cache,
     path: PathBuf,
 }
 
@@ -958,6 +959,7 @@ impl Database {
         let db = Self {
             connection: Mutex::new(connection),
             session_refresh: Mutex::new(()),
+            progress: Default::default(),
             path,
         };
         db.migrate(migrations)?;
@@ -967,7 +969,9 @@ impl Database {
 
     /// Best effort: folds the write-ahead log into the database and empties
     /// it, so pages of just-deleted content do not remain in the `-wal` file.
+    /// Nor does what project progress keeps of it in memory.
     pub(crate) fn checkpoint_truncate(&self) {
+        self.progress.forget();
         let _ = self
             .conn()
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
@@ -979,6 +983,7 @@ impl Database {
         let db = Self {
             connection: Mutex::new(connection),
             session_refresh: Mutex::new(()),
+            progress: Default::default(),
             path: PathBuf::from(":memory:"),
         };
         db.migrate(MIGRATIONS)?;
@@ -996,6 +1001,12 @@ impl Database {
         self.session_refresh
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What project progress keeps of this database in memory. Whatever
+    /// deletes or excludes activity has to make it forget once committed.
+    pub(crate) fn progress(&self) -> &crate::progress::snapshot::Cache {
+        &self.progress
     }
 
     fn migrate(&self, migrations: &[&str]) -> AppResult<()> {
@@ -1195,6 +1206,7 @@ impl Database {
 
     pub fn save_settings(&self, settings: &Settings) -> AppResult<()> {
         self.set_setting("settings", settings)?;
+        self.progress.forget();
         crate::intelligence::personal_facts::drop_excluded(
             &self.conn(),
             &Exclusions::from_settings(settings),
@@ -1219,6 +1231,8 @@ impl Database {
             || settings.excluded_time_windows != before.excluded_time_windows;
         if !dismissed && !excluded {
             write_settings(&conn, &settings)?;
+            drop(conn);
+            self.progress.forget();
             return Ok(result);
         }
         let tx = conn.transaction()?;
@@ -1235,6 +1249,8 @@ impl Database {
             )?;
         }
         tx.commit()?;
+        drop(conn);
+        self.progress.forget();
         Ok(result)
     }
 
@@ -1261,10 +1277,14 @@ impl Database {
             }
         }
         let exclusions = Exclusions::from_settings(&settings);
-        match exclusions.apply(event) {
-            Some(event) => upsert_event(&conn, &event, fingerprint),
-            None => Ok(false),
-        }
+        let Some(event) = exclusions.apply(event) else {
+            return Ok(false);
+        };
+        let stored = upsert_event(&conn, &event, fingerprint)?;
+        drop(conn);
+        // Out of date now, and a view may not ask again for hours.
+        self.progress.forget();
+        Ok(stored)
     }
 
     /// Batch form of [`Self::insert_event`]; exclusions are read once.
@@ -1287,6 +1307,8 @@ impl Database {
             }
         }
         transaction.commit()?;
+        drop(conn);
+        self.progress.forget();
         Ok(inserted)
     }
 
@@ -1350,6 +1372,8 @@ impl Database {
         crate::progress::tasks::purge_in(&tx, exclusions)?;
         crate::progress::review::purge_in(&tx, exclusions)?;
         tx.commit()?;
+        drop(conn);
+        self.progress.forget();
         Ok(matches.counts())
     }
 
@@ -1453,6 +1477,9 @@ impl Database {
             crate::intelligence::memory_store::expire_agent_reports(&conn, cutoff)?;
         if purged > 0 || expired_reports > 0 {
             crate::intelligence::reconcile(&conn)?;
+            drop(conn);
+            // Only then: this runs every few seconds.
+            self.progress.forget();
         }
         Ok(purged)
     }
@@ -1613,6 +1640,8 @@ impl Database {
         // the same transaction, before a later refresh could list them again.
         crate::project_registry::sync_in(&tx)?;
         tx.commit()?;
+        drop(conn);
+        self.progress.forget();
         Ok(())
     }
 
@@ -2135,6 +2164,7 @@ impl Database {
         }
         tx.commit()?;
         drop(conn);
+        self.progress.forget();
         self.ensure_defaults()
     }
 
@@ -4438,6 +4468,7 @@ mod tests {
         let db = Database {
             connection: Mutex::new(connection),
             session_refresh: Mutex::new(()),
+            progress: Default::default(),
             path: PathBuf::from(":memory:"),
         };
 

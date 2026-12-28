@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import { ProjectUpdateDialog } from "./ProjectUpdateDialog";
@@ -94,5 +94,43 @@ describe("project update", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The project changed.");
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(text().value).toContain("Update for Portfolio Website"));
+  });
+
+  it("prepares the text again when the project changes while it is open", async () => {
+    open();
+    await waitFor(() => expect(text().value).not.toBe(""));
+    expect(text().value).not.toContain("Approved updates");
+    await act(async () => { await confirmDraft(); });
+    await waitFor(() => expect(text().value).toContain("Approved updates"));
+    expect(text().value.match(/Case study draft finished/g)).toHaveLength(1);
+  });
+
+  it("drops the prepared text when a task list is removed, and keeps nothing to copy if it can't prepare another", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("checkbox", { name: "My imported task list" }));
+    await waitFor(() => expect(text().value).toContain("Finish case study draft"));
+    const load = vi.spyOn(api, "progressHandoff").mockRejectedValue(new Error("Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again."));
+    await act(async () => { await api.removeProjectTasks("prj_portfolio", "Launch plan"); });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't prepare the update: Memoprism couldn't match your latest activity to your projects.");
+    expect(document.body).not.toHaveTextContent("Finish case study draft");
+    expect(text()).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Copy update" })).toBeDisabled();
+    load.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(text().value).toContain("Update for Portfolio Website"));
+    expect(text().value).not.toContain("Finish case study draft");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("warns that edited text may hold what was removed since", async () => {
+    open();
+    await waitFor(() => expect(text().value).not.toBe(""));
+    fireEvent.change(text(), { target: { value: "My own words" } });
+    await act(async () => { await api.removeProjectTasks("prj_portfolio", "Launch plan"); });
+    expect(await screen.findByText(/holds nothing you have since removed or excluded/)).toBeVisible();
+    expect(text()).toHaveValue("My own words");
+    fireEvent.click(await screen.findByRole("button", { name: "Replace my edits" }));
+    expect(screen.queryByText(/holds nothing you have since/)).not.toBeInTheDocument();
+    expect(text().value).toContain("Update for Portfolio Website");
   });
 });

@@ -2,7 +2,8 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
 };
 
 use chrono::TimeZone;
@@ -16,17 +17,22 @@ use super::{
     period::midnight,
     projects_in,
     report::spoken,
-    Period, ProjectRef, WorkType,
+    snapshot::{self, Revision},
+    Period, PeriodKey, ProjectRef, WorkType,
 };
 use crate::{
     agent::normalize::canonical_app_name,
     db::{map_activity, read_settings, Database},
     error::{AppError, AppResult},
     exclusions::{event_interval, same_app, Exclusions},
-    intelligence::{dates::ACTIVITY_DAYS, evidence::EvidenceSet, memory_store::tombstone_secret},
+    intelligence::{
+        dates::ACTIVITY_DAYS,
+        evidence::{EvidenceItem, EvidenceKind, EvidenceSet},
+        memory_store::tombstone_secret,
+    },
     models::{ActivityEvent, ActivitySource, Settings},
     projects::Project,
-    work_threads::{attribute_events, normalized_words},
+    work_threads::{attribute_some_events, normalized_words},
 };
 
 /// A stretch of one event that no other event claims, inside the period.
@@ -157,7 +163,7 @@ pub(super) const SITTING_GAP_SECONDS: i64 = 5 * 60;
 const GLANCE_SECONDS: i64 = 60;
 /// Suggestions rest on everything retained. Activity is kept
 /// [`ACTIVITY_DAYS`]; a day more covers a clock change.
-const EVIDENCE_SECONDS: i64 = (ACTIVITY_DAYS + 1) * 86_400;
+pub(super) const EVIDENCE_SECONDS: i64 = (ACTIVITY_DAYS + 1) * 86_400;
 /// A paused or switched-off share of either range (one in this many seconds)
 /// that makes the comparison partial: about a working day of a week.
 const PAUSED_SHARE: i64 = 20;
@@ -166,18 +172,19 @@ const UNTITLED_SECONDS: i64 = 5 * 60;
 
 // ---------------------------------------------------------------- reading
 
-/// One recorded, allowed event with the work it belongs to.
+/// One recorded, allowed event with the work it belongs to. Its texts are
+/// shared with the other events that have the same ones.
 #[derive(Debug, Clone)]
 struct Recording {
     id: i64,
     start: i64,
     end: i64,
-    app: String,
+    app: Arc<str>,
     focus: bool,
-    title: Option<String>,
-    file: Option<(String, FileKind)>,
+    title: Option<Arc<str>>,
+    file: Option<Arc<(String, FileKind)>>,
     place: Place,
-    session_id: Option<String>,
+    session_id: Option<Arc<str>>,
     /// Index into [`Recorded::projects`].
     project: Option<usize>,
     /// The user said which project it belongs to, or that it has none.
@@ -221,59 +228,111 @@ pub(super) struct Recorded {
     deliverables: HashMap<usize, Catalog>,
     /// Every stored foreground interval, also what is excluded by now: that
     /// something was recorded, not what.
-    intervals: Vec<(i64, i64)>,
+    pub(super) intervals: Vec<(i64, i64)>,
     /// Start, seconds, app and whether it has a title, of allowed focus
     /// events. Browsers are left out: their titles are withheld on purpose
     /// when a window may be private.
-    titled: Vec<(i64, i64, String, bool)>,
+    titled: Vec<(i64, i64, Arc<str>, bool)>,
 }
 
-/// An event's session and corrections as stored.
-#[derive(Debug, Clone, Default)]
-struct Matched {
-    session: Option<String>,
-    direct: bool,
+/// A work session as stored.
+#[derive(Debug, Default)]
+struct Session {
+    id: Arc<str>,
     key: Option<String>,
     /// A moved session: its project, or none.
     moved: Option<Option<String>>,
+}
+
+/// An event's session, if it belongs to one, and whether it matched itself.
+type Member = (Arc<Session>, bool);
+
+/// An event's corrections as stored.
+#[derive(Debug, Default)]
+struct Said {
     /// A corrected event: its project, or none.
     project: Option<Option<String>>,
     said: Option<Option<String>>,
     work_type: Option<WorkType>,
 }
 
-/// What [`matched`] needs from the database, so that the lock is released
+impl Said {
+    fn is_anything(&self) -> bool {
+        self.project.is_some() || self.said.is_some() || self.work_type.is_some()
+    }
+}
+
+/// What [`resolve`] needs from the database, so that the lock is released
 /// before the work.
-struct Stored {
+pub(super) struct Stored {
     now: i64,
     rules: Exclusions,
     projects: Vec<ProjectRef>,
     archived: Vec<Project>,
     events: Vec<ActivityEvent>,
-    matched: HashMap<i64, Matched>,
+    /// By event id, like `said`: most events have a session, few a correction.
+    members: HashMap<i64, Member>,
+    said: HashMap<i64, Said>,
     saved: Saved,
     secret: String,
 }
 
-/// Events that take time and overlap `[?1, ?2)`, with their sessions and
-/// corrections. An interruption belongs to no project. An event in more than
-/// one session counts for the one that knows most.
+/// Events that take time and overlap `[?1, ?2)`, with their corrections.
+/// Nearly everything stored is in range, so it is read in the order it is
+/// stored in: an index would only add a lookup and a sort.
 const EVENTS_SQL: &str = "
   SELECT a.id,a.occurred_at,a.ended_at,a.duration_seconds,a.app_name,a.window_title,a.url,
          a.page_title,a.search_query,a.browser_profile_id,a.source,a.is_bootstrap,
-         e.session_id,e.attribution='direct',s.project_key,
-         o.session_id IS NOT NULL,o.project_id,
          COALESCE(c.project_set,0),c.project_id,COALESCE(c.deliverable_set,0),c.deliverable_id,c.work_type
-  FROM activity_events a
-  LEFT JOIN work_session_events e ON e.event_id=a.id AND e.attribution<>'interruption'
-  LEFT JOIN work_sessions s ON s.id=e.session_id
-  LEFT JOIN work_session_overrides o ON o.session_id=e.session_id
+  FROM activity_events a NOT INDEXED
   LEFT JOIN activity_corrections c ON c.event_id=a.id
   WHERE a.source IN ('app_focus','chrome_extension') AND a.occurred_at<?2
     AND COALESCE(a.ended_at,a.occurred_at+MAX(a.duration_seconds,0))>?1
-  ORDER BY a.id,s.project_key IS NULL,e.attribution DESC,e.session_id";
+  ORDER BY a.id";
 
-fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> {
+/// The session each event belongs to. An interruption belongs to none. An
+/// event in more than one session counts for the one that knows most. Read
+/// session by session, so each is only made once.
+fn members(conn: &Connection) -> AppResult<HashMap<i64, Member>> {
+    let mut statement = conn.prepare(
+        "SELECT s.id,e.event_id,e.attribution='direct',s.project_key,o.session_id IS NOT NULL,
+                o.project_id
+         FROM work_sessions s
+         LEFT JOIN work_session_overrides o ON o.session_id=s.id
+         CROSS JOIN work_session_events e ON e.session_id=s.id
+         WHERE e.attribution<>'interruption'",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut members: HashMap<i64, Member> = HashMap::new();
+    let mut last: Option<Arc<Session>> = None;
+    let order = |(session, direct): &Member| (session.key.is_none(), !direct, session.id.clone());
+    while let Some(row) = rows.next()? {
+        let id = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        let session = match last.take().filter(|session| *session.id == *id) {
+            Some(session) => session,
+            None => Arc::new(Session {
+                id: id.into(),
+                key: row.get(3)?,
+                moved: if row.get(4)? { Some(row.get(5)?) } else { None },
+            }),
+        };
+        last = Some(session.clone());
+        let member = (session, row.get(2)?);
+        match members.entry(row.get(1)?) {
+            Entry::Vacant(entry) => {
+                entry.insert(member);
+            }
+            Entry::Occupied(mut entry) if order(&member) < order(entry.get()) => {
+                entry.insert(member);
+            }
+            Entry::Occupied(_) => {}
+        }
+    }
+    Ok(members)
+}
+
+/// Everything that takes time after `from`, with what it is matched to.
+pub(super) fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> {
     let rules = Exclusions::from_settings(&read_settings(conn)?);
     let projects = projects_in(conn)?;
     let archived = if projects
@@ -295,15 +354,11 @@ fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> {
         Vec::new()
     };
     let mut events: Vec<ActivityEvent> = Vec::new();
-    let mut matched = HashMap::new();
+    let mut said = HashMap::new();
     {
         let mut statement = conn.prepare(EVENTS_SQL)?;
         let mut rows = statement.query([from, now])?;
         while let Some(row) = rows.next()? {
-            let id: i64 = row.get(0)?;
-            if events.last().is_some_and(|event| event.id == Some(id)) {
-                continue;
-            }
             events.push(map_activity(row)?);
             let answer = |set: usize| -> rusqlite::Result<Option<Option<String>>> {
                 Ok(if row.get(set)? {
@@ -312,20 +367,16 @@ fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> {
                     None
                 })
             };
-            matched.insert(
-                id,
-                Matched {
-                    session: row.get(12)?,
-                    direct: row.get::<_, Option<bool>>(13)?.unwrap_or_default(),
-                    key: row.get(14)?,
-                    moved: answer(15)?,
-                    project: answer(17)?,
-                    said: answer(19)?,
-                    work_type: row
-                        .get::<_, Option<String>>(21)?
-                        .and_then(|value| WorkType::parse(&value)),
-                },
-            );
+            let corrected = Said {
+                project: answer(12)?,
+                said: answer(14)?,
+                work_type: row
+                    .get::<_, Option<String>>(16)?
+                    .and_then(|value| WorkType::parse(&value)),
+            };
+            if corrected.is_anything() {
+                said.insert(row.get(0)?, corrected);
+            }
         }
     }
     Ok(Stored {
@@ -336,28 +387,79 @@ fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> {
         projects,
         archived,
         events,
-        matched,
+        members: members(conn)?,
+        said,
     })
 }
 
-/// Everything retained, read on `conn` (also inside a transaction).
+/// [`recording`] on `conn`, inside the transaction that rests on it.
 pub(super) fn recorded(conn: &Connection, now: i64) -> AppResult<Recorded> {
     Ok(resolve(read(conn, now - EVIDENCE_SECONDS, now)?))
 }
 
-fn resolve(stored: Stored) -> Recorded {
+/// What one kind of window says about the work in it. The same app shows the
+/// same title for many events, so each is only looked at once.
+struct Seen {
+    app: Arc<str>,
+    browser: bool,
+    /// `None` also when it names something excluded.
+    title: Option<Arc<str>>,
+    file: Option<Arc<(String, FileKind)>>,
+    file_kind: Option<FileKind>,
+    place: Place,
+    /// By project, whose own name says nothing about the kind of work.
+    work_types: HashMap<Option<usize>, WorkType>,
+}
+
+/// What [`Seen`] depends on: app, title, page and whether it is a search.
+type Window<'a> = (&'a str, Option<&'a str>, Option<&'a str>, bool);
+
+fn window(item: &EvidenceItem) -> Window<'_> {
+    (
+        &item.app,
+        item.title.as_deref(),
+        item.url.as_deref(),
+        item.kind == EvidenceKind::Search,
+    )
+}
+
+impl Seen {
+    fn new(item: &EvidenceItem, rules: &Exclusions) -> Self {
+        let place = classify::place(item);
+        let title = item
+            .title
+            .as_deref()
+            .filter(|title| !rules.mentions_excluded(title));
+        let file = item
+            .title
+            .as_deref()
+            .and_then(|title| classify::file_in(title, place));
+        Self {
+            app: item.app.as_str().into(),
+            browser: classify::is_browser(&item.app),
+            title: title.map(Arc::from),
+            file_kind: file.as_ref().map(|(_, kind)| *kind),
+            file: file.filter(|_| title.is_some()).map(Arc::new),
+            place,
+            work_types: HashMap::new(),
+        }
+    }
+}
+
+/// Matches what was read to projects and deliverables. Needs no database.
+pub(super) fn resolve(stored: Stored) -> Recorded {
     let Stored {
         now,
         rules,
         projects,
         archived,
         events,
-        matched,
+        members: in_sessions,
+        said: corrections,
         saved,
         secret,
     } = stored;
     let intervals = events.iter().map(event_interval).collect();
-    let set = EvidenceSet::from_parts(events, Vec::new(), &rules);
 
     let by_id = projects
         .iter()
@@ -370,24 +472,58 @@ fn resolve(stored: Stored) -> Recorded {
             by_key.entry(key).or_insert(index);
         }
     }
+    let project_of = |event: i64| {
+        let session = in_sessions.get(&event).map(|(session, _)| session);
+        // The user's word comes first, for one event before its session, and
+        // also for a project archived since.
+        let answer = [
+            corrections
+                .get(&event)
+                .and_then(|corrected| corrected.project.as_ref()),
+            session.and_then(|session| session.moved.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|answer| match answer {
+            None => Some(None),
+            Some(id) => by_id.get(id.as_str()).map(|index| Some(*index)),
+        });
+        let in_session = session
+            .and_then(|session| by_key.get(session.key.as_deref()?))
+            .copied();
+        (answer, in_session)
+    };
     // Sessions leave the work of archived projects unassigned. It still is
     // that project's, so its own words claim it here, and nothing else's.
-    let archived_match = if archived.is_empty() {
-        vec![None; set.events.len()]
+    // Only that needs to know what the events are about.
+    let (set, archived_match) = if archived.is_empty() {
+        let set = EvidenceSet::without_topics(events, &rules);
+        let none = vec![None; set.events.len()];
+        (set, none)
     } else {
-        attribute_events(&set.events, &set.topics, &archived)
+        let set = EvidenceSet::from_parts(events, Vec::new(), &rules);
+        let open = |event: &ActivityEvent| {
+            event
+                .id
+                .is_some_and(|id| matches!(project_of(id), (None, None)))
+        };
+        let found = attribute_some_events(&set.events, &set.topics, &archived, open);
+        (set, found)
     };
 
-    let mut allowed: HashMap<String, bool> = HashMap::new();
+    let mut seen: HashMap<Window<'_>, Seen> = HashMap::new();
     let own = projects.iter().map(own_words).collect::<Vec<_>>();
     let nobody = HashSet::new();
+    let unsaid = Said::default();
     let mut titled = Vec::new();
     let mut events = Vec::with_capacity(set.items.len());
-    for (index, item) in set.items.into_iter().enumerate() {
-        let event = &set.events[index];
+    for ((item, event), in_archived) in set.items.iter().zip(&set.events).zip(archived_match) {
+        let seen = seen
+            .entry(window(item))
+            .or_insert_with(|| Seen::new(item, &rules));
         let focus = event.source == ActivitySource::AppFocus;
         let end = item.ended_at.min(now);
-        if focus && !classify::is_browser(&item.app) {
+        if focus && !seen.browser {
             let has_title = [&event.window_title, &event.page_title]
                 .into_iter()
                 .flatten()
@@ -395,66 +531,48 @@ fn resolve(stored: Stored) -> Recorded {
             titled.push((
                 item.occurred_at,
                 end - item.occurred_at,
-                item.app.clone(),
+                seen.app.clone(),
                 has_title,
             ));
         }
-        let matched = matched.get(&item.event_id).cloned().unwrap_or_default();
-        // The user's word comes first, for one event before its session, and
-        // also for a project archived since.
-        let answer = [&matched.project, &matched.moved]
-            .into_iter()
-            .flatten()
-            .find_map(|answer| match answer {
-                None => Some(None),
-                Some(id) => by_id.get(id.as_str()).map(|index| Some(*index)),
-            });
-        let in_session = matched
-            .key
-            .as_deref()
-            .and_then(|key| by_key.get(key))
-            .copied();
-        let in_archived = archived_match[index]
+        let (answer, in_session) = project_of(item.event_id);
+        let corrected = corrections.get(&item.event_id).unwrap_or(&unsaid);
+        let member = in_sessions.get(&item.event_id);
+        let in_archived = in_archived
             .and_then(|found| by_id.get(archived[found].id.as_str()))
             .copied();
         let project = answer.unwrap_or_else(|| in_session.or(in_archived));
-        let place = classify::place(&item);
-        let file = item
-            .title
-            .as_deref()
-            .and_then(|title| classify::file_in(title, place));
-        let own = project.map_or(&nobody, |project| &own[project]);
-        let work_type = matched.work_type.unwrap_or_else(|| {
-            let kind = file.as_ref().map(|(_, kind)| *kind);
-            classify::work_type(place, kind, item.title.as_deref(), own)
-        });
-        let title = item.title.filter(|title| {
-            if let Some(known) = allowed.get(title) {
-                return *known;
-            }
-            let fine = !rules.mentions_excluded(title);
-            allowed.insert(title.clone(), fine);
-            fine
+        let work_type = corrected.work_type.unwrap_or_else(|| {
+            *seen.work_types.entry(project).or_insert_with(|| {
+                let own = project.map_or(&nobody, |project| &own[project]);
+                classify::work_type(seen.place, seen.file_kind, item.title.as_deref(), own)
+            })
         });
         events.push(Recording {
             id: item.event_id,
             start: item.occurred_at,
             end,
-            app: item.app,
+            app: seen.app.clone(),
             focus,
-            file: file.filter(|_| title.is_some()),
-            title,
-            place,
-            session_id: matched.session,
+            title: seen.title.clone(),
+            file: seen.file.clone(),
+            place: seen.place,
+            session_id: member.map(|(session, _)| session.id.clone()),
             project,
             explicit: answer.is_some(),
-            direct: answer.is_some() || in_session.is_none() || matched.direct,
-            corrected: answer.is_some() || matched.said.is_some() || matched.work_type.is_some(),
-            said: matched.said,
+            direct: answer.is_some()
+                || in_session.is_none()
+                || member.is_some_and(|(_, direct)| *direct),
+            corrected: answer.is_some()
+                || corrected.said.is_some()
+                || corrected.work_type.is_some(),
+            said: corrected.said.clone(),
             work_type,
             deliverable_id: None,
         });
     }
+    drop(seen);
+    drop(set);
 
     let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
@@ -470,7 +588,7 @@ fn resolve(stored: Stored) -> Recorded {
                 let event = &events[index];
                 Piece {
                     title: event.title.as_deref(),
-                    file: event.file.as_ref(),
+                    file: event.file.as_deref(),
                     app: &event.app,
                     place: event.place,
                     start: event.start,
@@ -629,16 +747,41 @@ impl Sum {
     }
 }
 
-/// Measures both ranges of `period` with one query over their events.
+/// Time over the local range `range`, from the one recording every view of
+/// this state of the database shares. Never call it holding the connection.
+pub(crate) fn shared(db: &Database, range: PeriodKey, now: i64) -> AppResult<Arc<TimeReport>> {
+    Ok(snapshot::measured(db, now)?.report(range))
+}
+
+/// Everything retained, matched to projects and deliverables, and the state
+/// of the database it is from. A change that rests on it is made in a later
+/// transaction, once [`Revision::is_current`] says so there.
+pub(super) fn recording(db: &Database, now: i64) -> AppResult<(Arc<Recorded>, Revision)> {
+    let snapshot = snapshot::measured(db, now)?;
+    Ok((snapshot.recorded.clone(), snapshot.revision))
+}
+
+/// Measures both ranges of `period` on their own: what [`shared`] has to
+/// agree with.
+#[cfg(test)]
 pub(crate) fn measure(db: &Database, period: &Period, now: i64) -> AppResult<TimeReport> {
-    let end = period.end.min(now);
     let from = period.previous_start.min(now - EVIDENCE_SECONDS);
     let (stored, settings) = {
         let conn = db.conn();
         (read(&conn, from, now)?, read_settings(&conn)?)
     };
-    let recorded = resolve(stored);
-    let coverage = coverage(&recorded, &settings, period, now, &chrono::Local);
+    Ok(report(&resolve(stored), &settings, period, now))
+}
+
+/// Both ranges of `period`, out of everything recorded.
+pub(super) fn report(
+    recorded: &Recorded,
+    settings: &Settings,
+    period: &Period,
+    now: i64,
+) -> TimeReport {
+    let end = period.end.min(now);
+    let coverage = coverage(recorded, settings, period, now, &chrono::Local);
 
     let current = claimed(&recorded.events, period.start, end);
     let previous = claimed(
@@ -726,32 +869,32 @@ pub(crate) fn measure(db: &Database, period: &Period, now: i64) -> AppResult<Tim
             let event = &recorded.events[index];
             Slice {
                 event_id: event.id,
-                session_id: event.session_id.clone(),
+                session_id: event.session_id.as_deref().map(str::to_string),
                 project_id: event
                     .project
                     .map(|project| recorded.projects[project].id.clone()),
                 start,
                 end,
-                app: event.app.clone(),
+                app: event.app.to_string(),
                 title: event
                     .title
                     .as_deref()
                     .map(|title| without_app(title, &event.app)),
-                file_name: event.file.as_ref().map(|(name, _)| name.clone()),
+                file_name: event.file.as_ref().map(|file| file.0.clone()),
                 work_type: event.work_type,
                 deliverable_id: event.deliverable_id.clone(),
                 corrected: event.corrected,
             }
         })
         .collect();
-    Ok(TimeReport {
+    TimeReport {
         period: *period,
         projects,
         unassigned_seconds: unassigned.now,
         previous_unassigned_seconds: unassigned.before,
         slices,
         coverage,
-    })
+    }
 }
 
 /// "Pricing v3 - Figma" without the "- Google Chrome" its window adds.
@@ -817,7 +960,21 @@ where
             .unwrap_or_default()
     };
     let end = period.end.min(now);
-    let since = recorded.intervals.iter().map(|(start, _)| *start).min();
+    // Something older may still be stored, for the longest range.
+    let oldest = period.previous_start.min(now - EVIDENCE_SECONDS);
+    let intervals = recorded
+        .intervals
+        .iter()
+        .copied()
+        .filter(|(_, end)| *end > oldest)
+        .collect::<Vec<_>>();
+    let titled = || {
+        recorded
+            .titled
+            .iter()
+            .filter(|(start, seconds, ..)| start + seconds > oldest)
+    };
+    let since = intervals.iter().map(|(start, _)| *start).min();
     let paused = paused_seconds(settings, period.start, end);
     let previous_paused = paused_seconds(settings, period.previous_start, period.previous_end);
 
@@ -826,7 +983,7 @@ where
         for day in first.iter_days().take_while(|day| *day < today) {
             let start = midnight(zone, day);
             let next = midnight(zone, day.succ_opt().unwrap_or(day));
-            if start > since && !overlaps(&recorded.intervals, start, next) {
+            if start > since && !overlaps(&intervals, start, next) {
                 empty_days.push(start);
             }
         }
@@ -840,7 +997,7 @@ where
                 "Memoprism keeps activity for {ACTIVITY_DAYS} days, so there is nothing to compare this range with."
             )),
         )
-    } else if !overlaps(&recorded.intervals, from, to) {
+    } else if !overlaps(&intervals, from, to) {
         (
             Comparison::Unavailable,
             Some(match since {
@@ -879,9 +1036,7 @@ where
 
     // The latest work decides: permission may have been lost in between. One
     // app may simply have no window titles, unless nothing ever had one.
-    let latest = recorded
-        .titled
-        .iter()
+    let latest = titled()
         .rev()
         .take_while(|(start, _, _, has_title)| !has_title && *start >= period.start)
         .collect::<Vec<_>>();
@@ -894,7 +1049,7 @@ where
         .map(|(_, _, app, _)| app)
         .collect::<HashSet<_>>();
     let titles_missing = untitled >= UNTITLED_SECONDS
-        && (apps.len() >= 2 || recorded.titled.iter().all(|(.., has_title)| !has_title));
+        && (apps.len() >= 2 || titled().all(|(.., has_title)| !has_title));
     Coverage {
         recorded_since: since,
         collection_enabled: settings.collection_enabled,
@@ -1038,6 +1193,7 @@ mod tests {
             PeriodKey,
         },
         project_registry::{create_project, set_project_status},
+        work_threads::attribute_events,
     };
 
     const MINUTE: i64 = 60;
@@ -1058,7 +1214,7 @@ mod tests {
     }
 
     fn report(db: &Database, range: PeriodKey) -> TimeReport {
-        refresh(db, now());
+        refresh(db, now()).unwrap();
         let report = measure(db, &Period::local(range, now()), now()).unwrap();
         check(&report);
         report
@@ -1236,7 +1392,7 @@ mod tests {
             utc("2026-10-24T07:30:00Z"),
             HOUR,
         );
-        refresh(&db, now);
+        refresh(&db, now).unwrap();
         let period = Period::at(PeriodKey::Today, &zone.timestamp_opt(now, 0).unwrap());
         let report = measure(&db, &period, now).unwrap();
         check(&report);
@@ -1654,7 +1810,7 @@ mod tests {
                     .unwrap();
                 }
             }
-            refresh(&db, now());
+            refresh(&db, now()).unwrap();
             let period = Period {
                 start: at(1, 0, 0),
                 ..Period::local(PeriodKey::Today, now())
@@ -1667,6 +1823,294 @@ mod tests {
                 "seed {seed}"
             );
             assert_eq!(measured, measure(&db, &period, now()).unwrap());
+        }
+    }
+
+    /// An event as [`straightforward`] and [`resolve`] both have to see it.
+    type Seen = (
+        (i64, i64, i64, String, bool),
+        (Option<String>, Option<(String, FileKind)>, Place, WorkType),
+        (Option<String>, Option<String>, bool, bool),
+        (Option<Option<String>>, bool),
+    );
+
+    /// What [`resolve`] works out for each event, one at a time: with one
+    /// query over everything, topics for all, and nothing remembered.
+    fn straightforward(conn: &Connection, from: i64, now: i64) -> Vec<Seen> {
+        let rules = Exclusions::from_settings(&read_settings(conn).unwrap());
+        let projects = projects_in(conn).unwrap();
+        let archived = crate::project_registry::entries_in(conn)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.status == "archived" && !rules.mentions_excluded(&entry.name))
+            .map(|entry| Project {
+                id: entry.id,
+                name: entry.name,
+                aliases: entry.aliases,
+                associations: entry.associations,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let mut statement = conn
+            .prepare(
+                "SELECT a.id,a.occurred_at,a.ended_at,a.duration_seconds,a.app_name,a.window_title,
+                   a.url,a.page_title,a.search_query,a.browser_profile_id,a.source,a.is_bootstrap,
+                   e.session_id,e.attribution='direct',s.project_key,o.session_id IS NOT NULL,
+                   o.project_id,COALESCE(c.project_set,0),c.project_id,
+                   COALESCE(c.deliverable_set,0),c.deliverable_id,c.work_type
+                 FROM activity_events a
+                 LEFT JOIN work_session_events e ON e.event_id=a.id AND e.attribution<>'interruption'
+                 LEFT JOIN work_sessions s ON s.id=e.session_id
+                 LEFT JOIN work_session_overrides o ON o.session_id=e.session_id
+                 LEFT JOIN activity_corrections c ON c.event_id=a.id
+                 WHERE a.source IN ('app_focus','chrome_extension') AND a.occurred_at<?2
+                   AND COALESCE(a.ended_at,a.occurred_at+MAX(a.duration_seconds,0))>?1
+                 ORDER BY a.id,s.project_key IS NULL,e.attribution DESC,e.session_id",
+            )
+            .unwrap();
+        type Stored = (
+            Option<String>,
+            bool,
+            Option<String>,
+            [Option<Option<String>>; 3],
+            Option<String>,
+        );
+        let mut events: Vec<ActivityEvent> = Vec::new();
+        let mut stored: HashMap<i64, Stored> = HashMap::new();
+        let mut rows = statement.query([from, now]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let id: i64 = row.get(0).unwrap();
+            if stored.contains_key(&id) {
+                continue;
+            }
+            events.push(map_activity(row).unwrap());
+            let answer = |set: usize| {
+                let said: bool = row.get(set).unwrap();
+                said.then(|| row.get::<_, Option<String>>(set + 1).unwrap())
+            };
+            let direct = row.get::<_, Option<bool>>(13).unwrap().unwrap_or_default();
+            let answers = [answer(15), answer(17), answer(19)];
+            stored.insert(
+                id,
+                (
+                    row.get(12).unwrap(),
+                    direct,
+                    row.get(14).unwrap(),
+                    answers,
+                    row.get(21).unwrap(),
+                ),
+            );
+        }
+        let set = EvidenceSet::from_parts(events, Vec::new(), &rules);
+        let in_archived = attribute_events(&set.events, &set.topics, &archived);
+        set.items
+            .iter()
+            .zip(&set.events)
+            .zip(in_archived)
+            .map(|((item, event), in_archived)| {
+                let (session, direct, key, [moved, project, said], work_type) =
+                    stored[&item.event_id].clone();
+                let known = |id: &String| projects.iter().find(|project| project.id == *id);
+                let answer =
+                    [&project, &moved]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|answer| match answer {
+                            None => Some(None),
+                            Some(id) => known(id).map(Some),
+                        });
+                let in_session =
+                    key.and_then(|key| projects.iter().find(|project| project.keys.contains(&key)));
+                let in_archived = in_archived.and_then(|found| known(&archived[found].id));
+                let project = answer.unwrap_or(in_session.or(in_archived));
+                let place = classify::place(item);
+                let file = item
+                    .title
+                    .as_deref()
+                    .and_then(|title| classify::file_in(title, place));
+                let work_type = work_type.and_then(|value| WorkType::parse(&value));
+                let title = item
+                    .title
+                    .clone()
+                    .filter(|title| !rules.mentions_excluded(title));
+                (
+                    (
+                        item.event_id,
+                        item.occurred_at,
+                        item.ended_at.min(now),
+                        item.app.clone(),
+                        event.source == ActivitySource::AppFocus,
+                    ),
+                    (
+                        title.clone(),
+                        file.clone().filter(|_| title.is_some()),
+                        place,
+                        work_type.unwrap_or_else(|| {
+                            classify::work_type(
+                                place,
+                                file.map(|(_, kind)| kind),
+                                item.title.as_deref(),
+                                &project.map(own_words).unwrap_or_default(),
+                            )
+                        }),
+                    ),
+                    (
+                        session,
+                        project.map(|project| project.id.clone()),
+                        answer.is_some(),
+                        answer.is_some() || in_session.is_none() || direct,
+                    ),
+                    (
+                        said.clone(),
+                        answer.is_some() || said.is_some() || work_type.is_some(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn seen(recorded: &Recorded) -> Vec<Seen> {
+        recorded
+            .events
+            .iter()
+            .map(|event| {
+                (
+                    (
+                        event.id,
+                        event.start,
+                        event.end,
+                        event.app.to_string(),
+                        event.focus,
+                    ),
+                    (
+                        event.title.as_deref().map(str::to_string),
+                        event.file.as_deref().cloned(),
+                        event.place,
+                        event.work_type,
+                    ),
+                    (
+                        event.session_id.as_deref().map(str::to_string),
+                        event
+                            .project
+                            .map(|index| recorded.projects[index].id.clone()),
+                        event.explicit,
+                        event.direct,
+                    ),
+                    (event.said.clone(), event.corrected),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn looking_at_each_window_once_changes_nothing() {
+        for seed in 1..=6 {
+            let mut random = Random(seed * 104_729);
+            let db = Database::in_memory().unwrap();
+            let projects = ["Acme", "Atlas", "Orion", "Plan Copilot"]
+                .map(|name| create_project(&db, name, None).unwrap().id);
+            let mut ids = Vec::new();
+            for index in 0..220 {
+                // Some of it older than what suggestions rest on.
+                let back = [0, 1, 2, 9, 30, 34][random.below(6) as usize] * 86_400;
+                let start = at(0, 0, 0) - back + random.below(15 * 3_600) as i64;
+                let length = random.below(2 * 3_600) as i64;
+                let title = [
+                    "Acme pricing v2",
+                    "Acme pricing v2.pdf – Page 1 of 3",
+                    "map.ts — Atlas",
+                    "Orion spec.docx",
+                    "Plan Copilot plan",
+                    "Plan Copilot plan",
+                    "Plan Copilot plan",
+                    "Moneyhouse login",
+                    "Inbox (3) - me@example.org - Example Mail",
+                    "rust retry - Google Search",
+                    "Atlas board | Example Hub",
+                    "Acme board | Example Hub",
+                    "Orion board | Example Hub",
+                    "Downloads",
+                ][random.below(14) as usize];
+                let app = [
+                    "Figma",
+                    "Google Chrome",
+                    "Notes",
+                    "Preview",
+                    "Cursor",
+                    "Notes",
+                    "Notes",
+                    "Slack",
+                ][random.below(8) as usize];
+                let page = [
+                    "https://hub.example.org/board?id=1",
+                    "https://mail.example.org/u/0",
+                    "https://www.google.com/search?q=rust",
+                    "https://docs.google.com/presentation/d/1",
+                    "https://moneyhouse.com/login",
+                ][random.below(5) as usize];
+                let (source, app, url) = if random.below(3) == 0 {
+                    (ActivitySource::ChromeExtension, "Google Chrome", Some(page))
+                } else {
+                    (ActivitySource::AppFocus, app, None)
+                };
+                ids.push(insert(&db, source, app, title, url, start + index, length));
+            }
+            refresh(&db, now()).unwrap();
+            for session in crate::intelligence::sessions::sessions_between(&db, 0, now()).unwrap() {
+                if random.below(6) == 0 {
+                    let project = projects.get(random.below(5) as usize);
+                    crate::project_registry::reassign_work_session(
+                        &db,
+                        &session.id,
+                        project.map(String::as_str),
+                    )
+                    .unwrap();
+                }
+            }
+            for _ in 0..60 {
+                let correction = TimeCorrection {
+                    event_ids: vec![ids[random.below(ids.len() as u64) as usize]],
+                    project: (random.below(2) == 0).then(|| ProjectTarget {
+                        id: projects.get(random.below(5) as usize).cloned(),
+                    }),
+                    work_type: (random.below(2) == 0).then_some(WorkType::Planning),
+                    ..Default::default()
+                };
+                // One without anything to change is refused.
+                let _ = correct_time(&db, &correction, now());
+            }
+            // Half the time topics are needed, for the archived project.
+            if seed % 2 == 0 {
+                set_project_status(&db, &projects[2], "archived").unwrap();
+            }
+            db.update_settings(|settings| {
+                settings.excluded_apps = vec!["Slack".into()];
+                settings.excluded_domains = vec!["moneyhouse.com".into()];
+                Ok(())
+            })
+            .unwrap();
+            refresh(&db, now()).unwrap();
+            // Twice in two sessions, which only a damaged file has: the one
+            // that knows its project counts.
+            db.conn()
+                .execute(
+                    "INSERT OR IGNORE INTO work_session_events(session_id,event_id,attribution)
+                     SELECT s.id,e.event_id,'contextual' FROM work_sessions s,work_session_events e
+                     WHERE (e.event_id+s.started_at)%17=0",
+                    [],
+                )
+                .unwrap();
+
+            let from = now() - 60 * 86_400;
+            let conn = db.conn();
+            let expected = straightforward(&conn, from, now());
+            let found = resolve(read(&conn, from, now()).unwrap());
+            assert!(expected.len() > 100);
+            assert_eq!(seen(&found), expected, "seed {seed}");
+            drop(conn);
+            for range in [PeriodKey::Today, PeriodKey::Week, PeriodKey::Month] {
+                check(&shared(&db, range, now()).unwrap());
+            }
         }
     }
 
@@ -1753,7 +2197,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(db.insert_events(&batch).unwrap() as i64, events);
-            refresh(&db, now());
+            refresh(&db, now()).unwrap();
             // Creates the local secret once.
             measure(&db, &Period::local(PeriodKey::Today, now()), now()).unwrap();
             db
@@ -1782,7 +2226,7 @@ mod tests {
         create_project(&db, "Acme", None).unwrap();
         let atlas = create_project(&db, "Atlas", None).unwrap().id;
         let event = focus(&db, "Finder", "Downloads", at(0, 9, 0), 10 * MINUTE);
-        refresh(&db, now());
+        refresh(&db, now()).unwrap();
         correct_time(
             &db,
             &TimeCorrection {

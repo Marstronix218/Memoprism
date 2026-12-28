@@ -42,6 +42,8 @@ const seeTotals = async () => {
 async function pick(label: string) {
   await app.browser.$(`//button[@role="radio"][.//span[@aria-hidden="true" and normalize-space(.)=${JSON.stringify(label)}]]`).click();
 }
+const checked = (label: string) =>
+  app.browser.$(`//button[@role="radio"][.//span[@aria-hidden="true" and normalize-space(.)=${JSON.stringify(label)}]]`).getAttribute("aria-checked");
 const textarea = (label: string) => app.field(label).getValue() as Promise<string>;
 async function picture(name: string) {
   await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -58,6 +60,37 @@ async function createProject(name: string) {
   await app.field("Project name").setValue(name);
   await app.press("Create project", "//dialog");
   await app.browser.$(`//h1[normalize-space(.)=${JSON.stringify(name)}]`).waitForDisplayed();
+}
+
+/** Imports Acme's task list from its page, and comes back to Projects. */
+async function importPlan(plan: string) {
+  await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
+  await app.press("Import a source");
+  await app.press("Task list", "//dialog");
+  await app.field("List name").setValue("Client plan");
+  await app.field("Source text").setValue(plan);
+  await app.press("Review tasks", "//dialog");
+  await app.see("Client approval of the pricing", "dialog");
+  await app.press("Import 2 tasks privately", "//dialog");
+  await app.see("Imported 2 tasks from “Client plan” privately.");
+  await app.open("Projects");
+}
+/** The text of Acme's update, as it would be copied. */
+async function preparedUpdate(name: string, listed = false) {
+  await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
+  await app.see("Time and progress", "main");
+  await app.press("Prepare an update");
+  await until("the update text", async () => (await textarea("Update text")).includes("Acme"));
+  if (listed) {
+    await app.field("My imported task list").click();
+    await until("the task list in the update", async () => (await textarea("Update text")).includes("Task list · Client plan"));
+  }
+  const text = await textarea("Update text");
+  await picture(name);
+  await app.press("Close", "//dialog");
+  await app.browser.$("dialog").waitForExist({ reverse: true });
+  await app.open("Projects");
+  return text;
 }
 
 before(async () => {
@@ -116,7 +149,10 @@ step("projects created after the work show its time, each second once", async ()
   await seeTotals();
   await picture("04-week-over-week");
   await pick("Last 30 days");
-  await pick("By work type");
+  // Nothing is kept from the 30 days before, so that comparison isn't offered.
+  await app.see("so there is nothing to compare this range with", ".compare-choice");
+  assert.equal(await checked("By work type"), "true");
+  assert.equal(await app.browser.$(`//button[@role="radio"][contains(., "30 days vs")]`).isExisting(), false);
   await seeTotals();
   await picture("05-last-30-days");
   await pick("Today");
@@ -124,6 +160,8 @@ step("projects created after the work show its time, each second once", async ()
   await picture("06-today");
   await pick("Last 7 days");
   await seeTotals();
+  assert.equal(await checked("Week over week"), "true", "the chosen comparison is back with a range that has one");
+  await pick("By work type");
 });
 
 step("moving ten minutes to another project keeps the total, also after opening the app again", async () => {
@@ -144,6 +182,12 @@ step("moving ten minutes to another project keeps the total, also after opening 
   await seeTotals();
   await picture("09-moved");
   await app.press("Show projects");
+  await app.see("Acme", ".sidebar-project-list");
+  await picture("09-sidebar-opened");
+  // WebKit stores such a choice just after the click, and nothing on the page
+  // says when. A quit within milliseconds, as only a script manages, can come
+  // before that, so stay as long as a person would.
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
   await reopen();
   await app.open("Projects");
   // The sidebar's list is still open, and closes when asked.
@@ -157,18 +201,8 @@ step("moving ten minutes to another project keeps the total, also after opening 
 });
 
 step("an imported task list is reviewed first, kept private, and never doubled", async () => {
-  for (const [plan, words] of [[PLAN, "Imported 2 tasks from “Client plan” privately."], [PLAN, "Imported 2 tasks from “Client plan” privately."]]) {
-    await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
-    await app.press("Import a source");
-    await app.press("Task list", "//dialog");
-    await app.field("List name").setValue("Client plan");
-    await app.field("Source text").setValue(plan);
-    await app.press("Review tasks", "//dialog");
-    await app.see("Client approval of the pricing", "dialog");
-    await app.press("Import 2 tasks privately", "//dialog");
-    await app.see(words);
-    await app.open("Projects");
-  }
+  await importPlan(PLAN);
+  await importPlan(PLAN);
   assert.deepEqual(
     mac.query("SELECT title, status FROM project_tasks ORDER BY title").map((task) => ({ ...task })),
     [{ title: "Client approval of the pricing", status: "Waiting" }, { title: "Pricing draft", status: "In progress" }],
@@ -242,4 +276,34 @@ step("undoing the answer brings the question back everywhere", async () => {
   await app.open("Now");
   await app.see("Acme:", ".home-tasks");
   await picture("17-now");
+});
+
+step("a task that is blocked again is no longer proposed as done, until the user says so again", async () => {
+  await app.open("Projects");
+  await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).click();
+  await app.press("Yes, it's finished");
+  await app.see("You confirmed", ".review-answers");
+  assert.match(await preparedUpdate("18-update-approved"), /Pricing draft finished: mark as done/);
+
+  await importPlan(PLAN.replace("Pricing draft,In progress", "Pricing draft,Blocked"));
+  await app.see("Is the pricing draft still finished?", ".review-queue");
+  await picture("19-blocked-again");
+  const listed = await preparedUpdate("20-update-withheld", true);
+  assert.ok(!listed.includes("mark as done"), listed);
+  assert.match(listed, /Propose no status changes/);
+  const withheld = await preparedUpdate("21-update-without-list");
+  assert.ok(!withheld.includes("mark as done"), withheld);
+  for (const secret of ["Blocked", "ACM-1", "Client plan"]) assert.ok(!withheld.includes(secret), `${secret} in:\n${withheld}`);
+
+  await reopen();
+  await app.open("Projects");
+  await app.see("Is the pricing draft still finished?", ".review-queue");
+  await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).click();
+  await app.see("If it still holds, this counts as done: Pricing draft", ".review-queue");
+  await picture("22-still-holds");
+  await app.press("Yes, it still holds");
+  await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).waitForExist({ reverse: true });
+  const again = await preparedUpdate("23-update-confirmed-again", true);
+  assert.match(again, /Pricing draft \(ACM-1\): mark as done/);
+  assert.equal(again.split("## Still open")[1]?.includes("Pricing draft"), false, again);
 });

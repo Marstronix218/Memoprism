@@ -1,14 +1,13 @@
 //! The daily or weekly review, and a project-scoped hand-off to an assistant.
 
-use std::collections::HashSet;
-
 use chrono::{DateTime, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use super::{
     facts,
-    overview::{load_all, Loaded},
-    review::{CandidateKind, Known},
+    overview::{shared, Loaded},
+    review::{same_words, CandidateKind, Standings, Verdict},
+    tasks::{ProjectTask, TaskList},
     time::Coverage,
     EvidenceLink, FactSource, OpenItem, Period, PeriodKey, ProgressFact, ProjectRef, WorkType,
 };
@@ -127,12 +126,14 @@ pub(crate) fn report(
     request: &ReportRequest,
     now: i64,
 ) -> AppResult<ProgressReport> {
-    Ok(report_of(&load_all(db, request.range, now)?, request))
+    let loaded = shared(db, request.range, now)?;
+    Ok(report_of(&loaded, request))
 }
 
 /// One project's update for an assistant or the clipboard. Read-only.
 pub(crate) fn handoff(db: &Database, request: &HandoffRequest, now: i64) -> AppResult<Handoff> {
-    handoff_of(db, &load_all(db, request.range, now)?, request, now)
+    let loaded = shared(db, request.range, now)?;
+    handoff_of(db, &loaded, request, now)
 }
 
 // ------------------------------------------------------------ wording
@@ -626,21 +627,15 @@ fn handoff_of(
         .ok_or_else(|| {
             AppError::InvalidInput("Choose an active project to prepare an update for.".into())
         })?;
-    let rules = Exclusions::from_settings(&db.settings()?);
-    let own = std::slice::from_ref(project);
+    let known = &loaded.known;
+    let rules = &known.rules;
     let own_lists = loaded
         .lists
         .iter()
         .filter(|list| list.project_id == project.id)
-        .cloned()
         .collect::<Vec<_>>();
-    // Without the list, nothing is even read from it: open items it shares
-    // with memory come from memory, and questions about its tasks are left out.
-    let lists = if request.include_tasks {
-        own_lists.clone()
-    } else {
-        Vec::new()
-    };
+    // The lists decide what still holds even when nothing of them is shared.
+    let standings = Standings::new(known, project, &loaded.lists);
     let mut from_list = 0;
     let reviews = loaded
         .reviews
@@ -657,77 +652,68 @@ fn handoff_of(
             keep
         })
         .collect::<Vec<_>>();
-    let facts = facts::load(db, own, &loaded.report, &[], &lists, now)?
-        .remove(&project.id)
-        .unwrap_or_default();
-    let known = Known::load(db, own)?;
+    let facts = loaded.facts.get(&project.id);
+    // Without the list, open items it shares with memory come from memory.
+    let open_items = if request.include_tasks {
+        facts.map(|facts| facts.open.clone()).unwrap_or_default()
+    } else {
+        facts::open_in_memory(project, known, now)
+    };
     let mut share = Share {
-        rules: &rules,
+        rules,
         names_other: Box::new(crate::mcp::serve::names_other_projects(
             db,
-            &rules,
+            rules,
             &project.id,
         )?),
         other_projects: 0,
         withheld: 0,
     };
-    let doubted = loaded
-        .reviews
-        .iter()
-        .filter(|question| {
-            question.project_id == project.id && question.kind == CandidateKind::Recheck
-        })
-        .map(|question| question.text.as_str())
-        .collect::<HashSet<_>>();
-
     let mut approved = Vec::new();
     let mut unconfirmed = Vec::new();
-    for fact in &facts.outcomes {
+    // Tasks proposed as done, by their name.
+    let mut named: Vec<&ProjectTask> = Vec::new();
+    for fact in facts.iter().flat_map(|facts| &facts.outcomes) {
         if fact.source == FactSource::TaskList {
             // The tracker already says so.
+            continue;
+        }
+        let verdict = match fact.item_id.as_deref() {
+            Some(item) if is_confirmed(fact.source) => standings.verdict(item),
+            _ => {
+                unconfirmed.extend(share.fact(fact));
+                continue;
+            }
+        };
+        if matches!(verdict, Verdict::Skip) {
             continue;
         }
         let Some(shared) = share.fact(fact) else {
             continue;
         };
-        if !is_confirmed(fact.source) {
-            unconfirmed.push(shared);
-        } else if doubted.contains(fact.text.as_str()) {
-            unconfirmed.push(ProgressFact {
-                text: format!("{} — newer evidence disagrees", shared.text),
-                source_label: "Confirmed by you earlier".into(),
-                ..shared
-            });
-        } else {
-            let task = lists
-                .iter()
-                .flat_map(|list| &list.tasks)
-                .filter(|task| task.in_latest)
-                .find(|task| match fact.item_id.as_deref() {
-                    Some(item) => match known.task_of(item) {
-                        Some(id) => task.id == id,
-                        None => super::review::same_words(&task.title, &fact.text),
-                    },
-                    None => false,
-                })
-                .and_then(|task| {
-                    let title = share.clean(&task.title, true)?;
-                    Some(
-                        match task
-                            .source_id
-                            .as_deref()
-                            .and_then(|id| share.clean(id, true))
-                        {
-                            Some(id) => format!("{title} ({id})"),
-                            None => title,
-                        },
-                    )
+        match verdict {
+            Verdict::Skip => {}
+            Verdict::Hold { why, private } => {
+                let why = if request.include_tasks { why } else { private };
+                unconfirmed.push(ProgressFact {
+                    text: format!("{} — {why}", shared.text),
+                    source_label: "Confirmed by you earlier".into(),
+                    ..shared
                 });
-            approved.push(ProposedChange {
-                task: task.unwrap_or_else(|| shared.text.clone()),
-                change: "Mark as done".into(),
-                because: shared,
-            });
+            }
+            Verdict::Propose(task) => {
+                let task = task
+                    .filter(|_| request.include_tasks)
+                    .and_then(|(list, task)| {
+                        named.push(task);
+                        called(&share, &own_lists, list, task)
+                    });
+                approved.push(ProposedChange {
+                    task: task.unwrap_or_else(|| shared.text.clone()),
+                    change: "Mark as done".into(),
+                    because: shared,
+                });
+            }
         }
     }
     for question in reviews
@@ -743,11 +729,23 @@ fn handoff_of(
             item_id: None,
         }));
     }
-    let open = facts
-        .open
+    let open = open_items
         .iter()
         .filter_map(|item| {
-            let text = share.text(&item.text, item.source != FactSource::AgentReported)?;
+            let mut text = share.text(&item.text, item.source != FactSource::AgentReported)?;
+            // A second task of a name proposed above has to be told from it.
+            if named.iter().any(|task| same_words(&task.title, &item.text)) {
+                let id = item.id.strip_prefix("task:");
+                let task = own_lists
+                    .iter()
+                    .flat_map(|list| list.tasks.iter().map(move |task| (*list, task)))
+                    .find(|(_, task)| Some(task.id.as_str()) == id);
+                if let Some(name) =
+                    task.and_then(|(list, task)| called(&share, &own_lists, list, task))
+                {
+                    text = name;
+                }
+            }
             let source = share
                 .clean(&item.source_label, true)
                 .unwrap_or_else(|| "Source not shared".into());
@@ -877,6 +875,37 @@ fn handoff_of(
     })
 }
 
+/// A task as the tracker calls it, with its id. Where another one has the same
+/// name and id, or neither has an id, its list tells them apart.
+fn called(
+    share: &Share,
+    lists: &[&TaskList],
+    list: &TaskList,
+    task: &ProjectTask,
+) -> Option<String> {
+    let title = share.clean(&task.title, true)?;
+    let id = task.source_id.as_deref();
+    let twin = lists.iter().flat_map(|list| &list.tasks).any(|other| {
+        other.in_latest
+            && other.id != task.id
+            && other.source_id == task.source_id
+            && same_words(&other.title, &task.title)
+    });
+    let marks = [
+        id.and_then(|id| share.clean(id, true)),
+        share
+            .clean(&list.source, true)
+            .filter(|_| twin)
+            .map(|source| format!("in {source}")),
+    ];
+    let marks = marks.into_iter().flatten().collect::<Vec<_>>();
+    Some(if marks.is_empty() {
+        title
+    } else {
+        format!("{title} ({})", marks.join(", "))
+    })
+}
+
 /// The draft is in the user's voice.
 fn first_person(label: &str) -> String {
     label
@@ -895,7 +924,7 @@ fn counted(count: usize, what: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, sync::Arc};
 
     use super::*;
     use crate::{
@@ -906,7 +935,7 @@ mod tests {
                 tests::{
                     acme, agent_says, measured, now, questions, reply, task, worked, Acme, HOUR,
                 },
-                Decision,
+                Decision, Known,
             },
             tasks::{import, lists, TaskRow},
             time::Slice,
@@ -915,17 +944,19 @@ mod tests {
         project_resources::{add_resource, ResourceInput},
     };
 
-    /// What `load_all` gives, with these slices as the measured time.
+    /// What [`shared`] gives, with these slices as the measured time.
     fn loaded(db: &Database, slices: &[Slice], range: PeriodKey, now: i64) -> Loaded {
         let projects = crate::progress::projects_in(&db.conn()).unwrap();
         let report = measured(range, slices.to_vec(), now);
         let reviews = questions(db, slices, now);
         let lists = lists(db, None).unwrap();
+        let known = Known::load(db, &projects).unwrap();
         let facts: HashMap<_, _> =
-            facts::load(db, &projects, &report, &reviews, &lists, now).unwrap();
+            facts::load(db, &known, &projects, &report, &reviews, &lists, now).unwrap();
         Loaded {
             projects,
-            report,
+            known,
+            report: Arc::new(report),
             reviews,
             decisions: review::decisions_since(db, 0).unwrap(),
             lists,
@@ -975,7 +1006,10 @@ mod tests {
 
         let answer = reply(&db, &slices, Decision::Confirmed, None, &[&acme.task], now);
         let mut data = loaded(&db, &slices, request.range, now);
-        data.report.coverage.paused_seconds = 7_200;
+        Arc::get_mut(&mut data.report)
+            .unwrap()
+            .coverage
+            .paused_seconds = 7_200;
         let after = report_of(&data, &request);
         assert_eq!(after.title, "Weekly review");
         for said in [

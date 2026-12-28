@@ -10,6 +10,7 @@ import { TASK_LIMIT, taskRows, type TaskColumns, type TaskField, type TaskTable 
 import type { TaskList, TaskPreviewRow, TaskState } from "../../types";
 import { relativeSeconds } from "../ProjectMemory";
 import { errorMessage } from "../ui";
+import { RefreshProblem } from "./progress/RefreshProblem";
 
 const FIELDS: { id: TaskField; label: string }[] = [
   { id: "title", label: "Task name" }, { id: "sourceId", label: "ID" }, { id: "status", label: "Status" }, { id: "due", label: "Due date" },
@@ -90,14 +91,15 @@ export function TaskImportReview({ projectId, table, name: suggested, onBack, on
       description="Saved in this project as a dated, private copy. The original list is never changed, and briefs leave it out."
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       footer={<>
-        {(error || preview.error || stored.error) && <p className="source-error" role="alert">{error || preview.error || stored.error}</p>}
+        {(error || preview.error) && <p className="source-error" role="alert">{error || preview.error}</p>}
         <Button variant="secondary" disabled={busy} onClick={onBack}>Back</Button>
         <Button variant="primary" loading={busy} disabled={busy || preview.loading || !current || !count || taken} onClick={() => void save()}>
           {count ? `Import ${count} ${count === 1 ? "task" : "tasks"} privately` : "Import privately"}
         </Button>
       </>}
     >
-      <div className="source-import">
+      <div tabIndex={-1} className="source-import refresh-home">
+        {stored.failure && !stored.data && <RefreshProblem what="Couldn't check for earlier lists" error={stored.failure} onRetry={stored.refresh} />}
         <div className="task-import-target">
           {lists.length > 0 && <Select label="Save as" value={target} disabled={busy} onChange={setChosenList}
             options={[
