@@ -458,6 +458,7 @@ pub(crate) fn attribute_some_events(
         })
         .collect::<Vec<_>>();
     let chrome = SiteChrome::learn(events);
+    let games = crate::games::Games::learn(events);
     let ambiguous = crate::projects::ambiguous_bases(
         projects.iter().flat_map(|project| &project.associations),
         events,
@@ -473,6 +474,8 @@ pub(crate) fn attribute_some_events(
                 .get(index)
                 .and_then(|topic| topic.matchable.as_deref());
             let text = Text::for_event(event, topic, &chrome);
+            // A game can share a project's name by chance ("One Piece").
+            let game = games.has(event);
             let mut best: Option<(usize, usize)> = None;
             for (project, names) in matchers.iter().enumerate() {
                 // The user's associations: an exclude rule rules the project
@@ -489,6 +492,8 @@ pub(crate) fn attribute_some_events(
                     .any(|rule| rule.include && rule.matches(event, &ambiguous))
                 {
                     ASSOCIATION_SCORE
+                } else if game {
+                    0
                 } else {
                     names
                         .iter()

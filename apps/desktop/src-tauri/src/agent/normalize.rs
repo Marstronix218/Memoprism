@@ -258,7 +258,7 @@ fn web_identity(domain: &str, path: &str) -> (String, String) {
     (format!("web:{domain}"), domain.into())
 }
 
-fn domain_matches(domain: &str, candidates: &[&str]) -> bool {
+pub(crate) fn domain_matches(domain: &str, candidates: &[&str]) -> bool {
     candidates
         .iter()
         .any(|candidate| domain == *candidate || domain.ends_with(&format!(".{candidate}")))

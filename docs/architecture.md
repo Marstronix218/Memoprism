@@ -109,8 +109,11 @@ activity_events + screen_segments
   → sessions::reconstruct deterministic; project attribution via the
                           work_threads matcher, contextual joins (shared
                           distinctive words, same site, within 10 min of the
-                          project's own evidence), interruptions, 30-min gaps,
-                          per-project so parallel work stays separate
+                          project's own evidence; only shared words can bring
+                          in more, and a long stretch needs the project's own
+                          words), interruptions, 30-min gaps, per-project so
+                          parallel work stays separate; games (`games.rs`)
+                          join only through a linked site or a correction
   → work_sessions (+ work_session_events)   incremental refresh every
                           scheduler tick; full rebuild only on first run or
                           when exclusions/projects change

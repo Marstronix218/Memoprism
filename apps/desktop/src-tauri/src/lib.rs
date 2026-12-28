@@ -14,6 +14,7 @@ mod error;
 #[cfg(test)]
 mod eval;
 mod exclusions;
+mod games;
 mod intelligence;
 mod legacy_keys;
 mod mail_selection;

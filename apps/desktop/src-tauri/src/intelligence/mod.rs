@@ -46,7 +46,7 @@ const LIVE_LOOKBACK_MAX_SECONDS: i64 = 2 * 86_400;
 /// Recent rows are fingerprinted per hour, so a change is found to the hour.
 const CHANGE_BUCKET_SECONDS: i64 = 3_600;
 /// Bump when reconstruction changes so stored sessions are rebuilt once.
-const SESSION_ALGORITHM_VERSION: u32 = 3;
+const SESSION_ALGORITHM_VERSION: u32 = 4;
 const SESSIONS_WATERMARK_KEY: &str = "sessions_watermark";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

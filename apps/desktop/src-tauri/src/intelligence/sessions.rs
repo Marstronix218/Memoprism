@@ -6,7 +6,8 @@
 //! [`SESSION_GAP_SECONDS`]. Unmatched evidence joins a project's session as
 //! contextual when it is about the same thing (or carries no topic at all and
 //! sits between the project's evidence); other unmatched activity inside the
-//! session is an interruption, recorded but not attributed.
+//! session is an interruption, recorded but not attributed. Only evidence that
+//! joined by what it says can bring in more, and games never join.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,6 +23,7 @@ use crate::{
     db::Database,
     error::AppResult,
     exclusions::Exclusions,
+    games::Games,
     projects::{project_key, Project},
     work_threads::{attribute_events, distinctive_words},
 };
@@ -39,6 +41,10 @@ const STOP_WORDS: &[&str] = &[
     "our", "out", "this", "that", "use", "using", "was", "what", "when", "where", "which", "who",
     "why", "will", "you", "your", "untitled", "home", "tab",
 ];
+/// Names of video sites, stemmed ("YouTube" also splits into "tube"). Unlike
+/// a work tool's name, they link nothing to a project: anything plays there.
+/// They still count as a topic, so a video is never a pause in the work.
+const VIDEO_SITE_WORDS: &[&str] = &["youtub", "tube", "vimeo", "netflix", "twitch"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -107,6 +113,12 @@ pub(crate) fn reconstruct(
     let mut order = (0..items.len()).collect::<Vec<_>>();
     order.sort_by_key(|&index| (items[index].occurred_at, items[index].event_id));
     let words = items.iter().map(item_words).collect::<Vec<_>>();
+    let known = Games::learn(&evidence.events);
+    let games = evidence
+        .events
+        .iter()
+        .map(|event| known.has(event))
+        .collect::<Vec<_>>();
 
     // Direct evidence of each project, split at idle gaps.
     let mut clusters: Vec<Cluster> = Vec::new();
@@ -151,8 +163,11 @@ pub(crate) fn reconstruct(
                 .into_iter()
                 .filter_map(|at| {
                     let cluster = &clusters[at];
-                    let (attribution, overlap) =
-                        cluster.classify(item, &words[at_index], &common)?;
+                    let (attribution, overlap) = if games[at_index] {
+                        cluster.interruption(item)?
+                    } else {
+                        cluster.classify(item, &words[at_index], &common)?
+                    };
                     let rank = usize::from(attribution == Attribution::Contextual);
                     Some((
                         (
@@ -165,11 +180,15 @@ pub(crate) fn reconstruct(
                     ))
                 })
                 .max_by_key(|(score, at, _)| (*score, std::cmp::Reverse(*at)));
-            let Some((_, at, attribution)) = best else {
+            let Some(((_, overlap, _), at, attribution)) = best else {
                 continue;
             };
             if attribution == Attribution::Contextual {
-                clusters[at].add_context(item, &words[at_index]);
+                // Joining by time or site alone says nothing about the work,
+                // so it must not bring in more: one untitled page would.
+                if overlap > 0 {
+                    clusters[at].learned.add(item, &words[at_index]);
+                }
                 changed = true;
             }
             role[at_index] = Some((clusters[at].project, attribution));
@@ -283,7 +302,7 @@ fn common_words(
 ) -> HashSet<String> {
     let mut owners: HashMap<&str, HashSet<usize>> = HashMap::new();
     for cluster in clusters {
-        for word in &cluster.vocabulary {
+        for word in &cluster.own.words {
             owners.entry(word).or_default().insert(cluster.project);
         }
     }
@@ -348,13 +367,22 @@ impl DirectSpans {
 
     /// Seconds between `item` and the nearest span (0 when they overlap).
     fn distance(&self, item: &EvidenceItem) -> i64 {
-        let before = self.starts.partition_point(|start| *start <= item.ended_at);
+        self.distance_between(item.occurred_at, item.ended_at)
+    }
+
+    /// Seconds between the moment `at` and the nearest span.
+    fn distance_to(&self, at: i64) -> i64 {
+        self.distance_between(at, at)
+    }
+
+    fn distance_between(&self, from: i64, to: i64) -> i64 {
+        let before = self.starts.partition_point(|start| *start <= to);
         let mut best = i64::MAX;
         if before > 0 {
-            best = (item.occurred_at - self.latest_end[before - 1]).max(0);
+            best = (from - self.latest_end[before - 1]).max(0);
         }
         if let Some(start) = self.starts.get(before) {
-            best = best.min(start - item.ended_at);
+            best = best.min(start - to);
         }
         best
     }
@@ -377,36 +405,20 @@ impl DirectSpans {
     }
 }
 
-struct Cluster {
-    project: usize,
-    /// Span of the project's own (direct) evidence; contextual evidence never widens it.
-    start: i64,
-    end: i64,
-    direct: DirectSpans,
-    /// Stemmed words of its direct and contextual evidence.
-    vocabulary: HashSet<String>,
+/// What evidence is about.
+#[derive(Default)]
+struct Vocabulary {
+    /// Stemmed words.
+    words: HashSet<String>,
     /// Hosts of its pages.
     domains: HashSet<String>,
     /// Registrable site names of its pages ("greenhouse"), matched as words.
     sites: HashSet<String>,
 }
 
-impl Cluster {
-    fn new(project: usize, item: &EvidenceItem) -> Self {
-        Self {
-            project,
-            start: item.occurred_at,
-            end: item.ended_at,
-            direct: DirectSpans::default(),
-            vocabulary: HashSet::new(),
-            domains: HashSet::new(),
-            sites: HashSet::new(),
-        }
-    }
-
-    /// Adds related evidence: it widens the vocabulary, never the reach.
-    fn add_context(&mut self, item: &EvidenceItem, words: &[String]) {
-        self.vocabulary.extend(words.iter().cloned());
+impl Vocabulary {
+    fn add(&mut self, item: &EvidenceItem, words: &[String]) {
+        self.words.extend(words.iter().cloned());
         if let Some(domain) = &item.domain {
             // A search engine says nothing about the work: neither its name
             // nor another search on it.
@@ -418,10 +430,39 @@ impl Cluster {
         }
     }
 
+    fn has(&self, word: &str) -> bool {
+        self.words.contains(word) || self.sites.contains(word)
+    }
+}
+
+struct Cluster {
+    project: usize,
+    /// Span of the project's own (direct) evidence; contextual evidence never widens it.
+    start: i64,
+    end: i64,
+    direct: DirectSpans,
+    /// From the project's own evidence.
+    own: Vocabulary,
+    /// From evidence that joined because it shares words.
+    learned: Vocabulary,
+}
+
+impl Cluster {
+    fn new(project: usize, item: &EvidenceItem) -> Self {
+        Self {
+            project,
+            start: item.occurred_at,
+            end: item.ended_at,
+            direct: DirectSpans::default(),
+            own: Vocabulary::default(),
+            learned: Vocabulary::default(),
+        }
+    }
+
     /// Adds the project's own evidence: it anchors the reach of related and
     /// topic-less neighbors.
     fn add_direct(&mut self, item: &EvidenceItem, words: &[String]) {
-        self.add_context(item, words);
+        self.own.add(item, words);
         self.start = self.start.min(item.occurred_at);
         self.end = self.end.max(item.ended_at);
         self.direct.push(item.occurred_at, item.ended_at);
@@ -439,21 +480,26 @@ impl Cluster {
         words: &[String],
         common: &HashSet<String>,
     ) -> Option<(Attribution, usize)> {
-        let inside = item.ended_at >= self.start && item.occurred_at <= self.end;
         let near = self.direct_distance(item) <= CONTEXT_WINDOW_SECONDS;
-        let overlap = words
+        let shared = words
             .iter()
             .filter(|word| {
                 !common.contains(*word)
-                    && (self.vocabulary.contains(*word) || self.sites.contains(*word))
+                    && !VIDEO_SITE_WORDS.contains(&word.as_str())
+                    && (self.own.has(word) || self.learned.has(word))
             })
-            .count();
+            .collect::<Vec<_>>();
+        let overlap = shared.len();
         let same_site = item.kind != EvidenceKind::Search
-            && item
-                .domain
-                .as_ref()
-                .is_some_and(|domain| self.domains.contains(domain));
-        if near && (overlap > 0 || same_site) {
+            && item.domain.as_ref().is_some_and(|domain| {
+                self.own.domains.contains(domain) || self.learned.domains.contains(domain)
+            });
+        // Only the project's own words hold for a long stretch. A looser link
+        // needs the project's evidence near the end of the stretch as well.
+        let own_words = shared.iter().any(|word| self.own.has(word));
+        let short = item.ended_at - item.occurred_at <= CONTEXT_WINDOW_SECONDS;
+        let linked = overlap > 0 || same_site;
+        if near && (own_words || (linked && (short || self.surrounds(item)))) {
             return Some((Attribution::Contextual, overlap));
         }
         // Topic-less activity (a terminal, a new tab) between the project's own
@@ -467,7 +513,20 @@ impl Cluster {
         {
             return Some((Attribution::Contextual, 0));
         }
+        self.interruption(item)
+    }
+
+    /// Unrelated `item`, when it is inside the project's span.
+    fn interruption(&self, item: &EvidenceItem) -> Option<(Attribution, usize)> {
+        let inside = item.ended_at >= self.start && item.occurred_at <= self.end;
         inside.then_some((Attribution::Interruption, 0))
+    }
+
+    /// Both ends of `item` are near the project's own evidence.
+    fn surrounds(&self, item: &EvidenceItem) -> bool {
+        [item.occurred_at, item.ended_at]
+            .into_iter()
+            .all(|at| self.direct.distance_to(at) <= CONTEXT_WINDOW_SECONDS)
     }
 }
 
@@ -1787,6 +1846,173 @@ mod tests {
         assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2, 4]);
         assert_eq!(ids(&sessions[0], Attribution::Contextual), [0_i64; 0]);
         assert_eq!(ids(&sessions[0], Attribution::Interruption), [3]);
+    }
+
+    /// The project's session with the event `id` in it.
+    fn session_with(sessions: &[WorkSession], id: i64) -> &WorkSession {
+        sessions
+            .iter()
+            .find(|session| session.members.iter().any(|member| member.event_id == id))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_evening_game_between_edits_is_not_project_work() {
+        let page = |id, at, title: &str, url: &str| visit(id, at, title, url, None);
+        let events = vec![
+            focus(1, T, 6 * MIN, "Code", "next-env.d.ts — orbit"),
+            focus(2, T + 7 * MIN, 13, "GeForceNOW", ""),
+            focus(3, T + 8 * MIN, 11, "GeForceNOW", "GeForce NOW"),
+            // Linking the accounts passes through a page without a title.
+            page(4, T + 9 * MIN, "", "https://www.nvidia.com/gfn-steam-sync"),
+            page(
+                5,
+                T + 10 * MIN,
+                "GeForce NOW",
+                "https://www.nvidia.com/gfn-steam-sync",
+            ),
+            page(
+                6,
+                T + 11 * MIN,
+                "Steam：Counter-Strike 2",
+                "https://store.steampowered.com/app/730",
+            ),
+            focus(7, T + 12 * MIN, 6, "Code", "next-env.d.ts — orbit"),
+            focus(
+                8,
+                T + 13 * MIN,
+                54 * MIN,
+                "GeForceNOW",
+                "GeForce NOW のCounter-Strike 2",
+            ),
+            focus(9, T + 72 * MIN, 5, "Code", "next-env.d.ts — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        let orbit = session_with(&sessions, 1);
+        assert_eq!(ids(orbit, Attribution::Direct), [1, 7]);
+        // The untitled page is taken for a pause in the work, and nothing else.
+        assert_eq!(ids(orbit, Attribution::Contextual), [4]);
+        assert_eq!(ids(orbit, Attribution::Interruption), [2, 3, 5, 6]);
+        assert_eq!(orbit.active_seconds, 6 * MIN + 6);
+        assert_eq!(session_with(&sessions, 8).project_key, None);
+        // The game does not hold two sittings together either.
+        assert_eq!(ids(session_with(&sessions, 9), Attribution::Direct), [9]);
+    }
+
+    #[test]
+    fn a_game_joins_only_a_project_that_links_its_site() {
+        let events = || {
+            vec![
+                focus(1, T, 10 * MIN, "Code", "store.md — one piece"),
+                visit(
+                    2,
+                    T + 5 * MIN,
+                    "ONE PIECE Odyssey on Steam",
+                    "https://store.steampowered.com/app/814000",
+                    None,
+                ),
+            ]
+        };
+        let sessions = rebuild(events(), &["One Piece"]);
+        assert_eq!(ids(&sessions[0], Attribution::Interruption), [2]);
+        // The browser window that holds the time has only the page's title.
+        let mut played = events();
+        played.push(focus(
+            3,
+            T + 6 * MIN,
+            3 * MIN,
+            "Google Chrome",
+            "ONE PIECE Odyssey on Steam - Google Chrome",
+        ));
+        let sessions = rebuild(played, &["One Piece"]);
+        assert_eq!(ids(&sessions[0], Attribution::Interruption), [2, 3]);
+        let mut linked = projects(&["One Piece"]);
+        linked[0].associations = vec![crate::projects::AssociationRule {
+            kind: "domain".into(),
+            value: "store.steampowered.com".into(),
+            include: true,
+        }];
+        let evidence = EvidenceSet::from_parts(events(), Vec::new(), &Exclusions::default());
+        let sessions = reconstruct(&evidence, &linked, T + 86_400);
+        assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2]);
+    }
+
+    #[test]
+    fn an_untitled_page_brings_in_nothing_else() {
+        let events = vec![
+            focus(1, T, 5 * MIN, "Code", "main.rs — orbit"),
+            visit(2, T + 6 * MIN, "", "https://www.example.com/redirect", None),
+            visit(
+                3,
+                T + 7 * MIN,
+                "Garden furniture",
+                "https://www.example.com/chairs",
+                None,
+            ),
+            focus(4, T + 8 * MIN, MIN, "Notes", "Garden party"),
+            focus(5, T + 10 * MIN, 5 * MIN, "Code", "main.rs — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        assert_eq!(ids(&sessions[0], Attribution::Contextual), [2]);
+        assert_eq!(ids(&sessions[0], Attribution::Interruption), [3, 4]);
+    }
+
+    #[test]
+    fn a_long_stretch_joins_only_by_the_projects_own_words() {
+        // The search shares "retry" and brings in "backoff".
+        let evening = |title: &str, minutes: i64| {
+            vec![
+                focus(1, T, 10 * MIN, "Code", "retry.rs — orbit"),
+                visit(
+                    2,
+                    T + 11 * MIN,
+                    "retry backoff - Google Search",
+                    "https://www.google.com/search?q=retry+backoff",
+                    Some("retry backoff"),
+                ),
+                focus(3, T + 12 * MIN, minutes * MIN, "Preview", title),
+            ]
+        };
+        let joined = |title: &str, minutes: i64| {
+            let sessions = rebuild(evening(title, minutes), &["Orbit"]);
+            session_with(&sessions, 3).project_key.is_some()
+        };
+        assert!(joined("backoff.pdf", 5));
+        assert!(!joined("backoff.pdf", 55));
+        assert!(joined("retry strategies.pdf", 55));
+    }
+
+    #[test]
+    fn the_name_of_a_video_site_joins_nothing() {
+        // A work tool's name does: see the Greenhouse window below.
+        let joined = |demo: ActivityEvent| {
+            let events = vec![
+                focus(1, T, 10 * MIN, "Code", "main.rs — orbit"),
+                demo,
+                focus(
+                    3,
+                    T + 12 * MIN,
+                    55 * MIN,
+                    "Google Chrome",
+                    "Some film - YouTube",
+                ),
+            ];
+            let sessions = rebuild(events, &["Orbit"]);
+            session_with(&sessions, 3).project_key.is_some()
+        };
+        let title = "Orbit demo - YouTube";
+        let url = "https://www.youtube.com/watch?v=abc";
+        assert!(!joined(visit(2, T + 10 * MIN, title, url, None)));
+        assert!(!joined(focus(2, T + 10 * MIN, MIN, "Google Chrome", title)));
+
+        // The home page is not a pause between two edits either.
+        let events = vec![
+            focus(1, T, 10 * MIN, "Code", "main.rs — orbit"),
+            focus(2, T + 10 * MIN, 5 * MIN, "Google Chrome", "(1) YouTube"),
+            focus(3, T + 15 * MIN, 10 * MIN, "Code", "main.rs — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        assert_eq!(ids(&sessions[0], Attribution::Interruption), [2]);
     }
 
     #[test]
