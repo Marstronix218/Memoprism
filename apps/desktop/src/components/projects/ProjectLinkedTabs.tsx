@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Bot, Check, ChevronRight, Eye, EyeOff, KeyRound, ScanEye, Workflow as WorkflowIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
@@ -7,7 +7,7 @@ import { TextField } from "@/components/ui/text-field";
 import { AgentPayload } from "../AgentPayload";
 import { errorMessage, ResourceState } from "../ui";
 import { relativeSeconds } from "../ProjectMemory";
-import { useResource } from "../../hooks/useResource";
+import { onResourceCacheClear, useResource } from "../../hooks/useResource";
 import { api } from "../../lib/api";
 import { RANGE_LABELS, requestSentence } from "../../pages/AgentsPage";
 import { useAppStatus } from "../../state/AppStatus";
@@ -47,7 +47,8 @@ const PREVIEW_REASONS: Record<string, string> = {
 /** Which connected agents can read this project and report on it. Rules stay on Agents; reading is the agent's project list. */
 export function ProjectAgentsTab({ project }: { project: ProjectRecord }) {
   const { mcp } = useAppStatus();
-  const access = useResource(() => api.projectAgentAccess(project.id), [project.id, project.status], `project-agents:${project.id}`);
+  // Rules, not activity. The task being typed for a preview hangs on them.
+  const access = useResource(() => api.projectAgentAccess(project.id), [project.id, project.status], `project-agents:${project.id}`, { dropWithdrawn: false });
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
 
@@ -174,11 +175,19 @@ function ContextPreviewPanel({ project, agents }: { project: ProjectRecord; agen
   useEffect(() => {
     if (!agents.some((agent) => agent.clientId === clientId)) setClientId(agents[0]?.clientId ?? "");
   }, [agents, clientId]);
+  // What an agent would get depends on everything stored, so a preview is only true until the next change.
+  const changes = useRef(0);
+  useEffect(() => onResourceCacheClear(() => { changes.current += 1; setPreview(undefined); }), []);
   const label = agents.find((agent) => agent.clientId === preview?.clientId)?.label ?? "This AI app";
 
   const run = async () => {
-    setLoading(true); setError("");
-    try { setPreview(await api.previewAgentProjectContext(project.id, clientId, task.trim() || undefined)); }
+    setLoading(true); setError(""); setPreview(undefined);
+    const before = changes.current;
+    try {
+      const next = await api.previewAgentProjectContext(project.id, clientId, task.trim() || undefined);
+      if (before === changes.current) setPreview(next);
+      else setError("Something changed while this was prepared. Preview it again.");
+    }
     catch (cause) { setError(errorMessage(cause)); setPreview(undefined); }
     finally { setLoading(false); }
   };
@@ -237,7 +246,7 @@ function WorkflowRow({ workflow, linked }: { workflow: Workflow; linked?: Projec
  * every other one, so nothing is hidden. Read only: reviewing and enabling stay on the Workflows page.
  */
 export function ProjectWorkflowsTab({ project }: { project: ProjectRecord }) {
-  const linked = useResource(() => api.projectWorkflows(project.id), [project.id]);
+  const linked = useResource(() => api.projectWorkflows(project.id), [project.id], undefined, { dropWithdrawn: true });
   const workflows = useResource(() => api.workflows(), [], "workflows");
   const linkedIds = new Set((linked.data ?? []).map((workflow) => workflow.id));
   return (

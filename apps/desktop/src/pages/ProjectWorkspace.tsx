@@ -12,11 +12,11 @@ import { ProjectMark } from "../components/projects/ProjectMark";
 import { ProjectOverview } from "../components/projects/ProjectOverview";
 import { PROJECT_NAME_LIMIT } from "../components/projects/projectShared";
 import { EmptyState, errorMessage, Modal } from "../components/ui";
-import { useResource } from "../hooks/useResource";
+import { onResourceCacheClear, useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { PROJECT_TABS, projectHref, type ProjectTab } from "../lib/routes";
 import { useAppStatus } from "../state/AppStatus";
-import type { ProjectRecord } from "../types";
+import type { ProjectContext, ProjectRecord } from "../types";
 import "./projects.css";
 import "../components/projects/overview.css";
 
@@ -28,6 +28,7 @@ const TAB_LABELS: Record<ProjectTab, string> = {
   workflows: "Workflows",
 };
 const DESCRIPTION_LIMIT = 280;
+const withoutConfirmed = (context: ProjectContext): ProjectContext => ({ ...context, confirmedObjective: undefined });
 
 /**
  * One project: its header (rename, describe, pin, more actions) and its
@@ -42,7 +43,10 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
   // Not in the list (e.g. just created elsewhere): ask for it directly.
   const fetched = useResource(() => (listed ? Promise.resolve(listed) : api.getProject(projectId)), [projectId, Boolean(listed)]);
   const project = listed ?? fetched.data;
-  const context = useResource(() => api.projectUserContext(projectId), [projectId]);
+  // What the user wrote stays; an objective confirmed in memory goes with the memory.
+  const context = useResource(() => api.projectUserContext(projectId), [projectId], undefined, { dropWithdrawn: withoutConfirmed });
+  const { refresh: refreshContext } = context;
+  useEffect(() => onResourceCacheClear((command, landed) => { if (landed && command === "project_memory_action") void refreshContext(); }), [refreshContext]);
   const [visited, setVisited] = useState<Set<ProjectTab>>(() => new Set([tab]));
   // A review can add references or correct sessions while About and History stay mounted.
   const [activityRevision, setActivityRevision] = useState(0);
@@ -347,7 +351,7 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectRecord; onC
         </div>
         <Checkbox
           label="Also delete what Memoprism learned about this project"
-          description="Objectives, decisions, open items and updates from AI apps. Leave unticked to keep them."
+          description="Objectives, decisions, pending work and updates from AI apps. Leave unticked to keep them."
           checked={forgetLearned}
           onChange={(event) => setForgetLearned(event.target.checked)}
         />

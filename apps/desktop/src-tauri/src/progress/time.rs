@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{
     classify::{self, FileKind, Place},
-    deliverables::{catalog, own_words, Catalog, Piece, Saved},
+    deliverables::{catalog, own_words, version_in, Catalog, Piece, Saved},
     keyed_id,
     period::midnight,
     projects_in,
@@ -31,8 +31,10 @@ use crate::{
         memory_store::tombstone_secret,
     },
     models::{ActivityEvent, ActivitySource, Settings},
+    private_browsing::answers_when_allowed,
     projects::Project,
-    work_threads::{attribute_some_events, normalized_words},
+    threading::semantic_topics,
+    work_threads::{attribute_some_events, normalized_words, EventTopics},
 };
 
 /// A stretch of one event that no other event claims, inside the period.
@@ -78,6 +80,11 @@ pub(crate) struct DeliverableTime {
     pub why: Vec<String>,
     /// End of its last recorded time in either range.
     pub last_at: Option<i64>,
+    /// Apps its time in the period was recorded in, most time first.
+    pub apps: Vec<String>,
+    /// Different versions ("v2", "v3") seen in the period; 0 when titles name
+    /// none. "Other project work" is no one thing, so it has none.
+    pub versions: usize,
 }
 
 /// Both breakdowns sum to `seconds`, and to `previous_seconds`.
@@ -122,6 +129,9 @@ pub(crate) struct Coverage {
     /// Foreground time was recorded, but no window title: Accessibility
     /// permission is likely missing and most work cannot be matched.
     pub titles_missing: bool,
+    /// Browsers whose latest windows mostly have no title, though they could
+    /// say that a window is not private: Automation permission is likely off.
+    pub untitled_browsers: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +179,8 @@ pub(super) const EVIDENCE_SECONDS: i64 = (ACTIVITY_DAYS + 1) * 86_400;
 const PAUSED_SHARE: i64 = 20;
 /// Untitled time that says window titles cannot be read.
 const UNTITLED_SECONDS: i64 = 5 * 60;
+/// How much of a browser's latest time decides whether its titles are missing.
+const BROWSER_SAMPLE_SECONDS: i64 = 30 * 60;
 
 // ---------------------------------------------------------------- reading
 
@@ -183,6 +195,8 @@ struct Recording {
     focus: bool,
     title: Option<Arc<str>>,
     file: Option<Arc<(String, FileKind)>>,
+    /// The version its title names, when it belongs to a deliverable.
+    version: Option<Arc<str>>,
     place: Place,
     session_id: Option<Arc<str>>,
     /// Index into [`Recorded::projects`].
@@ -230,9 +244,11 @@ pub(super) struct Recorded {
     /// something was recorded, not what.
     pub(super) intervals: Vec<(i64, i64)>,
     /// Start, seconds, app and whether it has a title, of allowed focus
-    /// events. Browsers are left out: their titles are withheld on purpose
+    /// events. Browsers are kept apart: their titles are withheld on purpose
     /// when a window may be private.
     titled: Vec<(i64, i64, Arc<str>, bool)>,
+    /// The same of the browsers that say whether a window is private.
+    browsers: Vec<(i64, i64, Arc<str>, bool)>,
 }
 
 /// A work session as stored.
@@ -392,9 +408,21 @@ pub(super) fn read(conn: &Connection, from: i64, now: i64) -> AppResult<Stored> 
     })
 }
 
-/// [`recording`] on `conn`, inside the transaction that rests on it.
-pub(super) fn recorded(conn: &Connection, now: i64) -> AppResult<Recorded> {
-    Ok(resolve(read(conn, now - EVIDENCE_SECONDS, now)?))
+/// What a change to recorded time is about.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Scope<'a> {
+    /// The project whose deliverables it chooses from; `None` is the one
+    /// `events` belong to.
+    pub project: Option<&'a str>,
+    pub events: &'a [i64],
+}
+
+/// [`recording`] on `conn`, inside the transaction that rests on it. Others
+/// wait for that, so only `scope` is matched: its events, its project and
+/// the deliverables of that one are as in the whole recording.
+pub(super) fn recorded(conn: &Connection, now: i64, scope: Scope) -> AppResult<Recorded> {
+    let stored = read(conn, now - EVIDENCE_SECONDS, now)?;
+    Ok(resolve_only(stored, Some(scope)))
 }
 
 /// What one kind of window says about the work in it. The same app shows the
@@ -446,8 +474,34 @@ impl Seen {
     }
 }
 
+/// What [`EvidenceSet::from_parts`] finds events to be about, as far as it
+/// matches projects. Those read here are never files or commits, which would
+/// have their workspace.
+fn topics(events: &[ActivityEvent], rules: &Exclusions) -> Vec<EventTopics> {
+    let semantic = semantic_topics(events);
+    let mut allowed: HashMap<&str, bool> = HashMap::new();
+    events
+        .iter()
+        .map(|event| {
+            let topic = event.id.and_then(|id| semantic.get(&id)).filter(|topic| {
+                *allowed
+                    .entry(topic)
+                    .or_insert_with(|| !rules.mentions_excluded(topic))
+            });
+            EventTopics {
+                display: None,
+                matchable: topic.cloned(),
+            }
+        })
+        .collect()
+}
+
 /// Matches what was read to projects and deliverables. Needs no database.
 pub(super) fn resolve(stored: Stored) -> Recorded {
+    resolve_only(stored, None)
+}
+
+fn resolve_only(stored: Stored, scope: Option<Scope>) -> Recorded {
     let Stored {
         now,
         rules,
@@ -459,6 +513,7 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
         saved,
         secret,
     } = stored;
+    let mut events = events;
     let intervals = events.iter().map(event_interval).collect();
 
     let by_id = projects
@@ -493,22 +548,39 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
             .copied();
         (answer, in_session)
     };
+    let open = |event: &ActivityEvent| {
+        event
+            .id
+            .is_some_and(|id| matches!(project_of(id), (None, None)))
+    };
+    let chosen = |event: &ActivityEvent| {
+        let id = event.id.unwrap_or_default();
+        scope.is_some_and(|scope| scope.events.contains(&id))
+    };
+    // The one project to look at, unless that takes matching to say.
+    let only = scope.and_then(|scope| match scope.project {
+        Some(id) => by_id.get(id).copied(),
+        None => {
+            let (answer, in_session) = project_of(*scope.events.first()?);
+            answer.unwrap_or(in_session)
+        }
+    });
+    if let Some(only) = only {
+        // Pages stay: what their site adds to every title is learned from them.
+        events.retain(|event| {
+            let (answer, in_session) = project_of(event.id.unwrap_or_default());
+            event.url.is_some() || chosen(event) || answer.unwrap_or(in_session) == Some(only)
+        });
+    }
+    let set = EvidenceSet::without_topics(events, &rules);
     // Sessions leave the work of archived projects unassigned. It still is
     // that project's, so its own words claim it here, and nothing else's.
     // Only that needs to know what the events are about.
-    let (set, archived_match) = if archived.is_empty() {
-        let set = EvidenceSet::without_topics(events, &rules);
-        let none = vec![None; set.events.len()];
-        (set, none)
+    let archived_match = if archived.is_empty() || only.is_some() || !set.events.iter().any(open) {
+        vec![None; set.events.len()]
     } else {
-        let set = EvidenceSet::from_parts(events, Vec::new(), &rules);
-        let open = |event: &ActivityEvent| {
-            event
-                .id
-                .is_some_and(|id| matches!(project_of(id), (None, None)))
-        };
-        let found = attribute_some_events(&set.events, &set.topics, &archived, open);
-        (set, found)
+        let topics = topics(&set.events, &rules);
+        attribute_some_events(&set.events, &topics, &archived, open)
     };
 
     let mut seen: HashMap<Window<'_>, Seen> = HashMap::new();
@@ -516,6 +588,7 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
     let nobody = HashSet::new();
     let unsaid = Said::default();
     let mut titled = Vec::new();
+    let mut browsers = Vec::new();
     let mut events = Vec::with_capacity(set.items.len());
     for ((item, event), in_archived) in set.items.iter().zip(&set.events).zip(archived_match) {
         let seen = seen
@@ -523,12 +596,17 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
             .or_insert_with(|| Seen::new(item, &rules));
         let focus = event.source == ActivitySource::AppFocus;
         let end = item.ended_at.min(now);
-        if focus && !seen.browser {
+        if focus && (!seen.browser || answers_when_allowed(&seen.app)) {
             let has_title = [&event.window_title, &event.page_title]
                 .into_iter()
                 .flatten()
                 .any(|title| !title.trim().is_empty());
-            titled.push((
+            let list = if seen.browser {
+                &mut browsers
+            } else {
+                &mut titled
+            };
+            list.push((
                 item.occurred_at,
                 end - item.occurred_at,
                 seen.app.clone(),
@@ -556,6 +634,7 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
             focus,
             title: seen.title.clone(),
             file: seen.file.clone(),
+            version: None,
             place: seen.place,
             session_id: member.map(|(session, _)| session.id.clone()),
             project,
@@ -576,7 +655,8 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
 
     let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (index, event) in events.iter().enumerate() {
-        if let Some(project) = event.project.filter(|_| event.end > event.start) {
+        let project = event.project.filter(|_| event.end > event.start);
+        if let Some(project) = project.filter(|project| only.is_none_or(|only| only == *project)) {
             members.entry(project).or_default().push(index);
         }
     }
@@ -612,6 +692,18 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
         }
         deliverables.insert(project, catalog);
     }
+    let mut versions: HashMap<Arc<str>, Option<Arc<str>>> = HashMap::new();
+    for event in events
+        .iter_mut()
+        .filter(|event| event.deliverable_id.is_some())
+    {
+        if let Some(title) = &event.title {
+            let version = versions.entry(title.clone());
+            event.version = version
+                .or_insert_with(|| version_in(title).map(Arc::from))
+                .clone();
+        }
+    }
     // Named ahead of any time, or its time is gone by now.
     for (index, project) in projects.iter().enumerate() {
         deliverables
@@ -624,6 +716,7 @@ pub(super) fn resolve(stored: Stored) -> Recorded {
         deliverables,
         intervals,
         titled,
+        browsers,
     }
 }
 
@@ -747,6 +840,13 @@ impl Sum {
     }
 }
 
+/// What a deliverable's time in the period was spent in.
+#[derive(Default)]
+struct MadeIn<'a> {
+    apps: HashMap<&'a str, i64>,
+    versions: HashSet<&'a str>,
+}
+
 /// Time over the local range `range`, from the one recording every view of
 /// this state of the database shares. Never call it holding the connection.
 pub(crate) fn shared(db: &Database, range: PeriodKey, now: i64) -> AppResult<Arc<TimeReport>> {
@@ -794,6 +894,7 @@ pub(super) fn report(
     let mut last_at: HashMap<usize, i64> = HashMap::new();
     let mut work_types: BTreeMap<(usize, WorkType), Sum> = BTreeMap::new();
     let mut deliverables: BTreeMap<(usize, Option<&str>), Sum> = BTreeMap::new();
+    let mut made_in: HashMap<(usize, Option<&str>), MadeIn> = HashMap::new();
     for (slices, is_current) in [(&current, true), (&previous, false)] {
         for &(index, start, end) in slices {
             let event = &recorded.events[index];
@@ -817,6 +918,13 @@ pub(super) fn report(
                 .entry((project, event.deliverable_id.as_deref()))
                 .or_default()
                 .add(seconds, end, is_current);
+            if is_current {
+                let made = made_in
+                    .entry((project, event.deliverable_id.as_deref()))
+                    .or_default();
+                *made.apps.entry(&event.app).or_default() += seconds;
+                made.versions.extend(event.version.as_deref());
+            }
         }
     }
     let mut projects: BTreeMap<String, ProjectTime> = BTreeMap::new();
@@ -836,6 +944,9 @@ pub(super) fn report(
             .filter(|((owner, _), _)| *owner == project)
             .map(|((_, id), sum)| {
                 let known = id.and_then(|id| known?.known.get(id));
+                let made = made_in.remove(&(project, *id)).unwrap_or_default();
+                let mut apps = made.apps.into_iter().collect::<Vec<_>>();
+                apps.sort_by_key(|&(app, seconds)| (Reverse(seconds), app));
                 DeliverableTime {
                     id: id.map(str::to_string),
                     name: known.map_or_else(|| OTHER_WORK.into(), |known| known.name.clone()),
@@ -844,6 +955,8 @@ pub(super) fn report(
                     renamed: known.is_some_and(|known| known.renamed),
                     why: known.map(|known| known.why.clone()).unwrap_or_default(),
                     last_at: sum.last_at,
+                    apps: apps.into_iter().map(|(app, _)| app.to_string()).collect(),
+                    versions: id.map_or(0, |_| made.versions.len()),
                 }
             })
             .collect::<Vec<_>>();
@@ -1059,7 +1172,26 @@ where
         comparison,
         comparison_note,
         titles_missing,
+        untitled_browsers: untitled_browsers(&recorded.browsers, period.start),
     }
+}
+
+/// The browsers that mostly had no title when last used, by name. Only the
+/// latest time counts, so the note goes away soon after titles come back.
+fn untitled_browsers(browsers: &[(i64, i64, Arc<str>, bool)], from: i64) -> Vec<String> {
+    let mut latest: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for (_, seconds, app, has_title) in browsers.iter().rev().filter(|(at, ..)| *at >= from) {
+        let (all, untitled) = latest.entry(app).or_default();
+        if *all < BROWSER_SAMPLE_SECONDS {
+            *all += seconds.max(&0);
+            *untitled += if *has_title { 0 } else { *seconds.max(&0) };
+        }
+    }
+    latest
+        .into_iter()
+        .filter(|(_, (all, untitled))| *untitled >= UNTITLED_SECONDS && untitled * 2 > *all)
+        .map(|(app, _)| app.to_string())
+        .collect()
 }
 
 // ------------------------------------------------------------------ blocks
@@ -1605,6 +1737,22 @@ mod tests {
         assert!(!missing(&db));
     }
 
+    #[test]
+    fn a_browser_that_does_not_answer_is_named_until_its_titles_return() {
+        let db = Database::in_memory().unwrap();
+        let named = |db: &Database| report(db, PeriodKey::Week).coverage.untitled_browsers;
+        focus(&db, "Google Chrome", "", at(1, 9, 0), 2 * MINUTE);
+        // These show no title for other reasons, or cannot be asked.
+        focus(&db, "Safari", "", at(1, 10, 0), HOUR);
+        focus(&db, "Arc", "", at(1, 11, 0), HOUR);
+        assert!(named(&db).is_empty());
+        focus(&db, "Google Chrome", "", at(1, 12, 0), HOUR);
+        focus(&db, "Google Chrome", "Acme", at(1, 13, 0), MINUTE);
+        assert_eq!(named(&db), ["Google Chrome"]);
+        focus(&db, "Google Chrome", "Acme", at(0, 9, 0), 30 * MINUTE);
+        assert!(named(&db).is_empty());
+    }
+
     /// The scenario every view is checked against.
     #[test]
     fn work_before_a_project_exists_is_counted_and_a_correction_moves_only_itself() {
@@ -2002,6 +2150,42 @@ mod tests {
             .collect()
     }
 
+    /// What a change is about looks the same when only that is worked out.
+    fn scoped_is_the_same(conn: &Connection) {
+        let whole = resolve(read(conn, now() - EVIDENCE_SECONDS, now()).unwrap());
+        let known = |recorded: &Recorded, project: &str| {
+            let (_, catalog) = recorded.catalog(project).unwrap();
+            catalog.known.clone()
+        };
+        let mut found = 0;
+        for project in &whole.projects {
+            let scope = Scope {
+                project: Some(&project.id),
+                events: &[],
+            };
+            let scoped = recorded(conn, now(), scope).unwrap();
+            assert_eq!(known(&scoped, &project.id), known(&whole, &project.id));
+            found += known(&whole, &project.id).len();
+        }
+        assert!(found > 0);
+        for pair in whole.events.windows(2).step_by(11) {
+            let mut events = [pair[0].id, pair[1].id];
+            events.sort_unstable();
+            for events in [&events[..], &events[..1]] {
+                let scope = Scope {
+                    project: None,
+                    events,
+                };
+                let scoped = recorded(conn, now(), scope).unwrap();
+                let owner = whole.project_of(events).ok();
+                assert_eq!(scoped.project_of(events).ok(), owner);
+                if let Some(owner) = owner.flatten() {
+                    assert_eq!(known(&scoped, &owner), known(&whole, &owner));
+                }
+            }
+        }
+    }
+
     #[test]
     fn looking_at_each_window_once_changes_nothing() {
         for seed in 1..=6 {
@@ -2107,6 +2291,7 @@ mod tests {
             let found = resolve(read(&conn, from, now()).unwrap());
             assert!(expected.len() > 100);
             assert_eq!(seen(&found), expected, "seed {seed}");
+            scoped_is_the_same(&conn);
             drop(conn);
             for range in [PeriodKey::Today, PeriodKey::Week, PeriodKey::Month] {
                 check(&shared(&db, range, now()).unwrap());

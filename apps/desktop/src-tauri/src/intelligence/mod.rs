@@ -6,6 +6,7 @@
 //! the scheduler tick without the model; [`reconcile`] removes derived rows
 //! whose evidence was deleted and runs after every purge.
 
+pub(crate) mod artifact;
 pub(crate) mod asked;
 pub(crate) mod dates;
 pub(crate) mod evidence;
@@ -46,7 +47,7 @@ const LIVE_LOOKBACK_MAX_SECONDS: i64 = 2 * 86_400;
 /// Recent rows are fingerprinted per hour, so a change is found to the hour.
 const CHANGE_BUCKET_SECONDS: i64 = 3_600;
 /// Bump when reconstruction changes so stored sessions are rebuilt once.
-const SESSION_ALGORITHM_VERSION: u32 = 4;
+const SESSION_ALGORITHM_VERSION: u32 = 7;
 const SESSIONS_WATERMARK_KEY: &str = "sessions_watermark";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -181,6 +182,11 @@ fn refresh_sessions_once(db: &Database, now: i64) -> AppResult<Option<RefreshSta
         &serde_json::to_string(&snapshot)?,
     )?;
     tx.commit()?;
+    drop(conn);
+    if counts.corrected {
+        // Each time there is one move less, so this ends.
+        return refresh_sessions_once(db, now);
+    }
     Ok(Some(RefreshStats {
         skipped: false,
         full: previous.is_none(),
@@ -560,7 +566,7 @@ const SUMMARY_REFUSED_MARKER: &str = "{\"refused\":\"remote_provider\"}";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SummaryStats {
-    /// Summaries stored with at least one validated claim, objective or narrative.
+    /// Summaries stored with at least one validated claim or narrative.
     pub summarized: usize,
     /// Model answers that were unusable or left nothing after validation.
     pub rejected: usize,
@@ -1463,7 +1469,15 @@ mod tests {
         assert_eq!(repaired.summary_status, "pending");
         assert_ne!(repaired.input_hash, session.input_hash);
 
-        // The anchor goes: the session is re-keyed and memory follows it.
+        // The anchor goes: the session is re-keyed, and memory and the user's
+        // word on where it belongs follow it.
+        db.conn()
+            .execute(
+                "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                 VALUES(?1,NULL,1)",
+                [&session.id],
+            )
+            .unwrap();
         db.conn()
             .execute("DELETE FROM activity_events WHERE id=?1", [ids[0]])
             .unwrap();
@@ -1478,6 +1492,16 @@ mod tests {
                 &db,
                 &format!(
                     "SELECT COUNT(*) FROM project_memory_evidence WHERE ref_id='{}'",
+                    rekeyed[0].id
+                )
+            ),
+            1
+        );
+        assert_eq!(
+            count(
+                &db,
+                &format!(
+                    "SELECT COUNT(*) FROM work_session_overrides WHERE session_id='{}'",
                     rekeyed[0].id
                 )
             ),
@@ -1626,7 +1650,7 @@ mod tests {
         ]
     }
 
-    fn blocker_reply(prompt: &str) -> AppResult<String> {
+    fn failure_reply(prompt: &str) -> AppResult<String> {
         let failed = line_id(prompt, "failed");
         let edit = line_id(prompt, "Edited src/auth/login.rs");
         Ok(serde_json::json!({
@@ -1660,7 +1684,7 @@ mod tests {
         let db = database(&["Memoprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
-        let model = FakeModel::new(blocker_reply);
+        let model = FakeModel::new(failure_reply);
 
         let stats = summarize_tick(&db, &model, NOW, SESSION_SUMMARIES_PER_TICK).unwrap();
         assert_eq!((stats.summarized, stats.rejected), (1, 0));
@@ -1681,8 +1705,10 @@ mod tests {
 
         let items = memory_store::items_for_projects(&db, &["memoprism".into()], true).unwrap();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].kind, memory_store::MemoryKind::Blocker);
-        assert_eq!(items[0].status, "open");
+        // The test was seen to fail: a finding, not something in the way.
+        assert_eq!(items[0].kind, memory_store::MemoryKind::Finding);
+        assert_eq!(items[0].status, "recorded");
+        assert_eq!(items[0].text, "Login redirect loop fails in the auth tests");
         assert!(items[0]
             .evidence
             .iter()
@@ -1692,8 +1718,8 @@ mod tests {
         summarize_tick(&db, &model, NOW + MIN, SESSION_SUMMARIES_PER_TICK).unwrap();
         assert_eq!(model.calls(), 1);
 
-        // Wednesday an agent reports the fix: stored beside the blocker as
-        // conflicting, since closing what activity showed needs the user.
+        // Wednesday an agent reports the fix: nothing was open, so nothing
+        // is closed or disputed.
         let outcome = memory_store::apply_agent_report(
             &db,
             &memory_store::AgentIdentity {
@@ -1710,25 +1736,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outcome.changes.resolved, 0);
-        let blocker = items[0].id.clone();
-        let current = memory_store::items_for_projects(&db, &["memoprism".into()], false).unwrap();
-        assert!(current
-            .iter()
-            .any(|item| item.kind == memory_store::MemoryKind::Completed
-                && item.conflicts_with.as_deref() == Some(blocker.as_str())));
-        // Thursday, once the user resolves it, nothing is blocked.
-        memory_store::apply_user_action(
-            &db,
-            &blocker,
-            memory_store::UserAction::Resolve,
-            NOW + 3 * 86_400,
-        )
-        .unwrap();
         summarize_tick(&db, &model, NOW + 3 * 86_400, SESSION_SUMMARIES_PER_TICK).unwrap();
-        let current = memory_store::items_for_projects(&db, &["memoprism".into()], false).unwrap();
-        assert!(!current
-            .iter()
-            .any(|item| item.kind == memory_store::MemoryKind::Blocker));
+        let mut current = memory_store::items_for_projects(&db, &["memoprism".into()], true)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.kind, item.status, item.conflicts_with))
+            .collect::<Vec<_>>();
+        current.sort_by_key(|(kind, ..)| kind.as_str());
+        assert_eq!(
+            current,
+            [
+                (memory_store::MemoryKind::Completed, "recorded".into(), None),
+                (memory_store::MemoryKind::Finding, "recorded".into(), None),
+            ]
+        );
+        assert_eq!(model.calls(), 1);
     }
 
     #[test]
@@ -1736,7 +1758,7 @@ mod tests {
         let db = database(&["Memoprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
-        let mut model = FakeModel::new(blocker_reply);
+        let mut model = FakeModel::new(failure_reply);
         model.status = ModelStatus::NotInstalled;
         assert_eq!(
             summarize_tick(&db, &model, NOW, 2).unwrap(),
@@ -1808,7 +1830,7 @@ mod tests {
         db.conn()
             .execute(
                 "UPDATE work_sessions SET summary_status='done',summary_input_hash=input_hash,
-                   summary_json='{\"narrative\":{\"text\":\"Ran the payroll export\",\"provenance\":\"inferred\"},\"claims\":[],\"dropped\":0}'",
+                   summary_json='{\"narrative\":{\"text\":\"Ran the payroll export\",\"provenance\":\"inferred\"},\"claims\":[],\"dropped\":0,\"version\":1}'",
                 [],
             )
             .unwrap();
@@ -2083,7 +2105,7 @@ mod tests {
                 )
                 .unwrap();
         });
-        let model = FakeModel::new(blocker_reply);
+        let model = FakeModel::new(failure_reply);
         let stats = summarize_tick(&db, &model, NOW, 2).unwrap();
         assert_eq!(model.calls(), 1);
         assert_eq!((stats.summarized, stats.skipped), (0, 1));
@@ -2101,7 +2123,7 @@ mod tests {
             })
             .unwrap();
         });
-        let stats = summarize_tick(&db, &FakeModel::new(blocker_reply), NOW, 2).unwrap();
+        let stats = summarize_tick(&db, &FakeModel::new(failure_reply), NOW, 2).unwrap();
         assert_eq!(stats.summarized, 0);
         assert_eq!(memory_rows(&db), 0);
         assert_eq!(session_row(&db).1, None);
@@ -2114,7 +2136,7 @@ mod tests {
             let rules = Exclusions::new(&["Terminal".into()], &[], &[]);
             db.purge_excluded_data(&rules).unwrap();
         });
-        let stats = summarize_tick(&db, &FakeModel::new(blocker_reply), NOW, 2).unwrap();
+        let stats = summarize_tick(&db, &FakeModel::new(failure_reply), NOW, 2).unwrap();
         assert_eq!(stats.summarized, 0);
         assert_eq!(memory_rows(&db), 0);
         assert_eq!(session_row(&db).1, None);
@@ -2123,7 +2145,7 @@ mod tests {
         let db = database(&["Memoprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
-        let stats = summarize_tick(&db, &FakeModel::new(blocker_reply), NOW, 2).unwrap();
+        let stats = summarize_tick(&db, &FakeModel::new(failure_reply), NOW, 2).unwrap();
         assert_eq!(stats.summarized, 1);
         assert_eq!(memory_rows(&db), 1);
     }
@@ -2148,7 +2170,7 @@ mod tests {
                 .backing_off
         );
 
-        let working = FakeModel::new(blocker_reply);
+        let working = FakeModel::new(failure_reply);
         summarize_tick(&db, &working, NOW + 61 + 121, 2).unwrap();
         assert_eq!(session_row(&db).0, "done");
         assert_eq!(
@@ -2175,13 +2197,12 @@ mod tests {
         let db = database(&["Memoprism"]);
         insert(&db, &monday());
         refresh_sessions(&db, NOW).unwrap();
-        let empty =
-            FakeModel::new(|_| Ok(r#"{"narrative":"","objective":null,"claims":[]}"#.into()));
+        let empty = FakeModel::new(|_| Ok(r#"{"narrative":"","claims":[]}"#.into()));
         assert_eq!(summarize_tick(&db, &empty, NOW, 2).unwrap().rejected, 1);
         assert_eq!(session_row(&db).0, "rejected");
         // Rejected under an older prompt (as stored before the upgrade).
         set_state(&db.conn(), SUMMARY_PROMPT_VERSION_KEY, "1").unwrap();
-        let working = FakeModel::new(blocker_reply);
+        let working = FakeModel::new(failure_reply);
         let stats = summarize_tick(&db, &working, NOW + MIN, 2).unwrap();
         assert_eq!((working.calls(), stats.summarized), (1, 1));
         assert_eq!(session_row(&db).0, "done");
@@ -2203,8 +2224,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let still_empty =
-            FakeModel::new(|_| Ok(r#"{"narrative":"","objective":null,"claims":[]}"#.into()));
+        let still_empty = FakeModel::new(|_| Ok(r#"{"narrative":"","claims":[]}"#.into()));
         assert_eq!(
             summarize_tick(&db, &still_empty, NOW, 2).unwrap().rejected,
             1
@@ -2226,7 +2246,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let model = FakeModel::new(blocker_reply);
+        let model = FakeModel::new(failure_reply);
         summarize_tick(&db, &model, NOW, 2).unwrap();
         assert_eq!(model.calls(), 0);
         assert_eq!(session_row(&db).0, "skipped");
@@ -2265,7 +2285,7 @@ mod tests {
         summarize_tick(&db, &RemoteModel, NOW + MIN, 2).unwrap();
         assert_eq!(session_row(&db).0, "skipped");
         // …and summarized once an on-device model is ready.
-        let local = FakeModel::new(blocker_reply);
+        let local = FakeModel::new(failure_reply);
         summarize_tick(&db, &local, NOW + 2 * MIN, 2).unwrap();
         assert_eq!(local.calls(), 1);
         assert_eq!(session_row(&db).0, "done");

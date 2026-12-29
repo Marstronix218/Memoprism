@@ -13,9 +13,8 @@ use super::evidence::{EvidenceItem, EvidenceKind, EvidenceSegment};
 use crate::{
     exclusions::Exclusions,
     model::tasks::{
-        checked_model_text, GeneratedClaim, GeneratedObjective, GeneratedSessionSummary,
-        SessionSummaryInput, SummaryLine, SESSION_CLAIM_MAX_CHARS, SESSION_MAX_CLAIMS,
-        SESSION_NARRATIVE_MAX_CHARS,
+        checked_model_text, GeneratedClaim, GeneratedSessionSummary, SessionSummaryInput,
+        SummaryLine, SESSION_CLAIM_MAX_CHARS, SESSION_MAX_CLAIMS, SESSION_NARRATIVE_MAX_CHARS,
     },
     work_threads::distinctive_words,
 };
@@ -27,6 +26,8 @@ const MAX_COMMITS: usize = 10;
 /// Focused window titles kept per session, most foreground time first.
 const MAX_WINDOWS: usize = 8;
 const WINDOW_TITLE_MAX_CHARS: usize = 120;
+/// A window in front this long is named before pages that were only visited.
+const HEADLINE_WINDOW_SECONDS: i64 = 60;
 /// Window titles spelled out in a display headline.
 const HEADLINE_WINDOWS: usize = 2;
 /// Names spelled out in the headline before "and N other files".
@@ -292,6 +293,10 @@ pub(crate) fn build_facts(
 
 /// One factual sentence, e.g. "Edited collector.rs and permissions.rs while
 /// researching macOS accessibility permissions (developer.apple.com)."
+///
+/// Part of a session's input hash: another wording would send every stored
+/// session to the model again. Its time for a session with only apps adds up
+/// apps used side by side, so views show [`display_headline`].
 pub(crate) fn headline(facts: &SessionFacts) -> String {
     let files = file_list(&facts.files);
     let search = facts.searches.first().map(|search| search.query.as_str());
@@ -465,40 +470,73 @@ pub(crate) fn looks_like_document(title: &str, app: &str) -> bool {
 }
 
 /// The headline to show: the stored one, or, for a session with no saved
-/// files, pages, searches or commits, the windows that were in front
-/// ("Worked on \"migrate_v2.py\" in PyCharm for 30 min.").
-pub(crate) fn display_headline(facts: &SessionFacts) -> String {
+/// files, pages, searches or commits, its time and the windows or apps that
+/// were in front ("30 min session, including \"migrate_v2.py\" in PyCharm.").
+/// `active_seconds` is the session's own time, where overlaps count once; it
+/// is never given as the time of the windows named.
+pub(crate) fn display_headline(facts: &SessionFacts, active_seconds: i64) -> String {
     let only_apps = facts.files.is_empty()
         && facts.pages.is_empty()
         && facts.searches.is_empty()
         && facts.commits.is_empty();
-    if !only_apps || facts.windows.is_empty() {
-        return facts.headline.clone();
+    if !only_apps || (facts.windows.is_empty() && facts.apps.is_empty()) {
+        // One search during an edit doesn't say what the edit was for.
+        let mut stored = facts.headline.clone();
+        if stored.starts_with("Edited ") {
+            stored = stored.replacen(" while researching ", " and searched for ", 1);
+        }
+        // A visit takes no time: windows that did come first.
+        let mut worked = SessionFacts {
+            windows: facts.windows.clone(),
+            ..Default::default()
+        };
+        worked
+            .windows
+            .retain(|window| window.seconds >= HEADLINE_WINDOW_SECONDS);
+        if !facts.files.is_empty() || !facts.commits.is_empty() || worked.windows.is_empty() {
+            return stored;
+        }
+        return format!("{} {stored}", display_headline(&worked, active_seconds));
     }
+    let time = (active_seconds >= 60).then(|| duration(active_seconds));
     let mut shown = facts.windows.iter().collect::<Vec<_>>();
     // Documents first, then by time (the list is already by time).
     shown.sort_by_key(|window| !window.document);
     shown.truncate(HEADLINE_WINDOWS);
-    let titles = shown
-        .iter()
-        .map(|window| format!("\"{}\"", window.title))
-        .collect::<Vec<_>>();
-    let mut apps: Vec<String> = Vec::new();
-    for window in &shown {
-        if !apps.contains(&window.app) && !window.app.is_empty() {
-            apps.push(window.app.clone());
+    if !shown.is_empty() {
+        let mut places: Vec<(&str, Vec<String>)> = Vec::new();
+        for window in shown {
+            let title = format!("\"{}\"", window.title);
+            match places.iter_mut().find(|(app, _)| *app == window.app) {
+                Some((_, titles)) => titles.push(title),
+                None => places.push((&window.app, vec![title])),
+            }
         }
+        let places = places
+            .into_iter()
+            .map(|(app, titles)| match app {
+                "" => join_and(&titles),
+                app => format!("{} in {app}", join_and(&titles)),
+            })
+            .collect::<Vec<_>>();
+        return match time {
+            Some(time) => format!("{time} session, including {}.", join_and(&places)),
+            None => format!("Viewed {}.", join_and(&places)),
+        };
     }
-    let seconds = facts.apps.iter().map(|app| app.seconds).sum::<i64>();
-    let mut text = format!("Worked on {}", join_and(&titles));
-    if !apps.is_empty() {
-        text.push_str(&format!(" in {}", join_and(&apps)));
+    let apps = facts
+        .apps
+        .iter()
+        .take(2)
+        .map(|app| app.name.clone())
+        .collect::<Vec<_>>();
+    match time {
+        Some(time) if facts.apps.len() > apps.len() => {
+            format!("{time} session, including {}.", join_and(&apps))
+        }
+        Some(time) => format!("Used {} for {time}.", join_and(&apps)),
+        None => format!("Used {}.", join_and(&apps)),
     }
-    if seconds >= 60 {
-        text.push_str(&format!(" for {}", duration(seconds)));
-    }
-    text.push('.');
-    text
 }
 
 /// `"Switch auth to passkeys"` for one commit, else "3 changes".
@@ -794,6 +832,58 @@ const FAILURE_MARKERS: &[&str] = &[
     "unable",
     "regression",
 ];
+/// Words that say what work was for, which activity never shows.
+const PURPOSE_MARKERS: &[&str] = &[
+    "goal",
+    "goals",
+    "aim",
+    "aims",
+    "aimed",
+    "aiming",
+    "purpose",
+    "in order to",
+    "so that",
+    "trying to",
+    "tried to",
+    "attempting to",
+    "attempted to",
+    "hoping to",
+    "wants to",
+    "wanted to",
+    "plans to",
+    "planned to",
+    "planning to",
+    "intends to",
+    "intended to",
+    "intending to",
+    "needs to",
+    "next step",
+    "next steps",
+    "to add",
+    "to address",
+    "to build",
+    "to check",
+    "to create",
+    "to ensure",
+    "to enable",
+    "to find",
+    "to finish",
+    "to fix",
+    "to help",
+    "to implement",
+    "to improve",
+    "to learn",
+    "to make",
+    "to prepare",
+    "to resolve",
+    "to ship",
+    "to solve",
+    "to support",
+    "to understand",
+    "to verify",
+];
+/// The same in Japanese, which has no spaces to find words by.
+const PURPOSE_PHRASES_JA: &[&str] = &["ために", "ための", "目的", "目標", "つもり"];
 /// Evidence text that addresses the model is noise, never support.
 const INSTRUCTION_PHRASES: &[&str] = &[
     "ignore previous",
@@ -907,7 +997,7 @@ impl EvidenceLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KnownLine {
     pub item_id: String,
-    /// e.g. "open blocker", "current decision", "objective".
+    /// e.g. "open blocker", "current decision".
     pub label: String,
     pub text: String,
 }
@@ -929,17 +1019,6 @@ pub(crate) struct ValidatedClaim {
     pub reasoning: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ValidatedObjective {
-    pub text: String,
-    /// Low or medium: an objective is always an inference.
-    pub certainty: Certainty,
-    pub evidence: Vec<String>,
-    pub event_ids: Vec<i64>,
-    pub segment_ids: Vec<i64>,
-}
-
 /// The model's narrative, kept only when grounded; always an inference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -948,19 +1027,25 @@ pub(crate) struct Narrative {
     pub provenance: String,
 }
 
+/// Version of the checks a stored summary passed. A narrative checked under an
+/// older one may state a purpose and is not shown.
+pub(crate) const SUMMARY_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ValidatedSummary {
+    /// [`SUMMARY_VERSION`] when it was checked; 0 before versions.
+    #[serde(default)]
+    pub version: u32,
     pub narrative: Option<Narrative>,
-    pub objective: Option<ValidatedObjective>,
     pub claims: Vec<ValidatedClaim>,
-    /// Claims (and an objective or narrative) the checks removed.
+    /// Claims (and a narrative) the checks removed.
     pub dropped: usize,
 }
 
 impl ValidatedSummary {
     pub(crate) fn is_empty(&self) -> bool {
-        self.narrative.is_none() && self.objective.is_none() && self.claims.is_empty()
+        self.narrative.is_none() && self.claims.is_empty()
     }
 }
 
@@ -1149,9 +1234,11 @@ pub(crate) fn prompt_input(project: &str, lines: &[EvidenceLine]) -> SessionSumm
 /// - `decision` and `completed` need decision or completion words in a cited
 ///   observed line that is not a search (and, for completed, not a file
 ///   save or a commit: a commit says a change was committed, not verified),
-///   else they are dropped; `blocker` needs failure words outside searches
-///   and commits, else it becomes a low-certainty `open_question`;
-/// - an objective needs two observed citations and is never high certainty;
+///   else they are dropped;
+/// - a question is dropped; `blocker` becomes a finding when a cited observed
+///   line outside searches and commits has failure words, else it is dropped;
+/// - text that says what the work was for is dropped unless an observed line
+///   says it;
 /// - the narrative is kept only when grounded in the session's lines and not
 ///   claiming a decision or completion no kept claim supports.
 ///
@@ -1185,12 +1272,7 @@ pub(crate) fn validate_summary(
             break;
         }
     }
-    if let Some(objective) = &generated.objective {
-        summary.objective = validate_objective(objective, lines, &project_words, rules);
-        if summary.objective.is_none() {
-            summary.dropped += 1;
-        }
-    }
+    summary.version = SUMMARY_VERSION;
     if let Some(text) = generated
         .narrative
         .as_deref()
@@ -1333,43 +1415,16 @@ fn ids_of(lines: &[&EvidenceLine]) -> (Vec<i64>, Vec<i64>) {
     (events, segments)
 }
 
-/// First words that make a sentence a question on their own ("Is the cache stale").
-const QUESTION_VERBS: &[&str] = &[
-    "is", "are", "was", "were", "do", "does", "did", "can", "could", "should", "will", "would",
-    "has", "have",
-];
-
-/// An open question as a complete question. The model often answers with the
-/// words of a search ("How to parse dates") or names a failure ("Login error");
-/// both are put into a question, and any other statement is not one (`None`).
-fn question_text(text: &str) -> Option<String> {
-    let body = text.trim_end_matches(['.', '?', ' ']);
-    // Only English is rewritten.
-    if !body.is_ascii() {
-        return Some(text.to_string());
-    }
-    let lower = body.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("how to ") {
-        return Some(format!("How do you {}?", &body[body.len() - rest.len()..]));
-    }
-    let words = lower.split(' ').collect::<Vec<_>>();
-    let verb = |index: usize| {
-        words
-            .get(index)
-            .is_some_and(|word| QUESTION_VERBS.contains(word))
-    };
-    let asks = match words[0] {
-        "what" | "which" | "who" => true,
-        "why" | "when" | "where" => verb(1),
-        // "How many tests fail"
-        "how" => verb(1) || matches!(words.get(1), Some(&("many" | "much"))),
-        _ => verb(0),
-    };
-    if asks || text.ends_with('?') {
-        return Some(format!("{body}?"));
-    }
-    has_marker(body, FAILURE_MARKERS)
-        .then(|| format!("What causes \"{}\"?", body.replace('"', "'")))
+/// Whether `text` says what the work was for in words no observed line has.
+fn states_purpose(text: &str, observed: &[&EvidenceLine]) -> bool {
+    PURPOSE_MARKERS.iter().any(|marker| {
+        has_marker(text, &[*marker])
+            && !observed
+                .iter()
+                .any(|line| has_marker(&line.text, &[*marker]))
+    }) || PURPOSE_PHRASES_JA.iter().any(|phrase| {
+        text.contains(phrase) && !observed.iter().any(|line| line.text.contains(phrase))
+    })
 }
 
 fn validate_claim(
@@ -1380,6 +1435,9 @@ fn validate_claim(
 ) -> Option<ValidatedClaim> {
     let mut kind = ClaimKind::parse(&claim.kind)?;
     let text = checked_text(&claim.text, SESSION_CLAIM_MAX_CHARS, rules)?;
+    if kind == ClaimKind::OpenQuestion || text.ends_with(['?', '？']) {
+        return None;
+    }
     let cited = cited(&claim.evidence, lines)?;
     let related = cited_known(&claim.relates_to, lines)?;
     let (observed, screen) = usable(&cited);
@@ -1390,12 +1448,10 @@ fn validate_claim(
         .into_iter()
         .filter(|word| !project_words.contains(word))
         .collect::<Vec<_>>();
-    if !grounded(&subject, &observed, &screen) {
+    if !grounded(&subject, &observed, &screen) || states_purpose(&text, &observed) {
         return None;
     }
     let not_search = |line: &&&EvidenceLine| line.observed_kind() != Some(ObservedKind::Search);
-    let mut reasoning = None;
-    let mut certainty = certainty_of(&observed);
     match kind {
         ClaimKind::Decision => {
             if !observed
@@ -1424,26 +1480,20 @@ fn validate_claim(
             }
         }
         ClaimKind::Blocker => {
-            // "Fix crash on launch" is a change, not a failure seen now.
+            // "Fix crash on launch" is a change, not a failure seen now, and
+            // whether a failure blocks anyone is not in the activity.
             if !observed
                 .iter()
                 .filter(not_search)
                 .filter(|line| line.observed_kind() != Some(ObservedKind::Commit))
                 .any(|line| has_marker(&line.text, FAILURE_MARKERS))
             {
-                kind = ClaimKind::OpenQuestion;
-                certainty = Certainty::Low;
-                reasoning =
-                    Some("The failure appears only in searches, not in observed work.".into());
+                return None;
             }
+            kind = ClaimKind::Finding;
         }
         ClaimKind::Finding | ClaimKind::OpenQuestion => {}
     }
-    let text = if kind == ClaimKind::OpenQuestion {
-        question_text(&text)?
-    } else {
-        text
-    };
     let (event_ids, segment_ids) =
         ids_of(&observed.iter().chain(&screen).copied().collect::<Vec<_>>());
     let evidence = observed
@@ -1454,18 +1504,16 @@ fn validate_claim(
     Some(ValidatedClaim {
         kind,
         text,
-        certainty,
+        certainty: certainty_of(&observed),
         evidence,
         event_ids,
         segment_ids,
         relates_to: related,
-        reasoning: reasoning.or_else(|| {
-            Some(format!(
-                "Inferred from {} observed line{}.",
-                observed.len(),
-                if observed.len() == 1 { "" } else { "s" }
-            ))
-        }),
+        reasoning: Some(format!(
+            "Inferred from {} observed line{}.",
+            observed.len(),
+            if observed.len() == 1 { "" } else { "s" }
+        )),
     })
 }
 
@@ -1497,45 +1545,6 @@ fn certainty_of(observed: &[&EvidenceLine]) -> Certainty {
     }
 }
 
-fn validate_objective(
-    objective: &GeneratedObjective,
-    lines: &[EvidenceLine],
-    project_words: &[String],
-    rules: &Exclusions,
-) -> Option<ValidatedObjective> {
-    let text = checked_text(&objective.text, SESSION_CLAIM_MAX_CHARS, rules)?;
-    let cited = cited(&objective.evidence, lines)?;
-    let (observed, screen) = usable(&cited);
-    if observed.len() < 2 {
-        return None;
-    }
-    let subject = subject_tokens(&text)
-        .into_iter()
-        .filter(|word| !project_words.contains(word))
-        .collect::<Vec<_>>();
-    if !grounded(&subject, &observed, &screen) {
-        return None;
-    }
-    let certainty = if certainty_of(&observed) == Certainty::High {
-        Certainty::Medium
-    } else {
-        Certainty::Low
-    };
-    let (event_ids, segment_ids) =
-        ids_of(&observed.iter().chain(&screen).copied().collect::<Vec<_>>());
-    Some(ValidatedObjective {
-        text,
-        certainty,
-        evidence: observed
-            .iter()
-            .chain(&screen)
-            .map(|line| line.id.clone())
-            .collect(),
-        event_ids,
-        segment_ids,
-    })
-}
-
 fn validate_narrative(
     text: &str,
     claims: &[ValidatedClaim],
@@ -1544,7 +1553,7 @@ fn validate_narrative(
     rules: &Exclusions,
 ) -> Option<Narrative> {
     let text = checked_text(text, SESSION_NARRATIVE_MAX_CHARS, rules)?;
-    if sentence_count(&text) > 2 {
+    if sentence_count(&text) > 2 || text.ends_with(['?', '？']) {
         return None;
     }
     let claims_kind = |kind: ClaimKind| claims.iter().any(|claim| claim.kind == kind);
@@ -1559,9 +1568,11 @@ fn validate_narrative(
         .into_iter()
         .filter(|word| !project_words.contains(word))
         .collect::<Vec<_>>();
-    grounded(&subject, &observed, &screen).then(|| Narrative {
-        text,
-        provenance: "inferred".into(),
+    (grounded(&subject, &observed, &screen) && !states_purpose(&text, &observed)).then(|| {
+        Narrative {
+            text,
+            provenance: "inferred".into(),
+        }
     })
 }
 
@@ -1766,14 +1777,13 @@ mod tests {
             .iter()
             .map(|claim| (claim.kind, claim.certainty))
             .collect::<Vec<_>>();
+        assert_eq!(kinds, [(ClaimKind::Finding, Certainty::Low)]);
         assert_eq!(
-            kinds,
-            [
-                (ClaimKind::OpenQuestion, Certainty::Low),
-                (ClaimKind::Finding, Certainty::Low)
-            ]
+            summary.claims[0].text,
+            "Login redirect code changed in auth"
         );
-        assert_eq!(summary.claims[1].event_ids, [9]);
+        assert_eq!(summary.claims[0].event_ids, [9]);
+        assert_eq!(summary.dropped, 2);
         // An explicit test-pass window still completes it.
         let mut passing = lines.clone();
         passing.push(observed(
@@ -2012,55 +2022,21 @@ mod tests {
     }
 
     #[test]
-    fn open_questions_are_complete_questions() {
-        for (given, expected) in [
-            ("How to parse dates", Some("How do you parse dates?")),
-            ("how to parse dates?", Some("How do you parse dates?")),
-            ("How do I parse dates.", Some("How do I parse dates?")),
-            ("How many tests fail", Some("How many tests fail?")),
-            ("Is the cache stale", Some("Is the cache stale?")),
-            (
-                "Login redirect error",
-                Some("What causes \"Login redirect error\"?"),
-            ),
-            ("ログインはなぜ失敗する", Some("ログインはなぜ失敗する")),
-            ("Login redirect docs", None),
-        ] {
-            assert_eq!(question_text(given).as_deref(), expected, "{given}");
-        }
-        let summary = validate(
-            &generated(vec![
-                claim("open_question", "How to fix login redirect", &["E3"]),
-                claim("open_question", "Login redirect docs", &["E4"]),
-            ]),
-            &auth_lines(),
-        );
-        let texts = summary.claims.iter().map(|claim| claim.text.as_str());
-        assert_eq!(
-            texts.collect::<Vec<_>>(),
-            ["How do you fix login redirect?"]
-        );
-    }
-
-    #[test]
-    fn an_error_seen_only_in_searches_is_a_low_certainty_question() {
+    fn an_error_is_a_finding_only_when_it_was_seen_outside_searches() {
         let mut lines = auth_lines();
-        let summary = validate(
-            &generated(vec![claim(
-                "blocker",
-                "Login redirect loop error",
-                &["E3", "E4"],
-            )]),
-            &lines,
-        );
-        assert_eq!(summary.claims.len(), 1);
-        assert_eq!(summary.claims[0].kind, ClaimKind::OpenQuestion);
-        assert_eq!(
-            summary.claims[0].text,
-            "What causes \"Login redirect loop error\"?"
-        );
-        assert_eq!(summary.claims[0].certainty, Certainty::Low);
-        assert!(summary.claims[0].reasoning.is_some());
+        let failing = |lines: &[EvidenceLine], ids: &[&str]| {
+            validate(
+                &generated(vec![claim(
+                    "blocker",
+                    "Login redirect loop fails in tests",
+                    ids,
+                )]),
+                lines,
+            )
+        };
+        let searched = failing(&lines, &["E3", "E4"]);
+        assert!(searched.claims.is_empty(), "{:?}", searched.claims);
+        assert_eq!(searched.dropped, 1);
 
         lines.push(observed(
             "E5",
@@ -2068,15 +2044,10 @@ mod tests {
             "Terminal window \"cargo test: login redirect loop failed\"",
             5,
         ));
-        let summary = validate(
-            &generated(vec![claim(
-                "blocker",
-                "Login redirect loop fails in tests",
-                &["E3", "E5"],
-            )]),
-            &lines,
-        );
-        assert_eq!(summary.claims[0].kind, ClaimKind::Blocker);
+        let seen = failing(&lines, &["E3", "E5"]);
+        assert_eq!(seen.claims[0].kind, ClaimKind::Finding);
+        assert_eq!(seen.claims[0].text, "Login redirect loop fails in tests");
+        assert_eq!(seen.claims[0].event_ids, [3, 5]);
     }
 
     #[test]
@@ -2141,25 +2112,183 @@ mod tests {
     }
 
     #[test]
-    fn objectives_need_two_observed_lines_and_are_never_high() {
+    fn only_findings_decisions_and_completions_are_kept() {
+        let mut lines = auth_lines();
+        lines.push(observed(
+            "E5",
+            ObservedKind::Window,
+            "Terminal window \"cargo test: login redirect loop failed\"",
+            5,
+        ));
+        let summary = validate(
+            &generated(vec![
+                claim(
+                    "open_question",
+                    "Why does the login redirect loop?",
+                    &["E3"],
+                ),
+                claim("blocker", "Login redirect loop error", &["E3", "E4"]),
+                claim("finding", "How to fix the login redirect?", &["E3"]),
+                claim("finding", "ログイン redirect はなぜ失敗する？", &["E3"]),
+                claim("finding", "Login handler changed", &["E1"]),
+                claim(
+                    "blocker",
+                    "Login redirect loop fails in tests",
+                    &["E3", "E5"],
+                ),
+            ]),
+            &lines,
+        );
+        let kept = summary
+            .claims
+            .iter()
+            .map(|claim| (claim.kind, claim.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kept,
+            [
+                (ClaimKind::Finding, "Login handler changed"),
+                (ClaimKind::Finding, "Login redirect loop fails in tests"),
+            ]
+        );
+        assert_eq!(summary.claims[1].event_ids, [3, 5]);
+        assert_eq!(summary.dropped, 4);
+    }
+
+    #[test]
+    fn a_purpose_is_kept_only_in_the_words_of_an_observed_line() {
         let lines = auth_lines();
-        let objective = |ids: &[&str]| GeneratedSessionSummary {
-            objective: Some(GeneratedObjective {
-                text: "Stop the login redirect loop".into(),
-                evidence: ids.iter().map(|id| id.to_string()).collect(),
-            }),
+        let narrative = |text: &str, lines: &[EvidenceLine]| {
+            validate(
+                &GeneratedSessionSummary {
+                    narrative: Some(text.into()),
+                    claims: vec![claim("finding", text, &["E1", "E2"])],
+                },
+                lines,
+            )
+        };
+        for text in [
+            "Edited login.rs to fix the login redirect",
+            "Edited login.rs with the goal of a better session",
+            "Edited login.rs in order to change the session",
+            "Trying to understand the login session",
+            "login.rs の session を直すために編集",
+        ] {
+            let summary = narrative(text, &lines);
+            assert_eq!(summary.narrative, None, "{text}");
+            assert!(summary.claims.is_empty(), "{text}");
+        }
+        let mut goals = lines.clone();
+        goals[0].text = "Edited src/auth/login goals.md (4 saves) in memoprism".into();
+        assert!(narrative("Edited the login goals", &goals)
+            .narrative
+            .is_some());
+    }
+
+    #[test]
+    fn a_summary_says_which_rules_it_passed() {
+        let current = validate(&generated(vec![]), &auth_lines());
+        assert_eq!(current.version, SUMMARY_VERSION);
+        // Older stored summaries have no version, and may hold an objective.
+        let old: ValidatedSummary = serde_json::from_str(
+            r#"{"narrative":{"text":"Fixing the login","provenance":"inferred"},
+                "objective":{"text":"Fix login","certainty":"low","evidence":[],"eventIds":[],"segmentIds":[]},
+                "claims":[{"kind":"open_question","text":"Why?","certainty":"low","evidence":[],
+                  "eventIds":[],"segmentIds":[],"relatesTo":[],"reasoning":null}],
+                "dropped":0}"#,
+        )
+        .unwrap();
+        assert!(old.version < SUMMARY_VERSION);
+    }
+
+    #[test]
+    fn a_window_session_says_what_its_time_covers() {
+        let window = |title: &str, app: &str, seconds: i64| WindowFact {
+            title: title.into(),
+            app: app.into(),
+            seconds,
+            document: looks_like_document(title, app),
+            event_ids: vec![1],
+        };
+        let app = |name: &str, seconds: i64| AppFact {
+            name: name.into(),
+            seconds,
+        };
+        // 90 minutes on two pricing boards and 30 on another one: the two
+        // hours belong to the session, not to the two it names.
+        let mut facts = SessionFacts {
+            apps: vec![app("Figma", 7_200)],
+            windows: vec![
+                window("Pricing v2", "Figma", 2_700),
+                window("Pricing v3", "Figma", 2_700),
+                window("Homepage", "Figma", 1_800),
+            ],
             ..Default::default()
         };
-        assert_eq!(validate(&objective(&["E1"]), &lines).objective, None);
-        assert_eq!(validate(&objective(&["E1", "M1"]), &lines).objective, None);
-        let low = validate(&objective(&["E1", "E3"]), &lines)
-            .objective
-            .unwrap();
-        assert_eq!(low.certainty, Certainty::Low);
-        let medium = validate(&objective(&["E1", "E2", "E4"]), &lines)
-            .objective
-            .unwrap();
-        assert_eq!(medium.certainty, Certainty::Medium);
+        facts.headline = headline(&facts);
+        assert_eq!(
+            display_headline(&facts, 7_200),
+            "2 h session, including \"Pricing v2\" and \"Pricing v3\" in Figma."
+        );
+        // Windows of two apps side by side: the hour counts once.
+        let mut facts = SessionFacts {
+            apps: vec![
+                app("PyCharm", 3_600),
+                app("Preview", 3_600),
+                app("Slack", 600),
+            ],
+            windows: vec![
+                window("migrate_v2.py", "PyCharm", 3_600),
+                window("料金表.pdf", "Preview", 3_600),
+            ],
+            ..Default::default()
+        };
+        facts.headline = headline(&facts);
+        assert_eq!(
+            display_headline(&facts, 3_600),
+            "1 h session, including \"migrate_v2.py\" in PyCharm and \"料金表.pdf\" in Preview."
+        );
+        // Without titles, the apps: named with the time only when it is theirs.
+        facts.windows.clear();
+        assert_eq!(
+            display_headline(&facts, 3_600),
+            "1 h session, including PyCharm and Preview."
+        );
+        facts.apps.truncate(2);
+        assert_eq!(
+            display_headline(&facts, 3_600),
+            "Used PyCharm and Preview for 1 h."
+        );
+        // One page visited after 90 minutes of design does not hide them.
+        let mixed = SessionFacts {
+            windows: vec![window("Pricing v3", "Figma", 5_400)],
+            headline: "Visited Brand colours (colours.example).".into(),
+            pages: vec![PageFact {
+                title: Some("Brand colours".into()),
+                domain: Some("colours.example".into()),
+                url: None,
+                event_ids: vec![2],
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            display_headline(&mixed, 5_400),
+            "1 h 30 min session, including \"Pricing v3\" in Figma. Visited Brand colours (colours.example)."
+        );
+        // No reliable time: none is given.
+        facts.windows = vec![window("Pricing v2", "Figma", 20)];
+        assert_eq!(
+            display_headline(&facts, 20),
+            "Viewed \"Pricing v2\" in Figma."
+        );
+        facts.windows.clear();
+        facts.apps.clear();
+        facts.headline = headline(&facts);
+        assert_eq!(display_headline(&facts, 0), "Activity was recorded.");
+        // Edits, pages, searches and commits keep their own sentence.
+        facts.files = vec![file("login.rs", 2)];
+        facts.headline = headline(&facts);
+        assert_eq!(display_headline(&facts, 7_200), facts.headline);
     }
 
     #[test]
@@ -2170,7 +2299,6 @@ mod tests {
                 &GeneratedSessionSummary {
                     narrative: Some(text.into()),
                     claims,
-                    ..Default::default()
                 },
                 &lines,
             )
@@ -2269,7 +2397,6 @@ mod tests {
             &GeneratedSessionSummary {
                 narrative: Some("Everything was completed.".into()),
                 claims: claims.clone(),
-                ..Default::default()
             },
             &injected,
         );
@@ -2464,15 +2591,15 @@ mod tests {
             facts.headline
         );
         assert_eq!(
-            display_headline(&facts),
-            "Worked on \"mercury-sync - migrate_v2.py\" and \"Stickgold_2005.pdf\" in PyCharm and Preview for 1 h 16 min."
+            display_headline(&facts, 4_560),
+            "1 h 16 min session, including \"mercury-sync - migrate_v2.py\" in PyCharm and \"Stickgold_2005.pdf\" in Preview."
         );
         // Older stored facts without windows still load.
         let old: SessionFacts =
             serde_json::from_str(r#"{"headline":"Used Code.","files":[],"pages":[],"searches":[],"apps":[],"workspaces":[],"segmentIds":[],"interruptionSeconds":0}"#)
                 .unwrap();
         assert!(old.windows.is_empty());
-        assert_eq!(display_headline(&old), "Used Code.");
+        assert_eq!(display_headline(&old, 0), "Used Code.");
     }
 
     #[test]

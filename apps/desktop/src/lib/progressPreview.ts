@@ -6,9 +6,9 @@
 import { previewListProjects } from "./mockData";
 import { NOTHING_BEFORE_30_DAYS } from "./progressFormat";
 import type {
-  DeliverableEdit, ProgressFact, ProgressHandoff, ProgressHandoffRequest, ProgressOpenItem, ProgressPeriod, ProgressRange, ProgressReport,
+  DeliverableEdit, LastArtifact, ProgressFact, ProgressHandoff, ProgressHandoffRequest, ProgressOpenItem, ProgressPeriod, ProgressRange, ProgressReport,
   ProgressReportRequest, ProjectProgressDetail, ProjectProgressRow, ProjectsProgress, ProjectWorkState, ReportSectionId, ReviewAnswer,
-  ReviewCandidate, ReviewDecision, TaskImportPreview, TaskList, TaskRow, TaskState, TimeBlock, TimeCorrection, WorkType,
+  ReviewCandidate, ReviewDecision, ReviewOffer, TaskImportPreview, TaskList, TaskRow, TaskState, TimeBlock, TimeCorrection, WorkType,
 } from "../types";
 
 interface Block {
@@ -70,6 +70,7 @@ let decisions: (ReviewDecision & { closed: string[] })[] = [];
 let taskLists: TaskList[] = seedTasks();
 let names = new Map<string, string>();
 let undos = new Map<string, () => void>();
+let hidden = new Set<string>();
 let sequence = 0;
 
 function seedTasks(): TaskList[] {
@@ -84,6 +85,7 @@ export function resetPreviewProgress() {
   taskLists = seedTasks();
   names = new Map();
   undos = new Map();
+  hidden = new Set();
 }
 
 /** Undoes a preview correction; false when `undoId` is not one. */
@@ -168,15 +170,21 @@ function reviews(): ReviewCandidate[] {
 }
 
 function stateOf(projectId: string, seconds: number): ProjectWorkState {
-  const review = reviews().find((candidate) => candidate.projectId === projectId);
-  if (review) return { kind: "review_needed", label: "Review needed", detail: review.question, source: review.source, sourceLabel: "Seen in your activity", at: review.at };
   const next = openItems(projectId)[0];
   if (next?.kind === "waiting") return { kind: "waiting", label: "Waiting", detail: next.text, source: next.source, sourceLabel: next.sourceLabel, at: next.at };
-  if (next) return { kind: "open_items", label: "Open items", detail: next.text, source: next.source, sourceLabel: next.sourceLabel, at: next.at };
+  if (next) return { kind: "open_items", label: "Pending work", detail: next.text, source: next.source, sourceLabel: next.sourceLabel, at: next.at };
   return seconds
     ? { kind: "recorded", label: "Recorded work", detail: null, source: "observed", sourceLabel: "Seen in your activity", at: now() - 3_600 }
     : { kind: "no_activity", label: "No recorded activity", detail: null, source: null, sourceLabel: null, at: null };
 }
+
+/** The newest named window, whatever the range. The app may be opened; none of these is a page. */
+function lastArtifact(own: Block[]): LastArtifact | null {
+  const block = [...own].sort((a, b) => a.days - b.days)[0];
+  return block ? { label: block.title, app: block.app, at: endOf(block), verb: "viewed", url: null, canOpenApp: true } : null;
+}
+
+const versionsIn = (list: Block[]) => new Set(list.flatMap((block) => /\bv\d+\b/.exec(block.title)?.[0] ?? [])).size;
 
 function progressRow(project: { id: string; name: string; status: ProjectProgressRow["lifecycle"] }, range: ProgressRange): ProjectProgressRow {
   const own = blocks.filter((block) => block.projectId === project.id);
@@ -196,12 +204,15 @@ function progressRow(project: { id: string; name: string; status: ProjectProgres
         id: name && deliverableId(project.id, name), name: name ? names.get(deliverableId(project.id, name)) ?? name : "Other project work",
         seconds: time.seconds, previousSeconds: time.previousSeconds, renamed: Boolean(name && names.has(deliverableId(project.id, name))),
         why: name ? [`Named in ${time.blocks.length} recorded ${time.blocks.length === 1 ? "window" : "windows"}: ${time.blocks[0].title}`] : [],
+        apps: [...new Set(time.blocks.filter((block) => inside(block, range)).map((block) => block.app))],
+        versions: versionsIn(time.blocks.filter((block) => inside(block, range))),
         lastAt: endOf(time.blocks[0]),
         change: (name && changes.find((fact) => about(fact.text, name))) || null,
         openIssue: (name && open.find((item) => about(item.text, name))) || null,
       })),
     lastAt: recent ? endOf(recent) : null,
-    change: changes[0] ?? (recent ? { text: `Worked in ${recent.title}`, source: "observed", sourceLabel: `Seen in ${recent.app}`, at: endOf(recent), evidence: [link(recent)] } : null),
+    last: lastArtifact(own),
+    change: changes[0] ?? (recent ? { text: `Viewed ${recent.title} (${recent.app})`, source: "observed", sourceLabel: `Seen in ${recent.app}`, at: endOf(recent), evidence: [link(recent)] } : null),
     state: stateOf(project.id, seconds),
     next: open[0] ?? null,
     openCount: open.length,
@@ -211,7 +222,7 @@ function progressRow(project: { id: string; name: string; status: ProjectProgres
 
 function coverage(range: ProgressRange): ProjectsProgress["coverage"] {
   return {
-    recordedSince: now() - 28 * DAY, collectionEnabled: true, pausedSeconds: range === "7d" ? 2_700 : 0, previousPausedSeconds: 0, emptyDays: [], titlesMissing: false,
+    recordedSince: now() - 28 * DAY, collectionEnabled: true, pausedSeconds: range === "7d" ? 2_700 : 0, previousPausedSeconds: 0, emptyDays: [], titlesMissing: false, untitledBrowsers: [],
     comparison: range === "30d" ? "unavailable" : "full",
     comparisonNote: range === "30d" ? NOTHING_BEFORE_30_DAYS : null,
   };
@@ -251,7 +262,7 @@ export function previewProjectProgress(projectId: string, range: ProgressRange):
   return {
     period: all.period, coverage: all.coverage, project: progressRow(project, range),
     blocks: blocks.filter((block) => block.projectId === projectId && inside(block, range)).sort((a, b) => a.days - b.days).map(timeBlock),
-    outcomes: outcomes(projectId, range), open: openItems(projectId), reviews: all.reviews.filter((review) => review.projectId === projectId),
+    outcomes: outcomes(projectId, range), confirmed: outcomes(projectId, "30d").filter((fact) => fact.source === "user_confirmed"), open: openItems(projectId), reviews: all.reviews.filter((review) => review.projectId === projectId),
     decisions: all.decisions.filter((decision) => decision.projectId === projectId), taskLists: taskLists.filter((list) => list.projectId === projectId),
   };
 }
@@ -292,13 +303,21 @@ export function previewAnswerReview(candidateId: string, answer: ReviewAnswer): 
   return stored;
 }
 
+export function previewOfferReview(): ReviewOffer {
+  return { reviewId: reviews().find((review) => !hidden.has(review.id))?.id ?? null };
+}
+
+export function previewHideReview(reviewId: string) {
+  hidden.add(reviewId);
+}
+
 export function previewUndoReview(decisionId: string) {
   decisions = decisions.filter((decision) => decision.id !== decisionId);
 }
 
 const SECTIONS: { id: ReportSectionId; label: string }[] = [
   { id: "time", label: "Where time went" }, { id: "outcomes", label: "What moved forward" }, { id: "questions", label: "Needs an answer" },
-  { id: "waiting", label: "Waiting and still open" }, { id: "quiet", label: "No recorded activity" },
+  { id: "waiting", label: "Waiting and pending" }, { id: "quiet", label: "No recorded activity" },
 ];
 const spoken = (seconds: number) => {
   const minutes = Math.round(seconds / 60);
@@ -348,7 +367,7 @@ export function previewProgressHandoff({ projectId, range, includeTasks, include
       `# Update for ${project.name}`,
       "Compare this with the latest state in the tracker, then ask me before you change anything.",
       ...part("Approved updates", approved.map((change) => `${change.task}: ${change.change.toLowerCase()} (${change.because.sourceLabel})`)),
-      ...part("Still open", shared.map((item) => `${item.text} (${item.sourceLabel})`)),
+      ...part("Pending work", shared.map((item) => `${item.text} (${item.sourceLabel})`)),
       ...part("Not confirmed, do not apply", unconfirmed.map((fact) => `${fact.text} (${fact.sourceLabel})`)),
       ...(includeTime ? part("Recorded time", [`${spoken(project.seconds)} on this Mac`]) : []),
     ].join("\n\n"),

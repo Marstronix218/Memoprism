@@ -33,9 +33,14 @@ describe("Memory: projects", () => {
     expect(decisions).toHaveTextContent("Use Tauri capabilities instead of a custom permission bridge");
     expect(decisions).toHaveTextContent("Reported by Claude Code");
     expect(decisions).toHaveTextContent("Why: Capabilities are enforced by the runtime");
-    const open = within(memoprism).getByRole("heading", { name: "Open items" }).parentElement!;
-    expect(open).toHaveTextContent("Accessibility permission prompt fails after reinstall");
-    expect(open).toHaveTextContent("Memoprism's guess");
+    const open = within(memoprism).getByRole("heading", { name: "Pending work" }).parentElement!;
+    expect(open).toHaveTextContent("Test permissions on a clean Mac");
+    expect(open).toHaveTextContent("Reported by Claude Code");
+    expect(open).not.toHaveTextContent("Accessibility permission prompt fails after reinstall");
+    const earlier = within(memoprism).getByText("Earlier guesses (1)").closest("details")!;
+    expect(earlier).not.toHaveAttribute("open");
+    expect(earlier).toHaveTextContent("Accessibility permission prompt fails after reinstall");
+    expect(earlier).toHaveTextContent("Memoprism's guess");
   });
 
   it("calls a decision chosen only when the user said so", async () => {
@@ -57,7 +62,7 @@ describe("Memory: projects", () => {
 
   it("asks to resolve, not dispute, an open item that was reported done", async () => {
     const memory = clone(mockProjectMemory);
-    const blocker = memory[0].items.find((item) => item.kind === "blocker")!;
+    const blocker = memory[0].items.find((item) => item.kind === "open_question")!;
     const done = memory[0].items.find((item) => item.kind === "completed")!;
     memory[0].items = [blocker, { ...done, conflictsWith: blocker.id }];
     vi.mocked(api.projectMemory).mockResolvedValue(memory);
@@ -115,13 +120,13 @@ describe("Memory: projects", () => {
     expect(api.projectMemoryAction).not.toHaveBeenCalled();
   });
 
-  it("confirms an inferred item", async () => {
+  it("confirms an item the user hasn't confirmed yet", async () => {
     render(<ProjectMemorySection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Correct “Accessibility permission prompt fails after reinstall”" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Correct “Test permissions on a clean Mac”" }));
     fireEvent.click(screen.getByRole("button", { name: "That's right" }));
 
-    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("mem-blocker", "confirm", undefined));
+    await waitFor(() => expect(api.projectMemoryAction).toHaveBeenCalledWith("device", "confirm", undefined));
   });
 
   it("adds why and what was ruled out to a project decision", async () => {

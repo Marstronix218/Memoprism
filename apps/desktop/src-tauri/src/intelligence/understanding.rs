@@ -18,12 +18,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{
+    artifact::{last_artifacts, LastArtifact},
     evidence::{self, clean_text, EvidenceKind},
     memory_store::{self, MemoryItem, MemoryKind, Provenance},
     sessions::{self, StoredSession},
     summary::{
         display_headline, has_failure_marker, headline, significant_tokens, subject_tokens,
-        Certainty, SessionFacts, ValidatedSummary,
+        Certainty, SessionFacts, ValidatedSummary, SUMMARY_VERSION,
     },
 };
 use crate::{
@@ -241,14 +242,10 @@ pub(crate) struct ProjectUnderstanding {
     pub recap: Option<Statement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub narrative: Option<Statement>,
-    /// The current objective: the user's own when they set one, otherwise
-    /// the strongest inferred or confirmed memory item.
+    /// The current objective, only ever in the user's words: the one in their
+    /// context, otherwise one they confirmed in memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub objective: Option<UnderstandingItem>,
-    /// The learned objective, kept visible when the user's own replaces it
-    /// as current.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inferred_objective: Option<UnderstandingItem>,
     /// Current decisions and constraints, user-confirmed first.
     pub decisions: Vec<UnderstandingItem>,
     /// Open blockers and questions.
@@ -258,6 +255,9 @@ pub(crate) struct ProjectUnderstanding {
     /// Newest first.
     pub progress: Vec<ProgressItem>,
     pub resources: Vec<Resource>,
+    /// The last thing worked on that is worth going back to (app only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_artifact: Option<LastArtifact>,
     /// Pinned resources the user attached (for agents and chat, only those
     /// shared with agents).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -430,8 +430,13 @@ struct ProjectData {
     search_queries: bool,
     /// Allowed sessions, newest first.
     sessions: Vec<StoredSession>,
-    /// Every item (history too) that is not excluded.
+    /// Every item (history too) that is not excluded and may be stated.
     items: Vec<MemoryItem>,
+    /// Completions among them that conflict with something Memoprism only
+    /// guessed: not shown as done, and the guess is not quoted.
+    held_back: HashSet<String>,
+    /// What the user confirmed as finished and something newer disagrees with.
+    contested: HashSet<String>,
     /// The user's typed notes that name the project, newest first.
     notes: Vec<Note>,
     /// The user's own context from the registry.
@@ -534,8 +539,28 @@ fn load_data(
                 session
             })
             .collect();
-    let mut items = memory_store::items_for_projects(db, &identity.keys, true)?
+    let stored = memory_store::items_for_projects(db, &identity.keys, true)?;
+    let guesses = stored
+        .iter()
+        .filter(|item| item.is_retired_guess())
+        .map(|item| (item.id.clone(), is_active_status(&item.status)))
+        .collect::<HashMap<_, _>>();
+    let mut held_back = HashSet::new();
+    let mut items = stored
         .into_iter()
+        .filter(MemoryItem::may_be_stated)
+        .map(|mut item| {
+            if let Some(active) = item.conflicts_with.as_ref().and_then(|id| guesses.get(id)) {
+                if *active
+                    && item.kind == MemoryKind::Completed
+                    && item.provenance != Provenance::UserConfirmed
+                {
+                    held_back.insert(item.id.clone());
+                }
+                item.conflicts_with = None;
+            }
+            item
+        })
         .filter(|item| !memory_store::text_excluded(rules, item))
         // What the user confirmed is their own statement about the project
         // (like project names, readable without a range); everything else
@@ -556,6 +581,14 @@ fn load_data(
         let searched = memory_store::items_citing_searches(db, &items)?;
         items.retain(|item| !searched.contains(&item.id));
     }
+    let finished = items.iter().any(|item| {
+        item.kind == MemoryKind::Completed && item.provenance == Provenance::UserConfirmed
+    });
+    let contested = if finished {
+        crate::progress::review::contested(db, &identity.keys)?
+    } else {
+        HashSet::new()
+    };
     let notes = project_notes(db, rules, project)?;
     let user = crate::project_registry::user_context(db, &project.id)?
         .map(|context| {
@@ -586,6 +619,8 @@ fn load_data(
         search_queries: bounds.search_queries,
         sessions,
         items,
+        held_back,
+        contested,
         notes,
         user,
     })
@@ -627,20 +662,15 @@ fn project_notes(db: &Database, rules: &Exclusions, project: &Project) -> AppRes
     Ok(notes)
 }
 
-/// A note as an item: user-confirmed, a blocker when it states a problem,
-/// else a fact.
+/// A note as an item: a fact in the user's words. It never becomes a blocker
+/// for naming a failure; the user marks blockers themselves.
 fn note_item(note: &Note) -> UnderstandingItem {
-    let blocker = has_failure_marker(&note.text);
     UnderstandingItem {
         id: note.id.clone(),
-        kind: if blocker {
-            MemoryKind::Blocker
-        } else {
-            MemoryKind::Fact
-        },
+        kind: MemoryKind::Fact,
         text: note.text.clone(),
         provenance: Provenance::UserConfirmed,
-        status: if blocker { "open" } else { "recorded" }.into(),
+        status: "recorded".into(),
         certainty: Certainty::High,
         reasoning: Some("you wrote it in a note".into()),
         reason: None,
@@ -666,7 +696,9 @@ fn validated_summary(session: &StoredSession) -> Option<ValidatedSummary> {
 }
 
 pub(crate) fn session_narrative(rules: &Exclusions, session: &StoredSession) -> Option<String> {
-    let summary = validated_summary(session)?;
+    // An older one may say what the work was for.
+    let summary =
+        validated_summary(session).filter(|summary| summary.version >= SUMMARY_VERSION)?;
     clean(rules, &summary.narrative?.text, TEXT_MAX_CHARS)
 }
 
@@ -1022,7 +1054,11 @@ fn session_view(
     session: &StoredSession,
     purpose: Purpose,
 ) -> Option<SessionView> {
-    let headline = clean(rules, &display_headline(&session.facts), TEXT_MAX_CHARS)?;
+    let headline = clean(
+        rules,
+        &display_headline(&session.facts, session.active_seconds),
+        TEXT_MAX_CHARS,
+    )?;
     let list = |values: Vec<&str>, limit: usize| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for value in values {
@@ -1109,6 +1145,11 @@ pub(crate) fn project_understanding(
     let data = load_data(db, rules, &project, now, Bounds::ALL)?;
     let mut understanding = build_understanding(rules, data, now, purpose);
     understanding.knowledge = pinned_knowledge(db, rules, &project.id, purpose == Purpose::Agent)?;
+    if purpose == Purpose::Ui {
+        let keys = understanding.project.keys.clone();
+        understanding.last_artifact =
+            last_artifacts(db, &[(project.id.clone(), keys)])?.remove(&project.id);
+    }
     Ok(Some(understanding))
 }
 
@@ -1176,6 +1217,8 @@ fn build_understanding(
         identity,
         sessions,
         items,
+        held_back,
+        contested,
         notes,
         user,
         ..
@@ -1216,7 +1259,11 @@ fn build_understanding(
     // dated when it was not today.
     let recap_session = recap_session(&sessions);
     let recap = recap_session.and_then(|session| {
-        let mut headline = clean(rules, &display_headline(&session.facts), TEXT_MAX_CHARS)?;
+        let mut headline = clean(
+            rules,
+            &display_headline(&session.facts, session.active_seconds),
+            TEXT_MAX_CHARS,
+        )?;
         if session.ended_at < local_day_start(now) {
             headline = format!("{}: {headline}", short_date(session.ended_at));
         }
@@ -1257,25 +1304,7 @@ fn build_understanding(
         .filter(|item| item.status != "disputed")
         .filter_map(|item| to_item(rules, item, purpose))
         .collect::<Vec<_>>();
-    // The user's notes: problems they state are open unless a later
-    // completion on the same subject answers them; the rest are facts.
-    let notes = notes
-        .iter()
-        .map(|note| {
-            let mut item = note_item(note);
-            if item.kind == MemoryKind::Blocker
-                && all.iter().any(|done| {
-                    done.kind == MemoryKind::Completed
-                        && done.status == "recorded"
-                        && done.last_supported_at > note.at
-                        && memory_store::resolves(&done.text, &item.text)
-                })
-            {
-                item.status = "resolved".into();
-            }
-            item
-        })
-        .collect::<Vec<_>>();
+    let notes = notes.iter().map(note_item).collect::<Vec<_>>();
     let by_id = all
         .iter()
         .map(|item| (item.id.as_str(), item))
@@ -1295,48 +1324,42 @@ fn build_understanding(
         )
     };
 
-    let learned_objective = all
-        .iter()
-        .filter(|item| item.kind == MemoryKind::Objective && item.status == "current")
-        .filter(usable)
-        .max_by_key(|item| strength(item))
-        .cloned();
-    // The user's own objective, when set, is the current one; the learned
-    // one stays visible as `inferred_objective`.
-    let (objective, inferred_objective) = match user
+    // An empty context leaves the one confirmed in memory.
+    let objective = user
         .as_ref()
         .filter(|context| !context.objective.is_empty())
-    {
-        Some(context) => (
-            Some(UnderstandingItem {
-                id: format!("user-objective:{}", identity.project_id),
-                kind: MemoryKind::Objective,
-                text: context.objective.clone(),
-                provenance: Provenance::UserConfirmed,
-                status: "current".into(),
-                certainty: Certainty::High,
-                reasoning: None,
-                reason: None,
-                ruled_out: None,
-                source_agent_name: None,
-                conflicts_with: None,
-                created_at: context.updated_at,
-                last_supported_at: context.updated_at,
-                updated_at: context.updated_at,
-                evidence: Vec::new(),
-                sources: Vec::new(),
-            }),
-            learned_objective,
-        ),
-        None => (learned_objective, None),
-    };
+        .map(|context| UnderstandingItem {
+            id: format!("user-objective:{}", identity.project_id),
+            kind: MemoryKind::Objective,
+            text: context.objective.clone(),
+            provenance: Provenance::UserConfirmed,
+            status: "current".into(),
+            certainty: Certainty::High,
+            reasoning: None,
+            reason: None,
+            ruled_out: None,
+            source_agent_name: None,
+            conflicts_with: None,
+            created_at: context.updated_at,
+            last_supported_at: context.updated_at,
+            updated_at: context.updated_at,
+            evidence: Vec::new(),
+            sources: Vec::new(),
+        })
+        .or_else(|| {
+            all.iter()
+                .filter(|item| item.kind == MemoryKind::Objective && item.status == "current")
+                .filter(usable)
+                .max_by_key(|item| strength(item))
+                .cloned()
+        });
 
     let mut decisions = all
         .iter()
         .filter(|item| matches!(item.kind, MemoryKind::Decision | MemoryKind::Constraint))
         .filter(|item| item.status == "current")
         .filter(usable)
-        .chain(notes.iter().filter(|note| note.kind == MemoryKind::Fact))
+        .chain(&notes)
         .cloned()
         .collect::<Vec<_>>();
     decisions.sort_by_key(|item| std::cmp::Reverse(strength(item)));
@@ -1360,7 +1383,6 @@ fn build_understanding(
         .filter(open_kind)
         .filter(|item| item.status == "open")
         .filter(usable)
-        .chain(notes.iter().filter(|note| note.status == "open"))
         .cloned()
         .collect::<Vec<_>>();
     open.sort_by(open_order);
@@ -1422,6 +1444,7 @@ fn build_understanding(
         .iter()
         .filter(|item| item.kind == MemoryKind::Completed && item.status == "recorded")
         .filter(usable)
+        .filter(|item| !held_back.contains(&item.id) && !contested.contains(&item.id))
         .filter(|item| !contradicted.contains_key(item.id.as_str()))
         .map(|item| ProgressItem {
             text: item.text.clone(),
@@ -1440,7 +1463,11 @@ fn build_understanding(
             .take(progress_limit)
             .filter_map(|session| {
                 Some(ProgressItem {
-                    text: clean(rules, &display_headline(&session.facts), TEXT_MAX_CHARS)?,
+                    text: clean(
+                        rules,
+                        &display_headline(&session.facts, session.active_seconds),
+                        TEXT_MAX_CHARS,
+                    )?,
                     at: session.ended_at,
                     provenance: Provenance::Observed,
                     source_agent_name: None,
@@ -1462,7 +1489,6 @@ fn build_understanding(
 
     let mut history = all
         .iter()
-        .chain(notes.iter().filter(|note| note.status == "resolved"))
         .filter(|item| {
             matches!(
                 item.status.as_str(),
@@ -1484,6 +1510,28 @@ fn build_understanding(
         .iter()
         .filter_map(|item| contradicted.get(item.id.as_str()).cloned())
         .collect();
+    // Without what disagrees: a guess is not repeated.
+    uncertainties.extend(
+        all.iter()
+            .filter(|item| held_back.contains(&item.id))
+            .map(|item| {
+                format!(
+                    "\"{}\" was reported as done, but is not confirmed.",
+                    item.text
+                )
+            }),
+    );
+    // Without what disagrees: it may be in a list that is not shared.
+    uncertainties.extend(
+        all.iter()
+            .filter(|item| contested.contains(&item.id))
+            .map(|item| {
+                format!(
+                    "\"{}\" was confirmed as done, but something newer disagrees.",
+                    item.text
+                )
+            }),
+    );
     for item in all.iter().filter(|item| is_active_status(&item.status)) {
         if let Some(target) = conflict_target(item) {
             let whose = if target.provenance == Provenance::UserConfirmed {
@@ -1503,15 +1551,6 @@ fn build_understanding(
         uncertainties.push(format!(
             "\"{}\" has had no supporting activity for three weeks; it may be done or paused.",
             item.text
-        ));
-    }
-    if let Some(objective) = objective
-        .as_ref()
-        .filter(|objective| objective.certainty == Certainty::Low)
-    {
-        uncertainties.push(format!(
-            "The objective \"{}\" is inferred with low certainty.",
-            objective.text
         ));
     }
     if !sessions.is_empty()
@@ -1581,7 +1620,6 @@ fn build_understanding(
         recap,
         narrative,
         objective,
-        inferred_objective,
         decisions,
         open,
         stale,
@@ -1593,6 +1631,7 @@ fn build_understanding(
             if compact { 6 } else { 8 },
             purpose == Purpose::Ui,
         ),
+        last_artifact: None,
         knowledge: Vec::new(),
         uncertainties,
         sessions: session_views,
@@ -2136,7 +2175,11 @@ fn collect_sessions(
     out: &mut Vec<Candidate>,
 ) {
     for (index, session) in data.sessions.iter().enumerate() {
-        let Some(headline) = clean(rules, &display_headline(&session.facts), TEXT_MAX_CHARS) else {
+        let Some(headline) = clean(
+            rules,
+            &display_headline(&session.facts, session.active_seconds),
+            TEXT_MAX_CHARS,
+        ) else {
             continue;
         };
         let boost = if found.contains(&Intent::LeaveOff) {
@@ -2820,12 +2863,13 @@ pub(crate) fn project_event_ids(
     end: i64,
 ) -> AppResult<HashSet<i64>> {
     let conn = db.conn();
-    let mut statement = conn.prepare(
-        "SELECT e.event_id FROM work_session_events e
-         JOIN work_sessions s ON s.id=e.session_id
-         WHERE s.project_key IN (SELECT value FROM json_each(?1))
-           AND e.attribution<>'interruption' AND s.ended_at>=?2 AND s.started_at<=?3",
-    )?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT event_id FROM work_session_events
+         WHERE attribution<>'interruption' AND session_id IN (
+           SELECT id FROM work_sessions
+           WHERE {} AND ended_at>=?2 AND started_at<=?3)",
+        sessions::OF_PROJECTS
+    ))?;
     let rows = statement.query_map(
         params![serde_json::to_string(&identity.keys)?, start, end],
         |row| row.get::<_, i64>(0),
@@ -3185,7 +3229,7 @@ fn draft_sections(
         },
         DraftSection {
             id: "outstanding",
-            title: "Open items".into(),
+            title: "Pending work".into(),
             lines: outstanding,
             rank: 80,
         },
@@ -3474,7 +3518,11 @@ pub(crate) fn agent_context_naming(
         Some(json!({
             "startedAt": iso(session.started_at),
             "endedAt": iso(session.ended_at),
-            "headline": clean(rules, &session.facts.headline, TEXT_MAX_CHARS)?,
+            "headline": clean(
+                rules,
+                &display_headline(&session.facts, session.active_seconds),
+                TEXT_MAX_CHARS,
+            )?,
             "provenance": "observed",
         }))
     });
@@ -3485,6 +3533,8 @@ pub(crate) fn agent_context_naming(
             search_queries: data.search_queries,
             sessions: data.sessions.clone(),
             items: data.items.clone(),
+            held_back: data.held_back.clone(),
+            contested: data.contested.clone(),
             notes: data.notes.clone(),
             user: data.user.clone(),
         },
@@ -3736,7 +3786,17 @@ pub(crate) struct ProjectMemory {
     pub project: ProjectIdentity,
     /// Current items and their history (resolved, superseded, historical,
     /// disputed), by kind then most recently supported.
-    pub items: Vec<MemoryItem>,
+    pub items: Vec<MemoryRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MemoryRow {
+    #[serde(flatten)]
+    pub item: MemoryItem,
+    /// A guess from before Memoprism stopped making them: shown only here,
+    /// so it can be confirmed or forgotten.
+    pub retired: bool,
 }
 
 /// Project memory for the Memory page: one project (`project_ref`) or every
@@ -3760,6 +3820,10 @@ pub(crate) fn project_memory(
             let items = memory_store::items_for_projects(db, &identity.keys, true)?
                 .into_iter()
                 .filter(|item| !memory_store::text_excluded(rules, item))
+                .map(|item| MemoryRow {
+                    retired: item.is_retired_guess(),
+                    item,
+                })
                 .collect();
             Ok(ProjectMemory {
                 project: identity,
@@ -4471,7 +4535,7 @@ mod tests {
             Some(&["project".to_string(), "outstanding".to_string()]),
             8_000,
         );
-        assert!(chosen.markdown.contains("## Open items"));
+        assert!(chosen.markdown.contains("## Pending work"));
         assert!(!chosen.markdown.contains("## Decisions"));
     }
 
@@ -4486,14 +4550,13 @@ mod tests {
             NOW - 30 * DAY,
         )
         .unwrap();
-        // Only guesses go stale.
         db.conn()
             .execute(
-                "UPDATE project_memory_items SET provenance='inferred' WHERE id=?1",
+                "UPDATE project_memory_items SET provenance='agent_reported',status='stale'
+                 WHERE id=?1",
                 [&stale.id],
             )
             .unwrap();
-        memory_store::mark_stale(&db.conn(), NOW).unwrap();
         let mut understanding = understand(&db, "Ledger API", Purpose::Brief);
         let decision = understanding.decisions[0].text.clone();
         let objective = understanding.objective.as_ref().unwrap().text.clone();
@@ -4786,7 +4849,7 @@ mod tests {
             .iter()
             .any(|item| item.status == "resolved" && item.text.contains("Rounding test")));
         let brief = render_brief(&after, None, 2_000).markdown;
-        assert!(!brief.contains("## Open items"), "{brief}");
+        assert!(!brief.contains("## Pending work"), "{brief}");
         assert!(brief.contains("Resolved: Rounding test"), "{brief}");
     }
 
@@ -4985,14 +5048,18 @@ mod tests {
             windows.iter().any(|title| title.contains("429")),
             "{windows:?}"
         );
-        // The user's notes on this project: a problem is open, the rest a fact.
-        let open = u
-            .open
+        // The user's notes on this project are facts in their words, whatever
+        // words they use: a failure they mention is not made a blocker.
+        let noted = u
+            .decisions
             .iter()
             .find(|item| item.text.contains("rate limits"))
-            .expect("note is open");
-        assert_eq!(open.provenance, Provenance::UserConfirmed);
-        assert_eq!(open.kind, MemoryKind::Blocker);
+            .expect("the note is shown");
+        assert_eq!(
+            (noted.kind, noted.provenance, noted.status.as_str()),
+            (MemoryKind::Fact, Provenance::UserConfirmed, "recorded")
+        );
+        assert!(!u.open.iter().any(|item| item.text.contains("rate limits")));
         assert!(u
             .decisions
             .iter()
@@ -5012,7 +5079,10 @@ mod tests {
         // Deleting the note removes it at once.
         db.remove_correction("n1").unwrap();
         let u = understand(&db, "Mercury Sync", Purpose::Ui);
-        assert!(!u.open.iter().any(|item| item.text.contains("rate limits")));
+        assert!(!u
+            .decisions
+            .iter()
+            .any(|item| item.text.contains("rate limits")));
     }
 
     #[test]
@@ -5092,6 +5162,363 @@ mod tests {
         });
         assert_eq!(start, Some(1_000_000 + 3_600));
         assert_eq!(day_start_with(date, |_| None), None);
+    }
+
+    /// A row as older versions stored it.
+    #[allow(clippy::too_many_arguments)]
+    fn stored(
+        db: &Database,
+        id: &str,
+        kind: &str,
+        text: &str,
+        provenance: &str,
+        status: &str,
+        at: i64,
+    ) {
+        db.conn()
+            .execute(
+                "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES(?1,'ledger api',?2,?3,?4,?5,?6,'medium',?7,?7,?7)",
+                rusqlite::params![
+                    id,
+                    kind,
+                    text,
+                    memory_store::dedupe_key(text),
+                    provenance,
+                    status,
+                    at
+                ],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
+                 SELECT ?1,'event',CAST(MAX(id) AS TEXT),0 FROM activity_events",
+                [id],
+            )
+            .unwrap();
+    }
+
+    /// A project as an upgraded app finds it: guesses of every kind and
+    /// status, and a narrative written under the old rules.
+    fn upgraded() -> Database {
+        let db = database(&["Ledger API"]);
+        let start = NOW - 3 * HOUR;
+        insert(
+            &db,
+            &[
+                focus(start, "Code", "rounding.rs — Ledger API"),
+                save(start + MIN, "ledger-api", "src/rounding.rs"),
+                page(
+                    start + 2 * MIN,
+                    "https://docs.example.com/ledger-api/signing-error-65",
+                    "Signing error 65 — Ledger API",
+                ),
+                save(start + 6 * MIN, "ledger-api", "src/rounding.rs"),
+            ],
+        );
+        refresh_sessions(&db, NOW).unwrap();
+        for (id, kind, text, provenance, status) in [
+            (
+                "g1",
+                "objective",
+                "Ship qwibble signing",
+                "inferred",
+                "current",
+            ),
+            (
+                "g2",
+                "objective",
+                "Plan qwibble ledger",
+                "inferred",
+                "historical",
+            ),
+            (
+                "g3",
+                "blocker",
+                "Signing error 65 qwibble",
+                "inferred",
+                "open",
+            ),
+            (
+                "g4",
+                "blocker",
+                "Rounding fails qwibble",
+                "observed",
+                "stale",
+            ),
+            (
+                "g5",
+                "blocker",
+                "Export fails qwibble",
+                "inferred",
+                "resolved",
+            ),
+            (
+                "g6",
+                "open_question",
+                "Which qwibble table?",
+                "inferred",
+                "open",
+            ),
+            (
+                "g7",
+                "open_question",
+                "Why qwibble cents?",
+                "inferred",
+                "disputed",
+            ),
+            (
+                "g8",
+                "completed",
+                "Qwibble export finished",
+                "inferred",
+                "recorded",
+            ),
+        ] {
+            stored(&db, id, kind, text, provenance, status, NOW - HOUR);
+        }
+        db.conn()
+            .execute(
+                "UPDATE work_sessions SET summary_status='done',summary_input_hash=input_hash,
+                   summary_json='{\"narrative\":{\"text\":\"Edited rounding.rs to fix the qwibble\",\"provenance\":\"inferred\"},\"objective\":{\"text\":\"Ship qwibble\",\"certainty\":\"low\",\"evidence\":[],\"eventIds\":[],\"segmentIds\":[]},\"claims\":[],\"dropped\":0}'",
+                [],
+            )
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn an_upgraded_database_states_none_of_its_old_guesses() {
+        let db = upgraded();
+        let ledger = rules(&db);
+        let search = |query: &str| {
+            search_project(&db, &ledger, "Ledger API", query, NOW)
+                .unwrap()
+                .unwrap()
+        };
+        let project = understand(&db, "Ledger API", Purpose::Ui);
+        assert!(project.objective.is_none() && project.narrative.is_none());
+        assert!(project.open.is_empty() && project.stale.is_empty());
+        assert!(project.history.is_empty());
+        assert_eq!(project.based_on.memory_items, 0);
+        let agent = agent_context(
+            &db,
+            &ledger,
+            Some("Ledger API"),
+            Some("qwibble signing"),
+            NOW - DAY,
+            true,
+            NOW,
+            100_000,
+        )
+        .unwrap();
+        assert!(agent.get("objective").is_none(), "{agent}");
+        let surfaces = [
+            serde_json::to_string(&project).unwrap(),
+            render_brief(&understand(&db, "Ledger API", Purpose::Brief), None, 4_000).markdown,
+            chat_context_text(&understand(&db, "Ledger API", Purpose::Brief), 4_000),
+            agent.to_string(),
+            serde_json::to_string(&search("qwibble").hits).unwrap(),
+            serde_json::to_string(&search("what is open or blocked, and the goal?").hits).unwrap(),
+            serde_json::to_string(
+                &changes_since(&db, &ledger, "Ledger API", NOW - DAY, NOW).unwrap(),
+            )
+            .unwrap(),
+            serde_json::to_string(
+                &crate::project_registry::project_history(
+                    &db,
+                    &project.project.project_id,
+                    None,
+                    100,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        ];
+        for text in &surfaces {
+            assert!(!text.to_lowercase().contains("qwibble"), "{text}");
+        }
+        assert!(memory_store::known_lines(&db.conn(), "ledger api", &ledger)
+            .unwrap()
+            .is_empty());
+        // The page the guess was made from is still found as what it is.
+        let page = search("signing error 65")
+            .hits
+            .into_iter()
+            .find(|hit| hit.title.contains("Signing error 65"))
+            .expect("the page");
+        assert_ne!(page.kind, "memory");
+        // The rows stay where the user can delete them, marked as retired.
+        let memory = project_memory(&db, &ledger, Some("Ledger API")).unwrap();
+        let rows = serde_json::to_value(&memory[0].items).unwrap();
+        let retired = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["retired"] == true)
+            .count();
+        assert_eq!((rows.as_array().unwrap().len(), retired), (8, 7), "{rows}");
+        assert!(rows[0].get("dedupeKey").is_none());
+        // Nothing was sent to a model again for it.
+        let pending: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM work_sessions WHERE summary_status<>'done'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 0);
+    }
+
+    #[test]
+    fn a_guess_holds_back_a_completion_without_being_quoted() {
+        let db = upgraded();
+        report(
+            &db,
+            "Ledger API",
+            AgentReport {
+                completed: vec!["Fixed signing error 65".into()],
+                ..Default::default()
+            },
+            "req-1",
+            NOW,
+        );
+        let item = memory_store::items_for_projects(&db, &["ledger api".into()], false)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.provenance == Provenance::AgentReported)
+            .unwrap();
+        assert_eq!(item.conflicts_with.as_deref(), Some("g3"));
+        let project = understand(&db, "Ledger API", Purpose::Ui);
+        assert!(!project
+            .progress
+            .iter()
+            .any(|done| done.item_id.as_deref() == Some(item.id.as_str())));
+        assert_eq!(
+            project.uncertainties,
+            ["\"Fixed signing error 65\" was reported as done, but is not confirmed."]
+        );
+        let text = serde_json::to_string(&project).unwrap();
+        assert!(!text.contains("qwibble") && !text.contains("g3"), "{text}");
+        // The user's word outweighs an old guess.
+        memory_store::apply_user_action(&db, &item.id, memory_store::UserAction::Confirm, NOW)
+            .unwrap();
+        let project = understand(&db, "Ledger API", Purpose::Ui);
+        assert!(project
+            .progress
+            .iter()
+            .any(|done| done.item_id.as_deref() == Some(item.id.as_str())));
+        assert!(project.uncertainties.is_empty());
+        // Also one that is newer than the user's word.
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET last_supported_at=?1,updated_at=?1,created_at=?1
+                 WHERE id='g3'",
+                [NOW + 60],
+            )
+            .unwrap();
+        let project = understand(&db, "Ledger API", Purpose::Agent);
+        assert!(project
+            .progress
+            .iter()
+            .any(|done| done.item_id.as_deref() == Some(item.id.as_str())));
+        let text = serde_json::to_string(&project).unwrap();
+        assert!(!text.contains("newer disagrees"), "{text}");
+    }
+
+    #[test]
+    fn what_an_agent_or_the_user_reports_open_is_shown_beside_old_guesses() {
+        let db = upgraded();
+        report(
+            &db,
+            "Ledger API",
+            AgentReport {
+                open_items: vec!["Rounding fails on negative cents".into()],
+                ..Default::default()
+            },
+            "req-1",
+            NOW - MIN,
+        );
+        // The very words of an earlier guess.
+        add_user_item(
+            &db,
+            "Ledger API",
+            MemoryKind::OpenQuestion,
+            "Which qwibble table?",
+            NOW,
+        )
+        .unwrap();
+        let project = understand(&db, "Ledger API", Purpose::Ui);
+        let open = project
+            .open
+            .iter()
+            .map(|item| (item.text.as_str(), item.provenance))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            open,
+            [
+                (
+                    "Rounding fails on negative cents",
+                    Provenance::AgentReported
+                ),
+                ("Which qwibble table?", Provenance::UserConfirmed),
+            ]
+        );
+        assert_eq!(project.based_on.memory_items, 2);
+        assert_eq!(project.based_on.agent_reports, 1);
+    }
+
+    #[test]
+    fn every_view_gives_a_window_session_the_same_words() {
+        let db = database(&["Atlas"]);
+        let start = NOW - 3 * HOUR;
+        let window = |at: i64, minutes: i64, title: &str| ActivityEvent {
+            ended_at: Some(at + minutes * MIN),
+            duration_seconds: minutes * MIN,
+            window_title: Some(title.into()),
+            ..event(at, "Figma", ActivitySource::AppFocus)
+        };
+        insert(
+            &db,
+            &[
+                window(start, 45, "Atlas pricing v2"),
+                window(start + 45 * MIN, 45, "Atlas pricing v3"),
+                window(start + 90 * MIN, 30, "Atlas homepage"),
+            ],
+        );
+        refresh_sessions(&db, NOW).unwrap();
+        let expected =
+            "2 h session, including \"Atlas pricing v2\" and \"Atlas pricing v3\" in Figma.";
+        let project = understand(&db, "Atlas", Purpose::Ui);
+        assert_eq!(project.sessions[0].headline, expected);
+        assert_eq!(project.progress[0].text, expected);
+        assert!(project.recap.unwrap().text.contains(expected));
+        let rules = rules(&db);
+        let agent = agent_context(
+            &db,
+            &rules,
+            Some("Atlas"),
+            None,
+            NOW - DAY,
+            true,
+            NOW,
+            50_000,
+        )
+        .unwrap();
+        assert_eq!(agent["lastSession"]["headline"], expected);
+        assert_eq!(agent["changesSince"]["sessions"][0]["headline"], expected);
+        let search = search_project(&db, &rules, "Atlas", "where did I leave off", NOW)
+            .unwrap()
+            .unwrap();
+        assert_eq!(search.hits[0].title, expected);
+        let id = &project.project.project_id;
+        let history = crate::project_registry::project_history(&db, id, None, 10).unwrap();
+        assert!(history.iter().any(|entry| entry.title == expected));
+        let record = crate::project_registry::get_project(&db, id).unwrap();
+        assert_eq!(record.latest_headline.as_deref(), Some(expected));
     }
 
     #[test]
@@ -5373,6 +5800,7 @@ mod tests {
                 text: "Tuned the qwibble rounding table.".into(),
                 provenance: "inferred".into(),
             }),
+            version: SUMMARY_VERSION,
             ..Default::default()
         })
         .unwrap();

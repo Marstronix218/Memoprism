@@ -7,7 +7,9 @@ import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { MarkdownMessage } from "../MarkdownMessage";
 import { errorMessage, Modal } from "../ui";
+import { useKeptState } from "../../hooks/useKeptState";
 import { useResource } from "../../hooks/useResource";
+import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { api } from "../../lib/api";
 import { displayUrl } from "../../lib/workRecap";
 import type { ProjectResourceInput, ProjectResourceRecord, ResourceKind } from "../../types";
@@ -184,7 +186,7 @@ function isMarkdown(resource: ProjectResourceRecord) {
 
 /** Memoprism's stored copy, rendered as safe Markdown or plain text. */
 function ViewResourceDialog({ resource, onClose }: { resource: ProjectResourceRecord; onClose: () => void }) {
-  const full = useResource(() => api.getProjectResource(resource.id), [resource.id]);
+  const full = useResource(() => api.getProjectResource(resource.id), [resource.id], undefined, { dropWithdrawn: true });
   const content = full.data?.content;
   return (
     <Modal title={resource.label} wide onClose={onClose}>
@@ -247,7 +249,7 @@ function RemoveResourceDialog({ resource, onClose, onRemoved }: { resource: Proj
   };
   const original = resource.kind === "file" ? " Your original file is never touched." : resource.kind === "folder" ? " The folder itself is never touched." : "";
   return (
-    <Modal title={`Remove "${resource.label}"?`} onClose={() => { if (!saving) onClose(); }}>
+    <Modal title={saving ? "Removing…" : `Remove "${resource.label}"?`} onClose={() => { if (!saving) onClose(); }}>
       <p>
         This deletes Memoprism's stored copy and removes it from this project, so search, briefs and AI apps can no longer find it.{original}
       </p>
@@ -263,7 +265,8 @@ function RemoveResourceDialog({ resource, onClose, onRemoved }: { resource: Proj
 
 function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourceRecord; onChanged: () => void; onOpen: (dialog: Dialog) => void }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  // The row goes while the list loads again; why its change failed must not.
+  const [error, setError] = useKeptState(`resource:${resource.id}`, "");
   const stateId = useId();
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -327,9 +330,10 @@ function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourc
 
 /** The Context tab's "Knowledge and resources": attach, share, pin, view, refresh, rename and remove. */
 export function ProjectResources({ projectId }: { projectId: string }) {
-  const resources = useResource(() => api.listProjectResources(projectId), [projectId]);
+  const resources = useResource(() => api.listProjectResources(projectId), [projectId], undefined, { dropWithdrawn: true });
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const reload = () => void resources.reload();
+  const reload = () => void resources.refresh();
+  useWithdrawn(() => setDialog((open) => (open?.type === "view" ? null : open)));
   const list = resources.data ?? [];
   return (
     <section className="about-tab-part" aria-labelledby="project-resources-title">

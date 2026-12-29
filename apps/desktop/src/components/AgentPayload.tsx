@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 const LABELS: Record<string, string> = {
   project: "Project", about: "What the project is", instructions: "How you want work done", objective: "Current objective",
   lastSession: "Where you left off", currentWork: "What you were doing", narrative: "Summary", decisions: "Decisions and constraints",
-  openItems: "Open items", recentProgress: "Recent progress", matches: "Matches for the task", facts: "Facts about you", notes: "Your notes",
+  openItems: "Pending work", recentProgress: "Recent progress", matches: "Matches for the task", facts: "Facts about you", notes: "Your notes",
   attachedResources: "Resources you share", resources: "Files and pages seen", uncertainties: "What Memoprism isn't sure of",
   changesSince: "Changes in this period", otherRecentProjects: "Other recent projects", selection: "What was left out", omitted: "Not allowed, so left out",
   projectId: "Project ID", id: "ID", aliases: "Earlier names", at: "When", ruledOut: "Ruled out", reasoning: "Why", reason: "Why",

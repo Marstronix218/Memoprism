@@ -20,6 +20,11 @@ export type SaveState =
 
 type ContextResource = Pick<ReturnType<typeof useResource<ProjectContext>>, "data" | "setData" | "reload">;
 
+/** What is in force: for the objective, also one the user confirmed in memory, so it can be edited and cleared here. */
+export function savedValue(context: ProjectContext | undefined, field: ProjectContextField): string {
+  return context?.[field] || (field === "objective" && context?.confirmedObjective) || "";
+}
+
 /**
  * Edit one field of the user's project context: a draft while editing, save
  * with the optimistic-concurrency token, Saving…/Saved/Failed, a conflict to
@@ -27,8 +32,12 @@ type ContextResource = Pick<ReturnType<typeof useResource<ProjectContext>>, "dat
  */
 export function useContextField(projectId: string, field: ProjectContextField, context: ContextResource) {
   const [draft, setDraft] = useState<string>();
+  /** Whether the open editor holds a change of the user's, also when they emptied it. */
+  const typed = useRef(false);
   const [state, setState] = useState<SaveState>({ kind: "idle" });
-  const saved = context.data?.[field] ?? "";
+  const saved = savedValue(context.data, field);
+  const current = useRef(saved);
+  current.current = saved;
   const editing = draft !== undefined;
   const dirty = editing && draft !== saved;
   const dirtyRef = useRef(dirty);
@@ -53,8 +62,18 @@ export function useContextField(projectId: string, field: ProjectContextField, c
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  // An editor nobody typed in follows what is stored, so that saving it can't bring back what was forgotten.
+  useEffect(() => {
+    setDraft((current) => (current === undefined || typed.current ? current : saved));
+  }, [saved]);
+  const type = useCallback((value: string) => {
+    typed.current = value !== current.current;
+    setDraft(value);
+  }, []);
+
   const start = useCallback(() => {
-    setDraft(context.data?.[field] ?? "");
+    typed.current = false;
+    setDraft(savedValue(context.data, field));
     setState({ kind: "idle" });
   }, [context.data, field]);
 
@@ -105,7 +124,7 @@ export function useContextField(projectId: string, field: ProjectContextField, c
     }
   }, [draft, projectId, context, saveWith]);
 
-  return { draft, setDraft, editing, dirty, saved, state, start, cancel, save, reloadLatest, keepMine, limit: CONTEXT_LIMITS[field] };
+  return { draft, setDraft: type, editing, dirty, saved, state, start, cancel, save, reloadLatest, keepMine, limit: CONTEXT_LIMITS[field] };
 }
 
 export type ContextFieldEditor = ReturnType<typeof useContextField>;

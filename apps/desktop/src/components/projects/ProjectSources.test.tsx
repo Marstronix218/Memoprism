@@ -49,7 +49,7 @@ describe("project source suggestions", () => {
     await api.addProjectImport(projectId, "Google Drive · Status", "Blocker: Waiting for assets.");
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Add to Still open" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add to Pending work" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(add).not.toHaveBeenCalled();
   });

@@ -251,6 +251,11 @@ fn gaps(coverage: &Coverage, period: &Period) -> Vec<String> {
             "Window titles are missing, so most work can't be matched to a project.".to_string(),
         );
     }
+    for browser in &coverage.untitled_browsers {
+        gaps.push(format!(
+            "Most recent {browser} windows have no title, so that time may not be matched to a project."
+        ));
+    }
     gaps
 }
 
@@ -260,7 +265,7 @@ const SECTIONS: [(SectionId, &str); 5] = [
     (SectionId::Time, "Where time went"),
     (SectionId::Outcomes, "What moved forward"),
     (SectionId::Questions, "Needs an answer"),
-    (SectionId::Waiting, "Waiting and still open"),
+    (SectionId::Waiting, "Waiting and pending"),
     (SectionId::Quiet, "No recorded activity"),
 ];
 
@@ -480,7 +485,6 @@ fn project_lines(loaded: &Loaded, project: &ProjectRef) -> Vec<ReportLine> {
             match question.source {
                 FactSource::AgentReported => "Reported by an agent",
                 FactSource::TaskList => "Task list",
-                FactSource::Inferred => "Guessed from your activity",
                 _ => facts::SEEN,
             },
             question.evidence.clone(),
@@ -847,7 +851,7 @@ fn handoff_of(
             .collect(),
         None,
     );
-    part("Still open", open, None);
+    part("Pending work", open, None);
     if request.include_time {
         let time = loaded.report.projects.get(&project.id);
         let seconds = time.map_or(0, |time| time.seconds);
@@ -961,6 +965,7 @@ mod tests {
             decisions: review::decisions_since(db, 0).unwrap(),
             lists,
             facts,
+            last: Default::default(),
         }
     }
 

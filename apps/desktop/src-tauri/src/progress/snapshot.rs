@@ -87,6 +87,9 @@ pub(super) struct Snapshot {
     periods: [Period; 3],
     /// When the first event passes out of the window suggestions rest on.
     expires_at: i64,
+    /// Until then, later moments find the same events and lengths: `now` when
+    /// one was still going on, otherwise when the next one stored begins.
+    settled_until: i64,
     pub(super) recorded: Arc<Recorded>,
     settings: Settings,
     reports: [OnceLock<Arc<TimeReport>>; 3],
@@ -128,7 +131,7 @@ impl Snapshot {
             .iter()
             .map(|period| period.previous_start)
             .fold(now - EVIDENCE_SECONDS, i64::min);
-        let (revision, stored, settings) = {
+        let (revision, stored, settings, next) = {
             let conn = db.conn();
             // Creates it the first time, which is a change.
             tombstone_secret(&conn)?;
@@ -138,6 +141,7 @@ impl Snapshot {
                 Revision::of(&tx)?,
                 time::read(&tx, from, now)?,
                 read_settings(&tx)?,
+                next_start(&tx, now)?,
             )
         };
         let recorded = time::resolve(stored);
@@ -148,16 +152,39 @@ impl Snapshot {
             .filter(|expires_at| *expires_at > now)
             .min()
             .unwrap_or(i64::MAX);
+        let going_on = recorded.intervals.iter().any(|(_, end)| *end > now);
         Ok(Self {
             revision,
             now,
             periods,
             expires_at,
+            settled_until: if going_on { now } else { next },
             recorded: Arc::new(recorded),
             settings,
             reports: Default::default(),
             views: Default::default(),
         })
+    }
+
+    /// What one taken at `now` would be, when time alone changed nothing in
+    /// the recording: then only what is derived from it is worked out again.
+    fn moved_to(&self, conn: &Connection, now: i64) -> AppResult<Option<Self>> {
+        let periods = RANGES.map(|range| Period::local(range, now));
+        let same = (self.now..self.settled_until).contains(&now)
+            && now < self.expires_at
+            && same_days(&self.periods, &periods)
+            && self.revision.is_current(conn)?;
+        Ok(same.then(|| Self {
+            revision: self.revision,
+            now,
+            periods,
+            expires_at: self.expires_at,
+            settled_until: self.settled_until,
+            recorded: self.recorded.clone(),
+            settings: self.settings.clone(),
+            reports: Default::default(),
+            views: Default::default(),
+        }))
     }
 
     /// Whether it still says what one taken at `now` would, but for a few
@@ -190,6 +217,16 @@ impl Snapshot {
     pub(super) fn any_view(&self) -> Option<&Arc<Loaded>> {
         self.views.iter().find_map(OnceLock::get)
     }
+}
+
+/// When the first event stored for after `now` begins.
+fn next_start(conn: &Connection, now: i64) -> AppResult<i64> {
+    let next: Option<i64> = conn.query_row(
+        "SELECT MIN(occurred_at) FROM activity_events WHERE occurred_at>=?1",
+        [now],
+        |row| row.get(0),
+    )?;
+    Ok(next.unwrap_or(i64::MAX))
 }
 
 #[derive(Default)]
@@ -280,7 +317,14 @@ fn measured_once(db: &Database, now: i64) -> AppResult<Option<Arc<Snapshot>>> {
         return Ok(Some(snapshot));
     }
     // Never two of them in memory.
-    cache.forget();
+    let old = lock(&cache.state).snapshot.take();
+    if let Some(old) = old {
+        let moved = old.moved_to(&db.conn(), now)?;
+        if let Some(moved) = moved {
+            let snapshot = Arc::new(moved);
+            return Ok(cache.keep(db, &snapshot)?.then_some(snapshot));
+        }
+    }
     #[cfg(test)]
     cache
         .scans
@@ -711,12 +755,13 @@ pub(super) mod tests {
         };
         assert_eq!(at(now()), (1, 0));
         assert_eq!(at(now() + MAX_AGE_SECONDS), (0, MAX_AGE_SECONDS));
-        assert_eq!(at(now() + MAX_AGE_SECONDS + 1), (1, 0));
+        // Measured again, from the same reading: nothing was recorded since.
+        assert_eq!(at(now() + MAX_AGE_SECONDS + 1), (0, 0));
         assert_eq!(at(now()), (1, 0), "the clock went back");
         assert_eq!(at(now() - 1), (0, -1), "read a moment earlier");
 
         let midnight = local(23, 59, 59) + 1;
-        assert_eq!(at(midnight - 5), (1, 0));
+        assert_eq!(at(midnight - 5), (0, 0));
         assert_eq!(at(midnight - 1), (0, 4));
         assert_eq!(at(midnight), (1, 0));
         let today = time::shared(&sample.db, PeriodKey::Today, midnight + 5).unwrap();
@@ -731,6 +776,48 @@ pub(super) mod tests {
         let snapshot = measured(&db, now()).unwrap();
         assert!(snapshot.fits(now() + 4));
         assert!(!snapshot.fits(now() + 5));
+    }
+
+    /// Whatever moment is asked about next, the answer is the one a new
+    /// reading gives, and it is only read again when time alone changed it.
+    #[test]
+    fn an_old_reading_is_only_used_again_when_it_would_be_the_same() {
+        let sample = sample();
+        let same = |later: i64| {
+            let at = now() + later;
+            let (scans, shared) =
+                sample.scans_of(|| overview::load(&sample.db, PeriodKey::Week, at));
+            let shared = shared.unwrap();
+            assert_eq!(shared.period.end, at);
+            let measured = time::shared(&sample.db, PeriodKey::Week, at).unwrap();
+            let period = Period::local(PeriodKey::Week, at);
+            assert_eq!(*measured, time::measure(&sample.db, &period, at).unwrap());
+            sample.db.progress().forget();
+            assert_eq!(
+                overview::load(&sample.db, PeriodKey::Week, at).unwrap(),
+                shared
+            );
+            scans
+        };
+        same(0);
+        assert_eq!(same(60), 0);
+        assert_eq!(same(120), 0);
+        // Forgotten is forgotten, however little time passed.
+        sample.db.progress().forget();
+        assert_eq!(same(180), 1);
+        focus(&sample.db, "Figma", "Acme Logo", now() + 300, 2 * MINUTE);
+        assert_eq!(same(200), 1, "something was written");
+        assert_eq!(same(240), 0);
+        assert_eq!(same(330), 1, "the next event began");
+        assert_eq!(same(360), 1, "and still goes on");
+        assert_eq!(same(500), 1, "it ended meanwhile");
+        assert_eq!(same(560), 0);
+        // Out of the evidence by then.
+        let old = now() - EVIDENCE_SECONDS + 600;
+        focus(&sample.db, "Figma", "Acme Logo", old - MINUTE, MINUTE);
+        same(580);
+        assert_eq!(same(599), 0);
+        assert_eq!(same(620), 1);
     }
 
     #[test]

@@ -38,7 +38,8 @@ const SORT_OPTIONS: { value: ProgressSort; label: string }[] = [
 /**
  * Every project compared over one range: where the time went, what changed and
  * where each stands. Then suggestions to review as outlined drafts, archived
- * ones (folded), and work Memoprism couldn't place in a project.
+ * ones (folded). Work outside any project is assigned from the total; only
+ * without an active project is it grouped by topic instead.
  */
 export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
   const { projects } = useAppStatus();
@@ -137,7 +138,6 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
           </>
         )}
       />
-      {progress && <ReviewQueue reviews={progress.reviews} decisions={progress.decisions} projectNames={names} paused={outdated} />}
       {projects.data && projects.data.length > 0 && (
         <ComparisonSummary progress={progress} shown={shown} failure={time.failure} onRetry={time.retry} deliverablesOf={deliverablesOf} />
       )}
@@ -165,6 +165,7 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
         />
         {comparing && <Select className="projects-sort" aria-label="Sort projects" options={SORT_OPTIONS} value={sort} onChange={(value) => updateProjectsView({ sort: value as ProgressSort })} />}
       </div>
+      {projects.data && projects.data.length > 0 && <ComparisonModes progress={progress} rows={visible} comparing={comparing && pinned.length + active.length > 0} />}
       {message && <p className={message.tone === "ok" ? "refresh-status" : "notice error"} role={message.tone === "ok" ? "status" : "alert"}>{message.text}</p>}
 
       <ResourceState {...projects}>
@@ -172,13 +173,8 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
           <>
             {comparing && (
               <div className="compare" aria-busy={switching || undefined}>
-                {pinned.length + active.length > 0 && (
-                  <>
-                    <ComparisonModes progress={progress} rows={visible} />
-                    {/* On the first section's line. Each cell says what it is where the columns don't fit. */}
-                    <div className="compare-columns" aria-hidden="true"><span /><span>{mode === "deliverable" ? "Project total" : "Recorded time"}</span><span>What changed</span><span>Where it stands</span></div>
-                  </>
-                )}
+                {/* On the first section's line. Each cell says what it is where the columns don't fit. */}
+                {pinned.length + active.length > 0 && <div className="compare-columns" aria-hidden="true"><span /><span>{mode === "deliverable" ? "Project total" : "Recorded time"}</span><span>Recent work</span><span>Where it stands</span></div>}
                 {pinned.length > 0 && (
                   <ProjectSection id="pinned" title="Pinned" icon={<Pin size={13} aria-hidden="true" />}>
                     <ul className="compare-rows">{pinned.map(compared)}</ul>
@@ -244,7 +240,9 @@ export function ProjectsPage({ unassigned }: { unassigned?: ReactNode }) {
         )}
       </ResourceState>
 
-      {filter === "all" && !searching && unassigned}
+      {/* Below the comparison: a question is optional, the projects are what the user came for. */}
+      {progress && <ReviewQueue reviews={progress.reviews} decisions={progress.decisions} projectNames={names} paused={outdated} />}
+      {filter === "all" && !searching && projects.data?.every((project) => project.status !== "active") && unassigned}
 
       {reviewing && <WeeklyReviewDialog range={range} onClose={() => setReviewing(false)} />}
       {merging && (

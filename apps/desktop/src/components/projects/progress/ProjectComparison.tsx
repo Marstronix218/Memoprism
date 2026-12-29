@@ -5,12 +5,13 @@ import { updateProjectsView, useProjectsView, useUnassignedTime } from "../../..
 import {
   comparedWith, comparisonShown, count, gapNotes, modeOptions, NOTHING_BEFORE_30_DAYS, periodDates, previousDates, RANGE_OPTIONS, readableDuration, shownMode, WORK_TYPES,
 } from "../../../lib/progressFormat";
-import type { DeliverableRow, ProgressRange, ProjectProgressRow, ProjectsProgress } from "../../../types";
+import type { DeliverableRow, ProjectProgressRow, ProjectsProgress } from "../../../types";
 import { useCaptureSummary } from "../../CaptureControls";
 import { Segmented } from "../../ui";
 import { RecordedWork } from "./RecordedWork";
 import { RefreshProblem } from "./RefreshProblem";
 import { Legend } from "./TimeBar";
+import { UntitledBrowsers } from "./UntitledBrowsers";
 import "./progress.css";
 
 /** What the list below shows, so the total never covers hidden projects in silence. */
@@ -37,7 +38,6 @@ export function ComparisonSummary({ progress, shown, failure, onRetry, deliverab
   onRetry: () => Promise<unknown>;
   deliverablesOf: (projectId: string) => DeliverableRow[];
 }) {
-  const { range } = useProjectsView();
   const [assigning, setAssigning] = useState(false);
   const panelId = useId();
   const totals = progress?.totals;
@@ -55,7 +55,6 @@ export function ComparisonSummary({ progress, shown, failure, onRetry, deliverab
             <RefreshProblem shared what="Couldn't add up your recorded time" error={failure} note="Your projects are still listed below." onRetry={onRetry} />
           ) : <p className="progress-quiet" role="status"><Spinner size={14} /> Adding up recorded time…</p>}
         </div>
-        <Segmented label="Time range" value={range} onChange={(value) => updateProjectsView({ range: value })} options={RANGE_OPTIONS} />
       </div>
       {progress && totals && (
         <>
@@ -64,7 +63,7 @@ export function ComparisonSummary({ progress, shown, failure, onRetry, deliverab
             <LeftOut totals={totals} shown={shown} assigning={assigning} panelId={panelId} onAssign={() => setAssigning((open) => !open)} />
             <CaptureNotes progress={progress} />
           </div>
-          {assigning && <UnassignedTime id={panelId} range={range} deliverablesOf={deliverablesOf} />}
+          {assigning && <UnassignedTime id={panelId} deliverablesOf={deliverablesOf} />}
         </>
       )}
     </section>
@@ -112,19 +111,21 @@ function CaptureNotes({ progress }: { progress: ProjectsProgress }) {
     off ? "Capture is off, so new work isn't added. Turn it on in the sidebar." : capture.mode === "paused" && "Capture is paused, so new work isn't added until it resumes.",
     coverage.recordedSince === null ? "Nothing has been recorded yet. As you work, Memoprism adds up the time here by itself." : gapNotes(coverage, period).join(" "),
   ].filter(Boolean);
-  if (!notes.length && !coverage.titlesMissing) return null;
+  if (!notes.length && !coverage.titlesMissing && !coverage.untitledBrowsers.length) return null;
   return (
     <p className="compare-gaps">
       <Info size={14} aria-hidden="true" />
       <span>
         {notes.join(" ")}
         {coverage.titlesMissing && <> Window titles are missing, so little of this time can be matched to a project. <a className="now-link" href="#/settings">Check the Accessibility permission</a></>}
+        {" "}<UntitledBrowsers browsers={coverage.untitledBrowsers} />
       </span>
     </p>
   );
 }
 
-function UnassignedTime({ id, range, deliverablesOf }: { id: string; range: ProgressRange; deliverablesOf: (projectId: string) => DeliverableRow[] }) {
+function UnassignedTime({ id, deliverablesOf }: { id: string; deliverablesOf: (projectId: string) => DeliverableRow[] }) {
+  const { range } = useProjectsView();
   const { data, failure, retry } = useUnassignedTime(range);
   const blocks = data?.range === range ? data.blocks : undefined;
   return (
@@ -137,8 +138,8 @@ function UnassignedTime({ id, range, deliverablesOf }: { id: string; range: Prog
   );
 }
 
-/** How to compare the rows, and what the marks in them mean. */
-export function ComparisonModes({ progress, rows }: { progress?: ProjectsProgress; rows: ProjectProgressRow[] }) {
+/** The range, how to compare the rows, and what the marks in them mean. Without compared projects only the range is left. */
+export function ComparisonModes({ progress, rows, comparing: listed }: { progress?: ProjectsProgress; rows: ProjectProgressRow[]; comparing: boolean }) {
   const view = useProjectsView();
   // While another range loads, the labels stay with the figures they name.
   const range = progress?.period.range ?? view.range;
@@ -154,16 +155,19 @@ export function ComparisonModes({ progress, rows }: { progress?: ProjectsProgres
   ].filter(Boolean).join(" ");
   return (
     <div className="compare-modes">
-      <div className="compare-choice">
-        <Segmented label="Compare project time" value={mode} onChange={(value) => updateProjectsView({ mode: value })} options={modeOptions(range)} />
-        {range === "30d" && <p className="progress-quiet">{NOTHING_BEFORE_30_DAYS}</p>}
-      </div>
-      {progress && dates && (
+      <Segmented label="Time range" value={view.range} onChange={(value) => updateProjectsView({ range: value })} options={RANGE_OPTIONS} />
+      {listed && (
+        <div className="compare-choice">
+          <Segmented label="Compare project time" value={mode} onChange={(value) => updateProjectsView({ mode: value })} options={modeOptions(range)} />
+          {range === "30d" && <p className="progress-quiet">{NOTHING_BEFORE_30_DAYS}</p>}
+        </div>
+      )}
+      {listed && progress && dates && (
         mode === "workType" ? used.length > 0 && <Legend items={used.map((item) => ({ tone: item.value, label: item.label }))} />
           : mode === "deliverable" ? <p className="progress-quiet">Colors follow the order within a project.</p>
           : <Legend items={[{ tone: "current", label: dates }, ...(known ? [{ tone: "previous" as const, label: previousDates(progress.period) }] : [])]} />
       )}
-      <p className="sr-only" role="status">{status}</p>
+      {listed && <p className="sr-only" role="status">{status}</p>}
     </div>
   );
 }

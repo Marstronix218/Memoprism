@@ -1,7 +1,7 @@
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
-import { clearResourceCache, RESOURCE_FRESH_MS, useResource } from "./useResource";
+import { clearResourceCache, readGuard, RESOURCE_FRESH_MS, useResource } from "./useResource";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -165,19 +165,87 @@ describe("useResource after a change", () => {
     expect(view.result.current).toMatchObject({ failure: undefined, data: "Again" });
   });
 
-  it.each([
-    ["save_settings", undefined],
-    ["remove_project_tasks", undefined],
-    ["undo_change", undefined],
-    ["a_command_added_later", undefined],
-    ["correct_project_time", "Loaded"],
-  ])("after %s and a failed reload shows %s", async (command, shown) => {
+  it.each(["save_settings", "remove_project_tasks", "import_project_tasks", "undo_change", "a_command_added_later"])("drops its data at once for %s, and says so when it can't be loaded again", async (command) => {
     const { view } = failing(true);
     await waitFor(() => expect(view.result.current.data).toBe("Loaded"));
-    act(() => clearResourceCache(command));
+    act(() => clearResourceCache(command, false));
+    expect(view.result.current).toMatchObject({ data: undefined, loading: true });
+    await act(async () => clearResourceCache(command));
+    expect(view.result.current).toMatchObject({ failure: "Busy", data: undefined, loading: false });
+  });
+
+  it("keeps its data for a correction, also when the next request fails", async () => {
+    const { load, view } = failing(true);
+    await waitFor(() => expect(view.result.current.data).toBe("Loaded"));
+    act(() => clearResourceCache("correct_project_time"));
     expect(view.result.current.data).toBe("Loaded");
+    expect(load).toHaveBeenCalledTimes(1);
     await act(() => view.result.current.reload());
-    expect(view.result.current).toMatchObject({ failure: "Busy", data: shown });
+    expect(view.result.current).toMatchObject({ failure: "Busy", data: "Loaded" });
+  });
+
+  it.each([["project-memory", undefined], ["personal-facts", "Loaded"], [undefined, "Loaded"]])("under the key %s shows %s while it loads again", async (key, shown) => {
+    const load = vi.fn<() => Promise<string>>().mockResolvedValueOnce("Loaded").mockReturnValue(new Promise(() => {}));
+    const view = renderHook(() => useResource(load, [], key));
+    await act(async () => {});
+    act(() => clearResourceCache("purge_excluded_data"));
+    expect(view.result.current.data).toBe(shown);
+  });
+
+  it("holds back an answer that arrives before the change has landed, then asks again", async () => {
+    const load = vi.fn<() => Promise<string>>().mockResolvedValueOnce("Private").mockResolvedValueOnce("Private").mockResolvedValueOnce("Clean");
+    const view = renderHook(() => useResource(load, [], undefined, { dropWithdrawn: true }));
+    await act(async () => {});
+    act(() => clearResourceCache("purge_excluded_data", false));
+    await act(async () => { void view.result.current.reload(); });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(view.result.current).toMatchObject({ data: undefined, loading: true });
+    await act(async () => clearResourceCache("purge_excluded_data"));
+    expect(view.result.current).toMatchObject({ data: "Clean", loading: false });
+  });
+
+  it("does not take data from elsewhere until its own request has succeeded", async () => {
+    const next = deferred<string>();
+    const load = vi.fn<() => Promise<string>>().mockResolvedValueOnce("Private").mockReturnValueOnce(next.promise);
+    const view = renderHook(() => useResource(load, [], "context"));
+    await act(async () => {});
+    act(() => clearResourceCache("purge_excluded_data", false));
+    act(() => view.result.current.setData("Private"));
+    expect(view.result.current.data).toBeUndefined();
+    act(() => { clearResourceCache("purge_excluded_data"); view.result.current.setData("Private"); });
+    expect(view.result.current.data).toBeUndefined();
+    await act(async () => next.resolve("Clean"));
+    act(() => view.result.current.setData("Edited"));
+    expect(view.result.current.data).toBe("Edited");
+  });
+
+  it("does not store what is read while a change is under way", async () => {
+    act(() => clearResourceCache("purge_excluded_data", false));
+    const first = renderHook(() => useResource(async () => "Private", [], "shared", { dropWithdrawn: false }));
+    await act(async () => {});
+    expect(first.result.current.data).toBe("Private");
+    const second = renderHook(() => useResource(() => new Promise<string>(() => {}), [], "shared"));
+    expect(second.result.current.data).toBeUndefined();
+  });
+
+  it("keeps the part that `dropWithdrawn` returns", async () => {
+    const load = vi.fn<() => Promise<{ name: string; seen?: string }>>().mockResolvedValueOnce({ name: "Acme", seen: "Private" }).mockReturnValue(new Promise(() => {}));
+    const view = renderHook(() => useResource(load, [], undefined, { dropWithdrawn: ({ name }) => ({ name }) }));
+    await act(async () => {});
+    act(() => clearResourceCache("purge_excluded_data"));
+    expect(view.result.current.data).toEqual({ name: "Acme" });
+  });
+
+  it("guards a read made outside it", () => {
+    const before = readGuard();
+    act(() => clearResourceCache("correct_project_time"));
+    expect(before()).toBe(true);
+    act(() => clearResourceCache("purge_excluded_data", false));
+    expect(before()).toBe(false);
+    const during = readGuard();
+    act(() => clearResourceCache("purge_excluded_data"));
+    expect(during()).toBe(false);
+    expect(readGuard()()).toBe(true);
   });
 
   it("joins a request on its way, but not one from before a change", async () => {

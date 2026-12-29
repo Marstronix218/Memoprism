@@ -20,10 +20,13 @@ import { errorMessage } from "../components/ui";
 import { useModelStatus } from "../hooks/useModelStatus";
 import { useProjectsProgress } from "../hooks/useProjectProgress";
 import { useResource } from "../hooks/useResource";
+import { useReviewOffer } from "../hooks/useReviewOffer";
+import { useWithdrawn } from "../hooks/useWithdrawn";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
 import { cancelAnswer, isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
 import { domainFromUrl, formatRelativeTime } from "../lib/format";
+import { dayLabel, reviewConsequence } from "../lib/progressFormat";
 import {
   DEFAULT_BRIEF_SECTIONS,
   buildBrief,
@@ -94,7 +97,7 @@ export function NowPage() {
   const chatting = useConversation().length > 0;
   const activity = useNowActivity();
   const { data, failure, retry } = useProjectsProgress("7d");
-  // Next steps and questions are about the present: without a check, older ones are not shown.
+  // Pending work and questions are about the present: without a check, older ones are not shown.
   const progress = failure ? undefined : data;
   return (
     <div className={`page now-page home-page${chatting ? " is-chatting" : ""}`}>
@@ -107,7 +110,7 @@ export function NowPage() {
       <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} failure={failure} onRetry={retry} />
       {!chatting && <FactsToReview />}
       {!chatting && <FirstFactsNote />}
-      <HomeMemory reviews={progress?.reviews ?? []} />
+      <HomeMemory reviews={progress?.reviews} />
       <LabsPrediction />
     </div>
   );
@@ -170,7 +173,7 @@ function ContinueWorking({ showingRecent, progress, failure, onRetry }: { showin
         </div>
       ) : (
         <>
-          {failure && <RefreshProblem className="now-error" what="Couldn't check for next steps and updates to review" error={failure} onRetry={onRetry} />}
+          {failure && <RefreshProblem className="now-error" what="Couldn't check for pending work and updates to review" error={failure} onRetry={onRetry} />}
           <ul ref={cardsRef} className="home-cards" data-count={list.length}>
             {list.map((project, index) => {
               const next = progress?.projects.find((row) => row.projectId === project.id)?.next;
@@ -184,7 +187,7 @@ function ContinueWorking({ showingRecent, progress, failure, onRetry }: { showin
                 {(project.latestHeadline || next) && (
                   <div className="home-card-latest">
                     {project.latestHeadline && <p title={project.latestHeadline}>{project.latestHeadline}</p>}
-                    {next && <p className="home-card-next" title={next.text}><small>Still open: </small><span>{next.text}</span></p>}
+                    {next && <p className="home-card-next" title={next.text}><small>Pending: </small><span>{next.text}</span> <small>{next.sourceLabel} · {dayLabel(next.at, now)}</small></p>}
                   </div>
                 )}
                 <button
@@ -246,6 +249,10 @@ interface AttentionItem {
   text: string;
   href: string;
   action: string;
+  /** What acting on it changes. */
+  detail?: string;
+  /** The question it asks, which can be put off. */
+  reviewId?: string;
 }
 
 function count(value: number, one: string, many = `${one}s`): string {
@@ -253,16 +260,17 @@ function count(value: number, one: string, many = `${one}s`): string {
 }
 
 /**
- * Only what the user can act on: agent requests to approve, outcomes to
- * confirm, suggested projects to review, memory that conflicts, and agent updates from the last week. Agent
+ * Only what the user can act on: agent requests to approve, the one question on
+ * offer (`offeredId`), suggested projects to review, memory that conflicts, and agent updates from the last week. Agent
  * reports carry no reviewed state, so they count as new for seven days.
  */
-export function attentionItems({ projects, pending, reports, memory, reviews = [], nowSeconds }: {
+export function attentionItems({ projects, pending, reports, memory, reviews = [], offeredId = null, nowSeconds }: {
   projects: ProjectRecord[];
   pending: McpRequest[];
   reports: AgentProjectReport[];
   memory: ProjectMemory[];
   reviews?: ReviewCandidate[];
+  offeredId?: string | null;
   nowSeconds: number;
 }): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -271,12 +279,10 @@ export function attentionItems({ projects, pending, reports, memory, reviews = [
   }
   const active = projects.filter((project) => project.status === "active");
   // The page and the list of projects load apart, so a question may name one that just left.
-  const asked = reviews.flatMap((review) => active.filter((project) => project.id === review.projectId).map((project) => ({ review, project })));
-  if (asked.length === 1) {
-    const [{ review, project }] = asked;
-    items.push({ id: "progress", kind: "progress", text: `${project.name}: ${review.question}`, href: projectHref(project.id), action: "Review" });
-  } else if (asked.length) {
-    items.push({ id: "progress", kind: "progress", text: `${asked.length} possible project updates to check`, href: "#/projects", action: "Review" });
+  const review = reviews.find((item) => item.id === offeredId);
+  const about = active.find((project) => project.id === review?.projectId);
+  if (review && about) {
+    items.push({ id: "progress", kind: "progress", text: `${about.name}: ${review.question}`, detail: reviewConsequence(review), reviewId: review.id, href: projectHref(about.id), action: "Review" });
   }
   const suggested = projects.filter((project) => project.status === "suggested").length;
   if (suggested) {
@@ -284,7 +290,8 @@ export function attentionItems({ projects, pending, reports, memory, reviews = [
   }
   for (const entry of memory) {
     const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
-    const conflicts = entry.items.filter((item) => conflictOf(item, entry.items) && ["current", "open"].includes(item.status)).length;
+    const current = entry.items.filter((item) => !item.retired);
+    const conflicts = current.filter((item) => conflictOf(item, current) && ["current", "open"].includes(item.status)).length;
     if (project && conflicts) {
       items.push({ id: `conflicts-${project.id}`, kind: "conflict", text: `${count(conflicts, "memory item")} in ${project.name} ${conflicts === 1 ? "conflicts" : "conflict"} with another`, href: projectHref(project.id, "context"), action: "Resolve" });
     }
@@ -315,7 +322,7 @@ export function recentlyRemembered(memory: ProjectMemory[], projects: ProjectRec
       const project = projectNamed(active, entry.project.name, ...entry.project.aliases);
       if (!project) return [];
       return entry.items
-        .filter((item) => (item.provenance === "user_confirmed" || item.kind === "decision")
+        .filter((item) => !item.retired && (item.provenance === "user_confirmed" || item.kind === "decision")
           && ["current", "open", "recorded"].includes(item.status)
           && nowSeconds - item.updatedAt <= REMEMBERED_WINDOW_SECONDS)
         .map((item) => ({ item, project }));
@@ -328,7 +335,7 @@ const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> 
   objective: { label: "Objective", icon: Target },
   decision: { label: "Decision", icon: Signpost },
   blocker: { label: "Blocker", icon: OctagonAlert },
-  open_question: { label: "Open question", icon: CircleHelp },
+  open_question: { label: "Pending", icon: CircleHelp },
   completed: { label: "Done", icon: CircleCheck },
   finding: { label: "Finding", icon: Lightbulb },
   constraint: { label: "Constraint", icon: Ruler },
@@ -339,10 +346,13 @@ const REMEMBERED_KINDS: Record<MemoryKind, { label: string; icon: LucideIcon }> 
 const PROVENANCE_ICONS: Record<MemoryProvenance, LucideIcon> = { user_confirmed: UserCheck, agent_reported: Bot, observed: Eye, inferred: Lightbulb };
 
 /** Both read project memory, so they share one request. */
-function HomeMemory({ reviews }: { reviews: ReviewCandidate[] }) {
+function HomeMemory({ reviews }: { /** Missing until they are known. */ reviews?: ReviewCandidate[] }) {
   const { projects, mcp } = useAppStatus();
   const memory = useResource(() => api.projectMemory(), [], "project-memory");
   const reports = useResource(() => api.agentReports(), [], "agent-reports");
+  const offer = useReviewOffer(reviews !== undefined);
+  const [error, setError] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
   const now = useNow(60_000);
   const nowSeconds = Math.floor(now.getTime() / 1000);
   const all = projects.data ?? [];
@@ -352,16 +362,24 @@ function HomeMemory({ reviews }: { reviews: ReviewCandidate[] }) {
     reports: reports.data ?? [],
     memory: memory.data ?? [],
     reviews,
+    offeredId: offer.reviewId,
     nowSeconds,
   });
+  const notNow = async (id: string) => {
+    setError("");
+    heading.current?.focus({ preventScroll: true });
+    await offer.hide(id).catch((cause) => setError(errorMessage(cause)));
+    // The whole section goes when that was all it had.
+    if (document.activeElement === document.body) document.getElementById("home-continue-title")?.closest("section")?.focus({ preventScroll: true });
+  };
   const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);
 
-  if (!attention.length && !remembered.length) return null;
+  if (!attention.length && !remembered.length && !error) return null;
   return (
     <div className="home-pair">
-      {attention.length > 0 && (
+      {(attention.length > 0 || error) && (
         <section className="home-block" aria-labelledby="home-attention-title">
-          <div className="home-block-head"><h2 id="home-attention-title">Needs your attention</h2></div>
+          <div className="home-block-head"><h2 ref={heading} tabIndex={-1} id="home-attention-title">Needs your attention</h2></div>
           <ul className="home-tasks">
             {attention.map((item) => {
               const Icon = ATTENTION_ICONS[item.kind];
@@ -369,13 +387,15 @@ function HomeMemory({ reviews }: { reviews: ReviewCandidate[] }) {
                 <li key={item.id} className={`home-task is-${item.kind}`}>
                   <div className="home-task-what">
                     <span className="home-task-icon" aria-hidden="true"><Icon size={17} /></span>
-                    <span>{item.text}</span>
+                    <span>{item.text}{item.detail && <small>{item.detail}</small>}</span>
                   </div>
+                  {item.reviewId && <button type="button" className="now-link" aria-label={`Not now: ${item.text}`} onClick={() => void notNow(item.reviewId!)}>Not now</button>}
                   <a className="home-task-action" href={item.href} aria-label={`${item.action}: ${item.text}`}>{item.action}</a>
                 </li>
               );
             })}
           </ul>
+          {error && <p className="now-error" role="alert">{error}</p>}
         </section>
       )}
       {remembered.length > 0 && (
@@ -966,7 +986,7 @@ const SECTION_LABELS: Record<keyof BriefSections, string> = {
   emails: "Email subjects",
   searches: "Searches",
   screen: "On-screen summaries",
-  open: "Still open",
+  open: "Pending work",
 };
 
 /** The sections a brief for this recap can include, given what Memoprism has seen. */
@@ -1001,7 +1021,7 @@ const PROJECT_SECTION_LABELS: Record<BriefSectionId, string> = {
   current_work: "Where you left off",
   recent_progress: "Recent progress",
   decisions: "Decisions",
-  outstanding: "Still open",
+  outstanding: "Pending work",
   resources: "Files and sources",
   uncertainties: "What's uncertain",
 };
@@ -1050,12 +1070,16 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
   const [detail, setDetail] = useState<BriefDetail>("detailed");
   const [resourceIds, setResourceIds] = useState<string[] | undefined>();
   const [edited, setEdited] = useState<string | undefined>();
+  /** Something was taken out of view after the edited text was prepared. */
+  const [withdrawn, setWithdrawn] = useState(false);
   const projectId = recap.thread.origin === "project" ? recap.thread.id : undefined;
   const projectStatus = projects.data?.find((project) => project.id === projectId)?.status;
   const remote = useProjectBrief(recap.thread, picked, detail, resourceIds, revision);
   const attached = useResource(
     () => (projectId ? api.listProjectResources(projectId) : Promise.resolve([])),
     [projectId, revision],
+    undefined,
+    { dropWithdrawn: true },
   );
   // The local recap stands in only when Memoprism has no brief (or couldn't build one).
   const local = remote.data === null || (remote.data === undefined && Boolean(remote.error));
@@ -1088,6 +1112,13 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
     setStatus("idle");
   };
   const agents = (mcp.data?.clients ?? []).filter((client) => client.status === "approved").map(clientDisplayLabel);
+
+  // The prepared text goes with its data; only the user's own edits are left.
+  useWithdrawn(() => {
+    setWithdrawn(edited !== undefined);
+    setStatus("idle");
+  });
+  useEffect(() => { if (edited === undefined) setWithdrawn(false); }, [edited]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -1192,6 +1223,7 @@ function BriefEditor({ recap, revision, autoFocus = false, onFocused, onClose }:
         rows={Math.min(onClose ? 18 : 12, Math.max(6, text.split("\n").length + 1))}
         onChange={(event) => { setEdited(event.target.value); setStatus("idle"); }}
       />
+      {withdrawn && <p className="now-error" role="status">Something changed after this text was prepared. Check that your edited text holds nothing you have since removed or excluded.</p>}
       <div className="now-brief-actions">
         <Button variant="primary" icon={status === "copied" ? <Check size={15} /> : <Copy size={15} />} disabled={!text.trim() || updating} onClick={() => void copy()}>
           {status === "copied" ? "Copied" : "Copy brief"}
@@ -1244,6 +1276,7 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
   const inputId = useId();
   const busy = Boolean(result?.pending);
   const [heldBack, setHeldBack] = useState(false);
+  const [withdrawn, setWithdrawn] = useState(false);
   // The question whose results may land here; a new project retires it, so a late answer never does.
   const current = useRef<string | undefined>(undefined);
   /** The question the model is working on. */
@@ -1253,11 +1286,20 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
     if (answering.current) cancelAnswer(answering.current);
     answering.current = undefined;
   };
+  // What was found may be what was just taken out.
+  useWithdrawn(() => {
+    if (!result) return;
+    current.current = undefined;
+    cancel();
+    setResult(undefined);
+    setWithdrawn(true);
+  });
 
   useEffect(() => {
     setResult(undefined);
     setDraft("");
     setHeldBack(false);
+    setWithdrawn(false);
     return () => {
       current.current = undefined;
       cancel();
@@ -1273,6 +1315,7 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
       return;
     }
     setHeldBack(false);
+    setWithdrawn(false);
     const id = crypto.randomUUID();
     current.current = id;
     const update = (patch: Partial<ProjectAnswer>) => {
@@ -1324,13 +1367,13 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
           }}
         />
         <div className="now-ask-bar">
-          <span className="now-muted project-ask-scope">Within {name}</span>
           <button type="submit" className="now-ask-send" disabled={!draft.trim() || busy} aria-label="Ask">
             {busy ? <Spinner size={15} /> : <ArrowUp size={17} />}
           </button>
         </div>
       </form>
       {heldBack && busy && <HeldBackNote />}
+      {withdrawn && <p className="now-ask-note" role="status">You removed or excluded something, so this answer was cleared. Ask again to search what is left.</p>}
       {result && (
         <div className="project-ask-result" aria-live="polite">
           <p className="project-ask-question">{result.question}</p>

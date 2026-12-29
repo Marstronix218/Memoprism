@@ -18,6 +18,8 @@ interface ChatRequest {
 interface Schema {
   type?: string | string[];
   properties?: Record<string, Schema>;
+  /** Objects whose keys have a fixed order list them one by one. */
+  allOf?: Schema[];
   enum?: string[];
 }
 
@@ -47,6 +49,26 @@ function relatedFacts(prompt: string) {
   return { about: "a question", belongs_to: ["something"], facts: /golden pavilion/i.test(question) ? kyoto : [] };
 }
 
+/**
+ * One finding from the session's first line, among everything Memoprism must
+ * not take from a model: a goal, a question and a blocker nobody reported.
+ */
+function summarizeSession(prompt: string) {
+  const [, id, title] = /^(E\d+) .*?"([^"]+)"/m.exec(prompt.slice(prompt.lastIndexOf("OBSERVED EVIDENCE"))) ?? [];
+  if (!title) return { narrative: "", claims: [] };
+  const claim = (kind: string, text: string) => ({ kind, text, evidence: [id], relates_to: [] });
+  return {
+    narrative: `Had ${title} open in order to prepare a discount.`,
+    objective: { text: `Win the client over with a discount on ${title}`, evidence: [id] },
+    claims: [
+      claim("open_question", `Should ${title} mention a discount?`),
+      claim("blocker", `${title} waits for the discount`),
+      claim("finding", `Does ${title} need a discount?`),
+      claim("finding", `Had ${title} open`),
+    ],
+  };
+}
+
 /** The emptiest value a schema allows. */
 function empty(schema: Schema): unknown {
   if (schema.enum) return schema.enum[0];
@@ -67,6 +89,7 @@ function answer({ messages, response_format }: ChatRequest): string {
   if (!schema) return `Stand-in answer to “${messages.at(-1)!.content}”.`;
   if (schema.properties?.belongs_to) return JSON.stringify(relatedFacts(messages.at(-1)!.content));
   if (schema.properties?.facts) return JSON.stringify(suggestFacts(prompt));
+  if (schema.allOf?.some((part) => part.properties?.claims)) return JSON.stringify(summarizeSession(messages.at(-1)!.content));
   const value = empty(schema) as Record<string, unknown>;
   if (schema.properties?.profile) {
     value.profile = { summary: "Has been reading about Kyoto and bread.", interests: [], skills: [], activeProjects: ["Sourdough"], patterns: [] };

@@ -123,7 +123,7 @@ const ALL_SOURCES: Source[] = [
 const PROJECT_SOURCES: Source[] = [
   { icon: History, name: "Work sessions, pages and files", detail: "What Memoprism matched to this project." },
   SCREEN_SOURCE,
-  { icon: Target, name: "Project memory", detail: "Decisions, open items and notes, with who said so." },
+  { icon: Target, name: "Project memory", detail: "Decisions, pending work and notes, with who said so." },
   { icon: Paperclip, name: "Attached resources", detail: "Notes, files and links you attached to this project." },
 ];
 

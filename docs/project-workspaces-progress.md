@@ -1,5 +1,9 @@
 # Project-first Memoprism: implementation progress
 
+> The parts about inferred objectives and guessed open questions are superseded:
+> see `docs/project-progress/claude-code-work-memory.md` and the rules in
+> `docs/architecture.md`.
+
 Living document for the project-first milestone. Update it at the end of each
 work unit. It is the continuity record across context windows.
 

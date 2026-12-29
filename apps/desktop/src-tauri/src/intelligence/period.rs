@@ -18,6 +18,7 @@ use crate::{
     error::AppResult,
     exclusions::Exclusions,
     models::RecentActivityItem,
+    progress::classify::names_file,
     screen_context::{segments_between, Segment},
 };
 
@@ -270,6 +271,10 @@ pub(crate) fn is_sign_in(title: Option<&str>, url: Option<&str>) -> bool {
     ];
     let titled = title.is_some_and(|title| {
         let title = title.trim().to_lowercase();
+        // "login.ts" is a file someone works on.
+        if title.split_whitespace().next().is_some_and(names_file) {
+            return false;
+        }
         TITLES.iter().any(|start| {
             title.strip_prefix(start).is_some_and(|rest| {
                 // "Login - Site", "Sign in…", not "Login flow redesign".
@@ -308,7 +313,11 @@ pub(crate) fn is_sign_in(title: Option<&str>, url: Option<&str>) -> bool {
 
 fn period_session(rules: &Exclusions, session: &StoredSession) -> Option<PeriodSession> {
     Some(PeriodSession {
-        title: clean(rules, &display_headline(&session.facts), TEXT_MAX_CHARS)?,
+        title: clean(
+            rules,
+            &display_headline(&session.facts, session.active_seconds),
+            TEXT_MAX_CHARS,
+        )?,
         project: session
             .project_name
             .as_deref()
@@ -427,6 +436,9 @@ mod tests {
             ("Sign in - Google Accounts", None),
             ("ログイン - Google アカウント", None),
             ("Signing in…", None),
+            ("Signing in...", None),
+            ("login.example.com - Google Chrome", None),
+            ("login.example.com/start/index.html", None),
             ("HubSpot", Some("https://app.hubspot.com/login/sso")),
             ("Continue", Some("https://accounts.google.com/v3")),
         ] {
@@ -434,6 +446,8 @@ mod tests {
         }
         for (title, url) in [
             ("Login flow redesign – Figma", None),
+            ("login.ts - Acme", None),
+            ("Login.tsx — Acme", None),
             ("Sign in", Some("http://localhost:3000/login")),
             ("Quarterly plan", Some("https://docs.example.com/plan")),
         ] {

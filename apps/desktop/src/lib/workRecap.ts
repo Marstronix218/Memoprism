@@ -293,21 +293,22 @@ function isActiveThread(state: WorkState | undefined, thread: WorkThread): boole
   return Boolean(active) && (active === thread.id.toLocaleLowerCase() || active === thread.title.trim().toLocaleLowerCase());
 }
 
-/** The goal that belongs to this thread, never a goal from other work. */
+/** The goal the user confirmed for this thread, never a guess or a goal from other work. */
 export function goalForThread(state: WorkState | undefined, thread: WorkThread): Goal | undefined {
   if (!state) return undefined;
-  const matching = state.goals.find((goal) => mentions(goal.topic, thread) || mentions(goal.title, thread));
+  const matching = state.goals.find((goal) => goal.status === "confirmed" && (mentions(goal.topic, thread) || mentions(goal.title, thread)));
   if (matching) return matching;
-  return state.goal && (isActiveThread(state, thread) || mentions(state.goal.topic, thread) || mentions(state.goal.title, thread))
+  return state.goal?.status === "confirmed" && (isActiveThread(state, thread) || mentions(state.goal.topic, thread) || mentions(state.goal.title, thread))
     ? state.goal
     : undefined;
 }
 
-/** Unfinished items that belong to this thread. */
+/** Pending items that belong to this thread. That a usual routine wasn't seen to the end is a guess, not pending work. */
 export function unresolvedForThread(state: WorkState | undefined, thread: WorkThread): UnresolvedItem[] {
   if (!state) return [];
-  if (isActiveThread(state, thread)) return state.unresolved;
-  return state.unresolved.filter((item) => mentions(item.title, thread) || mentions(item.detail, thread));
+  const known = state.unresolved.filter((item) => item.kind !== "workflow_in_progress");
+  if (isActiveThread(state, thread)) return known;
+  return known.filter((item) => mentions(item.title, thread) || mentions(item.detail, thread));
 }
 
 /* Context brief ------------------------------------------------------------ */
@@ -372,9 +373,9 @@ export function confirmedNotes(profile: ProfileData | undefined, threadTitle: st
 
 /**
  * A plain-language brief for pasting into a new AI session. Like the brief Memoprism
- * builds from project memory, a line that was not observed starts with a fixed
- * tag ("[confirmed] ", "[inferred] "), so the assistant can weigh observations
- * against guesses and text cannot change whose statement a line is.
+ * builds from project memory, a line the user stated starts with a fixed tag
+ * ("[confirmed] "), so text cannot change whose statement a line is. Guesses at
+ * a goal or at what is pending stay out.
  */
 export function buildBrief({ recap, goal, profile, unresolved = [], sections = DEFAULT_BRIEF_SECTIONS, generatedAt = new Date() }: BriefInput): string {
   const lines: string[] = [];
@@ -384,11 +385,9 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
   };
 
   lines.push(`# Context: ${recap.thread.title}`);
-  lines.push("", `Prepared by Memoprism from activity on my Mac, ${dateTime(generatedAt)}. Unmarked lines were observed; lines starting [inferred] are Memoprism's guess, [confirmed] came from me.`);
+  lines.push("", `Prepared by Memoprism from activity on my Mac, ${dateTime(generatedAt)}. Unmarked lines were observed; lines starting [confirmed] came from me.`);
 
-  if (sections.objective && goal) {
-    push("Objective", [`${goal.status === "confirmed" ? "[confirmed]" : "[inferred]"} ${goal.title}`]);
-  }
+  if (sections.objective && goal?.status === "confirmed") push("Objective", [`[confirmed] ${goal.title}`]);
   if (sections.notes) push("What I've told Memoprism", confirmedNotes(profile, recap.thread.title).map((note) => `[confirmed] ${note}`));
 
   const work: string[] = [];
@@ -417,12 +416,12 @@ export function buildBrief({ recap, goal, profile, unresolved = [], sections = D
     push("What was on screen (summarized on-device, may be imprecise)", recap.screen.map((segment) => `${segment.title}: ${segment.summary}`));
   }
   if (sections.open && unresolved.length) {
-    push("Still open", unresolved.map((item) => `${item.title}${item.detail ? `: ${item.detail}` : ""}`));
+    push("Pending work", unresolved.map((item) => `${item.title}${item.detail ? `: ${item.detail}` : ""}`));
   }
   if (!work.length && !(sections.screen && recap.screen.length)) {
     lines.push("", "Memoprism has little detailed activity for this project yet, so I'll fill in the specifics.");
   }
 
-  lines.push("", "Treat inferred items as unconfirmed, and ask me before assuming decisions or plans that aren't listed here.");
+  lines.push("", "Ask me before assuming goals, decisions or plans that aren't listed here.");
   return lines.join("\n");
 }

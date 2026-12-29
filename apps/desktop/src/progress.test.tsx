@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "./App";
 import { ProjectRowDetail } from "./components/projects/progress/ProjectRowDetail";
 import { ReviewQueue } from "./components/projects/progress/ReviewQueue";
 import { resetProjectsView } from "./hooks/useProjectProgress";
 import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
-import { previewProjectsProgress } from "./lib/progressPreview";
+import { previewOfferReview, previewProjectsProgress } from "./lib/progressPreview";
 import { chooseOption } from "./test/select";
 import type { ProjectRecord, ProjectsProgress, ReviewCandidate, ReviewDecision } from "./types";
 
@@ -51,6 +51,7 @@ beforeEach(() => {
   resetProjectsView();
   vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "notInstalled" });
   vi.spyOn(api, "projectBrief").mockResolvedValue(null);
+  vi.spyOn(api, "offerProgressReview").mockImplementation(async () => previewOfferReview());
 });
 
 describe("comparing projects", () => {
@@ -187,7 +188,7 @@ describe("comparing projects", () => {
     }));
     await openProjects();
     const state = row("Memoprism").querySelector(".compare-state");
-    expect(state).toHaveTextContent(/Blocked.*No signing certificateNoted by you · .*Next: Send invoice 14 · past due Dec 24$/);
+    expect(state).toHaveTextContent(/Blocked.*No signing certificateNoted by you · .*Pending: Send invoice 14 · past due Dec 24Task list · Plan · .+$/);
   });
 
   it("keeps showing the figures when a refresh fails, and says so", async () => {
@@ -280,7 +281,7 @@ describe("a project's row", () => {
     const change = row("Memoprism").querySelector(".compare-change")!;
     const state = row("Memoprism").querySelector(".compare-state")!;
     expect(change).toHaveTextContent("Permission check moved into the collectorReported by Claude Code · yesterday");
-    expect(state).toHaveTextContent("Open items");
+    expect(state).toHaveTextContent("Pending work");
     expect(state).toHaveTextContent("Test permissions on a clean Mac");
     expect(row(LONG).querySelector(".compare-state")).toHaveTextContent("No recorded activity");
     expect(row(LONG)).toHaveTextContent("No recorded time");
@@ -315,8 +316,8 @@ describe("a project's row", () => {
     const detail = await expand("Memoprism");
     expect(detail.getByRole("region", { name: "Time by work type" })).toHaveTextContent("Developmentbefore: 3h 30m3h 55m");
     expect(detail.getByRole("region", { name: "Time by deliverable" })).toHaveTextContent("Collectorbefore: 3h 30m3h 55m");
-    expect(detail.getByRole("region", { name: "What moved forward" })).toHaveTextContent("Permission check moved into the collector");
-    expect(detail.getByRole("region", { name: "Still open and next" })).toHaveTextContent("Next: Test permissions on a clean Mac");
+    expect(detail.getByRole("region", { name: "Reported and recorded" })).toHaveTextContent("Permission check moved into the collector");
+    expect(detail.getByRole("region", { name: "Pending work" })).toHaveTextContent(/^Pending workTest permissions on a clean MacPending · Reported by Claude Code · /);
     expect(detail.getByRole("link", { name: "collector.rs — memoprism" }).getAttribute("href")).toMatch(/^#\/activity/);
   });
 
@@ -337,14 +338,14 @@ describe("a project's row", () => {
     expect(all).toHaveBeenCalledTimes(1);
   });
 
-  it("resumes in the app last used, and says when that app can't be opened", async () => {
+  it("opens the app of what was last seen, and says when that app can't be opened", async () => {
     const detail = await api.projectProgress("prj_memoprism", "7d");
     const project = (await api.listProjects()).find((item) => item.id === "prj_memoprism") as ProjectRecord;
     vi.spyOn(api, "projectProgress").mockResolvedValue(detail);
     const open = vi.spyOn(api, "openApplication").mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("not found"));
-    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     render(<ProjectRowDetail project={project} range="7d" />);
-    const resume = await screen.findByRole("button", { name: "Resume in Cursor" });
+    expect(await screen.findByRole("region", { name: "Where you left off" })).toHaveTextContent("Viewed collector.rs — memoprism");
+    const resume = screen.getByRole("button", { name: "Open Cursor" });
     fireEvent.click(resume);
     expect(open).toHaveBeenCalledWith("Cursor");
     fireEvent.click(resume);
@@ -356,7 +357,7 @@ describe("the review queue", () => {
   const QUESTION = "Is the case study draft finished?";
   const review = async () => {
     await openProjects();
-    fireEvent.click(queue().getByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` }));
+    fireEvent.click(await queue().findByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` }));
     return within(queue().getByRole("button", { name: `Close: Portfolio Website: ${QUESTION}` }).closest("li")!);
   };
 
@@ -365,7 +366,7 @@ describe("the review queue", () => {
     const item = await review();
     expect(item.getByRole("checkbox", { name: "Finish case study draft" })).toBeChecked();
     expect(item.getByRole("checkbox", { name: "Client approval of the case study" })).not.toBeChecked();
-    expect(item.getByText("Anything you leave unticked stays open.")).toBeInTheDocument();
+    expect(item.getByText("Anything you leave unticked stays pending.")).toBeInTheDocument();
     const words = item.getByRole("textbox", { name: "Record it as" });
     expect(words).toHaveFocus();
     fireEvent.change(words, { target: { value: "Case study v4 written" } });
@@ -374,16 +375,19 @@ describe("the review queue", () => {
     await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-change")).toHaveTextContent("Case study v4 writtenConfirmed by you · today"));
     expect(send).toHaveBeenCalledWith("review-case-study", { decision: "confirmed", text: "Case study v4 written", close: ["task:draft"] });
     expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("WaitingClient approval of the case studyNoted by you · ");
-    expect(screen.getByText("Confirmed: Case study v4 written. Still open: Client approval of the case study.")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Confirmed: Case study v4 written. Still pending: Client approval of the case study.")).toHaveAttribute("role", "status");
     expect(time(PORTFOLIO)).toHaveTextContent("2h 55m");
     await waitFor(() => expect(main().getByRole("heading", { name: "Your recent answers" })).toHaveFocus());
   });
 
   it("closes the approval too when the user ticks it", async () => {
+    // What was viewed an hour ago is only "today" away from midnight.
+    vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
+    onTestFinished(() => { vi.useRealTimers(); });
     const item = await review();
     fireEvent.click(item.getByRole("checkbox", { name: "Client approval of the case study" }));
     fireEvent.click(item.getByRole("button", { name: "Yes, it's finished" }));
-    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Recorded work"));
+    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Last viewed Portfolio case study v4Figma · today"));
   });
 
   it("offers no choice about the task that a doubted outcome is itself about", async () => {
@@ -394,12 +398,13 @@ describe("the review queue", () => {
     };
     const send = vi.spyOn(api, "answerProgressReview").mockResolvedValue({ id: "answer-1", projectId: "prj_portfolio", decision: "confirmed", text: "Case study draft finished", decidedAt: 2 } as ReviewDecision);
     render(<ReviewQueue reviews={[review]} decisions={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review 1 update" }));
     fireEvent.click(screen.getByRole("button", { name: `Review: ${review.question}` }));
     expect(screen.getByText("If it still holds, this counts as done: Finish case study draft.")).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox")).toEqual([screen.getByRole("checkbox", { name: "Client approval" })]);
     fireEvent.click(screen.getByRole("button", { name: "Yes, it still holds" }));
     await waitFor(() => expect(send).toHaveBeenCalledWith("review-again", { decision: "confirmed", text: "Case study draft finished", close: ["task:draft"] }));
-    expect(await screen.findByText("Confirmed: Case study draft finished. Still open: Client approval.")).toBeInTheDocument();
+    expect(await screen.findByText("Confirmed: Case study draft finished. Still pending: Client approval.")).toBeInTheDocument();
   });
 
   it.each([
@@ -416,7 +421,8 @@ describe("the review queue", () => {
 
     fireEvent.click(undo);
     expect(await queue().findByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` })).toBeInTheDocument();
-    await waitFor(() => expect(row(PORTFOLIO)).toHaveTextContent("Review needed"));
+    // A question changes nothing about where the work stands.
+    expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Waiting2 openClient approval of the case study");
     expect(main().queryByText(text)).not.toBeInTheDocument();
   });
 
@@ -431,6 +437,7 @@ describe("the review queue", () => {
   it("follows the suggestion's wording until the user writes their own", () => {
     const item: ReviewCandidate = { id: "r", projectId: "p", kind: "finished", question: "Is it finished?", text: "First wording", why: "Seen", source: "inferred", at: 1, evidence: [], closes: [] };
     const { rerender } = render(<ReviewQueue reviews={[item]} decisions={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review 1 update" }));
     fireEvent.click(screen.getByRole("button", { name: "Review: Is it finished?" }));
     const field = screen.getByRole("textbox", { name: "Record it as" });
     rerender(<ReviewQueue reviews={[{ ...item, text: "Second wording" }]} decisions={[]} />);
@@ -448,13 +455,15 @@ describe("the review queue", () => {
     expect(new Set(names).size).toBe(2);
   });
 
-  it("can also be answered in the project's details", async () => {
+  it("can also be answered in the project's details, when it isn't already asked above", async () => {
+    vi.mocked(api.offerProgressReview).mockResolvedValue({ reviewId: null });
     await openProjects();
     const detail = await expand(PORTFOLIO);
+    fireEvent.click(detail.getByRole("button", { name: "Review 1 update" }));
     fireEvent.click(detail.getByRole("button", { name: `Review: ${QUESTION}` }));
     fireEvent.click(detail.getByRole("button", { name: "Yes, it's finished" }));
-    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-state")).toHaveTextContent("Waiting"));
-    expect(main().queryByRole("button", { name: `Review: Portfolio Website: ${QUESTION}` })).not.toBeInTheDocument();
+    await waitFor(() => expect(row(PORTFOLIO).querySelector(".compare-change")).toHaveTextContent("Case study draft finishedConfirmed by you · today"));
+    expect(main().queryByRole("button", { name: /^Review 1 update|^Review: / })).not.toBeInTheDocument();
   });
 
   it("keeps the question and the wording when saving fails", async () => {
@@ -466,15 +475,20 @@ describe("the review queue", () => {
     expect(item.getByRole("textbox", { name: "Record it as" })).toHaveValue("My words");
   });
 
-  it("stays out of the way when there is nothing to answer, and folds a long list", () => {
+  it("stays out of the way when there is nothing to answer, and folds the list away", () => {
     const { rerender } = render(<ReviewQueue reviews={[]} decisions={[]} />);
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
-    const reviews = [1, 2, 3, 4, 5].map((id): ReviewCandidate => ({ id: `r${id}`, projectId: "p", kind: "guessed", question: `Question ${id}?`, text: "Done", why: "Seen twice", source: "inferred", at: 1, evidence: [], closes: [] }));
+    const reviews = [1, 2, 3, 4, 5].map((id): ReviewCandidate => ({ id: `r${id}`, projectId: "p", kind: "finished", question: `Question ${id}?`, text: "Done", why: "Seen twice", source: "inferred", at: 1, evidence: [], closes: [] }));
     rerender(<ReviewQueue reviews={reviews} decisions={[]} />);
-    expect(screen.getByRole("heading", { name: "5 updates need your answer" })).toBeInTheDocument();
-    expect(screen.queryByText("Question 4?")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
-    expect(screen.getByText("Question 5?")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Updates to review" })).toBeInTheDocument();
+    expect(screen.queryByText(/^Question \d\?$/)).not.toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "Review 5 updates" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(screen.getAllByText(/^Question \d\?$/)).toHaveLength(5);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/^Question \d\?$/)).not.toBeInTheDocument();
   });
 });
 
@@ -557,14 +571,15 @@ describe("the work behind a work type", () => {
     const { toggle, region, panel } = await openType("Memoprism", "Development");
     expect(panel.getAllByRole("link").map((link) => link.textContent)).toEqual(["permissions.rs — memoprism", "collector.rs — memoprism"]);
     expect(panel.queryByText("Memoprism onboarding v3")).not.toBeInTheDocument();
-    expect(panel.queryByText("What moved forward")).not.toBeInTheDocument();
+    expect(panel.queryByText("Reported and recorded")).not.toBeInTheDocument();
     fireEvent.click(toggle);
     expect(region.queryByRole("group", { name: "Development details" })).not.toBeInTheDocument();
   });
 
   it("shows the commits made with development", async () => {
     const { panel } = await openType(COPILOT, "Development");
-    expect(panel.getByText("What moved forward")).toBeInTheDocument();
+    expect(panel.getByText("Reported and recorded")).toBeInTheDocument();
+    expect(panel.queryByText("Confirmed progress")).not.toBeInTheDocument();
     expect(panel.getByText("Committed “Group papers by topic (#12)”")).toBeInTheDocument();
   });
 
@@ -602,7 +617,9 @@ describe("correcting deliverables", () => {
     expect(await list.findByRole("button", { name: "First run" })).toBeInTheDocument();
     expect(await list.findByText("You named it.")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Undo: Renamed Onboarding to First run." }));
-    expect(await list.findByRole("button", { name: "Onboarding" })).toBeInTheDocument();
+    // Undoing can put back a rule about what to show, so the list is read again.
+    expect(await screen.findByRole("button", { name: "Onboarding" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "First run" })).not.toBeInTheDocument();
   });
 
   it("merges one into another without changing the project's time", async () => {
@@ -780,7 +797,7 @@ describe("when figures are missing", () => {
     progressWith((data) => ({
       ...data, reviews: [], totals: { assignedSeconds: 0, previousAssignedSeconds: 0, unassignedSeconds: 0, previousUnassignedSeconds: 0, suggestedSeconds: 0, archivedSeconds: 0 },
       coverage: { ...data.coverage, recordedSince: null, pausedSeconds: 0, comparison: "unavailable", comparisonNote: "Nothing was recorded before this." },
-      projects: data.projects.map((item) => ({ ...item, seconds: 0, previousSeconds: 0, workTypes: [], deliverables: [], change: null, next: null, openCount: 0 })),
+      projects: data.projects.map((item) => ({ ...item, seconds: 0, previousSeconds: 0, workTypes: [], deliverables: [], change: null, next: null, openCount: 0, last: null })),
     }));
     await openProjects();
     expect(summary()).toHaveTextContent("Nothing has been recorded yet. As you work, Memoprism adds up the time here by itself.");
@@ -795,6 +812,15 @@ describe("when figures are missing", () => {
     expect(summary()).toHaveTextContent("Capture was paused for 45m.");
     expect(summary()).toHaveTextContent(/Nothing was recorded on .+ and .+\./);
     expect(within(summary()).getByRole("link", { name: "Check the Accessibility permission" })).toHaveAttribute("href", "#/settings");
+  });
+
+  it("names a browser whose titles are missing and opens the permission", async () => {
+    const opened = vi.spyOn(api, "openAutomationSettings").mockResolvedValue();
+    progressWith((data) => ({ ...data, coverage: { ...data.coverage, untitledBrowsers: ["Google Chrome"] } }));
+    await openProjects();
+    expect(summary()).toHaveTextContent("Most recent Google Chrome windows have no title, so that time may not be matched to a project.");
+    fireEvent.click(within(summary()).getByRole("button", { name: "Open Automation settings" }));
+    expect(opened).toHaveBeenCalledOnce();
   });
 
   it("says when capture is paused now", async () => {
@@ -831,9 +857,9 @@ describe("when recent activity can't be matched", () => {
     // What was recorded stays; what it says about now doesn't.
     expect(totalLine()).toHaveTextContent("11h");
     expect(row("Memoprism").querySelector(".compare-state")).toHaveTextContent("Can't be checked right now");
-    expect(row(PORTFOLIO).querySelector(".compare-state")).not.toHaveTextContent("Review needed");
+    expect(row(PORTFOLIO).querySelector(".compare-state")).not.toHaveTextContent("Waiting");
     expect(main().queryByText("Test permissions on a clean Mac")).not.toBeInTheDocument();
-    expect(memoprism.getByRole("region", { name: "Still open and next" })).toHaveTextContent("What is open can't be checked right now.");
+    expect(memoprism.getByRole("region", { name: "Pending work" })).toHaveTextContent(/^Pending workPending work can't be checked right now\.$/);
 
     recover();
     fireEvent.click(within(summary()).getAllByRole("button", { name: "Try again" })[0]);
@@ -841,13 +867,13 @@ describe("when recent activity can't be matched", () => {
     expect(totalLine()).toHaveTextContent("11h recorded in 4 active projects");
     expect(time("Memoprism")).toHaveTextContent("6h 5m");
     expect(summary()).toHaveTextContent("1h 15m unassigned");
-    expect(row("Memoprism").querySelector(".compare-state")).toHaveTextContent("Open items");
+    expect(row("Memoprism").querySelector(".compare-state")).toHaveTextContent("Pending work");
     expect(memoprism.getAllByRole("region", { name: "Recorded work" })).toHaveLength(1);
   });
 
   it("lets questions be read, but not answered, until it can check", async () => {
     await openProjects();
-    fireEvent.click(queue().getByRole("button", { name: /^Review: / }));
+    fireEvent.click(await queue().findByRole("button", { name: /^Review: / }));
     fireEvent.change(queue().getByRole("textbox", { name: "Record it as" }), { target: { value: "My words" } });
     const recover = failAll();
     fireEvent.focus(window);
@@ -919,7 +945,7 @@ describe("the wording of an answered question", () => {
     const stored: ReviewDecision = { id: "answer-1", projectId: "prj_portfolio", decision, text: null, decidedAt: Date.now() / 1000 };
     vi.spyOn(api, "answerProgressReview").mockResolvedValue(stored);
     const view = render(<ReviewQueue reviews={[review()]} decisions={[]} projectNames={names} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Review:/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Review:/ }));
     fireEvent.click(screen.getByRole("button", { name: button }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Close:/ })).not.toBeInTheDocument());
     const after = <ReviewQueue reviews={[]} decisions={[stored]} projectNames={names} />;
@@ -966,7 +992,7 @@ describe("the wording of an answered question", () => {
       return { id: "answer-1", projectId: "prj_portfolio", decision: "dismissed", text: null, decidedAt: Date.now() / 1000 };
     });
     const { rerender } = render(<ReviewQueue reviews={[review()]} decisions={[]} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Review:/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Review:/ }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Your answer is saved."));
     rerender(<ReviewQueue reviews={[]} decisions={[await saving.mock.results[0].value as ReviewDecision]} />);
@@ -976,15 +1002,17 @@ describe("the wording of an answered question", () => {
 
   it("goes from the announcement too, and an undone answer leaves nothing behind", async () => {
     await openProjects();
-    fireEvent.click(queue().getByRole("button", { name: /^Review: / }));
+    fireEvent.click(await queue().findByRole("button", { name: /^Review: / }));
     fireEvent.click(queue().getByRole("button", { name: "Yes, it's finished" }));
-    const said = await screen.findByText(/^Confirmed: Case study draft finished\. Still open: Client approval of the case study\.$/);
+    const said = await screen.findByText(/^Confirmed: Case study draft finished\. Still pending: Client approval of the case study\.$/);
     fireEvent.click(await queue().findByRole("button", { name: /^Undo: You confirmed/ }));
     await waitFor(() => expect(said).toHaveTextContent("Undone. The question is open again."));
     fireEvent.click(await queue().findByRole("button", { name: /^Review: / }));
     fireEvent.click(queue().getByRole("button", { name: "Yes, it's finished" }));
     await waitFor(() => expect(said).toHaveTextContent(/^Confirmed: /));
     await act(async () => { await api.removeProjectTasks("prj_portfolio", "Launch plan"); });
-    expect(said).toBeEmptyDOMElement();
+    // The questions are read again, so the announcement is a new, empty one.
+    await waitFor(() => expect(queue().getByRole("status")).toBeEmptyDOMElement());
+    expect(screen.queryByText(/Client approval of the case study\.$/)).not.toBeInTheDocument();
   });
 });

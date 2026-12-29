@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { useFocusAfterChange } from "../../../hooks/useProjectProgress";
-import { outcomesOf, previousTime, readableDuration, workTypeSegments, type Segment } from "../../../lib/progressFormat";
+import { outcomesOf, previousTime, readableDuration, splitOutcomes, workTypeSegments, type Segment } from "../../../lib/progressFormat";
 import type { DeliverableRow, ProgressFact, ProjectProgressDetail, TimeBlock, WorkType } from "../../../types";
 import { Outcomes } from "./Outcomes";
 import { WorkedOn } from "./RecordedWork";
@@ -53,6 +53,7 @@ function WorkTypeRow({ segment, scale, before, projectId, blocks, outcomes, deli
 }) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const { confirmed, reported } = splitOutcomes(outcomes);
   return (
     <li>
       <div className="work-type-row">
@@ -66,7 +67,8 @@ function WorkTypeRow({ segment, scale, before, projectId, blocks, outcomes, deli
       {open && (
         <div id={panelId} className="deliverable-panel work-type-panel" role="group" aria-label={`${segment.label} details`}>
           {segment.key === "unclassified" && <p className="progress-quiet">Memoprism couldn't tell what kind of work this was. Choose Move to set its work type.</p>}
-          {outcomes.length > 0 && <><h5>What moved forward</h5><Outcomes outcomes={outcomes} /></>}
+          {confirmed.length > 0 && <><h5>Confirmed progress</h5><Outcomes outcomes={confirmed} /></>}
+          {reported.length > 0 && <><h5>Reported and recorded</h5><Outcomes outcomes={reported} /></>}
           <h5>What you worked on</h5>
           <WorkedOn projectId={projectId} blocks={blocks} deliverablesOf={deliverablesOf} onChanged={onChanged} />
         </div>

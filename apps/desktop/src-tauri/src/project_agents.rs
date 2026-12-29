@@ -353,7 +353,7 @@ fn included_of(data: &Value, range: Range) -> Vec<String> {
         included.push("Decisions and constraints, each with its provenance".into());
     }
     if has("/openItems") {
-        included.push("Open items and blockers".into());
+        included.push("Pending work and blockers".into());
     }
     if has("/lastSession")
         || has("/currentWork")

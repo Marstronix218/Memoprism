@@ -4,11 +4,12 @@ import App from "../../App";
 import { resetProjectsView } from "../../hooks/useProjectProgress";
 import { clearResourceCache } from "../../hooks/useResource";
 import { api } from "../../lib/api";
+import { previewOfferReview } from "../../lib/progressPreview";
 
 async function openOverview(id = "prj_portfolio") {
   window.location.hash = `#/projects/${id}`;
   const view = render(<App />);
-  const section = await screen.findByRole("region", { name: "Time and progress" });
+  const section = await screen.findByRole("region", { name: "What you worked on" });
   return { ...view, section: within(section) };
 }
 
@@ -16,6 +17,7 @@ describe("time and progress on a project's Overview", () => {
   beforeEach(() => {
     resetProjectsView();
     clearResourceCache();
+    vi.spyOn(api, "offerProgressReview").mockImplementation(async () => previewOfferReview());
     Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
   });
 
@@ -29,32 +31,36 @@ describe("time and progress on a project's Overview", () => {
   });
 
   it("answers a question here, keeps approval open and takes the answer back", async () => {
-    const { section } = await openOverview();
+    await openOverview();
+    expect(screen.queryByRole("heading", { name: "Confirmed progress" })).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Review: Is the case study draft finished?" }));
     expect(screen.getByRole("checkbox", { name: "Client approval of the case study" })).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Yes, it's finished" }));
-    const outcomes = section.getByRole("region", { name: "What moved forward" });
-    expect(await within(outcomes).findByText("Case study draft finished")).toBeVisible();
+    const outcomes = (await screen.findByRole("heading", { name: "Confirmed progress" })).closest("section")!;
+    expect(within(outcomes).getByText("Case study draft finished")).toHaveTextContent("Confirmed by you · today");
     expect((await api.projectProgress("prj_portfolio", "7d")).open.map((item) => item.text)).toEqual(["Client approval of the case study"]);
-    const open = screen.getByRole("heading", { name: "Still open" }).closest("section")!;
+    const open = screen.getByRole("heading", { name: "Pending work" }).closest("section")!;
     expect(open).toHaveTextContent("Client approval of the case study");
     expect(open).not.toHaveTextContent("Finish case study draft");
     fireEvent.click(screen.getByRole("button", { name: /^Undo: You confirmed/ }));
-    await waitFor(() => expect(within(outcomes).queryByText("Case study draft finished")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Confirmed progress" })).not.toBeInTheDocument());
     expect(open).toHaveTextContent("Finish case study draftTask list · Launch plan");
   });
 
   it("shows an imported list with its age and own words, and removes only the copy after asking", async () => {
     const remove = vi.spyOn(api, "removeProjectTasks");
-    const { section } = await openOverview();
-    const tasks = within(await section.findByRole("region", { name: "Imported tasks" }));
+    await openOverview();
+    const tasks = within(await screen.findByRole("region", { name: "Imported tasks" }));
     expect(tasks.getByText(/2 tasks, 1 marked done in the list · as of/)).toBeInTheDocument();
     expect(tasks.getByText("1 of 2")).toBeVisible();
     fireEvent.click(tasks.getByText("Launch plan"));
     fireEvent.click(tasks.getByRole("button", { name: "Remove list" }));
     expect(remove).not.toHaveBeenCalled();
     fireEvent.click(tasks.getByRole("button", { name: "Remove" }));
-    expect(await tasks.findByText(/Already keep tasks elsewhere/)).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Imported tasks" })).not.toBeInTheDocument());
+    expect(remove).toHaveBeenCalledWith("prj_portfolio", "Launch plan");
+    // Another one can still be brought in.
+    expect(screen.getByRole("button", { name: "Import a source" })).toBeVisible();
   });
 
   it("asks before it drops an edited update, but not once it was copied", async () => {
@@ -77,7 +83,7 @@ describe("time and progress on a project's Overview", () => {
     vi.spyOn(api, "projectProgress").mockRejectedValueOnce(new Error("Busy."));
     const { section } = await openOverview();
     expect(await section.findByRole("alert")).toHaveTextContent("Couldn't load recorded work: Busy.");
-    expect(screen.getByRole("heading", { name: "Still open" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Pending work" })).toBeVisible();
     fireEvent.click(section.getByRole("button", { name: "Try again" }));
     expect(await section.findByText("2h 55m")).toBeVisible();
   });
@@ -85,18 +91,19 @@ describe("time and progress on a project's Overview", () => {
   it("dates the figures when a refresh fails, claims nothing about now, and recovers", async () => {
     const { section } = await openOverview();
     expect(await section.findByText("2h 55m")).toBeVisible();
-    const open = screen.getByRole("heading", { name: "Still open" }).closest("section")!;
+    const open = screen.getByRole("heading", { name: "Pending work" }).closest("section")!;
     expect(open).toHaveTextContent("Finish case study draft");
-    fireEvent.click(screen.getByRole("button", { name: "Review: Is the case study draft finished?" }));
+    expect(screen.getByText("1 of 2")).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", { name: "Review: Is the case study draft finished?" }));
     const load = vi.spyOn(api, "projectProgress").mockRejectedValue(new Error("Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again."));
     fireEvent.focus(window);
 
     expect(await section.findByRole("alert")).toHaveTextContent(/Couldn't refresh these figures: Memoprism couldn't match your latest activity to your projects\. What you see is from today, /);
     expect(section.getByText("2h 55m")).toBeVisible();
-    expect(section.queryByText("1 of 2")).not.toBeInTheDocument();
+    expect(screen.queryByText("1 of 2")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Yes, it's finished" })).toBeDisabled();
     expect(open).not.toHaveTextContent("Finish case study draft");
-    expect(open).toHaveTextContent("Open tasks from your lists can't be checked right now.");
+    expect(open).toHaveTextContent("Pending work from your lists can't be checked right now.");
     expect(open).not.toHaveTextContent("Nothing open");
 
     load.mockRestore();

@@ -93,6 +93,14 @@ impl Journey {
             .map(|row| row.time.seconds / MINUTE)
     }
 
+    /// Apps and versions a deliverable of `project` shows.
+    fn seen_in(&self, db: &Database, project: &str, name: &str) -> (Vec<String>, usize) {
+        let loaded = self.load(db);
+        let mut made = row(&loaded, project).deliverables.iter();
+        let time = &made.find(|row| row.time.name == name).unwrap().time;
+        (time.apps.clone(), time.versions)
+    }
+
     fn weekly(&self, db: &Database) -> String {
         let request = ReportRequest {
             range: PeriodKey::Week,
@@ -170,6 +178,71 @@ fn work_done_before_the_project_existed_is_measured_and_a_correction_holds() {
     assert_eq!(journey.minutes(&db), [120, 45, 165, 15]);
 }
 
+/// They follow the time, wherever a correction puts it.
+#[test]
+fn a_deliverable_names_its_apps_and_counts_its_versions() {
+    let (journey, db) = Journey::start();
+    let seen = |db: &Database, project: &str, name: &str| {
+        let (apps, versions) = journey.seen_in(db, project, name);
+        (apps.join(", "), versions)
+    };
+    let acme = |db: &Database, name: &str| seen(db, &journey.acme, name);
+    // Most time first; the export names no version.
+    assert_eq!(acme(&db, "Pricing"), ("Figma, Preview".into(), 3));
+    assert_eq!(acme(&db, "Homepage"), ("Figma".into(), 2));
+    let loaded = journey.load(&db);
+    for made in &row(&loaded, &journey.atlas).deliverables {
+        assert_eq!(
+            (&made.time.apps[..], made.time.versions),
+            (&["Cursor".to_string()][..], 0)
+        );
+    }
+    let to = |project: &str, name: &str| TimeCorrection {
+        event_ids: vec![journey.mistaken],
+        project: Some(ProjectTarget {
+            id: Some(project.into()),
+        }),
+        deliverable: Some(DeliverableTarget {
+            id: None,
+            name: Some(name.into()),
+        }),
+        ..Default::default()
+    };
+    let undo = correct_time(&db, &to(&journey.atlas, "Quote"), journey.now).unwrap();
+    assert_eq!(acme(&db, "Pricing"), ("Figma, Preview".into(), 2));
+    assert_eq!(seen(&db, &journey.atlas, "Quote"), ("Figma".into(), 1));
+    drop(db);
+    let db = journey.reopen();
+    assert_eq!(acme(&db, "Pricing").1, 2);
+    undo_time(&db, &undo).unwrap();
+    assert_eq!(acme(&db, "Pricing").1, 3);
+    // "Other project work" is no one thing that could have versions.
+    let nothing = TimeCorrection {
+        event_ids: vec![journey.mistaken],
+        deliverable: Some(DeliverableTarget::default()),
+        ..Default::default()
+    };
+    correct_time(&db, &nothing, journey.now).unwrap();
+    assert_eq!(acme(&db, "Pricing").1, 2);
+    assert_eq!(acme(&db, "Other project work"), ("Figma".into(), 0));
+}
+
+/// Looked up once for every range, detail and review of one state.
+#[test]
+fn the_last_thing_worked_on_is_looked_up_once() {
+    let (journey, db) = Journey::start();
+    let of = |range| {
+        overview::shared(&db, range, journey.now)
+            .unwrap()
+            .last
+            .clone()
+    };
+    let week = of(PeriodKey::Week);
+    for range in [PeriodKey::Today, PeriodKey::Month, PeriodKey::Week] {
+        assert!(std::sync::Arc::ptr_eq(&week, &of(range)));
+    }
+}
+
 #[test]
 fn naming_the_work_keeps_every_total() {
     let (journey, db) = Journey::start();
@@ -225,7 +298,10 @@ fn a_confirmed_draft_leaves_approval_open_everywhere_until_it_is_undone() {
     };
     assert_eq!(candidate.project_id, journey.acme);
     let acme = row(&before, &journey.acme);
-    assert_eq!(acme.state.as_ref().unwrap().kind, WorkState::ReviewNeeded);
+    // Something to answer does not change where the project stands.
+    let state = acme.state.as_ref().unwrap();
+    assert_eq!(state.kind, WorkState::Waiting);
+    assert_eq!(state.label, "Waiting");
     assert!(journey.handoff(&db).approved.is_empty());
     let unasked = journey.weekly(&db);
     assert!(!unasked.contains("Confirmed by you"), "{unasked}");
@@ -319,6 +395,57 @@ fn a_confirmed_draft_leaves_approval_open_everywhere_until_it_is_undone() {
     assert_eq!(row(&undone, &journey.acme).open_count, 2);
     assert_eq!(journey.weekly(&db), unasked);
     assert!(journey.handoff(&db).approved.is_empty());
+    assert_eq!(journey.minutes(&db), [120, 45, 165, 15]);
+}
+
+/// The client's own list says otherwise after the confirmation. Nothing is
+/// proposed as done, whatever became of the question about it.
+#[test]
+fn a_task_blocked_after_its_confirmation_is_withheld_however_often_it_was_put_off() {
+    let (journey, db) = Journey::start();
+    tasks::import(&db, &journey.acme, "Client plan", &plan(), journey.now).unwrap();
+    let question = journey.load(&db).reviews.remove(0);
+    let same = question.closes.iter().filter(|open| open.same_task);
+    let answer = ReviewAnswer {
+        decision: Decision::Confirmed,
+        text: None,
+        close: same.map(|open| open.id.clone()).collect(),
+    };
+    review::answer(&db, &question.id, &answer, journey.now).unwrap();
+    assert_eq!(journey.handoff(&db).approved.len(), 1);
+    let mut blocked = plan();
+    blocked[0].status = Some("Blocked".into());
+    let later = journey.now + 5;
+    tasks::import(&db, &journey.acme, "Client plan", &blocked, later).unwrap();
+
+    let withheld = |db: &Database| {
+        let loaded = overview::load(db, PeriodKey::Week, later).unwrap();
+        let [doubt] = &loaded.reviews[..] else {
+            panic!("{:?}", loaded.reviews)
+        };
+        assert_eq!(doubt.kind, review::CandidateKind::Recheck);
+        let state = row(&loaded, &journey.acme).state.as_ref().unwrap();
+        assert_eq!(state.kind, WorkState::ReviewNeeded);
+        assert_eq!(state.label, "Sources disagree");
+        assert_eq!(state.detail, None);
+        for tasks in [true, false] {
+            let draft = brief(db, &journey.acme, tasks, later);
+            assert!(draft.approved.is_empty(), "{}", draft.text);
+            assert!(!draft.text.contains("mark as done"), "{}", draft.text);
+            let still = "Pricing draft (Task list · Client plan)";
+            assert_eq!(draft.text.contains(still), tasks, "{}", draft.text);
+        }
+        doubt.id.clone()
+    };
+    let doubt = withheld(&db);
+    let offered = |db: &Database| super::prompts::offer(db, later).unwrap().review_id;
+    assert_eq!(offered(&db).as_ref(), Some(&doubt));
+    super::prompts::hide(&db, &doubt, later).unwrap();
+    assert_eq!(offered(&db), None);
+    drop(db);
+    let db = journey.reopen();
+    assert_eq!(offered(&db), None);
+    assert_eq!(withheld(&db), doubt);
     assert_eq!(journey.minutes(&db), [120, 45, 165, 15]);
 }
 
@@ -709,7 +836,7 @@ fn a_merge_keeps_different_answers_about_the_same_name() {
     assert_eq!(standing(now + 3), 2);
 }
 
-/// Only so many questions are shown, but a doubt past that still counts.
+/// Every question is there, however many: a view shows as many as it likes.
 #[test]
 fn a_doubted_outcome_is_never_approved_however_many_questions_are_open() {
     let db = Database::in_memory().unwrap();
@@ -728,7 +855,8 @@ fn a_doubted_outcome_is_never_approved_however_many_questions_are_open() {
     assert!(approved(&db, &acme, now + 30).is_empty());
     tasks::import(&db, &acme, "Plan", &status("Blocked"), now + 40).unwrap();
 
-    for index in 0..review::MAX_CANDIDATES + 2 {
+    const CLIENTS: usize = 14;
+    for index in 0..CLIENTS {
         let name = format!("Client{index}");
         let other = create_project(&db, &name, None).unwrap().id;
         let own = [listed("Homepage draft", "")];
@@ -743,10 +871,10 @@ fn a_doubted_outcome_is_never_approved_however_many_questions_are_open() {
             2 * MINUTE,
         );
     }
-    let later = now + 3 * (review::MAX_CANDIDATES as i64 + 3) * HOUR;
+    let later = now + 3 * (CLIENTS as i64 + 1) * HOUR;
     let shown = overview::load(&db, PeriodKey::Week, later).unwrap().reviews;
-    assert_eq!(shown.len(), review::MAX_CANDIDATES);
-    assert!(shown.iter().all(|review| review.project_id != acme));
+    assert_eq!(shown.len(), CLIENTS + 1);
+    assert_eq!(shown[CLIENTS].project_id, acme);
     assert!(approved(&db, &acme, later).is_empty());
 }
 
@@ -1230,7 +1358,7 @@ fn told(db: &Database, project: &str, now: i64) -> Told {
     for draft in [&with, &without] {
         let (before, still) = draft
             .text
-            .split_once("## Still open")
+            .split_once("## Pending work")
             .unwrap_or((&draft.text, ""));
         for change in &draft.approved {
             let line = format!("- {}: mark as done.", change.task);
@@ -1326,6 +1454,10 @@ fn told(db: &Database, project: &str, now: i64) -> Told {
     if !asked.is_empty() {
         let state = detail.project.state.as_ref().unwrap();
         assert_eq!(state.kind, WorkState::ReviewNeeded);
+        assert_eq!(
+            (state.label.as_str(), &state.detail),
+            ("Sources disagree", &None)
+        );
         assert!(doubted != unread, "{detail:?}");
     }
     Told {
@@ -1356,9 +1488,27 @@ impl Told {
 
     /// Something newer disagrees: proposed nowhere, asked about once.
     fn assert_doubted(&self) {
+        self.assert_withheld();
+        assert_eq!(self.asked.len(), 1, "{self:?}");
+    }
+
+    /// Only a guess disagrees: proposed nowhere either, and nothing is asked.
+    fn assert_silent(&self) {
+        self.assert_withheld();
+        assert!(self.asked.is_empty(), "{self:?}");
+    }
+
+    /// [`Self::assert_doubted`] or, for a guess, [`Self::assert_silent`].
+    fn assert_against(&self, says: Says) {
+        match says {
+            Says::Activity => self.assert_silent(),
+            Says::Agent | Says::User => self.assert_doubted(),
+        }
+    }
+
+    fn assert_withheld(&self) {
         assert!(self.approved.is_empty(), "{self:?}");
         assert_eq!(self.held, [format!("{PRICED} — {DISAGREES}")], "{self:?}");
-        assert_eq!(self.asked.len(), 1, "{self:?}");
         assert!(self.doubted, "{self:?}");
         assert!(self.closed.is_empty(), "{self:?}");
         assert_eq!(self.counted, 0, "{self:?}");
@@ -1907,16 +2057,7 @@ fn a_confirmed_guess_remembers_the_task_left_open() {
     let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
     review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
     relist(&db, &acme, PRICING, "In progress", now - 2 * HOUR);
-    let question = overview::detail(&db, &acme, PeriodKey::Week, now)
-        .unwrap()
-        .reviews
-        .remove(0);
-    assert_eq!(question.kind, review::CandidateKind::Guessed);
-    let answer = ReviewAnswer {
-        decision: Decision::Confirmed,
-        ..Default::default()
-    };
-    review::answer(&db, &question.id, &answer, now).unwrap();
+    confirm_guess(&db, &acme, &[], now);
     let left = told(&db, &acme, now + 1);
     assert!(
         left.approved.is_empty() && left.asked.is_empty(),
@@ -2013,12 +2154,15 @@ fn kept(db: &Database) -> (String, bool) {
             |row| row.get(0),
         )
         .unwrap();
-    let doubted = !kept.contains("\"withheld\":null");
+    let doubted = ["withheld", "guessed"]
+        .iter()
+        .any(|key| kept.contains(key) && !kept.contains(&format!("\"{key}\":null")));
     (kept.to_lowercase(), doubted)
 }
 
 /// Whoever disagreed, and however that is hidden or removed: the change stays
-/// held back, without a word of why, until the user says it still holds.
+/// held back, without a word of why, until the user says it still holds. What
+/// was only guessed asks nothing, before and after.
 #[test]
 fn a_doubt_outlasts_the_report_or_item_that_raised_it() {
     for says in [Says::Agent, Says::Activity, Says::User] {
@@ -2026,18 +2170,18 @@ fn a_doubt_outlasts_the_report_or_item_that_raised_it() {
             let db = Database::in_memory().unwrap();
             let (acme, now) = confirmed(&db, "In progress");
             let id = disagree(&db, says, now + 10);
-            told(&db, &acme, now + 11).assert_doubted();
+            told(&db, &acme, now + 11).assert_against(says);
             match (how, says) {
                 ("stale", _) => {
                     memory_store::mark_stale(&db.conn(), now + 22 * 86_400).unwrap();
-                    told(&db, &acme, now + 12).assert_doubted();
+                    told(&db, &acme, now + 12).assert_against(says);
                     continue;
                 }
                 ("excluded", _) => {
                     let rules = exclude(&db, true);
-                    told(&db, &acme, now + 12).assert_doubted();
+                    told(&db, &acme, now + 12).assert_against(says);
                     exclude(&db, false);
-                    told(&db, &acme, now + 13).assert_doubted();
+                    told(&db, &acme, now + 13).assert_against(says);
                     exclude(&db, true);
                     db.purge_excluded_data(&rules).unwrap();
                 }
@@ -2050,32 +2194,120 @@ fn a_doubt_outlasts_the_report_or_item_that_raised_it() {
                     told(&db, &acme, now + 13).assert_doubted();
                     memory_store::delete_agent_report(&db, &id).unwrap();
                 }
-                ("forgotten", _) => act(&db, &id, memory_store::UserAction::Forget, now + 12),
+                ("forgotten", Says::User) => {
+                    act(&db, &id, memory_store::UserAction::Forget, now + 12)
+                }
                 (_, Says::Agent) => {
                     memory_store::delete_agent_report(&db, &id).unwrap();
                 }
+                // Nothing would be left to resolve: see
+                // `deleting_a_guess_is_an_answer_to_it`.
                 _ => continue,
             }
             let after = told(&db, &acme, now + 14);
-            after.assert_doubted();
+            after.assert_against(says);
             let (words, _) = kept(&db);
             let draft = brief(&db, &acme, true, now + 14);
-            for text in [&words, &after.asked[0], &draft.text] {
+            let everything = format!("{after:?}{draft:?}");
+            for text in [&words, &everything, &draft.text] {
                 for private in ["moneyhouse", "rejected", "failed", "Mail"] {
                     assert!(!text.contains(private), "{says:?} {how} {text}");
                 }
             }
             if how == "excluded" {
                 exclude(&db, false);
-                told(&db, &acme, now + 15).assert_doubted();
+                told(&db, &acme, now + 15).assert_against(says);
+            }
+            let task = "Pricing draft (ACM-1)";
+            if says == Says::Activity {
+                state_again(&db, now + 20);
+                told(&db, &acme, now + 21).assert_holds(task, (1, 1));
+                continue;
             }
             let again = holds_still(&db, &acme, true, now + 20);
-            let task = "Pricing draft (ACM-1)";
             told(&db, &acme, now + 21).assert_holds(task, (1, 1));
             review::undo(&db, &again, now + 30).unwrap();
             told(&db, &acme, now + 31).assert_doubted();
         }
     }
+}
+
+/// The user writes the confirmed outcome down once more, in project memory.
+fn state_again(db: &Database, now: i64) {
+    let kind = memory_store::MemoryKind::Completed;
+    memory_store::add_user_item(db, "Acme", kind, PRICED, now).unwrap();
+}
+
+/// No question about a guess could settle it, so deleting it does, and so
+/// does stating the outcome again. Seen again after that, it counts again.
+#[test]
+fn deleting_a_guess_is_an_answer_to_it() {
+    let task = "Pricing draft (ACM-1)";
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let id = disagree(&db, Says::Activity, now + 10);
+    told(&db, &acme, now + 11).assert_silent();
+    act(&db, &id, memory_store::UserAction::Forget, now + 12);
+    told(&db, &acme, now + 13).assert_holds(task, (1, 1));
+    assert!(!kept(&db).1);
+
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    let id = disagree(&db, Says::Activity, now + 10);
+    state_again(&db, now + 20);
+    told(&db, &acme, now + 21).assert_holds(task, (1, 1));
+    db.conn()
+        .execute(
+            "UPDATE project_memory_items SET last_supported_at=?2 WHERE id=?1",
+            rusqlite::params![id, now + 30],
+        )
+        .unwrap();
+    told(&db, &acme, now + 31).assert_silent();
+}
+
+/// None of what a guess says is anywhere while it holds the draft back, in
+/// words or in the fields behind them, also after a restart. The agent who
+/// says so later is asked about, and then only that.
+#[test]
+fn a_guess_holds_the_draft_back_without_a_word() {
+    let folder = tempfile::tempdir().unwrap();
+    let open = || Database::open(folder.path().join("memoprism.sqlite3")).unwrap();
+    let (acme, now) = confirmed(&open(), "In progress");
+    disagree(&open(), Says::Activity, now + 10);
+    let silent = |at: i64| {
+        let db = open();
+        told(&db, &acme, at).assert_silent();
+        let detail = overview::detail(&db, &acme, PeriodKey::Week, at).unwrap();
+        assert!(detail.reviews.is_empty());
+        assert_ne!(
+            detail.project.state.as_ref().unwrap().kind,
+            WorkState::ReviewNeeded
+        );
+        let shown = [
+            serde_json::to_string(&detail.open).unwrap(),
+            serde_json::to_string(&detail.project.state).unwrap(),
+            serde_json::to_string(&detail.project.next).unwrap(),
+            serde_json::to_string(&detail.outcomes).unwrap(),
+            serde_json::to_string(&brief(&db, &acme, true, at)).unwrap(),
+            serde_json::to_string(&brief(&db, &acme, false, at)).unwrap(),
+        ];
+        for text in shown {
+            assert!(!text.to_lowercase().contains("rejected"), "{text}");
+        }
+    };
+    silent(now + 11);
+    let db = open();
+    review::tests::agent_says(&db, "1", agent_report(&[FAILED], &[]), now + 20);
+    let asked = told(&db, &acme, now + 21);
+    asked.assert_doubted();
+    assert!(!asked.asked[0].contains("rejected"), "{asked:?}");
+    // Deleted, the report still asks; the guess stays quiet beside it.
+    let answer = holds_still(&db, &acme, true, now + 22);
+    told(&db, &acme, now + 23).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    expire(&db, now);
+    told(&db, &acme, now + 24).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    review::undo(&db, &answer, now + 25).unwrap();
+    told(&db, &acme, now + 26).assert_doubted();
 }
 
 /// Resolving it, by hand or by a later report, is an answer to the doubt.
@@ -2097,7 +2329,7 @@ fn a_resolved_blocker_settles_the_doubt_it_raised() {
             let (acme, now) = confirmed(&db, "In progress");
             let id = disagree(&db, says, now + 10);
             let item = noted(&db);
-            told(&db, &acme, now + 11).assert_doubted();
+            told(&db, &acme, now + 11).assert_against(says);
             act(&db, &item, settle, now + 12);
             let holds = |at: i64| {
                 told(&db, &acme, at).assert_holds("Pricing draft (ACM-1)", (1, 1));
@@ -2169,7 +2401,7 @@ fn what_never_disagreed_goes_without_a_trace() {
 /// An answer about the doubt that is undone after its source went.
 #[test]
 fn undo_after_a_deleted_report_brings_the_doubt_back() {
-    for says in [Says::Agent, Says::Activity, Says::User] {
+    for says in [Says::Agent, Says::User] {
         for decision in [Decision::Confirmed, Decision::StillWorking] {
             let db = Database::in_memory().unwrap();
             let (acme, now) = confirmed(&db, "In progress");
@@ -2185,6 +2417,26 @@ fn undo_after_a_deleted_report_brings_the_doubt_back() {
     }
 }
 
+/// The same for what was only guessed: the answer was about something else,
+/// and without it the guess holds the draft back again, still silently.
+#[test]
+fn undo_after_a_guess_expired_holds_the_draft_back_again() {
+    let db = Database::in_memory().unwrap();
+    let (acme, now) = confirmed(&db, "In progress");
+    disagree(&db, Says::Activity, now + 10);
+    let kind = memory_store::MemoryKind::Blocker;
+    let blocker = memory_store::add_user_item(&db, "Acme", kind, FAILED, now + 12)
+        .unwrap()
+        .id;
+    let answer = holds_still(&db, &acme, true, now + 20);
+    told(&db, &acme, now + 21).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    expire(&db, now);
+    told(&db, &acme, now + 22).assert_holds("Pricing draft (ACM-1)", (1, 1));
+    review::undo(&db, &answer, now + 30).unwrap();
+    act(&db, &blocker, memory_store::UserAction::Resolve, now + 31);
+    told(&db, &acme, now + 32).assert_silent();
+}
+
 /// The user kept a question of the very name open. Without it the outcome
 /// is asked about, not taken as settled.
 #[test]
@@ -2198,11 +2450,7 @@ fn a_question_left_open_does_not_settle_itself_by_going_away() {
         .id;
     let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
     review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
-    let question = overview::detail(&db, &acme, PeriodKey::Week, now)
-        .unwrap()
-        .reviews
-        .remove(0);
-    review::answer(&db, &question.id, &unticked(), now).unwrap();
+    confirm_guess(&db, &acme, &[], now);
     let left = told(&db, &acme, now + 1);
     assert!(left.approved.is_empty() && !left.doubted, "{left:?}");
     act(&db, &id, memory_store::UserAction::Forget, now + 2);
@@ -2220,16 +2468,55 @@ fn unticked() -> ReviewAnswer {
 /// is dropped. What it said about the confirmation is not.
 #[test]
 fn a_merge_keeps_the_doubt_of_a_blocker_it_drops() {
-    let db = Database::in_memory().unwrap();
-    let (acme, now) = confirmed(&db, "In progress");
-    let atlas = create_project(&db, "Atlas", None).unwrap().id;
-    let kind = memory_store::MemoryKind::Blocker;
-    memory_store::add_user_item(&db, "Atlas", kind, FAILED, now - HOUR).unwrap();
-    disagree(&db, Says::Activity, now + 10);
-    memory_store::add_user_item(&db, "Atlas", kind, REJECTED, now - HOUR).unwrap();
-    told(&db, &acme, now + 11).assert_doubted();
-    merge_projects(&db, &acme, &atlas).unwrap();
-    told(&db, &atlas, now + 12).assert_doubted();
+    for says in [Says::Activity, Says::User] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        let atlas = create_project(&db, "Atlas", None).unwrap().id;
+        let kind = memory_store::MemoryKind::Blocker;
+        disagree(&db, says, now + 10);
+        for text in [FAILED, REJECTED] {
+            memory_store::add_user_item(&db, "Atlas", kind, text, now - HOUR).unwrap();
+        }
+        told(&db, &acme, now + 11).assert_against(says);
+        merge_projects(&db, &acme, &atlas).unwrap();
+        told(&db, &atlas, now + 12).assert_against(says);
+    }
+}
+
+/// The other project's newer answer in the same words was not given with the
+/// guess in view either.
+#[test]
+fn a_merge_does_not_settle_a_guess_with_the_other_projects_confirmation() {
+    for (into_acme, expired) in [(true, false), (false, false), (true, true), (false, true)] {
+        let db = Database::in_memory().unwrap();
+        let (acme, now) = confirmed(&db, "In progress");
+        disagree(&db, Says::Activity, now + 10);
+        if expired {
+            expire(&db, now);
+        }
+        let atlas = create_project(&db, "Atlas", None).unwrap().id;
+        finish_as(&db, &atlas, "Checkout", PRICED, now + 20);
+        let (from, into) = if into_acme {
+            (&atlas, &acme)
+        } else {
+            (&acme, &atlas)
+        };
+        merge_projects(&db, from, into).unwrap();
+        // Not [`told`]: the second task is named like a recorded window.
+        let doubted = |at: i64| {
+            let detail = overview::detail(&db, into, PeriodKey::Week, at).unwrap();
+            assert_eq!(detail.reviews, [], "{into_acme} {expired}");
+            let drafts = [true, false].map(|tasks| brief(&db, into, tasks, at));
+            let [with, without] = drafts.map(|draft| draft.text.contains(DISAGREES));
+            assert_eq!(with, without, "{into_acme} {expired}");
+            with
+        };
+        assert!(doubted(now + 31), "{into_acme} {expired}");
+        let name = get_project(&db, into).unwrap().name;
+        let kind = memory_store::MemoryKind::Completed;
+        memory_store::add_user_item(&db, &name, kind, PRICED, now + 40).unwrap();
+        assert!(!doubted(now + 41), "{into_acme} {expired}");
+    }
 }
 
 /// "It still holds" answers what was known then. Seen again after that, the
@@ -2238,7 +2525,7 @@ fn a_merge_keeps_the_doubt_of_a_blocker_it_drops() {
 fn a_blocker_seen_again_is_asked_about_but_not_every_time() {
     let db = Database::in_memory().unwrap();
     let (acme, now) = confirmed(&db, "In progress");
-    let id = disagree(&db, Says::Activity, now + 10);
+    let id = disagree(&db, Says::User, now + 10);
     let seen = |at: i64| {
         db.conn()
             .execute(
@@ -2267,10 +2554,20 @@ fn a_blocker_seen_again_is_asked_about_but_not_every_time() {
     }
     seen(now + 41);
     assert_eq!(asked(now + 42), 0);
-    // Another blocker is news.
+    // A guess is not, another blocker is.
     let event = focus(&db, "Mail", "Acme pricing draft", now - 60, 30);
     let other = "Pricing draft is blocked by legal";
     review::tests::guess(&db, "blocker", other, event, now + 50);
+    assert_eq!(asked(now + 51), 0);
+    let kind = memory_store::MemoryKind::Blocker;
+    memory_store::add_user_item(
+        &db,
+        "Acme",
+        kind,
+        "Pricing draft is blocked by Ada",
+        now + 50,
+    )
+    .unwrap();
     assert_eq!(asked(now + 51), 1);
     review::undo(&db, &dismissed, now + 60).unwrap();
     assert_eq!(asked(now + 61), 1);
@@ -2314,7 +2611,7 @@ fn moving_the_work_behind_a_doubt_leaves_it_until_it_is_answered() {
     let (acme, now) = confirmed(&db, "In progress");
     let atlas = create_project(&db, "Atlas", None).unwrap().id;
     disagree(&db, Says::Activity, now + 10);
-    told(&db, &acme, now + 11).assert_doubted();
+    told(&db, &acme, now + 11).assert_silent();
     let mail: i64 = db
         .conn()
         .query_row(
@@ -2329,30 +2626,25 @@ fn moving_the_work_behind_a_doubt_leaves_it_until_it_is_answered() {
         ..Default::default()
     };
     let moved = correct_time(&db, &correction, now + 12).unwrap();
-    let after = told(&db, &acme, now + 13);
-    after.assert_doubted();
-    assert!(!after.asked[0].contains("rejected"), "{after:?}");
+    told(&db, &acme, now + 13).assert_silent();
     undo_time(&db, &moved).unwrap();
-    let back = told(&db, &acme, now + 14);
-    back.assert_doubted();
-    assert!(back.asked[0].contains("rejected"), "{back:?}");
+    told(&db, &acme, now + 14).assert_silent();
+    act(
+        &db,
+        &noted(&db),
+        memory_store::UserAction::Resolve,
+        now + 15,
+    );
+    // What the move remembered is settled in the same words, by hand.
+    state_again(&db, now + 16);
+    told(&db, &acme, now + 17).assert_holds("Pricing draft (ACM-1)", (1, 1));
 }
 
-/// Acme with a guess confirmed as finished while no box was ticked.
+/// The guessed completion confirmed, with only the boxes of `close` ticked.
+/// Answers like it were given while guesses were still asked about.
 fn confirm_guess(db: &Database, project: &str, close: &[&str], now: i64) -> String {
-    let detail = overview::detail(db, project, PeriodKey::Week, now).unwrap();
-    let guessed = |asked: &&review::ReviewCandidate| asked.kind == review::CandidateKind::Guessed;
-    let question = detail.reviews.iter().find(guessed).unwrap();
-    let answer = ReviewAnswer {
-        close: question
-            .closes
-            .iter()
-            .filter(|open| close.iter().any(|id| open.text.contains(id)))
-            .map(|open| open.id.clone())
-            .collect(),
-        ..unticked()
-    };
-    review::answer(db, &question.id, &answer, now).unwrap().id
+    let ticked = |open: &review::Closable| close.iter().any(|id| open.text.contains(id));
+    review::tests::confirm_guess(db, project, PRICED, None, ticked, now)
 }
 
 fn guessed(db: &Database, now: i64) -> String {
@@ -2688,9 +2980,8 @@ fn a_dismissed_doubt_is_asked_about_once_more_when_its_source_goes() {
     for (says, how) in [
         (Says::Agent, "expired"),
         (Says::Agent, "deleted"),
-        (Says::Activity, "forgotten"),
         (Says::User, "forgotten"),
-        (Says::Activity, "resolved"),
+        (Says::User, "resolved"),
     ] {
         let db = Database::in_memory().unwrap();
         let (acme, now) = confirmed(&db, "In progress");
@@ -2768,20 +3059,9 @@ fn a_ticked_task_does_not_count_while_a_question_of_its_name_is_open() {
     let event = focus(&db, "Figma", "Acme Logo", now - HOUR, 5 * MINUTE);
     review::tests::guess(&db, "completed", PRICED, event, now - HOUR);
     relist(&db, &acme, PRICING, "In progress", now - 2 * HOUR);
-    let asked = overview::detail(&db, &acme, PeriodKey::Week, now)
-        .unwrap()
-        .reviews
-        .remove(0);
-    let tasks = asked
-        .closes
-        .iter()
-        .filter(|open| open.id.starts_with("task:"));
-    let answer = ReviewAnswer {
-        close: tasks.map(|open| open.id.clone()).collect(),
-        ..unticked()
-    };
-    assert_eq!(answer.close.len(), 1);
-    review::answer(&db, &asked.id, &answer, now).unwrap();
+    // The task is ticked, the question of the same name is not.
+    let task = |open: &review::Closable| open.id.starts_with("task:");
+    review::tests::confirm_guess(&db, &acme, PRICED, None, task, now);
     let held = told(&db, &acme, now + 1);
     assert!(held.approved.is_empty() && !held.doubted, "{held:?}");
     assert_eq!(held.held.len(), 1);
@@ -2893,4 +3173,115 @@ fn it_still_holds_does_not_choose_between_two_lists() {
     holds_still(&db, &acme, true, now + 20);
     let after = told(&db, &acme, now + 21);
     assert_eq!((after.approved.len(), after.counted), (0, 0), "{after:?}");
+}
+
+/// A page of a game store as browser history has it: an instant.
+fn visit(db: &Database, title: &str, url: &str, at: i64) -> i64 {
+    let id = focus(db, "Google Chrome", title, at, 0);
+    db.conn()
+        .execute(
+            "UPDATE activity_events SET source='chrome_history',page_title=?2,url=?3,
+               browser_profile_id='Default' WHERE id=?1",
+            rusqlite::params![id, title, url],
+        )
+        .unwrap();
+    id
+}
+
+/// Time on a linked site is the project's once: the window's, not the
+/// visit's. Refreshing as it comes in, and matching everything again, agree.
+#[test]
+fn time_on_a_linked_site_counts_once_and_follows_its_page() {
+    let db = Database::in_memory().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let acme = create_project(&db, "Acme", None).unwrap().id;
+    crate::project_registry::add_association(
+        &db,
+        &acme,
+        "domain",
+        "store.steampowered.com",
+        "include",
+    )
+    .unwrap();
+    let start = now - 4 * HOUR;
+    let window = |title: &str, minute: i64, minutes: i64| {
+        let title = format!("{title} - Google Chrome");
+        focus(
+            &db,
+            "Google Chrome",
+            &title,
+            start + minute * MINUTE,
+            minutes * MINUTE,
+        )
+    };
+    let page = "https://store.steampowered.com/spring";
+    let shown = visit(&db, "Spring collection", page, start);
+    window("Spring collection", 1, 9);
+    window("Weather", 10, 5);
+    // The page was opened long before this window.
+    window("Spring collection", 60, 7);
+    let measured = || {
+        let loaded = overview::load(&db, PeriodKey::Week, now).unwrap();
+        let acme = row(&loaded, &acme).seconds / MINUTE;
+        (acme, loaded.totals.unassigned_seconds / MINUTE)
+    };
+    let stored = || {
+        let conn = db.conn();
+        let mut statement = conn
+            .prepare("SELECT session_id,event_id,attribution FROM work_session_events ORDER BY 1,2")
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+        rows.collect::<Result<Vec<(String, i64, String)>, _>>()
+            .unwrap()
+    };
+    let rebuilt = || {
+        db.conn()
+            .execute(
+                "DELETE FROM intelligence_state WHERE key='sessions_watermark'",
+                [],
+            )
+            .unwrap();
+        crate::intelligence::refresh_sessions(&db, now).unwrap();
+        stored()
+    };
+    assert_eq!(measured(), (9, 12));
+
+    // A window first, and only then the page it shows.
+    window("Autumn collection", 100, 11);
+    assert_eq!(measured(), (9, 23));
+    visit(
+        &db,
+        "Autumn collection",
+        "https://store.steampowered.com/autumn",
+        start + 101 * MINUTE,
+    );
+    assert_eq!(measured(), (20, 12));
+    let refreshed = stored();
+    assert_eq!(refreshed, rebuilt());
+
+    // What was summarized stays so when the matching rules get a new version.
+    db.conn()
+        .execute_batch(
+            "UPDATE work_sessions SET summary_status='done',summary_json='{}';
+             UPDATE intelligence_state SET value=json_set(value,'$.version',4)
+             WHERE key='sessions_watermark';",
+        )
+        .unwrap();
+    let again = crate::intelligence::refresh_sessions(&db, now).unwrap();
+    assert!(again.full && again.updated == 0 && again.inserted == 0);
+    let waiting = "SELECT COUNT(*) FROM work_sessions WHERE summary_status<>'done'";
+    let waiting: i64 = db.conn().query_row(waiting, [], |row| row.get(0)).unwrap();
+    assert_eq!(waiting, 0);
+
+    // Without its page, nothing says any more what the window was.
+    db.conn()
+        .execute("DELETE FROM activity_events WHERE id=?1", [shown])
+        .unwrap();
+    crate::intelligence::reconcile(&db.conn()).unwrap();
+    db.progress().forget();
+    assert_eq!(measured(), (11, 21));
+    let refreshed = stored();
+    assert_eq!(refreshed, rebuilt());
 }

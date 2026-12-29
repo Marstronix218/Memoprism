@@ -105,6 +105,7 @@ step("setup: collection, exclusions, a project, the model, and history", async (
 });
 
 step("Now: records the window in front, and never a private one", async () => {
+  await app.see("No activity linked yet", ".home-cards");
   mac.showWindow({ appName: "Google Chrome", bundleId: "com.google.Chrome", title: "A private page", mode: "incognito" });
   await new Promise((resolve) => setTimeout(resolve, 7_000));
   mac.showWindow({ appName: "Preview", bundleId: "com.apple.Preview", title: "Kitchen renovation budget.pdf" });
@@ -125,7 +126,11 @@ step("Now: jumps from an imported page to its visit and remembers when recent wo
   await picture("04a-linked-visit");
   await app.open("Now");
   await app.see("Kitchen renovation budget.pdf", ".recent-list");
-  await app.see("No activity linked yet", ".home-cards");
+  // The project list is read again every 30 seconds, and the budget belongs to the project.
+  await until("the project card to show the budget's activity", async () => {
+    const cards = await app.text(".home-cards");
+    return cards.includes("Kitchen renovation") && !cards.includes("No activity linked yet");
+  }, 60);
   await picture("04b-now-with-app");
   await app.press("Hide recent work");
   await app.browser.$(".recent-list").waitForExist({ reverse: true });
@@ -215,10 +220,20 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
 
+/** The page's introduction. A low window, like GitHub's, leaves it out on purpose to make room for the projects. */
+async function seeProjectsIntro() {
+  const words = "Everything Memoprism keeps is organized by project.";
+  if (!await app.browser.execute(() => matchMedia("(max-height: 720px)").matches)) return app.see(words);
+  const intro = await app.browser.$(".projects-page .page-header p");
+  await intro.waitForExist();
+  assert.equal(await intro.getProperty("textContent"), words);
+  assert.equal(await intro.isDisplayed(), false, "a low window hides the introduction");
+}
+
 step("Projects: a suggestion that is another spelling of a project can be merged into it", async () => {
   const showProjects = async () => {
     await app.open("Projects");
-    await app.see("Everything Memoprism keeps is organized by project.");
+    await seeProjectsIntro();
     assert.equal(await app.browser.$(`//nav[@aria-label="Primary navigation"]//a[starts-with(@href, "#/projects/")]`).isExisting(), false, "the sidebar lists no individual projects until asked to");
   };
   await showProjects();
@@ -328,7 +343,7 @@ step("opened again without the model: everything is still there, and Ask still f
 step("Projects: a new project finds existing work without a model, and selected pages stay private", async () => {
   const page = "Kyoto trains and buses for visitors";
   await app.browser.execute(() => { window.location.hash = "/projects"; });
-  await app.see("Everything Memoprism keeps is organized by project.");
+  await seeProjectsIntro();
   await app.press("New project");
   await app.field("Project name").setValue("Kyoto");
   await app.press("Create project", "//dialog");

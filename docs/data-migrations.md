@@ -167,5 +167,14 @@ Restoring loses any data recorded after the backup was taken.
   stored. The usual pre-migration backup is taken, and schema repair re-creates
   the tables when they are missing. It also adds `project_tasks.previous_state`
   to a table an early development build of v25 made without it.
+- Objectives, open questions and blockers that earlier versions guessed are not
+  migrated or deleted. They are left out when read, and session narratives saved
+  before that version are hidden, so no session is summarized again. A guess that
+  was marked resolved in an earlier version was stored like a confirmation and
+  can't be told apart from one.
+- Work sessions are rebuilt once from the kept activity, because browser windows
+  can now join the project whose page they show. An earlier event can change a
+  session's id; a session you moved by hand stays where you put it, also when a
+  development build had already lost that move.
 - Git commit evidence uses a new `activity_events.source` value
   (`git_commit`); `source` has no CHECK constraint, so no migration is needed.

@@ -4,10 +4,11 @@
 //! [`time`] measures foreground time once per second across all projects,
 //! [`classify`] and [`deliverables`] say what kind of work it was and what it
 //! produced, [`review`] finds outcomes worth asking about and keeps the
-//! user's answers, [`tasks`] holds imported task lists, [`facts`] states what
-//! changed and where each project stands, and [`report`] words the review and
-//! the hand-off. [`snapshot`] lets all of them share one reading of the
-//! activity. Everything is deterministic and works without a model.
+//! user's answers, [`prompts`] picks the one the app may bring up by itself,
+//! [`tasks`] holds imported task lists, [`facts`] states what changed and
+//! where each project stands, and [`report`] words the review and the
+//! hand-off. [`snapshot`] lets all of them share one reading of the activity.
+//! Everything is deterministic and works without a model.
 //!
 //! Nothing here is served to agents: a confirmed outcome reaches them only as
 //! project memory, through the existing consent checks.
@@ -21,6 +22,7 @@ pub(crate) mod facts;
 mod journey;
 pub(crate) mod overview;
 pub(crate) mod period;
+pub(crate) mod prompts;
 pub(crate) mod report;
 pub(crate) mod review;
 pub(crate) mod snapshot;
@@ -181,6 +183,9 @@ pub(crate) struct ProjectFacts {
     pub change: Option<ProgressFact>,
     /// Every supported outcome inside the period, newest first.
     pub outcomes: Vec<ProgressFact>,
+    /// What the user confirmed, whatever the period, newest first. One that
+    /// something newer disagrees with says so.
+    pub confirmed: Vec<ProgressFact>,
     pub state: Option<ProjectState>,
     /// Unresolved items, the next one first.
     pub open: Vec<OpenItem>,

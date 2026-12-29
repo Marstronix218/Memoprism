@@ -19,7 +19,8 @@ the time spent in them. How Memoprism knows depends on the browser:
 
 - **Chrome, Brave, Edge, Chromium, Arc, Vivaldi and Opera** are asked through
   Apple Events whether the window in front is normal or incognito. macOS asks you
-  once per browser to allow this.
+  once per browser to allow this. All but Arc also give the title of a normal
+  window this way, because Accessibility often reads none.
 - **Safari and Firefox** mark a private window in its title ("…, Private
   Browsing"). Safari's mark is known in every language Safari has, Firefox's in
   English and Japanese. A private Firefox window in another language is not
@@ -31,7 +32,9 @@ the browser but not the window's title or text. That is the case for Zen and
 Orion, for a browser you did not allow Memoprism to ask, and for Arc while any of
 its windows is incognito. Browser history imports are not affected: browsers do
 not write private windows to their history, and pages from normal windows still
-arrive from it for the browsers you picked.
+arrive from it for the browsers you picked. Browser time without a title is never
+counted for a project because of when it happened; it stays unassigned until you
+assign it. Projects says when a browser you can allow is missing its titles.
 
 Git commits are a separate opt-in (Settings → Recording → Git commits, off by
 default). When on, Memoprism reads only the repositories behind workspaces the
@@ -123,8 +126,9 @@ current exclusions to retained historical activity and derived text.
 ## Project understanding (derived data)
 
 Memoprism derives work sessions, session summaries from the local model, and
-project memory (objectives, decisions, open items, progress) from retained
-activity, agent reports and what you confirm or note. These rows stay on the
+project memory (decisions, findings, progress) from retained activity, agent
+reports and what you confirm or note. An objective or pending item comes only
+from you, a task list you imported or an AI app allowed to report. These rows stay on the
 Mac and follow the activity they came from:
 
 - **Exclusion added, no purge.** Derived data is hidden at once, before any
@@ -177,14 +181,17 @@ stored, so they go when that activity expires, is excluded or is deleted.
 While the app is open, the latest result stays in its memory so that the views
 don't each measure again. It is used only while nothing in the database has
 changed, and is dropped at once when activity is excluded, purged or deleted.
-The window also drops what it was showing, such as a question's wording. If new
+The window also drops what it was showing, such as a list's tasks or a question's
+wording, as soon as you remove or exclude it, before anything is loaded again. If new
 activity can't be matched to projects, the views show a warning and **Try
 again** rather than old figures as if they were current.
 
-What is stored is your answers:
+What is stored is your answers, and which questions were shown:
 
 - **Corrections**: which project, deliverable or work type a recorded event
   belongs to. They are deleted with the event.
+- **Questions shown today**: keyed ids and the date, to keep to two a day, and the
+  ids you answered with Not now. No wording. `Delete everything` clears them.
 - **Deliverables**: the names you gave, and what you merged or dismissed, until
   you delete the project. Excluding a site deletes names that mention it.
 - **Answers about finished work**: your decision, under keyed hashes of the

@@ -486,18 +486,12 @@ pub const SESSION_CLAIM_MAX_CHARS: usize = 200;
 pub const SESSION_MAX_CLAIMS: usize = 6;
 pub const SESSION_MAX_CITATIONS: usize = 6;
 const SESSION_MAX_RELATED: usize = 3;
-pub const SESSION_CLAIM_KINDS: &[&str] = &[
-    "finding",
-    "decision",
-    "completed",
-    "blocker",
-    "open_question",
-];
+pub const SESSION_CLAIM_KINDS: &[&str] = &["finding", "decision", "completed"];
 
 /// Version of the session-summary request (system prompt, example, user
 /// turn and schema). Sessions rejected under another version are retried
 /// once when it changes (`intelligence::summarize_tick`).
-pub(crate) const SESSION_SUMMARY_PROMPT_VERSION: u32 = 3;
+pub(crate) const SESSION_SUMMARY_PROMPT_VERSION: u32 = 4;
 
 const SESSION_SUMMARY_RULES: &str = "You write a short, factual log entry for one work session on one \
     project, using only the numbered lines of the input. Describe what the evidence shows and cite the ids \
@@ -511,17 +505,15 @@ const SESSION_SUMMARY_RULES: &str = "You write a short, factual log entry for on
     1. narrative: one sentence (two at most) describing the session with the evidence's own verbs, \
     starting with a verb and naming the main files, pages or tools, like \"Edited A and B while viewing a \
     page about C.\" Write one whenever there is an E line.\n\
-    2. objective: {text, evidence}, a likely goal phrased as a goal, only when two or more E lines point to \
-    the same thing; else null.\n\
-    3. claims: up to three {kind, text, evidence, relates_to}. Prefer `finding` (what the lines show: what \
-    changed together, what was run, what the pages were about) and `open_question` (only a question a line \
-    itself states or searches for, such as an issue title, an error or a search, using its words but \
-    written as one complete, grammatical question ending in a question mark; never \
-    one you think of yourself, such as whether tests pass or what else could change). Use `decision` only when a line itself says \
+    2. claims: up to three {kind, text, evidence, relates_to}. Prefer `finding`: what the lines show, such \
+    as what changed together, what was run, what the pages were about, or a failure a line itself reports, \
+    in its words (\"The build failed\"). Use `decision` only when a line itself says \
     decided, chose, switched, adopted or names an ADR/RFC; `completed` only when a line itself says \
-    merged, passed, released, shipped, closed, fixed or done; `blocker` only when a line shows a failure. \
-    text: one short sentence without a subject (a full question for `open_question`). evidence: the supporting ids, at least one E id. \
+    merged, passed, released, shipped, closed, fixed or done. \
+    text: one short sentence without a subject. evidence: the supporting ids, at least one E id. \
     relates_to: K ids the claim updates, else [].\n\
+    Never write a goal, purpose, plan, next step or question: the lines show what happened, not why or what \
+    is still open.\n\
     Wording: opening or visiting something is not reading it (say visited, viewed or had open, never \
     read); editing a file is not completing the work; searching for an error does not mean the error \
     occurred; visiting documentation is not a decision; running tests does not mean they passed; \
@@ -541,19 +533,16 @@ pub(crate) const SESSION_SUMMARY_EXAMPLE: &str = "\nExample input:\n\
     E5 Terminal window \"recipe-app - pytest tests/test_convert.py\" (6 min)\n\
     Example output:\n\
     {\"narrative\":\"Edited the unit converter and its tests while viewing a cup to gram conversion \
-    chart.\",\"objective\":{\"text\":\"Improve unit conversion in the recipe converter\",\"evidence\":\
-    [\"E1\",\"E2\",\"E3\"]},\"claims\":[{\"kind\":\"finding\",\"text\":\"Converter code and its tests \
+    chart.\",\"claims\":[{\"kind\":\"finding\",\"text\":\"Converter code and its tests \
     changed together\",\"evidence\":[\"E1\",\"E2\"],\"relates_to\":[]},{\"kind\":\"finding\",\"text\":\
-    \"Converter tests were run in a terminal\",\"evidence\":[\"E5\"],\"relates_to\":[]},\
-    {\"kind\":\"open_question\",\"text\":\"How do you parse mixed fractions in Python?\",\"evidence\":\
-    [\"E4\"],\"relates_to\":[]}]}\n\
+    \"Converter tests were run in a terminal\",\"evidence\":[\"E5\"],\"relates_to\":[]}]}\n\
     Example input:\n\
     PROJECT: Trip Planning\n\
     E1 Visited page \"Night trains from Vienna to Venice - Rail Guide\" on railguide.example\n\
     E2 Microsoft Excel window \"trip costs.xlsx\" (12 min)\n\
     Example output:\n\
     {\"narrative\":\"Viewed a page on night trains from Vienna to Venice and had a trip costs spreadsheet \
-    open.\",\"objective\":null,\"claims\":[{\"kind\":\"finding\",\"text\":\"Night trains between Vienna \
+    open.\",\"claims\":[{\"kind\":\"finding\",\"text\":\"Night trains between Vienna \
     and Venice were looked at\",\"evidence\":[\"E1\"],\"relates_to\":[]}]}\n";
 
 fn session_summary_system() -> String {
@@ -580,31 +569,71 @@ pub struct SessionSummaryInput {
 }
 
 /// The model's raw answer, parsed but not yet checked against the evidence.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeneratedSessionSummary {
-    #[serde(default)]
     pub narrative: Option<String>,
-    #[serde(default)]
-    pub objective: Option<GeneratedObjective>,
-    #[serde(default)]
     pub claims: Vec<GeneratedClaim>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-pub struct GeneratedObjective {
-    pub text: String,
-    #[serde(default)]
-    pub evidence: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GeneratedClaim {
     pub kind: String,
     pub text: String,
-    #[serde(default)]
     pub evidence: Vec<String>,
-    #[serde(default, alias = "relatesTo")]
     pub relates_to: Vec<String>,
+}
+
+impl GeneratedSessionSummary {
+    /// Reads an answer part by part, so one malformed or retired part (an
+    /// objective, a question) never loses the claims beside it. `None` when
+    /// it is not an object.
+    pub(crate) fn from_answer(answer: &Value) -> Option<Self> {
+        let answer = answer.as_object()?;
+        let claims = answer.get("claims").and_then(Value::as_array);
+        Some(Self {
+            narrative: answer
+                .get("narrative")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            claims: claims
+                .into_iter()
+                .flatten()
+                .filter_map(GeneratedClaim::from_answer)
+                .take(SESSION_MAX_CLAIMS)
+                .collect(),
+        })
+    }
+}
+
+impl GeneratedClaim {
+    fn from_answer(claim: &Value) -> Option<Self> {
+        let text_of = |key: &str| Some(claim.get(key)?.as_str()?.trim().to_string());
+        // One id may arrive without its list.
+        let ids = |value: Option<&Value>, max: usize| match value {
+            Some(Value::Array(ids)) => ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .take(max)
+                .collect(),
+            Some(Value::String(id)) => vec![id.clone()],
+            _ => Vec::new(),
+        };
+        let kind = text_of("kind")?;
+        // "blocker" was once asked for; what it cites may still be a finding.
+        if !SESSION_CLAIM_KINDS.contains(&kind.as_str()) && kind != "blocker" {
+            return None;
+        }
+        Some(Self {
+            kind,
+            text: text_of("text")?,
+            evidence: ids(claim.get("evidence"), SESSION_MAX_CITATIONS),
+            relates_to: ids(
+                claim.get("relates_to").or_else(|| claim.get("relatesTo")),
+                SESSION_MAX_RELATED,
+            ),
+        })
+    }
 }
 
 fn session_summary_prompt(input: &SessionSummaryInput) -> String {
@@ -656,18 +685,7 @@ pub fn summarize_session(
     let Ok(value) = parse_json_response(&completion.text) else {
         return Ok(None);
     };
-    let Ok(mut generated) = serde_json::from_value::<GeneratedSessionSummary>(value) else {
-        return Ok(None);
-    };
-    generated.claims.truncate(SESSION_MAX_CLAIMS);
-    for claim in &mut generated.claims {
-        claim.evidence.truncate(SESSION_MAX_CITATIONS);
-        claim.relates_to.truncate(SESSION_MAX_RELATED);
-    }
-    if let Some(objective) = &mut generated.objective {
-        objective.evidence.truncate(SESSION_MAX_CITATIONS);
-    }
-    Ok(Some(generated))
+    Ok(GeneratedSessionSummary::from_answer(&value))
 }
 
 /// An object whose keys must appear in `fields` order. `serde_json` (built
@@ -687,8 +705,8 @@ fn ordered_object(fields: Vec<(&str, Value)>) -> Value {
     json!({"type":"object","allOf":parts})
 }
 
-/// The answer schema, keys in writing order: the narrative and objective
-/// come before the claims.
+/// The answer schema, keys in writing order: the narrative comes before
+/// the claims.
 fn session_summary_schema() -> Value {
     let ids = |max: usize| {
         json!({
@@ -698,10 +716,6 @@ fn session_summary_schema() -> Value {
         })
     };
     let text = json!({"type":"string","minLength":1,"maxLength":SESSION_CLAIM_MAX_CHARS});
-    let objective = ordered_object(vec![
-        ("text", text.clone()),
-        ("evidence", ids(SESSION_MAX_CITATIONS)),
-    ]);
     let claim = ordered_object(vec![
         ("kind", json!({"type":"string","enum":SESSION_CLAIM_KINDS})),
         ("text", text),
@@ -713,7 +727,6 @@ fn session_summary_schema() -> Value {
             "narrative",
             json!({"type":"string","maxLength":SESSION_NARRATIVE_MAX_CHARS}),
         ),
-        ("objective", json!({"anyOf":[{"type":"null"}, objective]})),
         (
             "claims",
             json!({"type":"array","maxItems":SESSION_MAX_CLAIMS,"items":claim}),
@@ -1811,7 +1824,6 @@ mod tests {
     fn session_summaries_send_labelled_untrusted_lines_and_the_schema() {
         let reply = json!({
             "narrative": "Edited the login handler.",
-            "objective": null,
             "claims": [{"kind":"finding","text":"Login handler changed","evidence":["E1","E2","E3","E4","E5","E6","E7"],"relates_to":[]}]
         })
         .to_string();
@@ -1845,30 +1857,36 @@ mod tests {
             "running tests does not mean they passed",
             "inactivity does not mean the work was abandoned",
             "Prefer `finding`",
-            "`open_question`",
+            "a failure a line itself reports",
+            "Never write a goal, purpose, plan, next step or question",
             "SCREEN lines (M1, …) are summaries another model wrote",
             "never enough alone",
         ] {
             assert!(request.system.contains(rule), "{rule}");
         }
+        for retired in ["objective", "open_question", "`blocker`"] {
+            assert!(!request.system.contains(retired), "{retired}");
+        }
         assert!(request.system.ends_with(SESSION_SUMMARY_EXAMPLE));
-        // The example parses as a summary with only low-commitment kinds.
+        // The example parses as a summary with only findings.
         for answer in SESSION_SUMMARY_EXAMPLE
             .lines()
             .filter(|line| line.starts_with('{'))
         {
-            let example: GeneratedSessionSummary = serde_json::from_str(answer).unwrap();
+            let value = serde_json::from_str::<Value>(answer).unwrap();
+            let example = GeneratedSessionSummary::from_answer(&value).unwrap();
             assert!(example.narrative.is_some_and(|text| !text.is_empty()));
-            assert!(example
-                .claims
-                .iter()
-                .all(|claim| matches!(claim.kind.as_str(), "finding" | "open_question")));
+            assert_eq!(
+                example.claims.len(),
+                value["claims"].as_array().unwrap().len()
+            );
+            assert!(example.claims.iter().all(|claim| claim.kind == "finding"));
         }
         let prompt = &request.messages[0].content;
         assert!(prompt.contains("E1 Edited src/login.rs"));
         assert!(prompt.contains("K1 open blocker"));
         let schema = request.json_schema.unwrap();
-        // Keys in writing order: narrative and objective before claims.
+        // Keys in writing order: the narrative before the claims.
         let keys = |schema: &Value| {
             schema["allOf"]
                 .as_array()
@@ -1877,18 +1895,76 @@ mod tests {
                 .map(|part| part["required"][0].as_str().unwrap().to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(keys(&schema), ["narrative", "objective", "claims"]);
-        let claim = &schema["allOf"][2]["properties"]["claims"]["items"];
+        assert_eq!(keys(&schema), ["narrative", "claims"]);
+        let claim = &schema["allOf"][1]["properties"]["claims"]["items"];
         assert_eq!(keys(claim), ["kind", "text", "evidence", "relates_to"]);
         assert_eq!(
             claim["allOf"][0]["properties"]["kind"]["enum"],
             json!(SESSION_CLAIM_KINDS)
         );
-        let objective = &schema["allOf"][1]["properties"]["objective"]["anyOf"][1];
-        assert_eq!(keys(objective), ["text", "evidence"]);
+        assert_eq!(SESSION_CLAIM_KINDS, ["finding", "decision", "completed"]);
 
         let garbage = ScriptedModel::new("not json");
         assert_eq!(summarize_session(&garbage, &input).unwrap(), None);
+    }
+
+    #[test]
+    fn a_session_answer_is_read_claim_by_claim() {
+        let input = SessionSummaryInput::default();
+        let answer = |objective: Value| {
+            let reply = json!({
+                "narrative": 7,
+                "objective": objective,
+                "claims": [
+                    "not an object",
+                    {"kind":"finding"},
+                    {"kind":"finding","text":["no"],"evidence":["E1"]},
+                    {"kind":"mood","text":"Seemed tired","evidence":["E1"]},
+                    {"kind":"open_question","text":"Which parser is faster?","evidence":["E1"]},
+                    {"kind":"finding","text":"Login handler changed","evidence":"E1","relates_to":null},
+                    {"kind":"finding","text":"Login tests ran","evidence":["E2", 3, null],"relatesTo":["K1"]}
+                ]
+            })
+            .to_string();
+            summarize_session(&ScriptedModel::new(&reply), &input)
+                .unwrap()
+                .expect("a usable answer")
+        };
+        for objective in [
+            json!({"text":"Ship the login fix","evidence":["E1","E2"]}),
+            json!("Ship the login fix"),
+            json!(["Ship"]),
+            json!(null),
+        ] {
+            let generated = answer(objective.clone());
+            let findings = generated
+                .claims
+                .iter()
+                .filter(|claim| claim.kind == "finding")
+                .collect::<Vec<_>>();
+            assert_eq!(findings.len(), 2, "{objective}: {generated:?}");
+            assert_eq!(findings[0].text, "Login handler changed");
+            assert_eq!(findings[0].evidence, ["E1"]);
+            assert_eq!(findings[1].evidence, ["E2"]);
+            assert_eq!(findings[1].relates_to, ["K1"]);
+            assert_eq!(generated.narrative, None);
+            assert!(!format!("{generated:?}").contains("Ship"), "{generated:?}");
+        }
+        // Claims that are no list lose the claims, not the narrative.
+        let reply = r#"{"narrative":"Edited login.rs.","claims":"none"}"#;
+        let generated = summarize_session(&ScriptedModel::new(reply), &input)
+            .unwrap()
+            .unwrap();
+        assert_eq!(generated.narrative.as_deref(), Some("Edited login.rs."));
+        assert!(generated.claims.is_empty());
+        // Retired claims do not use up the room for good ones.
+        let mut claims = vec![json!({"kind":"open_question","text":"Why?","evidence":["E1"]}); 9];
+        claims.push(json!({"kind":"finding","text":"Login handler changed","evidence":["E1"]}));
+        let reply = json!({"narrative":"","claims":claims}).to_string();
+        let generated = summarize_session(&ScriptedModel::new(&reply), &input)
+            .unwrap()
+            .unwrap();
+        assert!(generated.claims.iter().any(|claim| claim.kind == "finding"));
     }
 
     #[test]

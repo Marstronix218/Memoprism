@@ -540,7 +540,7 @@ function ProjectAccess({ client, projects, onSaved }: { client: McpClient; proje
 const KIND_WORDS: Record<string, [string, string]> = {
   facts: ["fact about you", "facts about you"], decisions: ["decision", "decisions"], notes: ["note", "notes"], memories: ["fact or note", "facts or notes"],
   projects: ["project", "projects"], workflows: ["workflow", "workflows"], goals: ["goal", "goals"], apps: ["app", "apps"], sites: ["site", "sites"], editors: ["code editor", "code editors"],
-  searchQueries: ["search you made", "searches you made"], events: ["page or app visit, with title and address", "page and app visits, with titles and addresses"], openItems: ["open item", "open items"],
+  searchQueries: ["search you made", "searches you made"], events: ["page or app visit, with title and address", "page and app visits, with titles and addresses"], openItems: ["pending item", "pending items"],
   recentProgress: ["progress entry", "progress entries"], resources: ["file or page label", "file and page labels"], sharedResources: ["resource you share", "resources you share"],
   uncertainties: ["uncertainty", "uncertainties"], matches: ["match for its task", "matches for its task"], about: ["project description", "project descriptions"],
   instructions: ["set of project instructions", "sets of project instructions"], objective: ["objective", "objectives"], lastSession: ["last session summary", "last session summaries"],

@@ -167,9 +167,9 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 
 ### Weekly workflow
 
-1. Open **Projects**: recorded time, what changed, the present state and the next open item, project by project. The range is today, the last 7 days or the last 30. Today and the last 7 days can be compared with the same stretch before them. The last 30 days can't, because activity is only kept that long, and the page says so instead of offering it.
+1. Open **Projects**: recorded time, what changed, the last thing viewed or edited and any known pending work, project by project. The range is today, the last 7 days or the last 30. Today and the last 7 days can be compared with the same stretch before them. The last 30 days can't, because activity is only kept that long, and the page says so instead of offering it.
 2. Expand a project to see the work behind its time, by work type and by deliverable. Move or rename what Memoprism got wrong; a correction holds.
-3. Answer the few questions about work that may be finished. Confirming one outcome never closes delivery or approval. When a newer list, blocker or report disagrees, the outcome stops counting as done until the user says it still holds.
+3. Answering questions about work that may be finished is optional. At most one is shown at a time and two a day across Now and Projects; the full list opens on demand, and **Not now** is remembered. Confirming one outcome never closes delivery or approval. When a newer list, blocker or report disagrees, the outcome stops counting as done until the user says it still holds.
 4. Prepare a weekly review: choose projects and sections, edit the text, copy it. For one project, prepare an update for the tracker you already use. Memoprism sends nothing and never claims a tracker changed.
 
 Time says where work happened, never how well or how far along it is. There is no completion percentage, score or billable total. A count of tasks appears only for an imported list, which it names.
@@ -211,11 +211,12 @@ Time says where work happened, never how well or how far along it is. There is n
 
 ## Design principles
 
-1. **Continuity before analytics.** Lead with what the user can continue, not telemetry about the past. Time on Projects is there to show which work moved, next to what is still open.
+1. **Continuity before analytics.** Lead with what the user can continue, not telemetry about the past. Time on Projects is there to show which work moved, next to any pending work someone stated.
+   **Activity shows what happened, not why.** Never state an objective, open question, blocker or completion that only activity or the model suggests, and never ask the user to explain a page or window. An unset objective or empty pending list takes no space.
 2. **Minimum necessary signal.** Product value must not depend on screen, audio, keystroke, or page-body capture.
 3. **Evidence before confidence theater.** Show why an inference exists; avoid unexplained percentages and certainty labels.
 4. **User truth outranks model inference.** Corrections persist and remain visually distinct.
-5. **Specifics over suggestions.** Show what the evidence supports (files, pages, searches, open items) and say when there is little. No generic next-move recommendations.
+5. **Specifics over suggestions.** Show what the evidence supports (files, pages, searches, stated pending work) and say when there is little. No generic next-move recommendations.
 6. **Context is portable.** The user’s memory should help across assistants and tools, not trap them in Memoprism chat.
 - Tradeoffs:
   - Less captured content means some recall questions cannot be answered; Memoprism should state that plainly.
@@ -245,7 +246,7 @@ Time says where work happened, never how well or how far along it is. There is n
 
 - Existing components to reuse: capture status, range selector, activity rows, evidence disclosure, exclusions, profile corrections, modal primitives
 - New/changed components:
-  - WhereYouLeftOff (project, goal state, files, pages, searches, still open)
+  - WhereYouLeftOff (last artifact, app, when, one safe action; the user's objective as one line when set)
   - AskSearchInput with scope picker
   - ThreadCard and ThreadMap
   - EvidenceRail and EvidenceDrawer
@@ -267,8 +268,8 @@ Time says where work happened, never how well or how far along it is. There is n
   - Fact: suggested, confirmed, still true?, removed
   - Decision: current, earlier (changed), removed
   - Context packet: built-in assistant, clipboard, MCP/API destination (future)
-  - Project: its lifecycle (active, suggested, archived) is never mixed with the state of its work (review needed, blocked, waiting, testing, in progress, no recorded activity)
-  - Outcome: seen in activity, recorded by its source, from a task list, reported by an app, guessed, confirmed by the user
+  - Project: its lifecycle (active, suggested, archived) is never mixed with the state of its work (sources disagree, blocked, waiting, testing, in progress, no recorded activity)
+  - Outcome: seen in activity, recorded by its source, from a task list, reported by an app, confirmed by the user
   - Evidence: locally available, excluded, expired, unavailable
 - Token/component ownership: extend `apps/desktop/src/App.css` variables initially; do not add a second design-system dependency during alpha validation.
 

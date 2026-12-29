@@ -19,6 +19,7 @@ use super::{
 use crate::{
     db::Database,
     error::{AppError, AppResult},
+    intelligence::artifact::{last_artifacts, LastArtifact},
 };
 
 /// Answers stay listed, with Undo, for this long.
@@ -63,6 +64,8 @@ pub(crate) struct ProjectRow {
     pub next: Option<OpenItem>,
     pub open_count: usize,
     pub milestones: Option<Milestones>,
+    /// The last thing worked on, in whatever period.
+    pub last: Option<LastArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -86,6 +89,8 @@ pub(crate) struct ProjectDetail {
     /// Recorded work in the period, newest first.
     pub blocks: Vec<TimeBlock>,
     pub outcomes: Vec<ProgressFact>,
+    /// Confirmed by the user, from any period.
+    pub confirmed: Vec<ProgressFact>,
     pub open: Vec<OpenItem>,
     pub reviews: Vec<ReviewCandidate>,
     pub decisions: Vec<ReviewDecision>,
@@ -103,6 +108,8 @@ pub(super) struct Loaded {
     pub decisions: Vec<ReviewDecision>,
     pub lists: Vec<TaskList>,
     pub facts: HashMap<String, ProjectFacts>,
+    /// By project id; the same for every range.
+    pub last: Arc<HashMap<String, LastArtifact>>,
 }
 
 /// Shared by the list, every detail, the review and the hand-off until
@@ -116,19 +123,25 @@ fn derive(db: &Database, snapshot: &Snapshot, range: PeriodKey) -> AppResult<Loa
     let report = snapshot.report(range);
     let projects = super::projects_in(&db.conn())?;
     let known = Known::load(db, &projects)?;
-    // Questions look at the whole month whatever is shown, so the view of
-    // another range already has them.
-    let (decisions, lists, reviews) = match snapshot.any_view() {
+    // Questions look at the whole month whatever is shown, and the last thing
+    // worked on at everything, so the view of another range already has them.
+    let (decisions, lists, reviews, last) = match snapshot.any_view() {
         Some(other) => (
             other.decisions.clone(),
             other.lists.clone(),
             other.reviews.clone(),
+            other.last.clone(),
         ),
         None => {
             let lists = tasks::lists(db, None)?;
             let reviews = review::candidates(db, &projects, &known, &lists, now)?;
             let decisions = review::decisions_since(db, now - DECISIONS_SECONDS)?;
-            (decisions, lists, reviews)
+            let keys = projects
+                .iter()
+                .map(|project| (project.id.clone(), project.keys.clone()))
+                .collect::<Vec<_>>();
+            let last = Arc::new(last_artifacts(db, &keys)?);
+            (decisions, lists, reviews, last)
         }
     };
     let facts = facts::load(db, &known, &projects, &report, &reviews, &lists, now)?;
@@ -140,6 +153,7 @@ fn derive(db: &Database, snapshot: &Snapshot, range: PeriodKey) -> AppResult<Loa
         decisions,
         lists,
         facts,
+        last,
     })
 }
 
@@ -168,19 +182,14 @@ pub(crate) fn load(db: &Database, range: PeriodKey, now: i64) -> AppResult<Proje
             _ => totals.archived_seconds += time.seconds,
         }
         let facts = loaded.facts.get(&project.id).unwrap_or(&nothing);
-        rows.push(row(project, time, facts));
+        rows.push(row(&loaded, project, time, facts));
     }
     Ok(ProjectsProgress {
         period: loaded.report.period,
         coverage: loaded.report.coverage.clone(),
         totals,
         projects: rows,
-        reviews: loaded
-            .reviews
-            .iter()
-            .take(review::MAX_CANDIDATES)
-            .cloned()
-            .collect(),
+        reviews: loaded.reviews.clone(),
         decisions: loaded.decisions.clone(),
     })
 }
@@ -208,15 +217,15 @@ pub(crate) fn detail(
     Ok(ProjectDetail {
         period: loaded.report.period,
         coverage: loaded.report.coverage.clone(),
-        project: row(project, time, &facts),
+        project: row(&loaded, project, time, &facts),
         blocks,
         outcomes: facts.outcomes,
+        confirmed: facts.confirmed,
         open: facts.open,
         reviews: loaded
             .reviews
             .iter()
             .filter(|review| review.project_id == project_id)
-            .take(review::MAX_CANDIDATES)
             .cloned()
             .collect(),
         decisions: loaded
@@ -240,7 +249,12 @@ pub(crate) fn unassigned(db: &Database, range: PeriodKey, now: i64) -> AppResult
     Ok(time::blocks(&report, None))
 }
 
-fn row(project: &ProjectRef, time: ProjectTime, facts: &ProjectFacts) -> ProjectRow {
+fn row(
+    loaded: &Loaded,
+    project: &ProjectRef,
+    time: ProjectTime,
+    facts: &ProjectFacts,
+) -> ProjectRow {
     let deliverables = time
         .deliverables
         .into_iter()
@@ -271,6 +285,7 @@ fn row(project: &ProjectRef, time: ProjectTime, facts: &ProjectFacts) -> Project
         next: facts.open.first().cloned(),
         open_count: facts.open.len(),
         milestones: facts.milestones.clone(),
+        last: loaded.last.get(&project.id).cloned(),
     }
 }
 

@@ -334,18 +334,20 @@ describe("buildBrief", () => {
   ], [segment(1, 0, 2, { title: "Editing", summary: "Working in App.tsx" })]);
   const unresolved: UnresolvedItem[] = [{ kind: "needs_attention", title: "Failing build", detail: "cargo check", at: 0 }];
 
-  it("labels an unconfirmed goal as inferred", () => {
+  it("leaves a goal Memoprism only inferred out, and promises no guesses", () => {
     const brief = buildBrief({ recap: richRecap(), goal: goal("inferred"), generatedAt });
 
-    expect(brief).toContain("- [inferred] Ship the alpha");
-    expect(brief).toContain("lines starting [inferred] are Memoprism's guess");
+    expect(brief).not.toContain("Ship the alpha");
+    expect(brief).not.toContain("## Objective");
+    expect(brief).not.toMatch(/inferred|guess/i);
+    expect(brief).toContain("Unmarked lines were observed; lines starting [confirmed] came from me.");
   });
 
   it("labels a goal the user confirmed as confirmed", () => {
     const brief = buildBrief({ recap: richRecap(), goal: goal("confirmed"), generatedAt });
 
     expect(brief).toContain("- [confirmed] Ship the alpha");
-    expect(brief).not.toContain("[inferred] Ship the alpha");
+    expect(brief).toContain("## Objective");
   });
 
   it("describes files with their save count and changes as uncommitted", () => {
@@ -363,12 +365,12 @@ describe("buildBrief", () => {
     expect(brief).toContain('Searched for "rust lifetimes"');
   });
 
-  it("includes on-screen summaries and still-open items, each labelled by origin", () => {
+  it("includes on-screen summaries and pending work, each labelled by origin", () => {
     const brief = buildBrief({ recap: richRecap(), unresolved, generatedAt });
 
     expect(brief).toContain("## What was on screen (summarized on-device, may be imprecise)");
     expect(brief).toContain("- Editing: Working in App.tsx");
-    expect(brief).toContain("## Still open");
+    expect(brief).toContain("## Pending work");
     // Observed lines are unmarked, like the brief built from project memory.
     expect(brief).toContain("\n- Failing build: cargo check");
   });
@@ -376,7 +378,7 @@ describe("buildBrief", () => {
   it("leaves a section out when it is switched off", () => {
     const brief = buildBrief({
       recap: richRecap(),
-      goal: goal("inferred"),
+      goal: goal("confirmed"),
       unresolved,
       sections: { ...ALL_BRIEF_SECTIONS, files: false, objective: false, open: false, screen: false },
       generatedAt,
@@ -384,7 +386,7 @@ describe("buildBrief", () => {
 
     expect(brief).not.toContain("App.tsx");
     expect(brief).not.toContain("Ship the alpha");
-    expect(brief).not.toContain("Still open");
+    expect(brief).not.toContain("Pending work");
     expect(brief).not.toContain("What was on screen");
     expect(brief).toContain("Read \"Guide\"");
   });
@@ -403,11 +405,11 @@ describe("buildBrief", () => {
     expect(brief).toContain("Memoprism has little detailed activity for this project yet");
   });
 
-  it("starts with the thread title and ends by asking the assistant to treat inferences as unconfirmed", () => {
+  it("starts with the thread title and ends by asking the assistant not to assume goals or plans", () => {
     const lines = buildBrief({ recap: richRecap(), generatedAt }).split("\n");
 
     expect(lines[0]).toBe("# Context: Memoprism");
-    expect(lines[lines.length - 1]).toMatch(/^Treat inferred items as unconfirmed/);
+    expect(lines[lines.length - 1]).toBe("Ask me before assuming goals, decisions or plans that aren't listed here.");
   });
 
   it("never includes signal counts or the word token", () => {
@@ -625,7 +627,7 @@ describe("buildRecap screen summaries and apps", () => {
 describe("goalForThread and unresolvedForThread", () => {
   const thread = mockThread("Memoprism implementation", [event("a", 1)], { id: "memoprism-implementation" });
   const goal = (id: string, title: string, topic: string): Goal => ({
-    id, title, topic, status: "inferred", confidence: 0.8, evidence: [], activeDays: 1, observedSeconds: 1, lastActiveAt: 0,
+    id, title, topic, status: "confirmed", confidence: 0.8, evidence: [], activeDays: 1, observedSeconds: 1, lastActiveAt: 0,
   });
   const item = (title: string, detail = ""): UnresolvedItem => ({ kind: "needs_attention", title, detail, at: 0 });
   const stateOf = (overrides: Partial<WorkState>): WorkState => ({
@@ -669,6 +671,18 @@ describe("goalForThread and unresolvedForThread", () => {
 
     expect(goalForThread(stateOf({ goals: [short] }), thread)).toBe(short);
     expect(goalForThread(stateOf({ goals: [tiny] }), thread)).toBeUndefined();
+  });
+
+  it("never gives a goal that was only inferred, listed or current", () => {
+    const guess: Goal = { ...goal("g1", "Finish", "Memoprism implementation"), status: "inferred" };
+
+    expect(goalForThread(stateOf({ activeThread: "Memoprism implementation", goals: [guess], goal: guess }), thread)).toBeUndefined();
+  });
+
+  it("doesn't call a routine that wasn't seen to its end pending", () => {
+    const routine: UnresolvedItem = { ...item("Unfinished: Build and test"), kind: "workflow_in_progress" };
+
+    expect(unresolvedForThread(stateOf({ activeThread: "Memoprism implementation", unresolved: [routine, item("Another")] }), thread)).toEqual([item("Another")]);
   });
 
   it("checks the goal list before the current goal", () => {

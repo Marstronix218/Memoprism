@@ -10,7 +10,7 @@ const WORKOUT_ANCHOR: &str = "workout";
 #[derive(Default)]
 struct AnchorStats {
     event_count: usize,
-    apps: HashSet<String>,
+    apps: HashSet<u32>,
 }
 
 /// Assigns a stable, human-readable subject to events that share a meaningful
@@ -19,53 +19,98 @@ struct AnchorStats {
 /// profile. This stays local: it uses metadata already stored by Memoprism and
 /// never opens page contents.
 pub fn semantic_topics(events: &[ActivityEvent]) -> HashMap<i64, String> {
-    let event_tokens = events
+    // Many events show the same page: its subject is the same each time.
+    let mut words = Words::default();
+    let mut apps = HashMap::<String, u32>::new();
+    let mut subjects = Vec::<Subject>::new();
+    let mut known = HashMap::new();
+    let mut about = Vec::with_capacity(events.len());
+    for event in events {
+        let index = *known.entry(text_of(event)).or_insert_with(|| {
+            subjects.push(Subject::new(subject_tokens(event), &mut words));
+            subjects.len() - 1
+        });
+        about.push(index);
+        let app = event.app_name.to_ascii_lowercase();
+        let next = apps.len() as u32;
+        let app = *apps.entry(app).or_insert(next);
+        for &token in &subjects[index].tokens {
+            words.stats[token].event_count += 1;
+            words.stats[token].apps.insert(app);
+        }
+    }
+    let labels = subjects
         .iter()
-        .map(|event| (event.id, subject_tokens(event)))
+        .map(|subject| {
+            subject
+                .tokens
+                .iter()
+                .map(|&token| (words.texts[token].as_str(), &words.stats[token]))
+                .filter(|(token, value)| is_canonical_anchor(token) || value.event_count >= 2)
+                .max_by(|(left, a), (right, b)| {
+                    anchor_score(left, a)
+                        .cmp(&anchor_score(right, b))
+                        .then_with(|| right.cmp(left))
+                })
+                .map(|(anchor, _)| display_label(anchor))
+        })
         .collect::<Vec<_>>();
-    let mut stats = HashMap::<String, AnchorStats>::new();
-
-    for (event, (_, tokens)) in events.iter().zip(&event_tokens) {
-        for token in tokens {
-            let entry = stats.entry(token.clone()).or_default();
-            entry.event_count += 1;
-            entry.apps.insert(event.app_name.to_ascii_lowercase());
-        }
-    }
-
     let mut assignments = HashMap::new();
-    for (event_id, tokens) in &event_tokens {
-        let Some(event_id) = *event_id else {
-            continue;
-        };
-        let anchor = tokens
-            .iter()
-            .filter(|token| {
-                is_canonical_anchor(token)
-                    || stats
-                        .get(token.as_str())
-                        .is_some_and(|value| value.event_count >= 2)
-            })
-            .max_by(|left, right| {
-                anchor_score(left, &stats)
-                    .cmp(&anchor_score(right, &stats))
-                    .then_with(|| right.cmp(left))
-            });
-        if let Some(anchor) = anchor {
-            assignments.insert(event_id, display_label(anchor));
+    for (event, &index) in events.iter().zip(&about) {
+        if let (Some(event_id), Some(label)) = (event.id, &labels[index]) {
+            assignments.insert(event_id, label.clone());
         }
     }
 
-    inherit_browser_context(events, &event_tokens, &mut assignments);
+    let bare = |index: usize| subjects[about[index]].tokens.is_empty();
+    inherit_browser_context(events, bare, &mut assignments);
     assignments
+}
+
+/// All that [`subject_tokens`] reads of an event.
+fn text_of(event: &ActivityEvent) -> [Option<&str>; 4] {
+    [
+        event.search_query.as_deref(),
+        event.page_title.as_deref(),
+        event.window_title.as_deref(),
+        event.url.as_deref(),
+    ]
+}
+
+/// Every token once, referred to by its place.
+#[derive(Default)]
+struct Words {
+    places: HashMap<String, usize>,
+    texts: Vec<String>,
+    stats: Vec<AnchorStats>,
+}
+
+struct Subject {
+    tokens: Vec<usize>,
+}
+
+impl Subject {
+    fn new(tokens: HashSet<String>, words: &mut Words) -> Self {
+        let place = |token: String| match words.places.get(&token) {
+            Some(place) => *place,
+            None => {
+                words.texts.push(token.clone());
+                words.stats.push(AnchorStats::default());
+                words.places.insert(token, words.texts.len() - 1);
+                words.texts.len() - 1
+            }
+        };
+        Self {
+            tokens: tokens.into_iter().map(place).collect(),
+        }
+    }
 }
 
 fn is_canonical_anchor(token: &str) -> bool {
     token == WORKOUT_ANCHOR
 }
 
-fn anchor_score(token: &str, stats: &HashMap<String, AnchorStats>) -> (usize, usize, usize, usize) {
-    let value = &stats[token];
+fn anchor_score(token: &str, value: &AnchorStats) -> (usize, usize, usize, usize) {
     (
         is_canonical_anchor(token) as usize,
         value.event_count,
@@ -222,7 +267,7 @@ fn is_low_information_navigation(event: &ActivityEvent, tokens: &HashSet<String>
 
 fn inherit_browser_context(
     events: &[ActivityEvent],
-    event_tokens: &[(Option<i64>, HashSet<String>)],
+    has_no_tokens: impl Fn(usize) -> bool,
     assignments: &mut HashMap<i64, String>,
 ) {
     let direct_assignments = assignments.clone();
@@ -246,12 +291,12 @@ fn inherit_browser_context(
         candidates.sort_unstable_by_key(|(occurred_at, _)| *occurred_at);
     }
 
-    for (event, (event_id, tokens)) in events.iter().zip(event_tokens) {
-        let Some(event_id) = *event_id else {
+    for (index, event) in events.iter().enumerate() {
+        let Some(event_id) = event.id else {
             continue;
         };
         if assignments.contains_key(&event_id)
-            || !tokens.is_empty()
+            || !has_no_tokens(index)
             || !is_navigation_platform(event)
         {
             continue;

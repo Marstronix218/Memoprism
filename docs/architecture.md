@@ -79,7 +79,8 @@ user (create, rename, context, resources, associations)   model names
 
 - **User-authored context** (`about`, `objective`, `instructions`) lives on the
   project row, never passes through the model, and is never overwritten by
-  inference. A user objective replaces the inferred one as current.
+  inference. Only an objective the user wrote or confirmed is ever shown or
+  shared; clearing it leaves none.
 - **Resources** are private by default. Search and the user's brief read them;
   agents and chat read only those marked shared with agents. Links are stored,
   never fetched; folders are associations, never scanned.
@@ -134,9 +135,15 @@ Refresh cost (release, `cargo test --release refresh_benchmark -- --ignored --no
 Rules enforced in code and tests:
 
 - A claim needs at least one directly observed evidence line; screen
-  summaries (model output) never support a model claim alone. `decision`,
-  `completed` and `blocker` need explicit markers in observed, non-search
+  summaries (model output) never support a model claim alone. `decision` and
+  `completed` need explicit markers in observed, non-search
   evidence; file saves and commits never count as verified completion.
+- The model is not asked for objectives, open questions or blockers, and any it
+  still returns are dropped. Rows an earlier version guessed stay stored, but
+  `MemoryItem::is_retired_guess` (provenance and standing agent reports, never
+  wording) keeps them out of every view, count, draft, prompt and agent answer.
+  They can be deleted under Earlier guesses, and can still hold back a
+  completion without being quoted.
 - Weaker sources never overwrite user-confirmed items; conflicts are kept and
   shown as uncertainties. Disputed and forgotten claims are tombstoned (hashed
   words) so inference does not recreate them.

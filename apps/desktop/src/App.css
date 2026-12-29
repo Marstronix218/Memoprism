@@ -692,8 +692,6 @@ fieldset:disabled { color: var(--text-disabled); }
 .goal-why ul { margin: var(--space-1-5) 0 0; padding-left: var(--space-4); color: var(--text-2); font-size: var(--text-sm); line-height: 1.5; }
 .goal-actions { display: flex; gap: var(--space-1-5); margin-left: auto; }
 .goal-actions .feedback-button { font-size: var(--text-xs); }
-.prediction-goal { margin-top: var(--space-2) !important; color: var(--text-2) !important; }
-.prediction-goal strong { color: var(--text); font-weight: var(--weight-semibold); }
 
 /* Modals: wide variant and run review */
 .modal.wide { width: min(780px, 100%); max-height: calc(100vh - 60px); overflow: auto; }

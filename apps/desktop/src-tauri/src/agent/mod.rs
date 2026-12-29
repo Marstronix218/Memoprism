@@ -12,7 +12,7 @@ use crate::{
     models::Settings,
     prediction::sanitize_text,
 };
-use goals::{infer_goals, match_progress, GOAL_LOOKBACK_DAYS};
+use goals::{confirmed_goals, match_progress, GOAL_LOOKBACK_DAYS};
 #[cfg(test)]
 pub use models::WorkflowStep;
 pub use models::{ContextOverview, Workflow, WorkflowProgress};
@@ -168,7 +168,7 @@ pub fn work_state(db: &Database, settings: &Settings, now: i64) -> AppResult<Wor
 }
 
 fn build_state(db: &Database, steps: Vec<SemanticStep>, now: i64) -> AppResult<WorkState> {
-    let goals = infer_goals(&steps, &db.goal_reviews()?);
+    let goals = confirmed_goals(&steps, &db.goal_reviews()?);
     let session = split_sessions(steps).pop().unwrap_or_default();
     let active_thread = session.iter().rev().find_map(|step| step.thread.clone());
     let goal = active_thread
@@ -286,7 +286,7 @@ pub fn mining_tick(db: &Database, now: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// Agent context attached to every prediction batch: the inferred goal (the
+/// Agent context attached to every prediction batch: the confirmed goal (the
 /// top of the prediction hierarchy) and, when the user is mid-workflow, the
 /// grounded next step for the `workflow` prediction source.
 pub(crate) struct PredictionContext {
@@ -488,6 +488,7 @@ mod tests {
         db.insert_event(&focus(0, now - 200, "Code", 120), "live-2")
             .unwrap();
         let state = work_state(&db, &settings, now).unwrap();
+        assert!(state.goals.is_empty() && state.goal.is_none(), "guessed");
         let progress = state
             .workflow_progress
             .clone()
@@ -508,6 +509,7 @@ mod tests {
             context.progress.expect("prediction").next_step.label,
             "Terminal"
         );
+        assert_eq!(context.goal, None);
 
         mining_tick(&db, now).unwrap();
     }

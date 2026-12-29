@@ -2,9 +2,11 @@ import {
   Archive, ArchiveRestore, Bot, CircleCheck, CircleDot, FolderPlus, GitMerge, OctagonAlert, Paperclip, PencilLine, Signpost, Target, TextCursorInput,
   type LucideIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "../ui";
+import { readGuard } from "../../hooks/useResource";
+import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { api } from "../../lib/api";
 import { formatTime } from "../../lib/format";
 import { activityHref } from "../../lib/routes";
@@ -81,24 +83,38 @@ export function ProjectHistoryTab({ project }: { project: ProjectRecord }) {
   const [error, setError] = useState("");
   const [more, setMore] = useState(false);
 
+  const request = useRef(0);
+
   const load = useCallback(async (before?: number) => {
+    const generation = ++request.current;
+    const unchanged = readGuard();
+    // After a change that may have taken something out, the list is loaded again from the top.
+    const current = () => generation === request.current && unchanged();
     setLoading(true);
     setError("");
     try {
       const page = await api.projectHistory(project.id, HISTORY_PAGE_SIZE, before);
+      if (!current()) return;
       setEntries((current) => {
         const merged = before === undefined ? page : [...current, ...page];
         return [...new Map(merged.map((entry) => [entry.id, entry])).values()];
       });
       setMore(page.length === HISTORY_PAGE_SIZE);
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (current()) setError(errorMessage(cause));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [project.id]);
 
   useEffect(() => { void load(); }, [load]);
+  useWithdrawn(() => {
+    request.current += 1;
+    setEntries([]);
+    setMore(false);
+    setError("");
+    setLoading(true);
+  }, () => void load());
 
   const oldest = entries[entries.length - 1]?.at;
   return (
