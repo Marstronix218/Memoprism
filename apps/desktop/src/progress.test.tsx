@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "./App";
 import { ProjectRowDetail } from "./components/projects/progress/ProjectRowDetail";
 import { ReviewQueue } from "./components/projects/progress/ReviewQueue";
@@ -381,6 +381,9 @@ describe("the review queue", () => {
   });
 
   it("closes the approval too when the user ticks it", async () => {
+    // What was viewed an hour ago is only "today" away from midnight.
+    vi.setSystemTime(new Date().setHours(12, 0, 0, 0));
+    onTestFinished(() => { vi.useRealTimers(); });
     const item = await review();
     fireEvent.click(item.getByRole("checkbox", { name: "Client approval of the case study" }));
     fireEvent.click(item.getByRole("button", { name: "Yes, it's finished" }));

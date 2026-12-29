@@ -2275,6 +2275,8 @@ mod tests {
     }
 
     #[test]
+    // One range is one session here, not its numbers.
+    #[allow(clippy::single_range_in_vec_init)]
     fn no_move_is_lost_or_spread_when_sessions_merge_or_split() {
         let vega = || Some("Vega".to_string());
         // Two that were moved become one: both keep their own.

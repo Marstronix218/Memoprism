@@ -768,7 +768,7 @@ pub(super) fn catalog(
                     .clone()
             }),
         };
-        assigned.push(id.and_then(&resolve));
+        assigned.push(id.and_then(resolve));
     }
 
     // Names and reasons: the user's, then the evidence's own, then those of

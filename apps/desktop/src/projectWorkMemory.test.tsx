@@ -4,7 +4,7 @@ import App from "./App";
 import { resetProjectsView } from "./hooks/useProjectProgress";
 import { clearResourceCache } from "./hooks/useResource";
 import { api } from "./lib/api";
-import { mockProjectUnderstanding } from "./lib/mockData";
+import { mockActivity, mockProjectUnderstanding } from "./lib/mockData";
 import { previewProjectProgress, previewProjectsProgress } from "./lib/progressPreview";
 import type { LastArtifact, ProgressOpenItem, ProjectContext, ProjectProgressDetail, ProjectsProgress, ProjectUnderstanding, ReviewCandidate } from "./types";
 
@@ -501,6 +501,8 @@ describe("when something is taken out of view", () => {
   });
 
   it("clears the open Activity timeline at once", async () => {
+    // Just after midnight the sample has nothing from today.
+    vi.spyOn(api, "activity").mockResolvedValue(mockActivity);
     await openPage("#/activity", "Your local timeline");
     await waitFor(() => expect(document.querySelectorAll(".activity-row").length).toBeGreaterThan(0));
     vi.spyOn(api, "activity").mockImplementation(never);
