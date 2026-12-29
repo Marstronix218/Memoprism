@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { requestAskFocus } from "./NowPage";
 import App from "../App";
+import { licenseApi } from "../components/AccountAccess";
 import { clearResourceCache } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { mockAgentReports, mockBrowsers, mockContextOverview, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings } from "../lib/mockData";
@@ -549,6 +550,7 @@ describe("Now without the on-device model", () => {
 
   it("shows only stored headlines, never a made-up summary, and still searches", async () => {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(licenseApi, "status").mockResolvedValue({ active: true, expiresAt: null, email: null });
     vi.spyOn(api, "captureState").mockResolvedValue({ state: "capturing", inExcludedWindow: false, label: "Capturing" });
     vi.spyOn(api, "listProjects").mockResolvedValue([
       project("p-1", "Atlas", { lastActiveAt: nowSeconds() - 120 }),

@@ -31,6 +31,14 @@ agents may read it.
 
 Testing a build someone sent you? Start with the [tester guide](TESTERS.md).
 
+## Private beta access
+
+Release builds require an invited email and one-time code before setup.
+The first activation starts a 14-day period shared across Macs. Verification
+after activation is offline. See [tester instructions](TESTERS.md) and the
+[privacy model](docs/privacy-model.md). Development and automated test builds
+with debug assertions run without an account. Never distribute those builds.
+
 ## Start a project with work you already have
 
 1. Create a project and open **Overview**. Memoprism looks for matches in
@@ -177,7 +185,7 @@ The default model is Qwen3 4B Instruct 2507 Q4_K_M (Apache-2.0, approximately
 2.5 GB). Its exact revision and SHA-256 are pinned in
 [`model/manifest.rs`](apps/desktop/src-tauri/src/model/manifest.rs). Downloads
 resume after interruption and are verified before use. The model is built in:
-Memoprism downloads it on first launch without asking, and resumes or repairs it
+Memoprism downloads it on the first activated launch without asking, and resumes or repairs it
 on later launches. **Settings** shows its status and a retry button only while it
 isn't ready.
 

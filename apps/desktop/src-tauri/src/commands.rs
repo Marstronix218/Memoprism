@@ -3550,6 +3550,58 @@ pub fn install_native_host(extension_id: String) -> AppResult<String> {
     Ok(lines.join("\n"))
 }
 
+/// A consistent SQLite snapshot, kept private and revealed locally for the user.
+#[tauri::command]
+pub async fn export_local_data(state: State<'_, AppState>) -> AppResult<String> {
+    let db = state.db.clone();
+    blocking(move || {
+        let directory = dirs::download_dir()
+            .ok_or_else(|| {
+                AppError::InvalidInput("Your Downloads folder could not be found.".into())
+            })?
+            .join("Memoprism exports");
+        let target = export_database_snapshot(&db, &directory)?;
+        #[cfg(target_os = "macos")]
+        Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(&target)
+            .spawn()?;
+        Ok(target.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+fn export_database_snapshot(db: &Database, directory: &Path) -> AppResult<PathBuf> {
+    fs::create_dir_all(directory)?;
+    if fs::symlink_metadata(directory)?.file_type().is_symlink() {
+        return Err(AppError::InvalidInput(
+            "Choose a real folder for Memoprism exports.".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    let target = directory.join(format!("memoprism-{}.sqlite3", Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(&target)?;
+    if let Err(error) = db
+        .conn()
+        .execute("VACUUM INTO ?1", [target.to_string_lossy()])
+    {
+        let _ = fs::remove_file(&target);
+        return Err(error.into());
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 pub async fn delete_all_data(state: State<'_, AppState>) -> AppResult<()> {
     // API keys stored by earlier versions live outside SQLite. Removing them
@@ -3692,6 +3744,9 @@ fn run_scheduled_profile_work(
 pub fn start_scheduler(state: Arc<AppState>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(60));
+        if !crate::license::active() {
+            return;
+        }
         let settings = match state.db.settings() {
             Ok(value) => value,
             Err(_) => continue,
@@ -5218,6 +5273,46 @@ pub async fn remove_project_tasks(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_export_is_a_consistent_private_database_copy() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let db = Database::open(directory.path().join("memoprism.sqlite3")).unwrap();
+        db.set_setting("export_test", &"saved locally").unwrap();
+        let exports = directory.path().join("exports");
+        let target = export_database_snapshot(&db, &exports).unwrap();
+        let exported = rusqlite::Connection::open(&target).unwrap();
+        assert_eq!(
+            exported
+                .query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        let copy = Database::open(&target).unwrap();
+        assert_eq!(
+            copy.get_setting::<String>("export_test")
+                .unwrap()
+                .as_deref(),
+            Some("saved locally")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(target.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        assert_ne!(target, export_database_snapshot(&db, &exports).unwrap());
+    }
     use super::*;
     use crate::models::{ActivityEvent, ActivitySource};
 

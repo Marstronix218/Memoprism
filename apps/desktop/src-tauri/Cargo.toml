@@ -31,6 +31,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "=2.8.1"
 percent-encoding = "2"
+ring = "0.17.14"
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt", "macros", "io-std"] }
 schemars = "1"
@@ -45,7 +46,7 @@ rusqlite = { version = "0.32", features = ["bundled", "chrono", "serialize"] }
 sha2 = "0.10"
 thiserror = "2"
 tiny_http = "0.12"
-# Model download only (HTTPS via rustls, no cookies, no compression).
+# Model download and explicit beta activation only (HTTPS via rustls, no cookies, no compression).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # 2.x needs a newer Tauri than the app ships with.
 tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }

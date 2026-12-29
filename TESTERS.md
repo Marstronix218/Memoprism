@@ -11,7 +11,7 @@ decides what gets built next.
 
 - A Mac with Apple Silicon (M1 or later) running macOS 26 or later. It won't
   open on Intel Macs or older versions of macOS.
-- About 3 GB of free space. On first launch Memoprism starts downloading its
+- About 3 GB of free space. After activation Memoprism starts downloading its
   on-device AI model (about 2.5 GB) without asking, so use a connection where
   that's fine.
 - About 10 minutes to set it up.
@@ -24,6 +24,19 @@ decides what gets built next.
    Settings → Privacy & Security**, scroll down, and click **Open Anyway** next
    to Memoprism. You only do this once for each version. Only do it for a copy
    you got from the person who invited you.
+
+## Activate your invitation
+
+Enter the email address you were invited with, then enter the eight-digit
+code from your inbox. It lasts ten minutes. Your free 14 days start when
+you activate the Mac app. You can check your dates at
+[Your account](https://memoprism.com/account). Reinstalling or activating
+another Mac uses the same end date. There is no automatic charge.
+
+Activation sends your email, code and a random installation ID to Memoprism.
+Activity and local AI context stay out of this request. Once the model is
+downloaded you can work offline. When access ends, you can export your local
+database or delete your data. Keep exported copies private.
 
 ## Set it up
 

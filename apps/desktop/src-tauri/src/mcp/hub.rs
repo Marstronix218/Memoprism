@@ -247,6 +247,18 @@ impl ConsentHub {
         request: WireRequest,
         writer: impl FnOnce(&WireResponse) -> io::Result<()>,
     ) -> io::Result<()> {
+        if !crate::license::active() {
+            return writer(&WireResponse {
+                v: WIRE_VERSION,
+                id: request.id,
+                outcome: WireOutcome::Error {
+                    code: WireErrorCode::Busy,
+                    message:
+                        "Memoprism beta access has ended. Open the app to review your license."
+                            .into(),
+                },
+            });
+        }
         let started = Instant::now();
         let result = self.process(&request, writer, started);
         result.map_err(|error| io::Error::other(error.to_string()))
@@ -352,6 +364,16 @@ impl ConsentHub {
         }
         let deadline = Instant::now() + self.approval_wait;
         loop {
+            if !crate::license::active() {
+                return self.write_audited(
+                    request,
+                    Some(&ask),
+                    error(WireErrorCode::Busy, "Memoprism beta access has ended."),
+                    (Some(&tracked), None),
+                    writer,
+                    started,
+                );
+            }
             // Read the revision before evaluation so decisions racing evaluation
             // cannot be lost between the database read and the wait.
             let revision = *self.revision.lock().unwrap_or_else(|e| e.into_inner());
@@ -500,6 +522,16 @@ impl ConsentHub {
                         })
                     {
                         continue;
+                    }
+                    if !crate::license::active() {
+                        return self.write_audited(
+                            request,
+                            Some(&ask),
+                            error(WireErrorCode::Busy, "Memoprism beta access has ended."),
+                            (Some(&tracked), None),
+                            writer,
+                            started,
+                        );
                     }
                     let (fresh, final_verdict) = self.verdict(request, &ask)?;
                     if final_verdict != allowed {

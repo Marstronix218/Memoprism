@@ -673,6 +673,9 @@ fn start_continuous_chrome_history(db: Arc<Database>) {
     thread::spawn(move || {
         let mut imported: HashMap<String, HistorySignature> = HashMap::new();
         loop {
+            if !crate::license::active() {
+                return;
+            }
             let capture_allowed = db
                 .settings()
                 .map(|settings| capture::capture_allowed(&settings, Utc::now().timestamp()))
@@ -736,6 +739,9 @@ fn start_editor_history_collector(db: Arc<Database>) {
         let mut observed_indexes = HashMap::new();
         let mut last_git_scan: Option<std::time::Instant> = None;
         loop {
+            if !crate::license::active() {
+                return;
+            }
             let settings = db.settings().unwrap_or_default();
             if capture::capture_allowed(&settings, Utc::now().timestamp()) {
                 if let Err(error) = import_editor_history(
@@ -1282,6 +1288,14 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
         loop {
             let settings = db.settings().unwrap_or_default();
             let now = Utc::now().timestamp();
+            if !crate::license::active() {
+                let observed_until = current
+                    .as_ref()
+                    .and_then(|event| event.ended_at)
+                    .unwrap_or(now);
+                close_open_event(&db, &mut current, observed_until);
+                return;
+            }
             let _ = db.purge_expired(now, false);
             close_after_gap(&db, &settings, &mut current, now);
             if !capture::capture_allowed(&settings, now) {

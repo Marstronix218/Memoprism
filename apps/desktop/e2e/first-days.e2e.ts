@@ -269,6 +269,8 @@ step("Projects: a suggestion that is another spelling of a project can be merged
 
 step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
   await app.open("Settings");
+  await app.see("Account and beta access");
+  await app.see("Development access");
   await app.press("Pause until I resume", "//main");
   await app.see("Resume capture", "main");
   mac.showWindow({ appName: "TextEdit", bundleId: "com.apple.TextEdit", title: "Written while paused" });

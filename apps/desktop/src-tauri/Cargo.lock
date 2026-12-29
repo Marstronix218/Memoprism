@@ -2407,6 +2407,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "percent-encoding",
+ "ring",
  "rmcp",
  "rusqlite",
  "schemars 1.2.3",

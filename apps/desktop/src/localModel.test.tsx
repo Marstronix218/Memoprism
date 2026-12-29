@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
+import { licenseApi } from "./components/AccountAccess";
 import { api } from "./lib/api";
 import { mockBrowsers, mockDashboard, mockModelInfo, mockProfile, mockSettings } from "./lib/mockData";
 import type { ModelInfo, ModelStatus } from "./types";
@@ -179,6 +180,7 @@ describe("features that need the model", () => {
 
   async function renderNowWithModel(status: ModelStatus) {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(licenseApi, "status").mockResolvedValue({ active: true, expiresAt: null, email: null });
     vi.mocked(api.modelStatus).mockResolvedValue(status);
     captureModelEvents();
     vi.spyOn(api, "settings").mockResolvedValue(structuredClone(mockSettings));

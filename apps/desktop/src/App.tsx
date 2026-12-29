@@ -100,6 +100,7 @@ import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseActivity
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
+import { AccountAccess, AccountSettings } from "./components/AccountAccess";
 import type {
   ActivityEvent,
   BrowserProfile,
@@ -147,6 +148,10 @@ const ACTIVITY_PAGE_SIZE = 100;
 const TIMELINE_REFRESH_MS = 30_000;
 
 function App() {
+  return <AccountAccess><ActivatedApp /></AccountAccess>;
+}
+
+function ActivatedApp() {
   const [setupComplete, setSetupComplete] = useState(
     () => localStorage.getItem("memoprism.setup-complete") === "true",
   );
@@ -1415,6 +1420,7 @@ function SettingsPage() {
             </SettingsGroup>
 
             <SettingsGroup id="advanced">
+              <AccountSettings />
               <ModelStatusPanel />
               <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 
