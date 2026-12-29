@@ -48,7 +48,7 @@ export function SegmentCard({ segment, open, onToggle }: { segment: ScreenSegmen
 
 /** Prototype: what the local model made of the focused windows' text. */
 export function ScreenContextView() {
-  const resource = useResource(() => api.screenContext(), []);
+  const resource = useResource(() => api.screenContext(), [], undefined, { dropWithdrawn: true });
   const { reload } = resource;
   // New readings and summaries arrive in the background; keep the view current.
   useEffect(() => {

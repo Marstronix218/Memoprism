@@ -56,6 +56,20 @@ const BROWSERS: &[(&str, Marker)] = &[
     ("com.kagi.kagimacos", Marker::Nothing),
 ];
 
+/// Whether the browser named `app` says if a window is private once macOS
+/// allows Memoprism to ask, so that windows without a title mean it did not
+/// answer. Arc is left out: it also withholds them for another window.
+pub(crate) fn answers_when_allowed(app: &str) -> bool {
+    [
+        "google chrome",
+        "brave browser",
+        "microsoft edge",
+        "vivaldi",
+        "opera",
+    ]
+    .contains(&app.to_lowercase().as_str())
+}
+
 /// Firefox's localized "Private Browsing" title suffixes. On macOS Firefox
 /// joins title parts with " — " and ends a private window's title with this.
 const FIREFOX_PRIVATE_TITLES: &[&str] = &["— Private Browsing", "— プライベートブラウジング"];
@@ -155,7 +169,17 @@ fn classify_front_window(
             }
         }
         Marker::Mode => {
-            format!("tell application id \"{bundle_id}\" to get mode of front window")
+            // Both are read from the same window, whatever comes to the front.
+            format!(
+                "tell application id \"{bundle_id}\"\n\
+                 set shown to front window\n\
+                 set answer to (mode of shown) as text\n\
+                 try\n\
+                 set answer to answer & linefeed & (title of shown)\n\
+                 end try\n\
+                 return answer\n\
+                 end tell"
+            )
         }
         Marker::ModeOfAll => format!(
             "tell application id \"{bundle_id}\"\n\
@@ -173,9 +197,32 @@ fn classify_front_window(
     }
 }
 
-/// The privacy of the frontmost window of the app `bundle_id`.
-pub(crate) fn front_window_privacy(bundle_id: Option<&str>, title: Option<&str>) -> WindowPrivacy {
-    classify_front_window(bundle_id, title, run_script)
+/// The privacy of the frontmost window of the app `bundle_id`, and the title
+/// the browser itself gives a normal one: Chromium browsers often leave it out
+/// of what Accessibility reads (`title`).
+pub(crate) fn front_window(
+    bundle_id: Option<&str>,
+    title: Option<&str>,
+) -> (WindowPrivacy, Option<String>) {
+    read_front_window(bundle_id, title, run_script)
+}
+
+fn read_front_window(
+    bundle_id: Option<&str>,
+    title: Option<&str>,
+    ask: impl FnOnce(&str) -> Option<String>,
+) -> (WindowPrivacy, Option<String>) {
+    let mut own_title = None;
+    let privacy = classify_front_window(bundle_id, title, |script| {
+        let answer = ask(script)?;
+        let (mode, title) = answer.split_once('\n').unwrap_or((&answer, ""));
+        own_title = Some(title.trim().to_string()).filter(|title| !title.is_empty());
+        Some(mode.to_string())
+    });
+    (
+        privacy,
+        own_title.filter(|_| privacy == WindowPrivacy::Normal),
+    )
 }
 
 /// Whether a window of the app `bundle_id` may be private with nothing in its
@@ -249,6 +296,24 @@ mod tests {
             assert_eq!(classify("incognito"), WindowPrivacy::Private, "{id}");
             assert_eq!(classify("normal"), WindowPrivacy::Normal, "{id}");
         }
+    }
+
+    #[test]
+    fn only_a_normal_window_gives_its_own_title() {
+        let chrome = Some("com.google.Chrome");
+        let read = |answer: &'static str| read_front_window(chrome, None, answers(answer));
+        assert_eq!(
+            read("normal\nInbox - Mail"),
+            (WindowPrivacy::Normal, Some("Inbox - Mail".into()))
+        );
+        assert_eq!(read("normal"), (WindowPrivacy::Normal, None));
+        assert_eq!(read("normal\n"), (WindowPrivacy::Normal, None));
+        assert_eq!(read("incognito\nSecret"), (WindowPrivacy::Private, None));
+        assert_eq!(read("\nSecret"), (WindowPrivacy::Unknown, None));
+        assert_eq!(
+            read_front_window(chrome, None, |_| None),
+            (WindowPrivacy::Unknown, None)
+        );
     }
 
     #[test]

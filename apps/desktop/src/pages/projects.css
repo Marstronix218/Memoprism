@@ -107,8 +107,10 @@
 .project-tabs a.active { color: var(--text); border-bottom-color: var(--accent); }
 
 /* Overview ------------------------------------------------------------------ */
-.project-overview .project-ask { margin-bottom: var(--space-8); }
-.project-ask-scope { margin: 0; font-size: var(--text-xs); }
+/* One line: the project is named above it. */
+.project-ask .now-ask-form { display: flex; align-items: flex-end; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
+.project-ask .now-ask-form textarea { align-self: center; flex: 1; min-width: 0; font-size: var(--text-md); }
+.project-ask .now-ask-bar { flex: none; margin: 0; }
 .project-ask-result { margin-top: var(--space-4); }
 .project-ask-question { margin: 0 0 var(--space-2); color: var(--text); font-weight: var(--weight-medium); }
 .overview-section { margin-top: var(--space-8); }
@@ -131,9 +133,6 @@
 .overview-claim small, .overview-resource small { display: block; margin-top: 2px; overflow-wrap: anywhere; color: var(--text-3); font-size: var(--text-xs); }
 .overview-resource code, .overview-resource span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .evidence-links { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
-.overview-objective { padding-top: var(--space-3); }
-.overview-objective > p { max-width: 700px; margin: 0; color: var(--text); font-size: var(--text-md); line-height: var(--leading-relaxed); }
-.overview-objective > small { display: block; margin-top: var(--space-1); color: var(--text-3); font-size: var(--text-xs); }
 .overview-add { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); padding: var(--space-3) 0; }
 .overview-add > :first-child { flex: 1 1 260px; }
 .overview-add .now-error { flex-basis: 100%; }

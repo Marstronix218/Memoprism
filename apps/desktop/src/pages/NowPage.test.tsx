@@ -224,7 +224,7 @@ describe("Now layout", () => {
 
     expect(screen.queryByText("Where you left off")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Context for your AI" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /Recent decisions|Still open|Current objective/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Recent decisions|Pending work|Current objective/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Recent work" })).not.toBeInTheDocument();
     expect(api.dashboard).not.toHaveBeenCalled();
   });
@@ -442,22 +442,32 @@ describe("Now: needs your attention", () => {
     expect(screen.queryByRole("heading", { name: "Needs your attention" })).not.toBeInTheDocument();
   });
 
-  it("asks one possible outcome by name, counts several, and drops one whose project left the list", async () => {
+  it("asks only the question on offer, by name, and none about a project that left the list", async () => {
     const [review] = (await api.projectsProgress("7d")).reviews;
     const progress = async (...projectIds: string[]) => ({ ...(await previewProgress), reviews: projectIds.map((projectId, index) => ({ ...review, id: `r${index}`, projectId })) });
     const previewProgress = api.projectsProgress("7d");
     const load = vi.spyOn(api, "projectsProgress").mockResolvedValue(await progress("prj_atlas", "prj_gone"));
+    const offer = vi.spyOn(api, "offerProgressReview").mockResolvedValue({ reviewId: "r0" });
     const first = await renderNow();
     const link = await screen.findByRole("link", { name: "Review: Atlas: Is the case study draft finished?" });
     expect(link).toHaveAttribute("href", "#/projects/prj_atlas");
     first.unmount();
     clearResourceCache();
     load.mockResolvedValue(await progress("prj_atlas", "prj_quiet"));
+    offer.mockResolvedValue({ reviewId: "r1" });
+    const second = await renderNow();
+    expect(await screen.findByRole("link", { name: "Review: Quiet: Is the case study draft finished?" })).toHaveAttribute("href", "#/projects/prj_quiet");
+    expect(screen.getAllByRole("link", { name: /^Review: .+\?$/ })).toHaveLength(1);
+    second.unmount();
+    clearResourceCache();
+    load.mockResolvedValue(await progress("prj_atlas", "prj_gone"));
     await renderNow();
-    expect(await screen.findByRole("link", { name: "Review: 2 possible project updates to check" })).toHaveAttribute("href", "#/projects");
+    await waitFor(() => expect(offer).toHaveBeenCalledTimes(3));
+    await act(async () => {});
+    expect(screen.queryByRole("link", { name: /^Review: .+\?$/ })).not.toBeInTheDocument();
   });
 
-  it("shows a project's next open item, and keeps the projects when progress can't load", async () => {
+  it("shows a project's pending item, and keeps the projects when progress can't load", async () => {
     vi.mocked(api.listProjects).mockResolvedValue([project("prj_portfolio", "Portfolio Website", { lastActiveAt: nowSeconds() - 600 })]);
     const first = await renderNow();
     expect(await within(section("Continue working")).findByText("Client approval of the case study")).toBeVisible();
@@ -466,8 +476,8 @@ describe("Now: needs your attention", () => {
     vi.spyOn(api, "projectsProgress").mockRejectedValue(new Error("Busy"));
     await renderNow();
     expect(await within(section("Continue working")).findByText("Portfolio Website")).toBeVisible();
-    expect(await within(section("Continue working")).findByRole("alert")).toHaveTextContent("Couldn't check for next steps and updates to review: Busy");
-    expect(screen.queryByText("Still open:")).not.toBeInTheDocument();
+    expect(await within(section("Continue working")).findByRole("alert")).toHaveTextContent("Couldn't check for pending work and updates to review: Busy");
+    expect(screen.queryByText("Pending:")).not.toBeInTheDocument();
   });
 
   it("lists AI app requests, suggested projects, memory conflicts and last week's AI app updates, each linking to where to act", async () => {
@@ -1264,7 +1274,7 @@ describe("Now labs prediction", () => {
   });
 });
 
-describe("Now: keeping next steps and updates current", () => {
+describe("Now: keeping pending work and updates current", () => {
   const UNMATCHED = "Memoprism couldn't match your latest activity to your projects, so these figures may be out of date. Try again.";
   const REVIEW = "Review: Atlas: Is the case study draft finished?";
   let base: ProjectsProgress;
@@ -1282,6 +1292,7 @@ describe("Now: keeping next steps and updates current", () => {
     vi.spyOn(api, "listProjects").mockResolvedValue([project("prj_atlas", "Atlas", { lastActiveAt: nowSeconds() - 600 })]);
     base = await api.projectsProgress("7d");
     load = vi.spyOn(api, "projectsProgress").mockResolvedValue(quiet());
+    vi.spyOn(api, "offerProgressReview").mockResolvedValue({ reviewId: base.reviews[0].id });
   });
   const loaded = async () => {
     await renderNow();
@@ -1354,7 +1365,7 @@ describe("Now: keeping next steps and updates current", () => {
     load.mockRejectedValue(new Error(UNMATCHED));
     fireEvent.focus(window);
     const alert = await within(section("Continue working")).findByRole("alert");
-    expect(alert).toHaveTextContent("Couldn't check for next steps and updates to review: Memoprism couldn't match your latest activity to your projects.");
+    expect(alert).toHaveTextContent("Couldn't check for pending work and updates to review: Memoprism couldn't match your latest activity to your projects.");
     expect(screen.queryByText("Send the invoice")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: REVIEW })).not.toBeInTheDocument();
     expect(within(section("Continue working")).getByText("Atlas")).toBeVisible();

@@ -752,19 +752,15 @@ function ThreadReview() {
 }
 
 /**
- * All projects' "Unassigned work": local topic threads that belong to no project,
- * with their evidence. Topic threads carry no work-session id, so there is no
+ * "Unassigned work" on Projects while no project is active: local topic threads,
+ * with their evidence. Topics are only built then (work_threads.rs). Topic threads carry no work-session id, so there is no
  * "Assign to project" here until the backend exposes one.
  */
 function UnassignedWork() {
   const [range, setRange] = useState<RangeKey>("7d");
   const resource = useResource(() => api.dashboard(range), [range], `dashboard:${range}`);
   const [selectedId, setSelectedId] = useState<string>();
-  const allThreads = resource.data ? deriveThreads(resource.data) : [];
-  const threads = allThreads.filter((thread) => thread.origin === "topic");
-  // Topics are only built while there is no active project (work_threads.rs), so
-  // an empty list never means that everything belongs to a project.
-  const hasProjects = allThreads.some((thread) => thread.origin === "project");
+  const threads = resource.data ? deriveThreads(resource.data).filter((thread) => thread.origin === "topic") : [];
   return (
     <section className="projects-section unassigned-work" aria-labelledby="unassigned-title">
       <div className="projects-section-head">
@@ -803,9 +799,7 @@ function UnassignedWork() {
           </ul>
         ) : (
           <p className="projects-empty">
-            {hasProjects
-              ? "Memoprism only lists topics here while you have no active projects. Some activity may still not belong to one. "
-              : `No topic had enough activity in the last ${range === "7d" ? 7 : 30} days to list here. `}
+            No topic had enough activity in the last {range === "7d" ? 7 : 30} days to list here.{" "}
             <a className="now-link" href="#/activity">See everything recorded</a>
           </p>
         )}
@@ -844,14 +838,14 @@ function ActivityPage({ at }: { at?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked]);
   // Results carry the day they were asked for, so one day's rows never show under another's date.
-  const resource = useResource(async () => ({ day: selectedDay, events: await api.activity(range) }), [range, selectedDay]);
+  const resource = useResource(async () => ({ day: selectedDay, events: await api.activity(range) }), [range, selectedDay], undefined, { dropWithdrawn: true });
   const events = resource.data?.day === selectedDay ? resource.data.events : undefined;
   const summary = useResource(() => api.dashboard(attentionRange), [attentionRange], `dashboard:${attentionRange}`);
   const filtered = useMemo(
     () => events?.filter((event) => `${event.appName} ${event.windowTitle} ${event.pageTitle} ${event.searchQuery} ${event.topic}`.toLowerCase().includes(query.toLowerCase())),
     [events, query],
   );
-  const screen = useResource(async () => ({ day: selectedDay, segments: (await api.screenContext(range)).segments }), [range, selectedDay]);
+  const screen = useResource(async () => ({ day: selectedDay, segments: (await api.screenContext(range)).segments }), [range, selectedDay], undefined, { dropWithdrawn: true });
   const daySegments = screen.data?.day === selectedDay ? screen.data.segments : undefined;
   // The collectors keep writing in the background; keep the open timeline current.
   useAutoRefresh(() => {

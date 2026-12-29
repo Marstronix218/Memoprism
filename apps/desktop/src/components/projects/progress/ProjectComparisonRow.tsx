@@ -4,7 +4,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { useProjectsView } from "../../../hooks/useProjectProgress";
 import { useNow } from "../../../lib/activityDetails";
 import {
-  dayLabel, deliverableSegments, deliverableTone, differenceLabel, dueLabel, readableDuration, segmentsText, workTypeSegments, type ProgressMode,
+  appsUsed, dayLabel, deliverableSegments, deliverableTone, differenceLabel, dueLabel, readableDuration, segmentsText, workFact, workTypeSegments, type ProgressMode,
 } from "../../../lib/progressFormat";
 import { projectHref } from "../../../lib/routes";
 import { ProjectBriefPanel } from "../../../pages/NowPage";
@@ -62,9 +62,12 @@ export function ProjectComparisonRow({ project, progress, comparison, loading, e
   };
   const state = progress?.state;
   const StateIcon = state && STATE_ICONS[state.kind];
-  // The state has its own item and source; the next one to do may be another.
+  // The state has its own item and source; the first pending one may be another.
   const next = progress?.next && progress.next.text !== state?.detail ? progress.next : undefined;
-  const change = progress?.change;
+  // That something was worked on is no change; the time and the last thing seen say more.
+  const change = progress?.change?.source === "observed" ? undefined : progress?.change;
+  const work = progress && (workFact(progress) ?? appsUsed(progress));
+  const seen = progress?.last;
 
   return (
     <li ref={row} className={`compare-row${expanded ? " is-expanded" : ""}`}>
@@ -77,22 +80,27 @@ export function ProjectComparisonRow({ project, progress, comparison, loading, e
           {comparison && progress ? <Time progress={progress} comparison={comparison} /> : <span className="progress-quiet">{loading ? "Adding up…" : "Time not available"}</span>}
         </div>
         <div className="compare-change">
-          <span className="compare-label">What changed</span>
+          <span className="compare-label">Recent work</span>
           {change
             ? <><span className="clamp" title={change.text}>{change.text}</span><Source label={change.sourceLabel} when={dayLabel(change.at, now)} /></>
-            : comparison && progress ? <span className="progress-quiet">No change recorded</span>
+            : work ? <span className="clamp" title={work}>{work}</span>
+            : comparison && progress ? progress.seconds === 0 && <span className="progress-quiet">No change recorded</span>
             : project.latestHeadline && <span className="clamp">{project.latestHeadline}</span>}
         </div>
         <div className="compare-state">
           <span className="compare-label">Where it stands</span>
           {comparison?.outdated && <span className="progress-quiet">Can't be checked right now</span>}
-          {state && StateIcon && (
+          {state?.kind === "recorded" && change && work && <span className="clamp">{work}</span>}
+          {state && StateIcon && !(state.kind === "recorded" && (work || seen)) && (
             <>
               <span className={`work-state is-${state.kind}`}><StateIcon size={15} aria-hidden="true" />{state.label}{progress && progress.openCount > 1 && <small>{progress.openCount} open</small>}</span>
               {state.detail && <span className="clamp compare-next" title={state.detail}>{state.detail}</span>}
               {state.sourceLabel && <Source label={state.sourceLabel} when={state.at ? dayLabel(state.at, now) : undefined} />}
-              {next && <span className="clamp compare-next" title={next.text}>Next: {next.text}{next.dueOn && ` · ${next.overdue ? "past due" : "due"} ${dueLabel(next.dueOn)}`}</span>}
+              {next && <><span className="clamp compare-next" title={next.text}>Pending: {next.text}{next.dueOn && ` · ${next.overdue ? "past due" : "due"} ${dueLabel(next.dueOn)}`}</span><Source label={next.sourceLabel} when={dayLabel(next.at, now)} /></>}
             </>
+          )}
+          {seen && (!state || state.kind === "recorded" || state.kind === "no_activity") && (
+            <><span className="clamp" title={seen.label}>Last {seen.verb} {seen.label}</span><Source label={seen.app} when={dayLabel(seen.at, now)} /></>
           )}
         </div>
         <div className="compare-actions">
@@ -156,7 +164,7 @@ function Pieces({ progress, comparison }: { progress: ProjectProgressRow; compar
           <dd aria-hidden="true">{readableDuration(item.seconds)}</dd>
           <dd className="compare-piece-note">
             {item.change && <span>{item.change.text} <small>({item.change.sourceLabel} · {dayLabel(item.change.at)})</small></span>}
-            {item.openIssue && <span>Open: {item.openIssue.text} <small>({item.openIssue.sourceLabel})</small></span>}
+            {item.openIssue && <span>Pending: {item.openIssue.text} <small>({item.openIssue.sourceLabel} · {dayLabel(item.openIssue.at)})</small></span>}
           </dd>
         </div>
       ))}

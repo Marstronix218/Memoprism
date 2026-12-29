@@ -901,14 +901,30 @@ export interface ProjectEvidenceBasis {
   samples: string[];
 }
 
+/** The last thing worked on that is worth going back to: what was seen, never what it was for. Mirrors `intelligence::artifact`. */
+export interface LastArtifact {
+  label: string;
+  app: string;
+  at: number;
+  /** `edited` only for a recorded save or commit. */
+  verb: "viewed" | "edited";
+  /** Only a recorded page that may be opened again. */
+  url: string | null;
+  /** Whether `app` may be opened by name. */
+  canOpenApp: boolean;
+}
+
 /** What Memoprism understands about one project; absent parts have no supporting data. */
 export interface ProjectUnderstanding {
   project: ProjectIdentity;
   lastActiveAt?: number;
+  /** From everything retained, whatever period is on screen. */
+  lastArtifact?: LastArtifact | null;
   /** Deterministic recap of the last meaningful session. */
   recap?: UnderstandingStatement;
   /** Validated model narrative; always inferred. */
   narrative?: UnderstandingStatement;
+  /** Only one the user wrote or confirmed. */
   objective?: UnderstandingItem;
   /** Current decisions and constraints, user-confirmed first. */
   decisions: UnderstandingItem[];
@@ -981,6 +997,8 @@ export interface ProjectMemoryItem {
   ruledOut?: string | null;
   /** When the user changed their mind about it; kept in the app, never sent to an AI app. */
   changedAt?: number | null;
+  /** An earlier guess at an objective or open item. Kept only so it can be deleted; never shown as current. */
+  retired?: boolean;
   evidence: MemoryEvidenceRef[];
 }
 
@@ -1043,6 +1061,8 @@ export interface ProjectContext {
   /** Long-form Markdown. */
   about: string;
   objective: string;
+  /** One the user confirmed in memory, in force while `objective` is empty. */
+  confirmedObjective?: string;
   /** Markdown, delivered to agents as user-authored project instructions. */
   instructions: string;
   /** Optimistic concurrency token for `save_project_user_context`. */
@@ -1213,6 +1233,8 @@ export interface ProgressCoverage {
   comparisonNote: string | null;
   /** Window titles are missing: Accessibility permission is likely off. */
   titlesMissing: boolean;
+  /** Browsers whose recent windows mostly have no title: Automation permission is likely off. */
+  untitledBrowsers: string[];
 }
 
 export interface ProgressFact {
@@ -1265,6 +1287,10 @@ export interface DeliverableRow {
   renamed: boolean;
   /** Why this is a deliverable. */
   why: string[];
+  /** Apps its time in the period was recorded in, most time first. */
+  apps: string[];
+  /** Different versions ("v2", "v3") seen in the period; 0 when titles name none. */
+  versions: number;
   lastAt: number | null;
   change: ProgressFact | null;
   openIssue: ProgressOpenItem | null;
@@ -1279,6 +1305,8 @@ export interface ProjectProgressRow {
   workTypes: WorkTypeTime[];
   deliverables: DeliverableRow[];
   lastAt: number | null;
+  /** From everything retained, whatever period is on screen. */
+  last: LastArtifact | null;
   change: ProgressFact | null;
   state: ProjectWorkState | null;
   next: ProgressOpenItem | null;
@@ -1290,7 +1318,7 @@ export interface ReviewCandidate {
   id: string;
   projectId: string;
   /** `recheck`: newer evidence disagrees with an outcome the user confirmed. */
-  kind: "finished" | "guessed" | "recheck";
+  kind: "finished" | "recheck";
   question: string;
   /** The outcome a Yes records; editable. */
   text: string;
@@ -1300,6 +1328,11 @@ export interface ReviewCandidate {
   evidence: EvidenceSource[];
   /** Open items on the same subject; only `sameTask` ones are preselected. */
   closes: { id: string; text: string; sameTask: boolean }[];
+}
+
+/** The one question that may be shown without being asked for, if any. The rest wait in the full list. */
+export interface ReviewOffer {
+  reviewId: string | null;
 }
 
 export type ReviewDecisionKind = "confirmed" | "dismissed" | "still_working";
@@ -1404,6 +1437,8 @@ export interface ProjectProgressDetail {
   /** Newest first. */
   blocks: TimeBlock[];
   outcomes: ProgressFact[];
+  /** Everything the user confirmed as finished, whatever the range, with a word where something newer disagrees. Newest first. */
+  confirmed: ProgressFact[];
   open: ProgressOpenItem[];
   reviews: ReviewCandidate[];
   decisions: ReviewDecision[];

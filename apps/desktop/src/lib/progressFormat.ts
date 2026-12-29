@@ -1,5 +1,5 @@
 /** Words and figures for project progress. Seconds stay exact; rounding happens only here. */
-import type { DeliverableRow, ProgressCoverage, ProgressFact, ProgressPeriod, ProgressRange, ProjectProgressRow, TimeBlock, WorkType } from "../types";
+import type { DeliverableRow, ProgressCoverage, ProgressFact, ProgressPeriod, ProgressRange, ProjectProgressRow, ReviewCandidate, TimeBlock, WorkType } from "../types";
 
 export type ProgressMode = "workType" | "deliverable" | "compare";
 export type ProgressSort = "time" | "recent";
@@ -140,7 +140,7 @@ export function count(value: number, one: string, many = `${one}s`): string {
   return `${value} ${value === 1 ? one : many}`;
 }
 
-function listed(items: string[]): string {
+export function listed(items: string[]): string {
   return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
@@ -156,6 +156,49 @@ export function gapNotes(coverage: ProgressCoverage, period: ProgressPeriod): st
   if (empty.length > 4) notes.push(`Nothing was recorded on ${empty.length} earlier days.`);
   else if (empty.length) notes.push(`Nothing was recorded on ${listed(empty.map((day) => dates.format(date(day))))}.`);
   return notes;
+}
+
+/* What is known about the work --------------------------------------------- */
+
+const NUMBERS = ["two", "three", "four", "five", "six", "seven", "eight", "nine"];
+
+/** "Pricing · 1h 30m across two Figma versions". Apps and versions nobody recorded are left out. */
+export function workFact({ deliverables }: Pick<ProjectProgressRow, "deliverables">): string | undefined {
+  const top = deliverables.find((item) => item.id !== null && item.seconds > 0);
+  if (!top) return undefined;
+  const { apps, versions } = top;
+  const how = versions > 1
+    // Several apps don't say which of them the versions were in.
+    ? ` across ${NUMBERS[versions - 2] ?? versions}${apps.length === 1 ? ` ${apps[0]}` : ""} versions`
+    : apps.length ? ` in ${listed(apps.slice(0, 2))}` : "";
+  return `${top.name} · ${readableDuration(top.seconds)}${how}`;
+}
+
+/** The same thing in other words, for telling whether two sources mean one item. */
+export function wordKey(text: string): string {
+  return text.normalize("NFKC").toLocaleLowerCase().replace(/[\s.。!?！？]+/g, " ").trim();
+}
+
+/** What the user confirmed, apart from what was only reported or recorded. A guess is neither. */
+export function splitOutcomes(outcomes: ProgressFact[]): { confirmed: ProgressFact[]; reported: ProgressFact[] } {
+  return {
+    confirmed: outcomes.filter((fact) => fact.source === "user_confirmed"),
+    reported: outcomes.filter((fact) => fact.source !== "user_confirmed" && fact.source !== "inferred"),
+  };
+}
+
+/** "Worked in Figma and Chrome", for time that no deliverable explains. */
+export function appsUsed({ deliverables }: Pick<ProjectProgressRow, "deliverables">): string | undefined {
+  const top = [...deliverables].sort((a, b) => b.seconds - a.seconds).find((item) => item.seconds > 0 && item.apps.length > 0);
+  return top && `Worked in ${listed(top.apps.slice(0, 2))}`;
+}
+
+/** What a Yes changes, so it can be weighed before opening the question. */
+export function reviewConsequence(review: ReviewCandidate): string {
+  const settled = review.closes.filter((item) => item.sameTask).map((item) => `“${item.text}”`);
+  return review.kind === "recheck"
+    ? `Yes keeps “${review.text}” in confirmed progress.`
+    : `Yes adds “${review.text}” to confirmed progress${settled.length ? ` and marks ${listed(settled)} as done` : ""}.`;
 }
 
 /* Bars ---------------------------------------------------------------------- */

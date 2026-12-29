@@ -988,6 +988,16 @@ pub fn request_accessibility_permission(state: State<'_, AppState>) -> bool {
         .unwrap_or(false)
 }
 
+/// Where macOS lists the browsers Memoprism may ask whether a window is private.
+#[tauri::command]
+pub fn open_automation_settings() -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
+        .spawn()?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn set_browser_profiles(profile_ids: Vec<String>, state: State<'_, AppState>) -> AppResult<()> {
     let available = available_profile_ids(&state.db)?;
@@ -5121,6 +5131,23 @@ pub async fn undo_progress_review(
 ) -> AppResult<()> {
     project_write(&state, move |db| {
         progress::review::undo(db, &decision_id, Utc::now().timestamp())
+    })
+    .await
+}
+
+/// The one question the app may bring up by itself now, at most two a day.
+#[tauri::command]
+pub async fn offer_progress_review(
+    state: State<'_, AppState>,
+) -> AppResult<progress::prompts::Offer> {
+    progress_read(&state, progress::prompts::offer).await
+}
+
+/// "Not now": the question stays in the list and is not brought up again.
+#[tauri::command]
+pub async fn hide_progress_review(review_id: String, state: State<'_, AppState>) -> AppResult<()> {
+    progress_read(&state, move |db, now| {
+        progress::prompts::hide(db, &review_id, now)
     })
     .await
 }

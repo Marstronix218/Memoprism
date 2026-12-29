@@ -236,7 +236,9 @@ describe("All projects", () => {
     expect(screen.queryByText("Thesis Draft 2025")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Archived/ }));
     expect(screen.getByText("Thesis Draft 2025")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Unassigned work" })).toBeInTheDocument();
+    // Time outside any project is assigned from the total.
+    expect(await screen.findByRole("button", { name: "See and assign" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Unassigned work" })).not.toBeInTheDocument();
   });
 
   it("adds a suggested project", async () => {
@@ -407,10 +409,11 @@ describe("project overview", () => {
     expect(button.compareDocumentPosition(screen.getByText(/Reading this project/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("links a guess to its evidence, and says where same-named pages lead without their query", async () => {
+  it("links a guessed decision to its evidence, and says where same-named pages lead without their query", async () => {
     const at = now() - 90 * 60;
     const understanding = structuredClone(mockProjectUnderstanding("Memoprism implementation")!);
-    understanding.open[0].sources = [{ label: "Xcode: Permissions.swift", at }];
+    understanding.decisions[0].provenance = "inferred";
+    understanding.decisions[0].sources = [{ label: "Xcode: Permissions.swift", at }];
     understanding.resources = ["one", "two"].map((page) => ({ kind: "site" as const, label: "Sign in", detail: "example.com", url: `https://example.com/${page}?token=secret`, count: 1, lastAt: at }));
     vi.spyOn(api, "projectUnderstanding").mockResolvedValue(understanding);
     await renderRoute("#/projects/prj_memoprism");
@@ -662,12 +665,12 @@ describe("AI context brief: what is left out", () => {
     vi.mocked(api.projectBrief).mockRestore();
     await renderRoute("#/projects/prj_memoprism");
     fireEvent.click(await screen.findByRole("button", { name: "Prepare an AI brief" }));
-    await waitFor(() => expect(text()).toContain("Accessibility permission prompt"));
+    await waitFor(() => expect(text()).toContain("Test permissions on a clean Mac"));
     const copy = screen.getByRole("button", { name: "Copy brief" });
     await waitFor(() => expect(copy).toBeEnabled());
-    fireEvent.click(screen.getByRole("checkbox", { name: "Still open" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Pending work" }));
     expect(copy).toBeDisabled();
-    await waitFor(() => expect(text()).not.toContain("Accessibility permission prompt"));
+    await waitFor(() => expect(text()).not.toContain("Test permissions on a clean Mac"));
     await waitFor(() => expect(copy).toBeEnabled());
   });
 

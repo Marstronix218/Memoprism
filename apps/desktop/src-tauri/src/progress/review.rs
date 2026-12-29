@@ -37,8 +37,6 @@ use crate::{
 pub(crate) enum CandidateKind {
     /// A known task, work on it and then its exported file.
     Finished,
-    /// Project memory holds a guessed completion nobody confirmed.
-    Guessed,
     /// Newer evidence disagrees with an outcome the user confirmed.
     Recheck,
 }
@@ -119,8 +117,7 @@ pub(crate) struct ReviewDecision {
     pub decided_at: i64,
 }
 
-/// Every open question, newest evidence first. Independent of the period on
-/// screen, which shows [`MAX_CANDIDATES`].
+/// Every open question, newest evidence first, whatever period is on screen.
 pub(super) fn candidates(
     db: &Database,
     projects: &[ProjectRef],
@@ -138,8 +135,6 @@ pub(super) fn candidates(
         .map(|found| found.candidate)
         .collect())
 }
-
-pub(crate) const MAX_CANDIDATES: usize = 12;
 
 pub(crate) fn answer(
     db: &Database,
@@ -473,8 +468,21 @@ struct Prior {
     /// When something disagreed with this confirmation whose evidence is gone
     /// since. Without it, removing a list would make a doubt a claim again.
     withheld: Option<i64>,
+    /// The same for what was only guessed ([`MemoryItem::is_retired_guess`]):
+    /// it holds the outcome back as well, but nobody is asked about it.
+    guessed: Option<i64>,
     /// The answer on the same subject that this one replaced.
     previous: Option<Box<Saved>>,
+}
+
+impl Prior {
+    fn since(&mut self, guessed: bool) -> &mut Option<i64> {
+        if guessed {
+            &mut self.guessed
+        } else {
+            &mut self.withheld
+        }
+    }
 }
 
 /// An answer, without the project and subject it is stored under.
@@ -510,10 +518,11 @@ impl Saved {
     }
 
     /// Remembers that something disagreed at `at`, if that is news to it.
-    fn withhold(&mut self, at: i64) {
+    fn withhold(&mut self, at: i64, guessed: bool) {
         if at > self.decided_at {
             let prior = self.prior.get_or_insert_default();
-            prior.withheld = prior.withheld.max(Some(at));
+            let since = prior.since(guessed);
+            *since = (*since).max(Some(at));
         }
     }
 
@@ -713,7 +722,7 @@ pub(super) fn withhold_in(
     // Every version it is newer than: undo can bring an earlier one back.
     rewrite(conn, |saved| {
         if let Some(at) = saved.confirms().and_then(|item| since.get(item)) {
-            saved.withhold(*at);
+            saved.withhold(*at, false);
         }
         Ok(())
     })
@@ -728,10 +737,13 @@ struct Dispute {
     source: Source,
     /// It holds the answer back because it was left open, not for its date.
     left_open: bool,
+    /// Only a guess says so.
+    guessed: bool,
 }
 
 enum Source {
-    Item(String),
+    /// An item, with what finds the tombstone of it.
+    Item(String, [String; 3]),
     /// A report, and which of its open items.
     Report(String, String),
 }
@@ -739,7 +751,7 @@ enum Source {
 impl Source {
     fn is_gone(&self, conn: &Connection) -> AppResult<bool> {
         Ok(match self {
-            Self::Item(id) => !conn
+            Self::Item(id, _) => !conn
                 .prepare_cached("SELECT 1 FROM project_memory_items WHERE id=?1")?
                 .exists([id])?,
             Self::Report(id, text) => {
@@ -754,6 +766,28 @@ impl Source {
             }
         })
     }
+
+    /// Deleted by the user, who then has nothing left to resolve. Retention
+    /// and the like leave no tombstone.
+    fn is_forgotten(&self, conn: &Connection) -> AppResult<bool> {
+        let Self::Item(_, [project, kind, words]) = self else {
+            return Ok(false);
+        };
+        Ok(conn
+            .prepare_cached(
+                "SELECT 1 FROM project_memory_tombstones
+                 WHERE project_key=?1 AND kind=?2 AND dedupe_key=?3",
+            )?
+            .exists([project, kind, &tombstone_of(conn, words)?])?)
+    }
+}
+
+/// How a memory item is remembered as deleted.
+fn tombstone_of(conn: &Connection, words: &str) -> AppResult<String> {
+    Ok(memory_store::hashed_key(
+        &memory_store::tombstone_secret(conn)?,
+        words,
+    ))
 }
 
 /// Runs `change`, which may delete open items and reports for whatever
@@ -785,30 +819,40 @@ pub(crate) fn keeping_doubts<T>(
 fn withhold_gone(conn: &Connection, disputes: &[Dispute]) -> AppResult<()> {
     let mut gone = Vec::new();
     for dispute in disputes {
-        if dispute.source.is_gone(conn)? {
+        if dispute.source.is_gone(conn)?
+            && !(dispute.guessed && dispute.source.is_forgotten(conn)?)
+        {
             gone.push(dispute);
         }
     }
     if gone.is_empty() {
         return Ok(());
     }
-    // What still says the same disagrees for itself, and can be resolved.
+    // What still says the same disagrees for itself, and can be resolved. A
+    // guess that is left does not speak for the agent whose report went.
     let left = disputes_in(conn)?;
     let said = |dispute: &Dispute| {
-        left.iter()
-            .any(|it| it.answer == dispute.answer && it.words == dispute.words)
+        left.iter().any(|it| {
+            it.answer == dispute.answer
+                && it.words == dispute.words
+                && (dispute.guessed || !it.guessed)
+        })
     };
-    let mut since: HashMap<&str, i64> = HashMap::new();
+    let mut since: HashMap<(&str, bool), i64> = HashMap::new();
     for dispute in gone.into_iter().filter(|dispute| !said(dispute)) {
-        let at = since.entry(&dispute.answer).or_insert(dispute.at);
+        let at = since
+            .entry((&dispute.answer, dispute.guessed))
+            .or_insert(dispute.at);
         *at = dispute.at.max(*at);
     }
     if since.is_empty() {
         return Ok(());
     }
     rewrite(conn, |saved| {
-        if let Some(at) = since.get(saved.id.as_str()) {
-            saved.withhold(*at);
+        for guessed in [false, true] {
+            if let Some(at) = since.get(&(saved.id.as_str(), guessed)) {
+                saved.withhold(*at, guessed);
+            }
         }
         Ok(())
     })
@@ -857,13 +901,19 @@ fn disputes_in(conn: &Connection) -> AppResult<Vec<Dispute>> {
             let against = against.into_iter().map(|doubt| (doubt, false));
             let held = held.map(|doubt| (doubt, true));
             disputes.extend(against.chain(held).filter_map(|(doubt, left_open)| {
+                let guessed = doubt.is_guess();
                 let (text, source) = match doubt.against {
-                    Against::Item(open) => (&open.text, Source::Item(open.id.clone())),
+                    Against::Item(open) => {
+                        let (project, kind) = (open.project_key.clone(), open.kind.as_str());
+                        let tombstone =
+                            [project, kind.into(), memory_store::dedupe_key(&open.text)];
+                        (&open.text, Source::Item(open.id.clone(), tombstone))
+                    }
                     Against::Report(report) => (
                         &report.text,
                         Source::Report(report.report_id.clone(), report.text.clone()),
                     ),
-                    Against::Task(_) | Against::Withheld => return None,
+                    Against::Task(_) | Against::Withheld | Against::Guess => return None,
                 };
                 Some(Dispute {
                     answer: saved.id.clone(),
@@ -871,6 +921,7 @@ fn disputes_in(conn: &Connection) -> AppResult<Vec<Dispute>> {
                     words: full_words(text),
                     source,
                     left_open,
+                    guessed,
                 })
             }));
         }
@@ -889,11 +940,16 @@ pub(crate) fn merging<T>(conn: &Connection, merge: impl FnOnce() -> AppResult<T>
     }
     let rows = rows_in(conn)?;
     rewrite(conn, |saved| {
-        let since = doubted.get(&saved.id).copied();
-        let newest = saved.confirms().and_then(|item| newest_answer(&rows, item));
-        if let (Some(since), Some(newest)) = (since, newest) {
-            if newest >= since {
-                saved.withhold(newest + 1);
+        let Some(item) = saved.confirms().map(str::to_string) else {
+            return Ok(());
+        };
+        for guessed in [false, true] {
+            let since = doubted.get(&(saved.id.clone(), guessed)).copied();
+            let newest = newest_word(conn, &rows, &item, guessed)?;
+            if let (Some(since), Some(newest)) = (since, newest) {
+                if newest >= since {
+                    saved.withhold(newest + 1, guessed);
+                }
             }
         }
         Ok(())
@@ -902,8 +958,8 @@ pub(crate) fn merging<T>(conn: &Connection, merge: impl FnOnce() -> AppResult<T>
 }
 
 /// Confirmations that something disagreed with since the outcome was last
-/// confirmed, and when it did.
-fn unanswered_in(conn: &Connection) -> AppResult<HashMap<String, i64>> {
+/// confirmed, and when it did. Apart: what only a guess has against them.
+fn unanswered_in(conn: &Connection) -> AppResult<HashMap<(String, bool), i64>> {
     let rows = rows_in(conn)?;
     let disputes = disputes_in(conn)?;
     let mut doubted = HashMap::new();
@@ -911,17 +967,43 @@ fn unanswered_in(conn: &Connection) -> AppResult<HashMap<String, i64>> {
         let Some(item) = saved.confirms() else {
             continue;
         };
-        let answered = newest_answer(&rows, item).unwrap_or(saved.decided_at);
-        let since = disputes
-            .iter()
-            .filter(|dispute| dispute.answer == saved.id && !dispute.left_open)
-            .map(|dispute| dispute.at)
-            .chain(saved.prior.as_ref().and_then(|prior| prior.withheld))
-            .max()
-            .filter(|since| *since > answered);
-        doubted.extend(since.map(|since| (saved.id.clone(), since)));
+        for guessed in [false, true] {
+            let answered = newest_word(conn, &rows, item, guessed)?.unwrap_or(saved.decided_at);
+            let kept = saved
+                .prior
+                .clone()
+                .and_then(|mut prior| *prior.since(guessed));
+            let since = disputes
+                .iter()
+                .filter(|dispute| dispute.answer == saved.id && !dispute.left_open)
+                .filter(|dispute| dispute.guessed == guessed)
+                .map(|dispute| dispute.at)
+                .chain(kept)
+                .max()
+                .filter(|since| *since > answered);
+            doubted.extend(since.map(|since| ((saved.id.clone(), guessed), since)));
+        }
     }
     Ok(doubted)
+}
+
+/// [`newest_answer`]. Against a guess the user's word in project memory
+/// counts too: no question about it could ever be answered.
+fn newest_word(
+    conn: &Connection,
+    rows: &[Row],
+    item: &str,
+    guessed: bool,
+) -> AppResult<Option<i64>> {
+    let answered = newest_answer(rows, item);
+    if !guessed || answered.is_none() {
+        return Ok(answered);
+    }
+    let said = conn
+        .prepare_cached("SELECT updated_at FROM project_memory_items WHERE id=?1")?
+        .query_row([item], |row| row.get::<_, i64>(0))
+        .optional()?;
+    Ok(answered.max(said))
 }
 
 /// When an outcome was last confirmed by an answer that still counts.
@@ -1266,7 +1348,9 @@ impl Known {
             let ticked = |prior: &Prior| prior.tasks.contains(&task.id);
             (saved.prior.as_ref().is_some_and(ticked)
                 && task.state_since <= saved.decided_at
-                && self.withheld_since(item).is_none())
+                && [false, true]
+                    .iter()
+                    .all(|guessed| self.withheld_since(item, *guessed).is_none()))
             .then_some(item)
         })
     }
@@ -1275,15 +1359,28 @@ impl Known {
         self.closing(task).next().is_some()
     }
 
-    /// When something that is gone now last disagreed with this outcome, if
-    /// the user has not confirmed it again after that.
-    fn withheld_since(&self, item: &str) -> Option<i64> {
+    /// When something that is gone now, `guessed` or not, last disagreed with
+    /// this outcome, if the user has not confirmed it again after that.
+    fn withheld_since(&self, item: &str, guessed: bool) -> Option<i64> {
         let own = || self.confirmations().filter(|(id, _)| *id == item);
         let at = own().map(|(_, saved)| saved.decided_at).max()?;
-        own()
-            .filter_map(|(_, saved)| saved.prior.as_ref()?.withheld)
+        let since = own()
+            .filter_map(|(_, saved)| {
+                let prior = saved.prior.as_ref()?;
+                if guessed {
+                    prior.guessed
+                } else {
+                    prior.withheld
+                }
+            })
             .max()
-            .filter(|since| *since > at)
+            .filter(|since| *since > at)?;
+        // Memory is only looked through once something was held back.
+        let said = || {
+            let mut items = self.items.values().flatten();
+            items.find(|it| it.id == item).map(|it| it.updated_at)
+        };
+        (!guessed || Some(since) > said()).then_some(since)
     }
 
     /// When the user confirmed the outcome in a review.
@@ -1413,17 +1510,20 @@ impl<'a> Raised<'a> {
         }
     }
 
-    /// Memory still has the very thing as open.
+    /// Memory still has the very thing as open. A guess that it is was settled
+    /// by the confirmation, unless it is newer ([`Self::against`]).
     fn left_open(&self, words: &[String], items: &[MemoryItem]) -> Option<&'a MemoryItem> {
         self.noted
             .iter()
+            .filter(|it| !it.item.is_retired_guess())
             .find(|it| it.is_open() && it.words == words && !facts::disputed(it.item, items))
             .map(|it| it.item)
     }
 
     /// What disagrees with an outcome after `at`: it names the same thing and
     /// says that is broken, or is that very task. A new question about it is
-    /// not one, and nothing for three weeks does not settle a blocker.
+    /// not one, and nothing for three weeks does not settle a blocker. What
+    /// only a guess says counts as well ([`Doubt::is_guess`]).
     fn against(&self, outcome: &MemoryItem, words: &[String], at: i64) -> Vec<Doubt<'a>> {
         let newer = self.noted.iter().any(|it| it.item.last_supported_at > at)
             || self.reported.iter().any(|(report, _)| report.at > at);
@@ -1464,10 +1564,10 @@ impl<'a> Raised<'a> {
         items
             .map(|it| Doubt {
                 at: it.item.last_supported_at,
-                against: if it.hidden {
-                    Against::Withheld
-                } else {
-                    Against::Item(it.item)
+                against: match it.hidden {
+                    true if it.item.is_retired_guess() => Against::Guess,
+                    true => Against::Withheld,
+                    false => Against::Item(it.item),
                 },
             })
             .chain(reports.map(|(report, _)| Doubt {
@@ -1489,11 +1589,25 @@ enum Against<'a> {
     Report(&'a ReportedOpen),
     /// It is hidden or gone: when is all that may be said.
     Withheld,
+    /// The same, and it was only ever a guess.
+    Guess,
 }
 
 struct Doubt<'a> {
     at: i64,
     against: Against<'a>,
+}
+
+impl Doubt<'_> {
+    /// Memoprism inferred it. It holds an outcome back like any other doubt,
+    /// but says nothing: no question, and none of its words anywhere.
+    fn is_guess(&self) -> bool {
+        match self.against {
+            Against::Item(item) => item.is_retired_guess(),
+            Against::Guess => true,
+            Against::Task(_) | Against::Report(_) | Against::Withheld => false,
+        }
+    }
 }
 
 /// What a confirmed outcome is worth now.
@@ -1536,6 +1650,31 @@ pub(super) struct Standings<'a> {
     by_id: HashMap<&'a str, usize>,
     by_name: HashMap<Vec<String>, Vec<usize>>,
     raised: Raised<'a>,
+}
+
+/// Ids of what the user confirmed as finished in the project under `keys` that
+/// something newer disagrees with, so that no brief states it as settled.
+/// What disagrees may be a private list: only the ids are given.
+pub(crate) fn contested(db: &Database, keys: &[String]) -> AppResult<HashSet<String>> {
+    let project = super::projects_in(&db.conn())?
+        .into_iter()
+        .find(|project| project.keys.iter().any(|key| keys.contains(key)));
+    let Some(project) = project else {
+        return Ok(HashSet::new());
+    };
+    let known = Known::load(db, std::slice::from_ref(&project))?;
+    let lists = tasks::lists(db, Some(&project.id))?;
+    let standings = Standings::new(&known, &project, &lists);
+    let contested = standings
+        .outcomes()
+        // An old guess doesn't take the user's own word out of a brief.
+        .filter(|item| match standings.of(item) {
+            Standing::Doubted(doubts) => !doubts.iter().all(Doubt::is_guess),
+            _ => standings.caveat(item).is_some(),
+        })
+        .map(|item| item.id.clone())
+        .collect();
+    Ok(contested)
 }
 
 impl<'a> Standings<'a> {
@@ -1615,8 +1754,8 @@ impl<'a> Standings<'a> {
         closed
     }
 
-    /// What to add wherever this confirmed outcome is shown, while the user
-    /// is asked about it again.
+    /// What to add wherever this confirmed outcome is shown, while something
+    /// is held against it.
     pub(super) fn caveat(&self, item: &MemoryItem) -> Option<&'static str> {
         match self.of(item) {
             Standing::Doubted(_) => Some("but something newer disagrees"),
@@ -1696,7 +1835,10 @@ impl<'a> Standings<'a> {
                 past.push(doubt);
             }
         }
+        // The user stating the outcome again is enough against a guess.
+        let restated = |doubt: &Doubt| doubt.is_guess() && doubt.at <= item.updated_at;
         doubts.extend(self.raised.against(item, &words, at));
+        doubts.retain(|doubt| !restated(doubt));
 
         let subject = subject(&related, &links, &words);
         let over =
@@ -1714,10 +1856,10 @@ impl<'a> Standings<'a> {
         let settled = over(&subject) || (subject.is_empty() && (over(&ours) || over(&alike)));
         if !settled {
             doubts.append(&mut past);
-            doubts.extend(self.known.withheld_since(&item.id).map(|at| Doubt {
-                at,
-                against: Against::Withheld,
-            }));
+            for (guessed, against) in [(false, Against::Withheld), (true, Against::Guess)] {
+                let since = self.known.withheld_since(&item.id, guessed);
+                doubts.extend(since.map(|at| Doubt { at, against }));
+            }
         }
         if !doubts.is_empty() {
             doubts.sort_by_key(|doubt| std::cmp::Reverse(doubt.at));
@@ -1932,15 +2074,9 @@ fn ask(looks: &[Look], report: Option<&TimeReport>) -> Vec<Found> {
         if let Some(report) = report {
             found.extend(look.finished(report));
         }
-        for guess in look.guesses() {
-            match found
-                .iter_mut()
-                .find(|other| other.subject_key == guess.subject_key)
-            {
-                // One question; a Yes makes the guess the user's own.
-                Some(other) => other.item_id = other.item_id.take().or(guess.item_id),
-                None => found.push(guess),
-            }
+        // A Yes makes a guess that it is finished the user's own.
+        for other in found.iter_mut().filter(|other| other.item_id.is_none()) {
+            other.item_id = look.guessed(&other.subject_key).map(|it| it.id.clone());
         }
         all.extend(found);
     }
@@ -2099,7 +2235,6 @@ impl Look<'_> {
         let (question, text, why) = words;
         let kind_name = match kind {
             CandidateKind::Finished => "finished",
-            CandidateKind::Guessed => "guessed",
             CandidateKind::Recheck => "recheck",
         };
         Found {
@@ -2341,74 +2476,17 @@ impl Look<'_> {
         best.into_values().map(|(.., found)| found).collect()
     }
 
-    /// Completions Memoprism inferred that nobody confirmed.
-    fn guesses(&self) -> Vec<Found> {
+    /// A completion Memoprism inferred for the same subject. It asks nothing
+    /// and claims nothing by itself.
+    fn guessed(&self, subject: &str) -> Option<&MemoryItem> {
         let items = self.known.items(&self.project.id);
-        items
-            .iter()
-            .filter(|item| {
-                item.kind == MemoryKind::Completed
-                    && item.status == "recorded"
-                    && matches!(
-                        item.provenance,
-                        Provenance::Inferred | Provenance::Observed
-                    )
-                    && !facts::disputed(item, items)
-            })
-            .filter_map(|item| {
-                let words = full_words(&item.text);
-                let key = subject_key(self.secret, &words);
-                let evidence_key = self.evidence_key("guess", &[&item.id]);
-                let answered = self
-                    .known
-                    .row(&self.project.id, &key)
-                    .is_some_and(|row| {
-                        row.decision == Decision::Confirmed
-                            || row.evidence.contains(&evidence_key)
-                            || row.decided_at >= item.last_supported_at
-                    });
-                let confirmed = items.iter().any(|other| {
-                    other.kind == MemoryKind::Completed
-                        && other.status == "recorded"
-                        && other.provenance == Provenance::UserConfirmed
-                        && full_words(&other.text) == words
-                });
-                if answered || confirmed {
-                    return None;
-                }
-                let text = facts::shown(item)?;
-                let mut found = self.found(
-                    CandidateKind::Guessed,
-                    key,
-                    evidence_key,
-                    (
-                        format!("Is this finished: “{text}”?"),
-                        text.clone(),
-                        format!(
-                            "Memoprism guessed this from your activity on {}. Nobody has confirmed it.",
-                            short_date(item.last_supported_at)
-                        ),
-                    ),
-                    FactSource::Inferred,
-                    item.last_supported_at,
-                    facts::links(item),
-                    self.closes(&text, &[]),
-                );
-                found.item_id = Some(item.id.clone());
-                // Unticked too, it stays known which task this was about.
-                let mut tasks = found
-                    .candidate
-                    .closes
-                    .iter()
-                    .filter(|open| open.same_task)
-                    .filter_map(|open| open.id.strip_prefix("task:"));
-                found.task_id = tasks
-                    .next()
-                    .filter(|_| tasks.next().is_none())
-                    .map(str::to_string);
-                Some(found)
-            })
-            .collect()
+        items.iter().find(|item| {
+            item.kind == MemoryKind::Completed
+                && item.status == "recorded"
+                && matches!(item.provenance, Provenance::Inferred | Provenance::Observed)
+                && !facts::disputed(item, items)
+                && subject_key(self.secret, &full_words(&item.text)) == subject
+        })
     }
 
     /// Outcomes the user confirmed that something newer disagrees with, or
@@ -2423,7 +2501,10 @@ impl Look<'_> {
 
     fn recheck(&self, item: &MemoryItem) -> Option<Found> {
         let doubts = match self.standings.of(item) {
-            Standing::Doubted(doubts) => doubts,
+            Standing::Doubted(mut doubts) => {
+                doubts.retain(|doubt| !doubt.is_guess());
+                doubts
+            }
             Standing::Unrecognised(doubt) => vec![doubt],
             _ => return None,
         };
@@ -2542,7 +2623,7 @@ impl Look<'_> {
             Against::Item(MemoryItem { text, .. }) | Against::Report(ReportedOpen { text, .. }) => {
                 self.evidence_key("said", &[&full_words(text).join(" ")])
             }
-            Against::Withheld => self.evidence_key("withheld", &[&item.id, &at]),
+            Against::Withheld | Against::Guess => self.evidence_key("withheld", &[&item.id, &at]),
         }
     }
 
@@ -2565,7 +2646,7 @@ impl Look<'_> {
                 };
                 (said, FactSource::TaskList)
             }
-            Against::Task(_) | Against::Withheld => (
+            Against::Task(_) | Against::Withheld | Against::Guess => (
                 "something disagreed that is no longer shown here".into(),
                 FactSource::TaskList,
             ),
@@ -3054,6 +3135,7 @@ pub(super) mod tests {
                 comparison: Comparison::Full,
                 comparison_note: None,
                 titles_missing: false,
+                untitled_browsers: Vec::new(),
             },
         }
     }
@@ -3573,20 +3655,145 @@ pub(super) mod tests {
         assert_eq!(questions(&db, &slices, now + 1_500).len(), 1);
     }
 
+    /// Confirms the guess saying `text`, as an answer to the question there
+    /// once was about every guess. Those answers are still stored.
+    pub(crate) fn confirm_guess(
+        db: &Database,
+        project: &str,
+        text: &str,
+        wording: Option<&str>,
+        ticked: impl Fn(&Closable) -> bool,
+        now: i64,
+    ) -> String {
+        let projects = active(db).unwrap();
+        let known = Known::load(db, &projects).unwrap();
+        let lists = tasks::lists(db, None).unwrap();
+        let secret = memory_store::tombstone_secret(&db.conn()).unwrap();
+        let looks = looks(&projects, &known, &lists, &secret, now);
+        let look = looks.iter().find(|look| look.project.id == project);
+        let look = look.unwrap();
+        let item = known.items(project).iter().find(|item| {
+            item.kind == MemoryKind::Completed
+                && item.provenance == Provenance::Inferred
+                && item.text == text
+        });
+        let item = item.unwrap();
+        let mut found = look.found(
+            CandidateKind::Finished,
+            subject_key(&secret, &full_words(text)),
+            look.evidence_key("guess", &[&item.id]),
+            (String::new(), text.into(), String::new()),
+            FactSource::Inferred,
+            item.last_supported_at,
+            facts::links(item),
+            look.closes(text, &[]),
+        );
+        found.item_id = Some(item.id.clone());
+        let same = found.candidate.closes.iter().filter(|open| open.same_task);
+        let tasks = same
+            .filter_map(|open| open.id.strip_prefix("task:"))
+            .collect::<Vec<_>>();
+        if let [task] = tasks[..] {
+            found.task_id = Some(task.into());
+        }
+        let ticked = found.candidate.closes.iter().filter(|open| ticked(open));
+        let answer = ReviewAnswer {
+            decision: Decision::Confirmed,
+            text: wording.map(str::to_string),
+            close: ticked.map(|open| open.id.clone()).collect(),
+        };
+        store(db, &found, &answer, now).unwrap().id
+    }
+
     #[test]
-    fn a_guess_is_asked_about_once_and_a_no_hides_it_until_undone() {
+    fn a_guess_alone_asks_nothing_and_claims_nothing() {
         let db = Database::in_memory().unwrap();
         let now = now();
-        create_project(&db, "Acme", None).unwrap();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
         let event = focus(&db, "Figma", "Acme homepage", now - HOUR, 600);
-        let item = guess(&db, "completed", "Homepage copy shipped", event, now - HOUR);
-        let blocker = guess(
-            &db,
-            "blocker",
-            "Homepage copy missing",
-            event,
-            now - 2 * HOUR,
+        let guesses = [
+            ("completed", "Homepage copy shipped"),
+            ("blocker", "Homepage photos missing"),
+            ("open_question", "Which homepage headline?"),
+        ];
+        for (kind, text) in guesses {
+            guess(&db, kind, text, event, now - HOUR);
+        }
+        assert_eq!(questions(&db, &[], now), []);
+        let detail = crate::progress::overview::detail(&db, &acme, PeriodKey::Week, now).unwrap();
+        assert!(detail.reviews.is_empty() && detail.open.is_empty());
+        assert_eq!(
+            (detail.project.open_count, &detail.project.next),
+            (0, &None)
         );
+        let state = detail.project.state.as_ref().unwrap();
+        assert_eq!(state.label, "Recorded work");
+        assert_eq!(state.detail, None);
+        let shown = serde_json::to_string(&(&detail.outcomes, &detail.project)).unwrap();
+        for (_, text) in guesses {
+            assert!(!shown.contains(text), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_inferred_question_and_an_export_ask_nothing() {
+        let db = Database::in_memory().unwrap();
+        let now = now();
+        let id = create_project(&db, "Acme", None).unwrap().id;
+        let slices = [
+            worked(
+                &db,
+                Some(&id),
+                "Figma",
+                "Pricing v3",
+                WorkType::Design,
+                (now - 30 * HOUR, 5_400),
+            ),
+            worked(
+                &db,
+                Some(&id),
+                "Preview",
+                "Pricing v4.pdf",
+                WorkType::Research,
+                (now - 28 * HOUR, 120),
+            ),
+        ];
+        guess(
+            &db,
+            "open_question",
+            "Pricing draft",
+            slices[0].event_id,
+            now - 40 * HOUR,
+        );
+        assert_eq!(questions(&db, &slices, now), []);
+        // The same thing noted by the user or an agent does ask.
+        for by_agent in [true, false] {
+            if by_agent {
+                let report = AgentReport {
+                    open_items: vec!["Draft the pricing".into()],
+                    ..Default::default()
+                };
+                agent_says(&db, "1", report, now - 35 * HOUR);
+            } else {
+                let kind = MemoryKind::OpenQuestion;
+                add_user_item(&db, "Acme", kind, "Pricing draft", now - 34 * HOUR).unwrap();
+            }
+            let [question] = &questions(&db, &slices, now)[..] else {
+                panic!("{by_agent}")
+            };
+            assert_eq!(question.kind, CandidateKind::Finished);
+        }
+    }
+
+    #[test]
+    fn an_answer_about_a_task_settles_what_was_guessed_about_it() {
+        let db = Database::in_memory().unwrap();
+        let now = now();
+        let acme = acme(&db, now);
+        let slices = [acme.work.clone(), acme.file.clone()];
+        let event = acme.work.event_id;
+        let item = guess(&db, "completed", "Pricing draft done", event, now - HOUR);
+        let blocker = guess(&db, "blocker", "Pricing missing", event, now - 2 * HOUR);
         db.conn()
             .execute(
                 "UPDATE project_memory_items SET status='resolved',resolved_by=?2 WHERE id=?1",
@@ -3594,25 +3801,29 @@ pub(super) mod tests {
             )
             .unwrap();
         let before = memory(&db);
-        let [question] = &questions(&db, &[], now)[..] else {
+        let [question] = &questions(&db, &slices, now)[..] else {
             panic!()
         };
-        assert_eq!(question.kind, CandidateKind::Guessed);
-        assert_eq!(question.source, FactSource::Inferred);
-        let no = reply(&db, &[], Decision::StillWorking, None, &[], now);
+        assert_eq!(question.kind, CandidateKind::Finished);
+        assert_eq!(question.source, FactSource::Observed);
+        assert!(!question.why.contains("done"), "{question:?}");
+        let no = reply(&db, &slices, Decision::StillWorking, None, &[], now);
         assert_eq!(status_of(&db, &item), "disputed");
         assert_eq!(status_of(&db, &blocker), "open");
-        assert!(questions(&db, &[], now + 1).is_empty());
+        assert!(questions(&db, &slices, now + 1).is_empty());
         undo(&db, &no.id, now + 2).unwrap();
         assert_eq!(memory(&db), before);
         let yes = reply(
             &db,
-            &[],
+            &slices,
             Decision::Confirmed,
-            Some("Homepage copy is live"),
+            Some("Pricing is live"),
             &[],
             now + 3,
         );
+        let live = memory(&db);
+        let live = live.iter().find(|row| row.starts_with(&item)).unwrap();
+        assert!(live.contains("Pricing is live") && live.contains("user_confirmed"));
         assert_eq!(
             memory(&db)
                 .iter()
@@ -3620,7 +3831,6 @@ pub(super) mod tests {
                 .count(),
             1
         );
-        assert!(questions(&db, &[], now + 4).is_empty());
         undo(&db, &yes.id, now + 5).unwrap();
         assert_eq!(memory(&db), before);
     }
@@ -3798,30 +4008,20 @@ pub(super) mod tests {
     fn what_a_guess_said_is_forgotten_with_its_activity() {
         let db = Database::in_memory().unwrap();
         let now = now();
-        create_project(&db, "Acme", None).unwrap();
+        let acme = create_project(&db, "Acme", None).unwrap().id;
         let old = now - (crate::intelligence::dates::ACTIVITY_DAYS + 1) * 86_400;
         let event = focus(&db, "Figma", "Acme homepage", old, 600);
-        guess(
-            &db,
-            "completed",
-            "Homepage copy for the wombat launch",
-            event,
-            old,
-        );
-        let yes = reply(
-            &db,
-            &[],
-            Decision::Confirmed,
-            Some("Homepage copy finished"),
-            &[],
-            now,
-        );
+        let said = "Homepage copy for the wombat launch";
+        guess(&db, "completed", said, event, old);
+        let wording = Some("Homepage copy finished");
+        let yes = confirm_guess(&db, &acme, said, wording, |_| false, now);
         assert!(stored_words(&db).contains("wombat"));
         db.purge_expired(now, true).unwrap();
         assert!(!stored_words(&db).contains("wombat"));
         // The user's own words stay; taking them back leaves nothing behind.
-        assert_eq!(decisions_since(&db, 0).unwrap()[0].text, yes.text);
-        undo(&db, &yes.id, now + 1).unwrap();
+        let kept = decisions_since(&db, 0).unwrap();
+        assert_eq!(kept[0].text.as_deref(), wording);
+        undo(&db, &yes, now + 1).unwrap();
         assert!(memory(&db).iter().all(|row| row.starts_with("tombstone")));
     }
 
@@ -3882,21 +4082,10 @@ pub(super) mod tests {
         )
         .unwrap();
         let event = focus(&db, "Figma", "Acme homepage", now - HOUR, 600);
-        guess(
-            &db,
-            "completed",
-            "Moneyhouse onboarding shipped",
-            event,
-            now - HOUR,
-        );
-        reply(
-            &db,
-            &[],
-            Decision::Confirmed,
-            Some("Onboarding finished"),
-            &[],
-            now,
-        );
+        let said = "Moneyhouse onboarding shipped";
+        guess(&db, "completed", said, event, now - HOUR);
+        let wording = Some("Onboarding finished");
+        confirm_guess(&db, &id, said, wording, |_| false, now);
         assert!(stored_words(&db).contains("Moneyhouse"));
         let mut settings = db.settings().unwrap();
         settings.excluded_domains = vec!["moneyhouse.com".into()];

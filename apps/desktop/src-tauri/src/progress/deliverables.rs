@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::{
     classify::{self, FileKind, Place},
     keyed_id,
-    time::{self, Recorded, OTHER_WORK, SITTING_GAP_SECONDS},
+    time::{self, Recorded, Scope, OTHER_WORK, SITTING_GAP_SECONDS},
     ProjectRef, WorkType,
 };
 use crate::{
@@ -230,22 +230,11 @@ struct Subject {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
+    /// Never empty.
     words: BTreeSet<String>,
+    /// All of them, which tells one key from another.
+    text: String,
     name: String,
-}
-
-impl Key {
-    fn text(&self) -> String {
-        join(&self.words)
-    }
-}
-
-fn join(words: &BTreeSet<String>) -> String {
-    words
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 struct Token<'a> {
@@ -277,10 +266,16 @@ fn tokens(text: &str, camel: bool) -> Vec<Token<'_>> {
     let mut found: Vec<Token<'_>> = Vec::new();
     for (start, end) in chunks {
         let chunk = &text[start..end];
-        let words = normalized_words(chunk);
+        // Only a chunk in several scripts can be more than one word.
+        let words = if chunk.is_ascii() {
+            chunk.to_ascii_lowercase()
+        } else {
+            normalized_words(chunk)
+        };
         let words = words.split(' ').collect::<Vec<_>>();
-        let exact =
-            words.iter().map(|word| word.chars().count()).sum::<usize>() == chunk.chars().count();
+        let exact = words.len() > 1
+            && words.iter().map(|word| word.chars().count()).sum::<usize>()
+                == chunk.chars().count();
         if words.len() == 1 || !exact {
             // "Home page" and "homepage" are one thing.
             if chunk.eq_ignore_ascii_case("page") {
@@ -328,6 +323,36 @@ fn is_version(word: &str) -> bool {
     marked || digits * 2 >= word.chars().count().max(1)
 }
 
+/// The version `title` names: "3" for "Pricing v3.fig" and "Pricing version 3".
+pub(super) fn version_in(title: &str) -> Option<String> {
+    // Nearly every title names none.
+    if !title.contains(char::is_numeric) {
+        return None;
+    }
+    let numeric = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let tokens = tokens(title, false);
+    let (at, mut version) = tokens.iter().enumerate().find_map(|(at, token)| {
+        let rest = ["version", "ver", "rev", "v"]
+            .iter()
+            .find_map(|marker| token.lower.strip_prefix(marker))?;
+        if numeric(rest) {
+            return Some((at, rest.to_string()));
+        }
+        let next = tokens.get(at + 1)?;
+        (rest.is_empty() && numeric(&next.lower)).then(|| (at + 1, next.lower.clone()))
+    })?;
+    // "v3.1" and "v3.2" are two versions.
+    let start = |token: &Token| token.shown.as_ptr() as usize - title.as_ptr() as usize;
+    for pair in tokens[at..].windows(2) {
+        let end = start(&pair[0]) + pair[0].shown.len();
+        if !numeric(&pair[1].lower) || title.get(end..start(&pair[1])) != Some(".") {
+            break;
+        }
+        version = format!("{version}.{}", pair[1].lower);
+    }
+    Some(version)
+}
+
 /// The words that identify what `text` names, or `None` when nothing in it
 /// is specific. `own` holds stems of the project's names.
 fn key_of(text: &str, camel: bool, own: &HashSet<String>) -> Option<Key> {
@@ -366,7 +391,12 @@ fn key_of(text: &str, camel: bool, own: &HashSet<String>) -> Option<Key> {
     if camel || !name.chars().any(char::is_uppercase) {
         name = capitalized(&name.to_lowercase());
     }
-    Some(Key { words, name })
+    let text = words
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(Key { words, text, name })
 }
 
 /// A task's name without the verb that opens it.
@@ -390,15 +420,14 @@ fn capitalized(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `others` are the names of other projects. Time moved here from one of them
-/// still carries its name, which no deliverable of this project may show.
-fn subject(piece: &Piece<'_>, own: &HashSet<String>, others: &[&str]) -> Option<Subject> {
+/// `others` are the names of other projects, between spaces. Time moved here
+/// from one of them still carries its name, which no deliverable of this
+/// project may show.
+fn subject(piece: &Piece<'_>, own: &HashSet<String>, others: &[String]) -> Option<Subject> {
     let title = piece.title?;
     let key_of = |text: &str, camel: bool| {
         let words = format!(" {} ", normalized_words(text));
-        let foreign = others
-            .iter()
-            .any(|name| words.contains(&format!(" {name} ")));
+        let foreign = others.iter().any(|name| words.contains(name));
         key_of(text, camel, own).filter(|_| !foreign)
     };
     let kind = piece.file.map(|(_, kind)| *kind);
@@ -458,23 +487,35 @@ fn subject(piece: &Piece<'_>, own: &HashSet<String>, others: &[&str]) -> Option<
 }
 
 /// Everything recorded under one key.
-#[derive(Debug, Default)]
-struct Group {
-    words: BTreeSet<String>,
+#[derive(Debug)]
+struct Group<'a> {
+    words: &'a BTreeSet<String>,
     seconds: i64,
     sittings: usize,
     last_end: i64,
     /// By version and app: seconds and how to show it.
-    variants: BTreeMap<(String, String), (i64, String)>,
-    names: BTreeMap<String, i64>,
+    variants: BTreeMap<(&'a str, &'a str), (i64, &'a str)>,
+    names: BTreeMap<&'a str, i64>,
     made: bool,
     code: bool,
 }
 
-impl Group {
-    fn add(&mut self, piece: &Piece<'_>, subject: &Subject, key: &Key) {
+impl<'a> Group<'a> {
+    fn new(key: &'a Key) -> Self {
+        Self {
+            words: &key.words,
+            seconds: 0,
+            sittings: 0,
+            last_end: 0,
+            variants: BTreeMap::new(),
+            names: BTreeMap::new(),
+            made: false,
+            code: false,
+        }
+    }
+
+    fn add(&mut self, piece: &Piece<'a>, subject: &'a Subject, key: &'a Key) {
         let seconds = (piece.end - piece.start).max(0);
-        self.words.clone_from(&key.words);
         self.seconds += seconds;
         if self.sittings == 0 || piece.start - self.last_end >= SITTING_GAP_SECONDS {
             self.sittings += 1;
@@ -482,10 +523,10 @@ impl Group {
         self.last_end = self.last_end.max(piece.end);
         self.made |= subject.role == Role::Made;
         self.code |= subject.role == Role::Code;
-        *self.names.entry(key.name.clone()).or_default() += seconds;
+        *self.names.entry(&key.name).or_default() += seconds;
         self.variants
-            .entry((subject.variant.clone(), piece.app.to_string()))
-            .or_insert_with(|| (0, subject.shown.clone()))
+            .entry((&subject.variant, piece.app))
+            .or_insert((0, &subject.shown))
             .0 += seconds;
     }
 
@@ -501,7 +542,7 @@ impl Group {
         self.names
             .iter()
             .max_by(|(left, a), (right, b)| a.cmp(b).then_with(|| right.cmp(left)))
-            .map(|(name, _)| name.clone())
+            .map(|(name, _)| name.to_string())
     }
 
     fn why(&self) -> Vec<String> {
@@ -527,6 +568,42 @@ impl Group {
     }
 }
 
+/// The names that stand for something, by [`Key::text`].
+#[derive(Debug, Default)]
+struct Live {
+    words: BTreeMap<String, BTreeSet<String>>,
+    /// Their texts by first word: a name can only be part of what has it.
+    by_first: HashMap<String, Vec<String>>,
+}
+
+impl Live {
+    fn insert(&mut self, text: &str, words: &BTreeSet<String>) {
+        if self.words.contains_key(text) {
+            return;
+        }
+        if let Some(first) = words.first() {
+            let same = self.by_first.entry(first.clone()).or_default();
+            same.push(text.to_string());
+        }
+        self.words.insert(text.to_string(), words.clone());
+    }
+
+    /// Names made of some of `words`, with how many they are made of.
+    fn within<'a>(
+        &'a self,
+        words: &'a BTreeSet<String>,
+    ) -> impl Iterator<Item = (&'a str, usize)> + 'a {
+        words
+            .iter()
+            .filter_map(|word| self.by_first.get(word))
+            .flatten()
+            .filter_map(|text| {
+                let part = &self.words[text];
+                part.is_subset(words).then_some((text.as_str(), part.len()))
+            })
+    }
+}
+
 fn listed(items: &[String]) -> String {
     match items {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
@@ -547,45 +624,56 @@ pub(super) fn catalog(
     let empty = HashMap::new();
     let rows = saved.rows.get(&project.id).unwrap_or(&empty);
 
-    let mut memo: HashMap<(&str, &str), Option<Subject>> = HashMap::new();
-    for piece in pieces {
-        if let Some(title) = piece.title {
-            memo.entry((title, piece.app))
-                .or_insert_with(|| subject(piece, &own, others));
-        }
-    }
-    let subjects = pieces
+    let others = others
         .iter()
-        .map(|piece| memo.get(&(piece.title?, piece.app))?.as_ref())
-        .collect::<Vec<Option<&Subject>>>();
-    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-    for (piece, subject) in pieces
+        .map(|name| format!(" {name} "))
+        .collect::<Vec<_>>();
+    // Each title in each app is looked at once; pieces refer to it by index.
+    let mut subjects: Vec<Option<Subject>> = Vec::new();
+    let mut memo: HashMap<(&str, &str), usize> = HashMap::new();
+    let about = pieces
         .iter()
-        .zip(&subjects)
-        .filter(|(piece, _)| piece.counts)
-    {
-        if let Some((subject, key)) =
-            subject.and_then(|subject| Some((subject, subject.key.as_ref()?)))
-        {
-            groups
-                .entry(key.text())
-                .or_default()
-                .add(piece, subject, key);
-        }
+        .map(|piece| {
+            let index = *memo.entry((piece.title?, piece.app)).or_insert_with(|| {
+                subjects.push(subject(piece, &own, &others));
+                subjects.len() - 1
+            });
+            Some(index)
+        })
+        .collect::<Vec<_>>();
+    let mut places: Vec<Option<usize>> = vec![None; subjects.len()];
+    let mut by_text: HashMap<&str, usize> = HashMap::new();
+    let mut found: Vec<(&str, Group)> = Vec::new();
+    for (piece, index) in pieces.iter().zip(&about).filter(|(piece, _)| piece.counts) {
+        let Some(index) = *index else { continue };
+        let Some((subject, key)) = subjects[index]
+            .as_ref()
+            .and_then(|subject| Some((subject, subject.key.as_ref()?)))
+        else {
+            continue;
+        };
+        let place = *places[index].get_or_insert_with(|| {
+            *by_text.entry(&key.text).or_insert_with(|| {
+                found.push((&key.text, Group::new(key)));
+                found.len() - 1
+            })
+        });
+        found[place].1.add(piece, subject, key);
     }
+    let groups = found.into_iter().collect::<BTreeMap<_, _>>();
 
     // A name the user gave stands for its own words too, so "Checkout v2"
     // joins what was renamed to Checkout. A dismissed one has no name.
     let mut ids: HashMap<String, String> = HashMap::new();
-    let mut live: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut live = Live::default();
     for (id, row) in rows {
         if let Some(key) = row
             .name
             .as_deref()
             .and_then(|name| key_of(name, false, &own))
         {
-            ids.insert(key.text(), id.clone());
-            live.insert(key.text(), key.words);
+            live.insert(&key.text, &key.words);
+            ids.insert(key.text, id.clone());
         }
     }
     let mut id_of = |key: &str| {
@@ -608,13 +696,12 @@ pub(super) fn catalog(
             key_of(bare, false, &own)
         };
         let Some(key) = key else { continue };
-        let text = key.text();
-        fallback.entry(id_of(&text)).or_insert(key.name);
+        live.insert(&key.text, &key.words);
+        fallback.entry(id_of(&key.text)).or_insert(key.name);
         reasons
-            .entry(text.clone())
+            .entry(key.text)
             .or_default()
             .push(format!("Matches “{}” {}.", named.title, named.place));
-        live.insert(text, key.words);
     }
     // What the user already answered about stays itself.
     let settled = rows
@@ -623,20 +710,23 @@ pub(super) fn catalog(
         .flatten()
         .chain(pieces.iter().filter_map(|piece| piece.said.flatten()))
         .collect::<HashSet<_>>();
-    for (key, group) in &groups {
-        if settled.contains(id_of(key).as_str()) {
-            live.insert(key.clone(), group.words.clone());
+    // Hashing every key takes long, and mostly there is nothing to compare.
+    if !settled.is_empty() {
+        for (key, group) in &groups {
+            if settled.contains(id_of(key).as_str()) {
+                live.insert(key, group.words);
+            }
         }
     }
     // Shorter names first: "Pricing table" is part of "Pricing" once that is one.
     let mut suggested = groups
         .iter()
-        .filter(|(key, group)| !live.contains_key(*key) && group.repeated())
+        .filter(|(key, group)| !live.words.contains_key(**key) && group.repeated())
         .collect::<Vec<_>>();
     suggested.sort_by_key(|(key, group)| (group.words.len(), *key));
     for (key, group) in suggested {
-        if !live.values().any(|words| words.is_subset(&group.words)) {
-            live.insert(key.clone(), group.words.clone());
+        if live.within(group.words).next().is_none() {
+            live.insert(key, group.words);
         }
     }
 
@@ -652,32 +742,28 @@ pub(super) fn catalog(
         None
     };
     let weight = |key: &str| groups.get(key).map_or(0, |group| group.seconds);
-    let mut joined: HashMap<*const Subject, Option<String>> = HashMap::new();
+    let mut joined: Vec<Option<Option<String>>> = vec![None; subjects.len()];
     let mut assigned = Vec::with_capacity(pieces.len());
-    for (piece, subject) in pieces.iter().zip(&subjects) {
+    for (piece, index) in pieces.iter().zip(&about) {
         let id = match piece.said {
             Some(said) => said.map(str::to_string),
-            None => subject.and_then(|subject| {
-                joined
-                    .entry(subject as *const Subject)
-                    .or_insert_with(|| {
-                        let exact = subject
-                            .key
-                            .as_ref()
-                            .map(Key::text)
-                            .filter(|key| live.contains_key(key));
+            None => index.and_then(|index| {
+                let subject = subjects[index].as_ref()?;
+                joined[index]
+                    .get_or_insert_with(|| {
+                        let exact = subject.key.as_ref().map(|key| key.text.as_str());
                         exact
+                            .filter(|key| live.words.contains_key(*key))
                             .or_else(|| {
-                                live.iter()
-                                    .filter(|(_, words)| words.is_subset(&subject.words))
+                                live.within(&subject.words)
                                     .max_by(|(left, a), (right, b)| {
-                                        (a.len(), weight(left))
-                                            .cmp(&(b.len(), weight(right)))
+                                        (a, weight(left))
+                                            .cmp(&(b, weight(right)))
                                             .then_with(|| right.cmp(left))
                                     })
-                                    .map(|(key, _)| key.clone())
+                                    .map(|(key, _)| key)
                             })
-                            .map(|key| id_of(&key))
+                            .map(&mut id_of)
                     })
                     .clone()
             }),
@@ -701,6 +787,7 @@ pub(super) fn catalog(
         }
     }
     let mut sources = live
+        .words
         .keys()
         .filter_map(|key| {
             let id = id_of(key);
@@ -714,7 +801,7 @@ pub(super) fn catalog(
             .then_with(|| a.cmp(b))
     });
     for (to, id, key) in sources {
-        let group = groups.get(&key);
+        let group = groups.get(key.as_str());
         let Some(name) = group
             .and_then(Group::name)
             .or_else(|| fallback.get(&id).cloned())
@@ -872,101 +959,113 @@ pub(crate) fn correct_time(
     } else {
         ANSWERS_ABOUT_TIME
     };
-    changing(db, touched, named.then_some(now), &|conn, recorded| {
-        let rules = Exclusions::from_settings(&read_settings(conn)?);
-        let ids = serde_json::to_string(&events)?;
-        let allowed = {
-            let mut statement = conn.prepare(
-                "SELECT id,occurred_at,ended_at,duration_seconds,app_name,window_title,url,
+    let target = correction.project.as_ref();
+    let scope = Scope {
+        project: target
+            .and_then(|target| target.id.as_deref())
+            .map(str::trim),
+        events: &events,
+    };
+    changing(
+        db,
+        touched,
+        named.then_some((now, scope)),
+        &|conn, recorded| {
+            let rules = Exclusions::from_settings(&read_settings(conn)?);
+            let ids = serde_json::to_string(&events)?;
+            let allowed = {
+                let mut statement = conn.prepare(
+                    "SELECT id,occurred_at,ended_at,duration_seconds,app_name,window_title,url,
                         page_title,search_query,browser_profile_id,source,is_bootstrap
                  FROM activity_events WHERE id IN (SELECT value FROM json_each(?1))",
-            )?;
-            let rows = statement.query_map([&ids], map_activity)?;
-            rows.collect::<Result<Vec<_>, _>>()?
-                .iter()
-                .filter(|event| {
-                    !rules.matches_event(event) && !is_memoprism_app(&event.app_name, None)
-                })
-                .count()
-        };
-        if allowed != events.len() {
-            return invalid("Some of this time is no longer recorded. Refresh and try again.");
-        }
-        let project = correction.project.as_ref().map(|target| {
-            target
-                .id
-                .as_deref()
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-        });
-        if let Some(Some(id)) = project {
-            require_active(conn, id)?;
-        }
-        // Checked before anything moves: where the time is now decides which
-        // deliverables it can go to.
-        let deliverable = match &correction.deliverable {
-            None => None,
-            Some(DeliverableTarget {
-                id: None,
-                name: None,
-            }) => Some(None),
-            Some(target) => {
-                let recorded = known(recorded)?;
-                let owner = match project {
-                    Some(target) => target.map(str::to_string),
-                    None => recorded.project_of(&events)?,
-                };
-                let Some(owner) = owner else {
-                    return invalid("Choose a project for this time first.");
-                };
-                require_active(conn, &owner)?;
-                Some(Some(match (&target.id, &target.name) {
-                    (Some(id), _) => {
-                        if !recorded.has_deliverable(&owner, id) {
-                            return invalid("That deliverable is not part of this project.");
-                        }
-                        id.clone()
-                    }
-                    (None, name) => {
-                        let name = clean_name(name.as_deref().unwrap_or_default(), &rules)?;
-                        let Some(project) = recorded.find_project(&owner) else {
-                            return invalid("That project no longer exists.");
-                        };
-                        match recorded
-                            .deliverables_named(&owner, &name)
-                            .into_iter()
-                            .next()
-                        {
-                            Some((id, _)) => id,
-                            None => create(conn, project, &name, now)?,
-                        }
-                    }
-                }))
+                )?;
+                let rows = statement.query_map([&ids], map_activity)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+                    .iter()
+                    .filter(|event| {
+                        !rules.matches_event(event) && !is_memoprism_app(&event.app_name, None)
+                    })
+                    .count()
+            };
+            if allowed != events.len() {
+                return invalid("Some of this time is no longer recorded. Refresh and try again.");
             }
-        };
-        if let Some(project) = project {
-            super::correct_events_in(conn, &events, project, now)?;
-        }
-        if let Some(deliverable) = deliverable {
-            conn.execute(
+            let project = correction.project.as_ref().map(|target| {
+                target
+                    .id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+            });
+            if let Some(Some(id)) = project {
+                require_active(conn, id)?;
+            }
+            // Checked before anything moves: where the time is now decides which
+            // deliverables it can go to.
+            let deliverable = match &correction.deliverable {
+                None => None,
+                Some(DeliverableTarget {
+                    id: None,
+                    name: None,
+                }) => Some(None),
+                Some(target) => {
+                    let recorded = known(recorded)?;
+                    let owner = match project {
+                        Some(target) => target.map(str::to_string),
+                        None => recorded.project_of(&events)?,
+                    };
+                    let Some(owner) = owner else {
+                        return invalid("Choose a project for this time first.");
+                    };
+                    require_active(conn, &owner)?;
+                    Some(Some(match (&target.id, &target.name) {
+                        (Some(id), _) => {
+                            if !recorded.has_deliverable(&owner, id) {
+                                return invalid("That deliverable is not part of this project.");
+                            }
+                            id.clone()
+                        }
+                        (None, name) => {
+                            let name = clean_name(name.as_deref().unwrap_or_default(), &rules)?;
+                            let Some(project) = recorded.find_project(&owner) else {
+                                return invalid("That project no longer exists.");
+                            };
+                            match recorded
+                                .deliverables_named(&owner, &name)
+                                .into_iter()
+                                .next()
+                            {
+                                Some((id, _)) => id,
+                                None => create(conn, project, &name, now)?,
+                            }
+                        }
+                    }))
+                }
+            };
+            if let Some(project) = project {
+                super::correct_events_in(conn, &events, project, now)?;
+            }
+            if let Some(deliverable) = deliverable {
+                conn.execute(
                 "INSERT INTO activity_corrections(event_id,project_set,deliverable_set,deliverable_id,created_at)
                  SELECT value,0,1,?2,?3 FROM json_each(?1) WHERE true
                  ON CONFLICT(event_id) DO UPDATE SET deliverable_set=1,
                    deliverable_id=excluded.deliverable_id,created_at=excluded.created_at",
                 params![ids, deliverable, now],
             )?;
-        }
-        if let Some(work_type) = correction.work_type {
-            conn.execute(
+            }
+            if let Some(work_type) = correction.work_type {
+                conn.execute(
                 "INSERT INTO activity_corrections(event_id,project_set,deliverable_set,work_type,created_at)
                  SELECT value,0,0,?2,?3 FROM json_each(?1) WHERE true
                  ON CONFLICT(event_id) DO UPDATE SET work_type=excluded.work_type,
                    created_at=excluded.created_at",
                 params![ids, work_type.as_str(), now],
             )?;
-        }
-        Ok(())
-    })
+            }
+            Ok(())
+        },
+    )
 }
 
 fn require_active(conn: &Connection, id: &str) -> AppResult<()> {
@@ -1038,7 +1137,7 @@ impl Catalog {
 fn create(conn: &Connection, project: &ProjectRef, name: &str, now: i64) -> AppResult<String> {
     let secret = tombstone_secret(conn)?;
     let key = key_of(name, false, &own_stems(project))
-        .map_or_else(|| normalized_words(name), |key| key.text());
+        .map_or_else(|| normalized_words(name), |key| key.text);
     let mut id = keyed_id("dlv", &secret, &[&key]);
     let mut attempt = 1;
     loop {
@@ -1109,7 +1208,11 @@ pub(crate) fn edit_deliverable(
     edit: &DeliverableEdit,
     now: i64,
 ) -> AppResult<TimeUndo> {
-    changing(db, NAMES, Some(now), &|conn, recorded| {
+    let scope = Scope {
+        project: Some(project_id),
+        events: &[],
+    };
+    changing(db, NAMES, Some((now, scope)), &|conn, recorded| {
         let rules = Exclusions::from_settings(&read_settings(conn)?);
         let recorded = known(recorded)?;
         if recorded.find_project(project_id).is_none() {
@@ -1236,19 +1339,19 @@ fn cell<'a>(columns: &[String], row: &'a Row, name: &str) -> &'a Value {
 const ATTEMPTS: usize = 3;
 
 /// Runs `change` in one transaction and returns what undoes it. With
-/// `recorded_at`, it is given everything recorded: working that out takes far
-/// longer than the change, so it happens before the database is locked, and
-/// again if anything was written in between.
+/// `about`, it is given what was recorded up to then: working that out takes
+/// far longer than the change, so it happens before the database is locked,
+/// and again if anything was written in between.
 fn changing(
     db: &Database,
     tables: usize,
-    recorded_at: Option<i64>,
+    about: Option<(i64, Scope)>,
     change: &dyn Fn(&Connection, Option<&Recorded>) -> AppResult<()>,
 ) -> AppResult<TimeUndo> {
     let mut attempts = 0;
     loop {
-        let prepared = match recorded_at.filter(|_| attempts < ATTEMPTS) {
-            Some(now) => match time::recording(db, now) {
+        let prepared = match about.filter(|_| attempts < ATTEMPTS) {
+            Some((now, _)) => match time::recording(db, now) {
                 // It waited long enough already.
                 Err(AppError::ProgressOutOfDate(_)) => None,
                 recording => Some(recording?),
@@ -1262,10 +1365,17 @@ fn changing(
             }
         });
         let mut conn = db.conn();
+        // Asked first, so that nobody waits for a change that starts over.
+        if let Some((_, revision)) = &prepared {
+            if !revision.is_current(&conn)? {
+                attempts += 1;
+                continue;
+            }
+        }
         // What an edit replaces can be private, and must not reach a file.
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let undo = match (&prepared, recorded_at) {
+        let undo = match (&prepared, about) {
             (Some((recorded, revision)), _) if revision.is_current(&tx)? => {
                 capturing(&tx, tables, || change(&tx, Some(recorded)))?
             }
@@ -1273,9 +1383,10 @@ fn changing(
                 attempts += 1;
                 continue;
             }
-            // Recording never paused long enough: nothing can write now.
-            (None, Some(now)) => {
-                let recorded = time::recorded(&tx, now)?;
+            // Recording never paused long enough: nothing can write now, so
+            // only what the change is about is worked out.
+            (None, Some((now, scope))) => {
+                let recorded = time::recorded(&tx, now, scope)?;
                 capturing(&tx, tables, || change(&tx, Some(&recorded)))?
             }
             (None, None) => capturing(&tx, tables, || change(&tx, None))?,
@@ -1560,7 +1671,7 @@ fn write_back(conn: &Connection, change: &RowChange) -> AppResult<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         progress::{
@@ -1643,6 +1754,25 @@ mod tests {
                 id: Some(id.into()),
             }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_title_names_its_version() {
+        for (title, version) in [
+            ("Pricing v3.fig", Some("3")),
+            ("Pricing V3 – Figma", Some("3")),
+            ("Pricing version 3", Some("3")),
+            ("Pricing rev 12.pdf", Some("12")),
+            ("Release v3.1.2 notes", Some("3.1.2")),
+            ("Pricing v3.pdf 4", Some("3")),
+            ("Pricing 3", None),
+            ("Pricing version", None),
+            ("Overview 2026", None),
+            ("Vitamin", None),
+            ("", None),
+        ] {
+            assert_eq!(version_in(title).as_deref(), version, "{title}");
         }
     }
 
@@ -1866,8 +1996,8 @@ mod tests {
             key_of("Home page", false, &own)
         );
         assert_eq!(
-            key_of("Home page", false, &own).unwrap().text(),
-            key_of("Homepage final", false, &own).unwrap().text()
+            key_of("Home page", false, &own).unwrap().text,
+            key_of("Homepage final", false, &own).unwrap().text
         );
         assert_eq!(
             key_of("Design system", false, &own).unwrap().name,
@@ -2138,7 +2268,10 @@ mod tests {
     }
 
     /// Calls `hook` each time a change is about to be stored, while `work` runs.
-    fn before_lock<T>(hook: impl Fn(&Database) + 'static, work: impl FnOnce() -> T) -> T {
+    pub(in crate::progress) fn before_lock<T>(
+        hook: impl Fn(&Database) + 'static,
+        work: impl FnOnce() -> T,
+    ) -> T {
         BEFORE_LOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         let value = work();
         BEFORE_LOCK.with(|slot| slot.borrow_mut().take());

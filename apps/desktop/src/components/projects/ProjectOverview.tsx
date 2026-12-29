@@ -1,6 +1,6 @@
 import {
-  AppWindow, ArrowUpRight, BookOpen, Bot, Check, ChevronDown, CircleCheck, CircleHelp, Clock, Copy, Eye, FileText, Globe, Heart,
-  History, Lightbulb, ListTodo, OctagonAlert, Pencil, PenLine, Plus, Ruler, Search, Signpost, Target, UserCheck, X, type LucideIcon,
+  AppWindow, ArrowUpRight, BookOpen, Bot, Check, ChevronDown, CircleHelp, Clock, Copy, Eye, FileText, Globe, Heart,
+  History, Lightbulb, ListTodo, OctagonAlert, PenLine, Plus, Ruler, Search, Signpost, UserCheck, X, type LucideIcon,
 } from "lucide-react";
 import { FormEvent, ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -12,30 +12,36 @@ import { useResource } from "../../hooks/useResource";
 import { useAutoRefresh } from "../../hooks/useAutoRefresh";
 import { reopenableWebUrl, useNow } from "../../lib/activityDetails";
 import { api } from "../../lib/api";
-import { dayLabel, dueLabel } from "../../lib/progressFormat";
+import { dayLabel, dueLabel, splitOutcomes, wordKey } from "../../lib/progressFormat";
 import { projectHref, searchHref } from "../../lib/routes";
 import { displayUrl } from "../../lib/workRecap";
 import { ProjectAsk, ProjectBriefPanel } from "../../pages/NowPage";
-import type { MemoryProvenance, ProgressOpenItem, ProjectContext, ProjectProgressItem, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
-import { ContextFieldForm, SaveStatus } from "./ProjectContextTab";
-import { provenanceLabel } from "./projectShared";
-import { useContextField } from "./useContextField";
-import { ProjectProgress } from "./ProjectProgress";
+import type { MemoryProvenance, ProgressFact, ProgressOpenItem, ProjectContext, ProjectProgressItem, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
+import { LastWork, provenanceLabel } from "./projectShared";
+import { ImportedLists, ProjectProgress } from "./ProjectProgress";
 import { ProjectDiscoveries } from "./ProjectDiscoveries";
 import { ProjectSources } from "./ProjectSources";
+import { Outcome } from "./progress/Outcomes";
 import { ReviewQueue } from "./progress/ReviewQueue";
+import { savedValue } from "./useContextField";
 
 type ContextResource = ReturnType<typeof useResource<ProjectContext>>;
-
-/** Whether the understanding is in, so a section never says "nothing here" before it knows. */
-type LoadState = "loading" | "failed" | "ready";
 
 const CLAIM_LIMIT = 4;
 const RESOURCE_LIMIT = 6;
 
-function hasContent(understanding: ProjectUnderstanding): boolean {
-  return Boolean(understanding.recap || understanding.narrative || understanding.objective || understanding.decisions.length
-    || understanding.open.length || understanding.stale.length || understanding.progress.length || understanding.resources.length);
+const asFact = (item: ProjectProgressItem): ProgressFact => ({ text: item.text, source: item.provenance, sourceLabel: provenanceLabel(item.provenance, item.sourceAgentName), at: item.at, evidence: item.sources ?? [], itemId: item.itemId });
+
+/** What an app reported or a tool recorded as finished, once each, newest first. It is not confirmed, so it is kept apart from what is. */
+function reportedProgress(understanding: ProjectUnderstanding | undefined, outcomes: ProgressFact[], confirmed: ProgressFact[]): ProgressFact[] {
+  const known = [...outcomes, ...confirmed];
+  const ids = new Set(known.map((fact) => fact.itemId));
+  const words = new Set(known.map((fact) => wordKey(fact.text)));
+  const remembered = (understanding?.progress ?? []).filter((item) => item.itemId && item.provenance !== "inferred" && item.provenance !== "user_confirmed" && !ids.has(item.itemId) && !words.has(wordKey(item.text)));
+  return [
+    ...splitOutcomes(outcomes).reported,
+    ...remembered.map(asFact),
+  ].sort((a, b) => b.at - a.at);
 }
 
 /** A list that shows its first few items and expands in place. */
@@ -75,7 +81,8 @@ function Why({ item }: { item: UnderstandingItem }) {
 function DecisionCard({ item, onChanged }: { item: UnderstandingItem; onChanged: () => Promise<void> }) {
   const guess = item.provenance === "inferred";
   const settled = item.provenance === "user_confirmed";
-  const [label, Icon]: [string, LucideIcon] = item.kind === "constraint" ? ["Constraint", Ruler]
+  const [label, Icon]: [string, LucideIcon] = item.kind === "fact" ? ["Note", PenLine]
+    : item.kind === "constraint" ? ["Constraint", Ruler]
     : item.kind === "preference" ? ["Preference", Heart]
     : [decisionLabel(item.provenance), settled ? Check : Signpost];
   return (
@@ -104,7 +111,7 @@ function DecisionCard({ item, onChanged }: { item: UnderstandingItem; onChanged:
   );
 }
 
-/** A blocker or an open question. `note` says when it was last seen, for one that went quiet. */
+/** A blocker or something pending. `note` says when it was last seen, for one that went quiet. */
 function OpenItem({ item, note, onChanged }: { item: UnderstandingItem; note?: string; onChanged: () => Promise<void> }) {
   const blocker = item.kind === "blocker";
   const Icon = blocker ? OctagonAlert : CircleHelp;
@@ -112,7 +119,7 @@ function OpenItem({ item, note, onChanged }: { item: UnderstandingItem; note?: s
     <li className={`overview-open-item${blocker ? " is-blocker" : ""}`}>
       <span className="overview-tile" aria-hidden="true"><Icon size={17} /></span>
       <div className="overview-item-body">
-        <p className="overview-item-kind"><strong>{blocker ? "Blocker" : "Open question"}</strong>{note && <span>{note}</span>}</p>
+        <p className="overview-item-kind"><strong>{blocker ? "Blocker" : "Pending"}</strong>{note && <span>{note}</span>}</p>
         <p className="overview-item-text">{item.text}</p>
         {item.ruledOut && <p className="decision-reason"><small>Ruled out: </small>{item.ruledOut}</p>}
         <Why item={item} />
@@ -126,7 +133,7 @@ function OpenItem({ item, note, onChanged }: { item: UnderstandingItem; note?: s
   );
 }
 
-const LISTED_KINDS: Record<ProgressOpenItem["kind"], string> = { blocker: "Blocker", question: "Open question", waiting: "Waiting", testing: "Testing", task: "Task" };
+const LISTED_KINDS: Record<ProgressOpenItem["kind"], string> = { blocker: "Blocker", question: "Pending", waiting: "Waiting", testing: "Testing", task: "Task" };
 
 /** Open according to an imported list, whose own status is changed where the list lives. */
 function ListedItem({ item }: { item: ProgressOpenItem }) {
@@ -171,8 +178,10 @@ function Section({ id, title, action, children }: { id: string; title: string; a
 }
 
 /**
- * Overview: ask within the project, where you left off, the objective, decisions,
- * what's still open, time and progress, recent sessions and the resources involved.
+ * Overview: ask within the project, where you left off, what the time went
+ * into, the work and resources behind it, what is confirmed, what is only
+ * reported and what is pending. The last three take no room while there is
+ * nothing to say.
  */
 export function ProjectOverview({ project, context, visible, onActivityChange }: {
   project: ProjectRecord;
@@ -194,7 +203,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   const [briefOpen, setBriefOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const now = useNow(60_000);
-  const data = understanding.data && hasContent(understanding.data) ? understanding.data : undefined;
+  const data = understanding.data ?? undefined;
   const corrected = async () => {
     setRevision((value) => value + 1);
     await understanding.reload();
@@ -204,15 +213,20 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
     await corrected();
   };
   const loaded = understanding.data !== undefined;
-  const state: LoadState = loaded ? "ready" : understanding.error ? "failed" : "loading";
-  // Finished work is listed once, under Time and progress.
+  const active = project.status === "active";
+  // Finished work is listed once, further down.
   const sessions = data?.progress.filter((item) => !item.itemId) ?? [];
+  // Without the figures, project memory still knows what the user confirmed.
+  const confirmed = progress.data?.confirmed ?? (data?.progress ?? []).filter((item) => item.itemId && item.provenance === "user_confirmed").map(asFact);
+  const reported = reportedProgress(data, progress.data?.outcomes ?? [], confirmed);
   const lastActive = data?.lastActiveAt ?? project.lastActiveAt;
+  // Both come from the same place; whichever is here first will do.
+  const last = data?.lastArtifact ?? progress.data?.project.last;
+  const objective = savedValue(context.data, "objective").trim();
 
   return (
     <div className="project-overview">
       <ProjectAsk projectId={project.id} name={project.name} />
-      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} paused={Boolean(progress.failure)} onChanged={corrected} />}
 
       <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
         {/* Above what loads, so the buttons never move. */}
@@ -228,58 +242,63 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
           </div>
         </div>
         {briefOpen && <ProjectBriefPanel projectId={project.id} name={project.name} revision={revision} onClose={() => setBriefOpen(false)} />}
-        {understanding.loading && !understanding.data && <p className="overview-quiet" role="status">Reading this project's recent work…</p>}
+        {understanding.loading && !loaded && <p className="overview-quiet" role="status">Reading this project's recent work…</p>}
         {understanding.error && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
-        {data?.recap && <p className="overview-latest">{data.recap.text}</p>}
-        {data?.narrative && (
-          <div className="overview-guess">
-            <Lightbulb size={16} aria-hidden="true" />
-            <div>
-              <p><span>Memoprism's guess:</span> {data.narrative.text}</p>
-              {data.narrative.at && <EvidenceLinks sources={[{ label: "that work session", at: data.narrative.at }]} />}
-            </div>
-          </div>
+        {last ? <LastWork last={last} periodStart={progress.data?.period.start} />
+          : loaded && <p className="overview-quiet">{data?.recap?.text ?? (active ? "Memoprism has no window, page or file to go back to yet. It fills in as you work on this project." : "No recent work to show.")}</p>}
+        {objective && (
+          <p className="overview-objective-line">
+            <span title={objective}>Objective: {objective}</span>
+            <a className="now-link" href={projectHref(project.id, "context")} aria-label="Edit objective">Edit</a>
+          </p>
         )}
-        {!data?.recap && !data?.narrative && loaded && (project.latestHeadline && !understanding.data
-          ? <p className="overview-latest">{project.latestHeadline}</p>
-          : project.status !== "active" && <p className="overview-quiet">No recent work to show.</p>
-        )}
-        {project.status === "active" && loaded && (
-          <ProjectDiscoveries
-            project={project}
-            data={understanding.data}
-            refreshing={understanding.loading}
-            onRefresh={reload}
-            onChanged={projectChanged}
-          />
-        )}
-        {visible && project.status === "active" && <ProjectSources projectId={project.id} data={understanding.data} onChanged={projectChanged} />}
       </section>
 
-      <ObjectiveSection project={project} context={context} inferred={data?.objective} state={state} onCorrected={corrected} />
-
-      <div className="home-pair">
-        {data && data.decisions.length > 0 && (
-          <Section id="overview-decisions" title="Recent decisions">
-            <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
-          </Section>
-        )}
-        <StillOpen project={project} understanding={data} listed={progress.failure ? undefined : progress.data?.open ?? []} state={state} onChanged={corrected} />
-      </div>
+      {/* Now's Review link leads here, so the question is near the top. */}
+      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} paused={Boolean(progress.failure)} onChanged={corrected} />}
 
       <ProjectProgress project={project} progress={progress} onChanged={projectChanged} />
 
-      {sessions.length > 0 && (
-        <Section id="overview-sessions" title="Recent sessions">
-          <ShowMore className="home-trail" items={sessions} limit={CLAIM_LIMIT} render={(item) => <SessionItem key={`${item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
+      <Section id="overview-work" title="Recent work and resources">
+        {sessions.length > 0 && (
+          <div className="overview-part">
+            <h3>Recent sessions</h3>
+            <ShowMore className="home-trail" items={sessions} limit={CLAIM_LIMIT} render={(item) => <SessionItem key={`${item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
+          </div>
+        )}
+        {data && data.resources.length > 0 && (
+          <div className="overview-part">
+            <h3>Resources</h3>
+            <ShowMore className="overview-resources" items={data.resources} limit={RESOURCE_LIMIT} render={(resource) => <ResourceItem key={`${resource.kind}-${resource.url ?? resource.detail ?? resource.label}`} resource={resource} now={now} />} />
+          </div>
+        )}
+        <ImportedLists projectId={project.id} detail={progress.data} outdated={Boolean(progress.failure)} onChanged={projectChanged} />
+        {active && (
+          <ProjectDiscoveries project={project} data={understanding.data} refreshing={understanding.loading} onRefresh={reload} onChanged={projectChanged} />
+        )}
+        {visible && active && <ProjectSources projectId={project.id} data={understanding.data} onChanged={projectChanged} />}
+      </Section>
+
+      {confirmed.length > 0 && (
+        <Section id="overview-confirmed" title="Confirmed progress">
+          <ShowMore className="fact-lines" items={confirmed} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
         </Section>
       )}
 
-      {data && data.resources.length > 0 && (
-        <Section id="overview-resources" title="Resources">
-          <ShowMore className="overview-resources" items={data.resources} limit={RESOURCE_LIMIT} render={(resource) => <ResourceItem key={`${resource.kind}-${resource.url ?? resource.detail ?? resource.label}`} resource={resource} now={now} />} />
+      {reported.length > 0 && (
+        <Section id="overview-reported" title="Reported and recorded">
+          <ShowMore className="fact-lines" items={reported} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
         </Section>
       )}
+
+      <PendingWork project={project} understanding={data} listed={progress.failure ? undefined : progress.data?.open ?? []} failed={Boolean(understanding.error) && !loaded} onChanged={corrected} />
+
+      {data && data.decisions.length > 0 && (
+        <Section id="overview-decisions" title="Recent decisions">
+          <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
+        </Section>
+      )}
+
     </div>
   );
 }
@@ -309,81 +328,34 @@ function ResourceItem({ resource, now }: { resource: ProjectResource; now: Date 
   );
 }
 
-/** The user's objective when set (authoritative), else Memoprism's inferred one; editing saves the user's. */
-function ObjectiveSection({ project, context, inferred, state, onCorrected }: {
+/** What is pending in project memory and in imported lists. Adding to it is always at hand; the list itself only when it has something. */
+function PendingWork({ project, understanding, listed, failed, onChanged }: {
   project: ProjectRecord;
-  context: ContextResource;
-  inferred?: UnderstandingItem;
-  state: LoadState;
-  onCorrected: () => Promise<void>;
+  understanding?: ProjectUnderstanding;
+  /** Missing when the lists couldn't be checked, which is not the same as nothing pending. */
+  listed?: ProgressOpenItem[];
+  failed: boolean;
+  onChanged: () => Promise<void>;
 }) {
-  const editor = useContextField(project.id, "objective", context);
-  const own = editor.saved.trim();
-  const shown = editor.editing ? undefined : own ? "user_authored" as const : inferred?.provenance;
-  const tone = shown === "user_authored" || shown === "user_confirmed" ? "is-yours" : shown === "inferred" ? "is-guess" : shown ? "is-reported" : "is-empty";
-  // The user's own objective can run to paragraphs, which large type would make a wall.
-  const size = (text: string) => `overview-objective-text${text.length > 200 ? " is-long" : ""}`;
-  return (
-    <section className={`overview-objective ${tone}`} aria-labelledby="overview-objective">
-      <span className="overview-objective-icon" aria-hidden="true"><Target size={24} /></span>
-      <div className="overview-objective-body">
-        <div className="overview-objective-head">
-          <h2 id="overview-objective">Current objective</h2>
-          {!editor.editing && context.data && (
-            <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={editor.start} aria-label="Edit current objective">{own ? "Edit" : "Set objective"}</Button>
-          )}
-        </div>
-        {editor.editing ? (
-          <ContextFieldForm editor={editor} label="Current objective" hint="When set, this replaces Memoprism's guess at the objective. Shared with AI apps that can read this project." minRows={2} />
-        ) : own ? (
-          <>
-            <p className={size(own)}>{own}</p>
-            <div className="overview-source"><Source provenance="user_authored" /></div>
-            <SaveStatus editor={editor} />
-          </>
-        ) : inferred ? (
-          <>
-            <ul>
-              <li className="overview-objective-claim">
-                <div className="overview-item-body">
-                  <p className={size(inferred.text)}>{inferred.text}</p>
-                  {inferred.ruledOut && <p className="decision-reason"><small>Ruled out: </small>{inferred.ruledOut}</p>}
-                  <Why item={inferred} />
-                  <div className="overview-source">
-                    <Source provenance={inferred.provenance} agentName={inferred.sourceAgentName} />
-                    {inferred.provenance === "inferred" && <EvidenceLinks sources={inferred.sources} />}
-                  </div>
-                </div>
-                <MemoryActions item={inferred} onChanged={onCorrected} />
-              </li>
-            </ul>
-            <SaveStatus editor={editor} />
-          </>
-        ) : (
-          <p className="overview-quiet">
-            {context.error && !context.data || state === "failed" ? "Couldn't load the objective."
-              : !context.data || state === "loading" ? "Loading…"
-              : "No objective yet. Set one so Memoprism and your AI apps know what you're aiming for."}
-          </p>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function StillOpen({ project, understanding, listed, state, onChanged }: { project: ProjectRecord; understanding?: ProjectUnderstanding; listed?: ProgressOpenItem[]; state: LoadState; onChanged: () => Promise<void> }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const add = useRef<HTMLButtonElement>(null);
+  const wasAdding = useRef(false);
+  useEffect(() => {
+    if (!adding && wasAdding.current) add.current?.focus();
+    wasAdding.current = adding;
+  }, [adding]);
   const now = useNow(60_000);
   const open = understanding?.open ?? [];
   const stale = understanding?.stale ?? [];
-  const known = new Set([...open, ...stale].map((item) => `item:${item.id}`));
+  const remembered = [...open, ...stale];
+  const known = new Set(remembered.map((item) => `item:${item.id}`));
+  const words = new Set(remembered.map((item) => wordKey(item.text)));
   // Mostly unfinished tasks of an imported list, which project memory does not hold.
-  // What both hold stays once, as the memory item the user can edit here. Without
-  // `listed` nobody knows whether those are still open, which the section says.
-  const more = (listed ?? []).filter((item) => ![item.id, ...item.also].some((id) => known.has(id)));
+  // What both hold stays once, as the memory item the user can edit here.
+  const more = (listed ?? []).filter((item) => ![item.id, ...item.also].some((id) => known.has(id)) && !words.has(wordKey(item.text)));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -403,35 +375,33 @@ function StillOpen({ project, understanding, listed, state, onChanged }: { proje
   };
 
   return (
-    <Section
-      id="overview-open"
-      title="Still open"
-      action={!adding && <Button variant="ghost" size="sm" icon={<Plus size={14} />} onClick={() => setAdding(true)} aria-label="Add an open item">Add</Button>}
-    >
-      {adding && (
+    <>
+      {(remembered.length + more.length > 0 || !listed || failed) && (
+        <Section id="overview-pending" title="Pending work">
+          {remembered.length + more.length > 0 && (
+            <ShowMore
+              className="overview-open-list"
+              items={[
+                ...open.map((item) => <OpenItem key={item.id} item={item} note={`noted ${dayLabel(item.createdAt, now)}`} onChanged={onChanged} />),
+                ...more.map((item) => <ListedItem key={item.id} item={item} />),
+                ...stale.map((item) => <OpenItem key={item.id} item={item} onChanged={onChanged} note={`not seen since ${relativeSeconds(item.lastSupportedAt, now)}`} />),
+              ]}
+              limit={CLAIM_LIMIT}
+              render={(item) => item}
+            />
+          )}
+          {failed && <p className="overview-quiet">Pending work in project memory couldn't be loaded.</p>}
+          {!listed && <p className="overview-quiet">Pending work from your lists can't be checked right now.</p>}
+        </Section>
+      )}
+      {adding ? (
         <form className="overview-add" onSubmit={(event) => void submit(event)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setAdding(false); } }}>
-          <TextField size="sm" label="What's still open?" autoFocus required maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
+          <TextField size="sm" label="What's pending?" autoFocus required maxLength={300} value={text} onChange={(event) => setText(event.target.value)} />
           <Button type="submit" size="sm" variant="primary" disabled={busy || !text.trim()} loading={busy}>Add</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button>
           {error && <p className="now-error" role="alert">{error}</p>}
         </form>
-      )}
-      {open.length + stale.length + more.length > 0 ? (
-        <ShowMore
-          className="overview-open-list"
-          items={[
-            ...open.map((item) => <OpenItem key={item.id} item={item} onChanged={onChanged} />),
-            ...more.map((item) => <ListedItem key={item.id} item={item} />),
-            ...stale.map((item) => <OpenItem key={item.id} item={item} onChanged={onChanged} note={`not seen since ${relativeSeconds(item.lastSupportedAt, now)}`} />),
-          ]}
-          limit={CLAIM_LIMIT}
-          render={(item) => item}
-        />
-      ) : !adding && listed && (state === "ready"
-        ? <p className="overview-empty"><CircleCheck size={17} aria-hidden="true" />Nothing open. Add a question or blocker to keep track of it.</p>
-        : <p className="overview-empty">{state === "failed" ? "Couldn't load open items." : "Loading…"}</p>
-      )}
-      {!listed && <p className="overview-quiet">Open tasks from your lists can't be checked right now.</p>}
-    </Section>
+      ) : <Button ref={add} className="overview-add-button" variant="ghost" size="sm" icon={<Plus size={14} />} onClick={() => setAdding(true)}>Add pending work</Button>}
+    </>
   );
 }

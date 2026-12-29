@@ -103,7 +103,7 @@ fn on_game_site(url: &str) -> bool {
 }
 
 /// The page's title, without the browser's name after it.
-fn page_title(event: &ActivityEvent) -> Option<&str> {
+pub(crate) fn page_title(event: &ActivityEvent) -> Option<&str> {
     let title = [event.page_title.as_deref(), event.window_title.as_deref()]
         .into_iter()
         .flatten()

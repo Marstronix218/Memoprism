@@ -405,6 +405,16 @@ fn relative_path(value: &str) -> Option<String> {
 /// Title endings of search engines' result pages ("rust retry - Google Search").
 const SEARCH_TITLE_ENDINGS: &[&str] = &[
     " - google search",
+    " - google 検索",
+    " - google 검색",
+    " - google 搜索",
+    " - google 搜尋",
+    " - google-suche",
+    " - google zoeken",
+    " - recherche google",
+    " - buscar con google",
+    " - pesquisa google",
+    " - cerca con google",
     " - bing",
     " - search",
     " at duckduckgo",

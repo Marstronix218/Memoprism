@@ -100,7 +100,7 @@ function Deliverable({ projectId, item, tone, others, comparable, onChanged }: {
       </div>
       <div className="deliverable-facts">
         {item.change && <small>Last change: {item.change.text} <span>({item.change.sourceLabel} · {dayLabel(item.change.at)})</span></small>}
-        {item.openIssue && <small>Still open: {item.openIssue.text}</small>}
+        {item.openIssue && <small>Pending: {item.openIssue.text} <span>({item.openIssue.sourceLabel} · {dayLabel(item.openIssue.at)})</span></small>}
       </div>
       {open && (
         <div ref={panel} id={panelId} className="deliverable-panel">

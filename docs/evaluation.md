@@ -9,6 +9,10 @@ It measures the **pre-milestone implementation (baseline)** and the new
 `intelligence` pipeline with the **same scenarios and the same scoring**, in the
 same test run.
 
+The real-model runs recorded below used prompts that still asked for objectives
+and open questions. The current prompt asks for neither, and it has not been
+run against the real model yet.
+
 ## How it works
 
 - Code: `apps/desktop/src-tauri/src/eval/` (compiled only under `#[cfg(test)]`).

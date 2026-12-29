@@ -8,8 +8,8 @@ use rusqlite::params;
 use super::{
     report::short_date,
     review::{
-        about, alike, full_words, hands_over, project_words, same_words, specific_words, Known,
-        ReviewCandidate, Standings,
+        about, alike, full_words, hands_over, project_words, same_words, specific_words,
+        CandidateKind, Known, ReviewCandidate, Standings,
     },
     tasks::{TaskList, TaskState},
     time::TimeReport,
@@ -58,7 +58,10 @@ pub(super) fn load(
             let state = state(
                 candidates
                     .iter()
-                    .filter(|candidate| candidate.project_id == project.id)
+                    .filter(|candidate| {
+                        candidate.project_id == project.id
+                            && candidate.kind == CandidateKind::Recheck
+                    })
                     .max_by_key(|candidate| candidate.at),
                 &open,
                 last.get(&project.id).copied().max(
@@ -69,6 +72,7 @@ pub(super) fn load(
                 ),
             );
             let facts = ProjectFacts {
+                confirmed: confirmed(project, known, &standings),
                 change: outcomes
                     .first()
                     .cloned()
@@ -145,6 +149,53 @@ pub(super) fn disputed(item: &MemoryItem, items: &[MemoryItem]) -> bool {
 
 // ------------------------------------------------------------ outcomes
 
+/// A recorded completion as a fact of the day `at`.
+fn recorded(item: &MemoryItem, at: i64, standings: &Standings) -> Option<ProgressFact> {
+    let (source, mut source_label) = source_of(item);
+    if at != item.last_supported_at {
+        source_label = format!(
+            "{source_label}, for work from {}",
+            short_date(item.last_supported_at)
+        );
+    }
+    // What the user said stays, with what became of it.
+    if source == FactSource::UserConfirmed {
+        if let Some(caveat) = standings.caveat(item) {
+            source_label.push_str(&format!(", {caveat}"));
+        }
+    }
+    Some(ProgressFact {
+        text: shown(item)?,
+        source,
+        source_label,
+        at,
+        evidence: links(item),
+        item_id: Some(item.id.clone()),
+    })
+}
+
+/// Everything the user confirmed as finished, whenever that was.
+fn confirmed(project: &ProjectRef, known: &Known, standings: &Standings) -> Vec<ProgressFact> {
+    let mut facts = known
+        .items(&project.id)
+        .iter()
+        .filter(|item| {
+            item.kind == MemoryKind::Completed
+                && item.status == "recorded"
+                && item.provenance == Provenance::UserConfirmed
+        })
+        .filter_map(|item| {
+            let worked = item.last_supported_at;
+            let answered = known
+                .confirmed_at(&item.id)
+                .filter(|at| short_date(*at) != short_date(worked));
+            recorded(item, answered.unwrap_or(worked), standings)
+        })
+        .collect::<Vec<_>>();
+    facts.sort_by(|left, right| (right.at, &left.text).cmp(&(left.at, &right.text)));
+    facts
+}
+
 fn outcomes(
     project: &ProjectRef,
     known: &Known,
@@ -190,29 +241,7 @@ fn outcomes(
             Provenance::AgentReported => !disputed(item, items) && !failed_later(item),
             Provenance::Inferred | Provenance::Observed => false,
         })
-        .filter_map(|(item, at)| {
-            let (source, mut source_label) = source_of(item);
-            if at != item.last_supported_at {
-                source_label = format!(
-                    "{source_label}, for work from {}",
-                    short_date(item.last_supported_at)
-                );
-            }
-            // What the user said stays, with what became of it.
-            if source == FactSource::UserConfirmed {
-                if let Some(caveat) = standings.caveat(item) {
-                    source_label.push_str(&format!(", {caveat}"));
-                }
-            }
-            Some(ProgressFact {
-                text: shown(item)?,
-                source,
-                source_label,
-                at,
-                evidence: links(item),
-                item_id: Some(item.id.clone()),
-            })
-        })
+        .filter_map(|(item, at)| recorded(item, at, standings))
         .collect::<Vec<_>>();
     // Only what a later import newly shows as done happened in between; what
     // the first one already had as done has no known date.
@@ -366,8 +395,8 @@ fn worked_in(project: &ProjectRef, report: &TimeReport) -> Option<ProgressFact> 
     let title = slice.title.as_deref().or(slice.file_name.as_deref());
     Some(ProgressFact {
         text: match title {
-            Some(title) => format!("Worked in {title} ({})", slice.app),
-            None => format!("Worked in {}", slice.app),
+            Some(title) => format!("Viewed {title} ({})", slice.app),
+            None => format!("Used {}", slice.app),
         },
         source: FactSource::Observed,
         source_label: SEEN.into(),
@@ -424,8 +453,8 @@ pub(super) fn open_in_memory(project: &ProjectRef, known: &Known, now: i64) -> V
     without_repeats(open_items(project, known, &HashSet::new(), &[], now))
 }
 
-/// Everything unresolved in the project, the next one first, without the
-/// tasks the user `closed`. The same thing may be there twice, from memory
+/// Everything unresolved in the project, the next one first, without what is
+/// only guessed and the tasks the user `closed`. The same thing may be there twice, from memory
 /// and from a list ([`without_repeats`]).
 pub(super) fn open_items(
     project: &ProjectRef,
@@ -441,6 +470,7 @@ pub(super) fn open_items(
         .filter(|item| {
             matches!(item.kind, MemoryKind::Blocker | MemoryKind::OpenQuestion)
                 && matches!(item.status.as_str(), "open" | "stale")
+                && !item.is_retired_guess()
                 && !disputed(item, items)
         })
         .filter_map(|item| {
@@ -599,6 +629,8 @@ fn without_repeats(open: Vec<Open>) -> Vec<OpenItem> {
 
 // ------------------------------------------------------------ state
 
+/// `question` is one about a confirmed outcome that something disagrees with.
+/// What that is, the question itself says.
 fn state(
     question: Option<&ReviewCandidate>,
     open: &[Open],
@@ -607,12 +639,10 @@ fn state(
     if let Some(question) = question {
         return ProjectState {
             kind: WorkState::ReviewNeeded,
-            label: "Review needed".into(),
-            detail: Some(question.question.clone()),
+            label: "Sources disagree".into(),
+            detail: None,
             source: Some(question.source),
             source_label: Some(match question.source {
-                FactSource::Observed => SEEN.into(),
-                FactSource::Inferred => "Guessed from your activity".into(),
                 FactSource::AgentReported => "Reported by an agent".into(),
                 FactSource::TaskList => "Task list".into(),
                 _ => "Not confirmed".into(),
@@ -646,7 +676,7 @@ fn state(
         return from(WorkState::InProgress, "In progress", open);
     }
     if let Some(open) = open.first() {
-        return from(WorkState::OpenItems, "Open items", open);
+        return from(WorkState::OpenItems, "Pending work", open);
     }
     match last_work {
         Some(at) => ProjectState {
@@ -787,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn work_alone_is_only_seen_and_a_question_comes_first() {
+    fn work_alone_is_only_seen_and_a_question_changes_no_state() {
         let db = Database::in_memory().unwrap();
         let now = now();
         let acme = acme(&db, now);
@@ -795,7 +825,7 @@ mod tests {
         let work = [acme.work.clone()];
         let found = facts(&db, &work, PeriodKey::Week, now);
         let change = found[&acme.id].change.clone().unwrap();
-        assert_eq!(change.text, "Worked in Pricing v3 (Figma)");
+        assert_eq!(change.text, "Viewed Pricing v3 (Figma)");
         assert_eq!(change.source, FactSource::Observed);
         assert!(found[&acme.id].outcomes.is_empty());
         let state = found[&acme.id].state.clone().unwrap();
@@ -814,11 +844,8 @@ mod tests {
         let slices = [acme.work.clone(), acme.file.clone()];
         let asked = facts(&db, &slices, PeriodKey::Week, now);
         let state = asked[&acme.id].state.clone().unwrap();
-        assert_eq!(state.kind, WorkState::ReviewNeeded);
-        assert_eq!(
-            state.detail.as_deref(),
-            Some("Is the pricing draft finished?")
-        );
+        // Something that may be finished is no conflict: nothing changes yet.
+        assert_eq!(state, found[&acme.id].state.clone().unwrap());
 
         reply(&db, &slices, Decision::Confirmed, None, &[&acme.task], now);
         let done = facts(&db, &slices, PeriodKey::Week, now);

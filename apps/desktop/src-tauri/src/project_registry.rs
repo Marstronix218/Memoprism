@@ -1035,7 +1035,10 @@ pub(crate) fn user_context(db: &Database, id: &str) -> AppResult<Option<ProjectC
     if id.is_empty() {
         return Ok(None);
     }
-    Ok(row_in(&db.conn(), id)?.map(|row| context_of(&row)))
+    let conn = db.conn();
+    row_in(&conn, id)?
+        .map(|row| context_of(&conn, &row))
+        .transpose()
 }
 
 /// Session overrides as (session id → `Some((key, name))` of the project, or
@@ -1113,19 +1116,27 @@ pub(crate) struct ProjectContext {
     pub project_id: String,
     pub about: String,
     pub objective: String,
+    /// One the user confirmed in memory, in force while `objective` is empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_objective: Option<String>,
     pub instructions: String,
     /// Optimistic-concurrency token: pass it back as `expectedUpdatedAt`.
     pub updated_at: i64,
 }
 
-fn context_of(row: &Row) -> ProjectContext {
-    ProjectContext {
+fn context_of(conn: &Connection, row: &Row) -> AppResult<ProjectContext> {
+    let confirmed_objective = match non_empty(&row.objective) {
+        true => None,
+        false => Some(objective_in_force(conn, row)?).filter(|text| non_empty(text)),
+    };
+    Ok(ProjectContext {
+        confirmed_objective,
         project_id: row.id.clone(),
         about: row.about.clone(),
         objective: row.objective.clone(),
         instructions: row.instructions.clone(),
         updated_at: row.context_updated_at,
-    }
+    })
 }
 
 /// The only active project that a suggestion called `name` is another spelling of.
@@ -1199,11 +1210,13 @@ fn latest_activity(
     if keys.is_empty() {
         return Ok((None, None));
     }
-    let mut statement = conn.prepare_cached(
+    let mut statement = conn.prepare_cached(&format!(
         "SELECT ended_at,active_seconds,event_count,project_name,facts_json FROM work_sessions
-         WHERE project_key IN (SELECT value FROM json_each(?1))
-         ORDER BY ended_at DESC LIMIT 12",
-    )?;
+         WHERE id IN (SELECT id FROM work_sessions WHERE {}
+                      ORDER BY ended_at DESC LIMIT 12)
+         ORDER BY ended_at DESC",
+        crate::intelligence::sessions::OF_PROJECTS
+    ))?;
     let rows = statement.query_map([serde_json::to_string(keys)?], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -1223,7 +1236,7 @@ fn latest_activity(
         }
         last = last.or(Some(ended_at));
         if active_seconds >= MEANINGFUL_ACTIVE_SECONDS || events >= MEANINGFUL_EVENTS {
-            let text = crate::intelligence::summary::display_headline(&facts);
+            let text = crate::intelligence::summary::display_headline(&facts, active_seconds);
             if !text.trim().is_empty() && !rules.mentions_excluded(&text) {
                 headline = crate::intelligence::evidence::clean_text(&text, 300);
                 break;
@@ -1670,7 +1683,60 @@ pub(crate) struct ContextPatch {
 }
 
 pub(crate) fn get_user_context(db: &Database, id: &str) -> AppResult<ProjectContext> {
-    Ok(context_of(&require(&db.conn(), id)?))
+    let conn = db.conn();
+    let mut context = context_of(&conn, &require(&conn, id)?)?;
+    drop(conn);
+    // The same rule as memory: an excluded site hides what names it.
+    if context.confirmed_objective.is_some() {
+        let rules = Exclusions::from_settings(&db.settings()?);
+        context
+            .confirmed_objective
+            .take_if(|text| rules.mentions_excluded_site(text));
+    }
+    Ok(context)
+}
+
+/// The objective in force: the one in the user's context, else the newest
+/// they confirmed in memory, else empty.
+fn objective_in_force(conn: &Connection, row: &Row) -> AppResult<String> {
+    if non_empty(&row.objective) {
+        return Ok(row.objective.clone());
+    }
+    Ok(conn
+        .query_row(
+            "SELECT text FROM project_memory_items
+             WHERE kind='objective' AND provenance='user_confirmed' AND status='current'
+               AND project_key IN (SELECT value FROM json_each(?1))
+             ORDER BY last_supported_at DESC,id LIMIT 1",
+            [serde_json::to_string(&keys_of(conn, &row.id)?)?],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// Makes the objectives the user confirmed in memory history, unlinked from
+/// each other so that forgetting one brings no other back. Returns how many
+/// were current.
+fn end_confirmed_objectives(conn: &Connection, keys: &[String], now: i64) -> AppResult<usize> {
+    let keys = serde_json::to_string(keys)?;
+    let of_user = "kind='objective' AND provenance='user_confirmed'
+           AND project_key IN (SELECT value FROM json_each(?1))";
+    let ended = conn.execute(
+        &format!(
+            "UPDATE project_memory_items SET status='historical',updated_at=?2
+             WHERE status='current' AND {of_user}"
+        ),
+        params![keys, now],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE project_memory_items SET superseded_by=NULL
+             WHERE superseded_by IS NOT NULL AND {of_user}"
+        ),
+        [&keys],
+    )?;
+    Ok(ended)
 }
 
 /// Saves the user's context fields. `expected_updated_at` must be the
@@ -1723,6 +1789,14 @@ pub(crate) fn save_user_context(
                 changed.push(label);
             }
         }
+        // Clearing it also ends the one confirmed in memory, which would
+        // otherwise take its place.
+        if objective.as_ref().is_some_and(String::is_empty)
+            && end_confirmed_objectives(conn, &keys_of(conn, &row.id)?, now)? > 0
+            && !changed.contains(&"Objective")
+        {
+            changed.push("Objective");
+        }
         if !changed.is_empty() {
             // Strictly increasing, so two saves in one second still conflict.
             conn.execute(
@@ -1739,7 +1813,7 @@ pub(crate) fn save_user_context(
                 now,
             )?;
         }
-        Ok(context_of(&require(conn, &row.id)?))
+        context_of(conn, &require(conn, &row.id)?)
     })
 }
 
@@ -2094,8 +2168,12 @@ pub(crate) fn preview_merge(
         |row| row.get(0),
     )?;
     let mut conflicts = Vec::new();
+    let objectives = (
+        objective_in_force(&conn, &source)?,
+        objective_in_force(&conn, &target)?,
+    );
     for (field, source_text, target_text) in [
-        ("objective", &source.objective, &target.objective),
+        ("objective", &objectives.0, &objectives.1),
         ("instructions", &source.instructions, &target.instructions),
         ("about", &source.about, &target.about),
     ] {
@@ -2155,6 +2233,10 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
     let target_key = project_key(&target.name);
     let keys = keys_of(conn, &source.id)?;
     let json_keys = serde_json::to_string(&keys)?;
+    let keeps_objective = non_empty(&objective_in_force(conn, &target)?);
+    if keeps_objective {
+        end_confirmed_objectives(conn, &keys, now)?;
+    }
     conn.execute(
         "UPDATE project_names SET project_id=?2,
            source=CASE source WHEN 'name' THEN 'merged' ELSE source END
@@ -2177,7 +2259,8 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
         Ok(rows.collect::<Result<_, _>>()?)
     };
     let outranking = "AND s.provenance='user_confirmed' AND (t.provenance<>'user_confirmed'
-          OR (t.kind='completed' AND t.status<>'recorded' AND s.status='recorded'))";
+          OR (t.kind='completed' AND t.status<>'recorded' AND s.status='recorded')
+          OR (t.kind='objective' AND t.status<>'current' AND s.status='current'))";
     let mut replaced = HashSet::new();
     for (kept, dropped) in pairs(outranking)? {
         // Two old names of the source can both say it; the first stays.
@@ -2281,7 +2364,7 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
     };
     let about = combine(&source.about, &target.about);
     let instructions = combine(&source.instructions, &target.instructions);
-    let objective = if non_empty(&target.objective) {
+    let objective = if keeps_objective {
         target.objective.clone()
     } else {
         source.objective.clone()
@@ -2464,6 +2547,7 @@ pub(crate) fn project_history(
     {
         let Some(title) = clean(&crate::intelligence::summary::display_headline(
             &session.facts,
+            session.active_seconds,
         )) else {
             continue;
         };
@@ -2480,7 +2564,7 @@ pub(crate) fn project_history(
     }
     // Memory lifecycle.
     for item in items_for_projects(db, &keys, true)? {
-        if text_excluded(&rules, &item) {
+        if !item.may_be_stated() || text_excluded(&rules, &item) {
             continue;
         }
         let kind = match item.kind {
@@ -2617,10 +2701,10 @@ pub(crate) fn project_workflows(db: &Database, id: &str) -> AppResult<Vec<Projec
         let conn = db.conn();
         let row = require(&conn, id)?;
         let keys = keys_of(&conn, &row.id)?;
-        let mut statement = conn.prepare(
-            "SELECT started_at,ended_at FROM work_sessions
-             WHERE project_key IN (SELECT value FROM json_each(?1))",
-        )?;
+        let mut statement = conn.prepare(&format!(
+            "SELECT started_at,ended_at FROM work_sessions WHERE {}",
+            crate::intelligence::sessions::OF_PROJECTS
+        ))?;
         let rows = statement.query_map([serde_json::to_string(&keys)?], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
         })?;
@@ -3536,8 +3620,9 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(
-            understanding(&db).objective.unwrap().text,
-            "Prepare the v2 release"
+            understanding(&db).objective,
+            None,
+            "a guess is no objective"
         );
 
         let token = get_user_context(&db, &atlas.id).unwrap().updated_at;
@@ -3578,13 +3663,17 @@ mod tests {
         );
         profile(&db, &["Atlas", "Vega"], "2026-12-02");
         let current = understanding(&db);
-        let objective = current.objective.unwrap();
+        let objective = current.objective.as_ref().unwrap();
         assert_eq!(objective.text, "Win the design partner pilot");
         assert_eq!(
             objective.provenance,
             crate::intelligence::memory_store::Provenance::UserConfirmed
         );
-        assert!(current.inferred_objective.is_some());
+        let shown = serde_json::to_string(&current).unwrap();
+        assert!(
+            !shown.contains("v2 release") && !shown.contains("hotfix"),
+            "{shown}"
+        );
         assert_eq!(current.user_context.unwrap().provenance, "user");
         assert_eq!(
             get_user_context(&db, &atlas.id).unwrap().objective,
@@ -3602,6 +3691,193 @@ mod tests {
             token,
         )
         .is_err());
+    }
+
+    fn set_objective(db: &Database, id: &str, text: &str) {
+        let token = get_user_context(db, id).unwrap().updated_at;
+        let patch = ContextPatch {
+            objective: Some(text.into()),
+            ..Default::default()
+        };
+        save_user_context(db, id, &patch, token).unwrap();
+    }
+
+    fn shown_objective(db: &Database, id: &str) -> Option<String> {
+        project_understanding(db, &rules(db), id, NOW, Purpose::Ui)
+            .unwrap()
+            .unwrap()
+            .objective
+            .map(|objective| objective.text)
+    }
+
+    #[test]
+    fn clearing_the_objective_leaves_none() {
+        use crate::intelligence::memory_store::{
+            add_user_item, apply_user_action, MemoryKind, UserAction,
+        };
+        let db = Database::in_memory().unwrap();
+        let atlas = create_project(&db, "Atlas", None).unwrap();
+        insert_item(
+            &db,
+            "g1",
+            "atlas",
+            "objective",
+            "Guess at a goal",
+            "inferred",
+            NOW - 9,
+        );
+        let say = |text: &str, at: i64| {
+            add_user_item(&db, "Atlas", MemoryKind::Objective, text, at).unwrap()
+        };
+        say("Reach ten pilots", NOW - 8);
+        let second = say("Reach fifty pilots", NOW - 7);
+        assert_eq!(
+            shown_objective(&db, &atlas.id).as_deref(),
+            Some("Reach fifty pilots")
+        );
+        set_objective(&db, &atlas.id, "Ship the beta");
+        assert_eq!(
+            shown_objective(&db, &atlas.id).as_deref(),
+            Some("Ship the beta")
+        );
+        // Clearing it does not bring back an earlier one, or a guess.
+        set_objective(&db, &atlas.id, "");
+        assert_eq!(shown_objective(&db, &atlas.id), None);
+        apply_user_action(&db, &second.id, UserAction::Forget, NOW).unwrap();
+        assert_eq!(shown_objective(&db, &atlas.id), None);
+        // The same when it was only ever kept in memory.
+        say("Reach a hundred pilots", NOW);
+        assert_eq!(
+            get_user_context(&db, &atlas.id)
+                .unwrap()
+                .confirmed_objective
+                .as_deref(),
+            Some("Reach a hundred pilots")
+        );
+        assert_eq!(
+            shown_objective(&db, &atlas.id).as_deref(),
+            Some("Reach a hundred pilots")
+        );
+        let before = get_user_context(&db, &atlas.id).unwrap().updated_at;
+        set_objective(&db, &atlas.id, " ");
+        assert_eq!(shown_objective(&db, &atlas.id), None);
+        assert!(get_user_context(&db, &atlas.id).unwrap().updated_at > before);
+        // Editing another field clears nothing.
+        say("Reach two hundred pilots", NOW + 1);
+        let token = get_user_context(&db, &atlas.id).unwrap().updated_at;
+        let patch = ContextPatch {
+            about: Some("A map app".into()),
+            ..Default::default()
+        };
+        save_user_context(&db, &atlas.id, &patch, token).unwrap();
+        assert_eq!(
+            shown_objective(&db, &atlas.id).as_deref(),
+            Some("Reach two hundred pilots")
+        );
+    }
+
+    #[test]
+    fn a_merge_keeps_the_targets_objective_wherever_it_was_said() {
+        use crate::intelligence::memory_store::{add_user_item, MemoryKind};
+        let build = |source_in_context: bool, target: Option<&str>| {
+            let db = Database::in_memory().unwrap();
+            let app = create_project(&db, "Atlas app", None).unwrap();
+            let main = create_project(&db, "Atlas", None).unwrap();
+            if source_in_context {
+                set_objective(&db, &app.id, "Ship the app");
+            } else {
+                add_user_item(&db, "Atlas app", MemoryKind::Objective, "Ship the app", NOW)
+                    .unwrap();
+            }
+            if let Some(text) = target {
+                add_user_item(&db, "Atlas", MemoryKind::Objective, text, NOW - 100).unwrap();
+            }
+            let preview = preview_merge(&db, &app.id, &main.id).unwrap();
+            let conflicts = preview
+                .conflicts
+                .iter()
+                .map(|conflict| (conflict.source.clone(), conflict.target.clone()))
+                .collect::<Vec<_>>();
+            merge_projects(&db, &app.id, &main.id).unwrap();
+            (conflicts, shown_objective(&db, &main.id))
+        };
+        for in_context in [true, false] {
+            assert_eq!(
+                build(in_context, Some("Reach ten pilots")),
+                (
+                    vec![("Ship the app".into(), "Reach ten pilots".into())],
+                    Some("Reach ten pilots".into())
+                )
+            );
+            assert_eq!(
+                build(in_context, None),
+                (vec![], Some("Ship the app".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_moved_session_counts_for_the_project_it_was_moved_to() {
+        let db = Database::in_memory().unwrap();
+        let atlas = create_project(&db, "Atlas", None).unwrap();
+        let vega = create_project(&db, "Vega", None).unwrap();
+        let store = |id: &str, key: &str, name: &str, at: i64| {
+            db.conn()
+                .execute(
+                    "INSERT INTO work_sessions(id,project_key,project_name,started_at,ended_at,
+                       active_seconds,event_count,facts_json,input_hash,updated_at)
+                     VALUES(?1,?2,?3,?4-600,?4,600,3,?5,'h',1)",
+                    params![
+                        id,
+                        key,
+                        name,
+                        at,
+                        serde_json::to_string(&crate::intelligence::summary::SessionFacts {
+                            headline: format!("Edited {id}.rs."),
+                            ..Default::default()
+                        })
+                        .unwrap()
+                    ],
+                )
+                .unwrap();
+        };
+        store("old", "atlas", "Atlas", NOW - 9_000);
+        store("moved", "atlas", "Atlas", NOW - 600);
+        store("dropped", "vega", "Vega", NOW - 60);
+        // Kept only in the override, as after a rebuild that lost the project.
+        for (session, project) in [("moved", Some(&vega.id)), ("dropped", None)] {
+            db.conn()
+                .execute(
+                    "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                     VALUES(?1,?2,1)",
+                    params![session, project],
+                )
+                .unwrap();
+        }
+        let latest = |id: &str| {
+            let record = get_project(&db, id).unwrap();
+            (record.last_active_at, record.latest_headline)
+        };
+        assert_eq!(
+            latest(&atlas.id),
+            (Some(NOW - 9_000), Some("Edited old.rs.".into()))
+        );
+        assert_eq!(
+            latest(&vega.id),
+            (Some(NOW - 600), Some("Edited moved.rs.".into()))
+        );
+        let sessions = |id: &str| {
+            project_history(&db, id, None, 20)
+                .unwrap()
+                .into_iter()
+                .filter_map(|entry| entry.session_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sessions(&atlas.id), ["old"]);
+        assert_eq!(sessions(&vega.id), ["moved"]);
+        // A move to a project put away since is ignored, as in a rebuild.
+        set_project_status(&db, &vega.id, "archived").unwrap();
+        assert_eq!(latest(&atlas.id).1.as_deref(), Some("Edited moved.rs."));
     }
 
     #[test]
@@ -3676,7 +3952,7 @@ mod tests {
                 "atlas",
                 kind,
                 &format!("Item {index}"),
-                "observed",
+                "user_confirmed",
                 at,
             );
         }

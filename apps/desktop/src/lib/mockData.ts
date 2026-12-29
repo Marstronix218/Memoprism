@@ -675,7 +675,13 @@ const mockMemoryItems: ProjectMemoryItem[] = [
     id: "mem-blocker", projectKey: "memoprism implementation", kind: "blocker", text: "Accessibility permission prompt fails after reinstall",
     provenance: "inferred", status: "open", certainty: "medium", reasoning: null, sourceAgent: null, sourceAgentName: null,
     supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(240), lastSupportedAt: unixMinutesAgo(90), updatedAt: unixMinutesAgo(90), userEdited: false,
-    evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift", at: unixMinutesAgo(90) }],
+    retired: true, evidence: [{ refKind: "event", refId: "2", modelDerived: false, label: "Xcode: MemoprismPermissions.swift", at: unixMinutesAgo(90) }],
+  },
+  {
+    id: "device", projectKey: "memoprism implementation", kind: "open_question", text: "Test permissions on a clean Mac",
+    provenance: "agent_reported", status: "open", certainty: "medium", reasoning: null, sourceAgent: "preview-claude-code", sourceAgentName: "Claude Code",
+    supersededBy: null, resolvedBy: null, conflictsWith: null, createdAt: unixMinutesAgo(2_880), lastSupportedAt: unixMinutesAgo(2_880), updatedAt: unixMinutesAgo(2_880), userEdited: false,
+    evidence: [{ refKind: "agent_report", refId: "report-preview-1", modelDerived: false, label: "Reported by Claude Code" }],
   },
   {
     id: "mem-done", projectKey: "memoprism", kind: "completed", text: "Resolved: collector skips Memoprism's own windows",
@@ -715,10 +721,10 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
     project: identity,
     lastActiveAt: unixMinutesAgo(12),
     recap: { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.", basis: "observed" },
-    narrative: { text: "Worked on the macOS permission bridge for the native collector.", basis: "inferred", at: unixMinutesAgo(75) },
+    lastArtifact: { label: "collector.rs", app: "Cursor", at: unixMinutesAgo(12), verb: "edited", url: null, canOpenApp: true },
     objective: byId("mem-objective"),
     decisions: [byId("mem-decision")],
-    open: [byId("mem-blocker")],
+    open: [byId("device")],
     stale: [],
     progress: [
       { text: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", at: unixMinutesAgo(12), provenance: "observed", sessionId: "session-preview-1" },
@@ -730,9 +736,9 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
       { kind: "doc", label: "Capabilities | Tauri", detail: "v2.tauri.app", url: "https://v2.tauri.app/security/capabilities/", count: 4, lastAt: unixMinutesAgo(25) },
       { kind: "site", label: "tauri-apps/tauri issues", detail: "github.com", url: "https://github.com/tauri-apps/tauri/issues", count: 2, lastAt: unixMinutesAgo(40) },
     ],
-    uncertainties: ["The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run."],
+    uncertainties: ["“Test permissions on a clean Mac” was reported 2 days ago and not since."],
     sessions: [
-      { id: "session-preview-1", startedAt: unixMinutesAgo(75), endedAt: unixMinutesAgo(12), activeSeconds: 3_120, headline: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", narrative: "Worked on the macOS permission bridge for the native collector.", files: ["collector.rs", "permissions.rs"], pages: ["Capabilities | Tauri"], searches: ["tauri capabilities macos"] },
+      { id: "session-preview-1", startedAt: unixMinutesAgo(75), endedAt: unixMinutesAgo(12), activeSeconds: 3_120, headline: "Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app).", files: ["collector.rs", "permissions.rs"], pages: ["Capabilities | Tauri"], searches: ["tauri capabilities macos"] },
       { id: "session-preview-0", startedAt: unixMinutesAgo(1_560), endedAt: unixMinutesAgo(1_500), activeSeconds: 2_400, headline: "Edited lib.rs and capture.rs in memoprism.", files: ["lib.rs", "capture.rs"], pages: [], searches: [] },
     ],
     history: [byId("mem-old-decision")],
@@ -742,14 +748,14 @@ export function mockProjectUnderstanding(project: string): ProjectUnderstanding 
 }
 
 const MOCK_BRIEF_SECTIONS: { id: BriefSectionId; title: string; markdown: string }[] = [
-  { id: "project", title: "Project: Memoprism implementation", markdown: "# Project: Memoprism implementation\n\nPrepared by Memoprism from my local activity (browser preview). Unmarked lines were observed; lines starting [inferred] are Memoprism's guess, [confirmed] came from me, [reported by …] came from a coding agent.\nAlso called: Memoprism." },
+  { id: "project", title: "Project: Memoprism implementation", markdown: "# Project: Memoprism implementation\n\nPrepared by Memoprism from my local activity (browser preview). Unmarked lines were observed; lines starting [confirmed] came from me, [reported by …] came from a coding agent.\nAlso called: Memoprism." },
   { id: "objective", title: "Objective", markdown: "## Objective\n- [confirmed] Ship the Memoprism desktop alpha with local-only collection" },
-  { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days.\n- [inferred] Worked on the macOS permission bridge for the native collector." },
+  { id: "current_work", title: "Current focus: where I left off", markdown: "## Current focus: where I left off\n- Edited collector.rs and permissions.rs while researching Tauri capabilities (v2.tauri.app). 3 work sessions in the last 7 days." },
   { id: "recent_progress", title: "Recent progress", markdown: "## Recent progress\n- [reported by Claude Code] Resolved: collector skips Memoprism's own windows" },
   { id: "decisions", title: "Decisions and constraints", markdown: "## Decisions and constraints\n- [reported by Claude Code] Use Tauri capabilities instead of a custom permission bridge — because Capabilities are enforced by the runtime" },
-  { id: "outstanding", title: "Open items", markdown: "## Open items\n- [inferred] Blocker: Accessibility permission prompt fails after reinstall" },
+  { id: "outstanding", title: "Pending work", markdown: "## Pending work\n- [reported by Claude Code] Open question: Test permissions on a clean Mac" },
   { id: "resources", title: "Files and sources", markdown: "## Files and sources\n- src-tauri/src/collector.rs\n- src-tauri/src/permissions.rs\n- Capabilities | Tauri — https://v2.tauri.app/security/capabilities/" },
-  { id: "uncertainties", title: "Uncertain or unconfirmed", markdown: "## Uncertain or unconfirmed\n- The blocker \"Accessibility permission prompt fails after reinstall\" is inferred from a failing terminal run." },
+  { id: "uncertainties", title: "Uncertain or unconfirmed", markdown: "## Uncertain or unconfirmed\n- “Test permissions on a clean Mac” was reported 2 days ago and not since." },
 ];
 
 /** Sections a compact preview brief keeps (the real one trims to its token budget). */
@@ -757,7 +763,7 @@ const MOCK_COMPACT_SECTIONS: BriefSectionId[] = ["project", "instructions", "obj
 
 /** Lines of the sample brief that repeat what another section states, by that section: they go when it is unticked. */
 const MOCK_REPEATED_LINES: Partial<Record<BriefSectionId, string[]>> = {
-  outstanding: ["Accessibility permission prompt fails after reinstall"],
+  outstanding: ["Test permissions on a clean Mac"],
   resources: ["collector.rs"],
 };
 

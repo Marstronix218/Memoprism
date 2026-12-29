@@ -99,6 +99,9 @@
 .home-task { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--panel); }
 .home-task-what { flex: 1; display: flex; align-items: center; gap: var(--space-3); min-width: 0; color: var(--text); font-size: var(--text-sm); line-height: 1.4; }
 .home-task-what > :last-child { min-width: 0; overflow-wrap: anywhere; }
+.home-task-what small { display: block; color: var(--text-3); font-size: var(--text-xs); }
+.home-task > .now-link { flex: none; font-size: var(--text-xs); }
+#home-attention-title:focus { outline: none; }
 .home-task-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-md); color: var(--accent); background: var(--accent-tint); }
 .home-task:is(.is-request, .is-conflict) .home-task-icon { color: var(--orange); background: var(--orange-tint); }
 .home-task.is-update .home-task-icon { color: var(--blue); background: var(--blue-tint); }

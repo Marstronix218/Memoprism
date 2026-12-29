@@ -93,6 +93,21 @@ describe("keeping recorded time current", () => {
     expect(view.result.current.data).toBeUndefined();
   });
 
+  it.each([false, true])("drops what may have been taken out before the command lands, and loads once after (hidden: %s)", async (hidden) => {
+    const view = renderHook(() => useProjectsProgress("7d"));
+    await settle();
+    list.mockClear();
+    if (hidden) act(() => void hide());
+    act(() => clearResourceCache("remove_project_tasks", false));
+    expect(view.result.current).toMatchObject({ data: undefined, loading: true });
+    await settle();
+    expect(list).not.toHaveBeenCalled();
+    act(() => clearResourceCache("remove_project_tasks"));
+    await settle();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(view.result.current.data).toBeDefined();
+  });
+
   it("never lets a slower, older response replace a newer one", async () => {
     const answers: ((value: ProjectsProgress) => void)[] = [];
     list.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
@@ -128,6 +143,17 @@ describe("a prepared text", () => {
     expect(view.result.current.data).toBeUndefined();
     await act(async () => {});
     expect(view.result.current.data).toBe("Text");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not prepared from what a running change is about to take out", async () => {
+    const load = vi.fn(async () => "Text");
+    const view = renderHook(() => usePreparedText(load, []));
+    await act(async () => {});
+    await act(async () => clearResourceCache("purge_excluded_data", false));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(view.result.current).toMatchObject({ data: undefined, loading: true });
+    await act(async () => clearResourceCache("purge_excluded_data"));
     expect(load).toHaveBeenCalledTimes(2);
   });
 });

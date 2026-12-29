@@ -105,6 +105,7 @@ step("setup: collection, exclusions, a project, the model, and history", async (
 });
 
 step("Now: records the window in front, and never a private one", async () => {
+  await app.see("No activity linked yet", ".home-cards");
   mac.showWindow({ appName: "Google Chrome", bundleId: "com.google.Chrome", title: "A private page", mode: "incognito" });
   await new Promise((resolve) => setTimeout(resolve, 7_000));
   mac.showWindow({ appName: "Preview", bundleId: "com.apple.Preview", title: "Kitchen renovation budget.pdf" });
@@ -125,7 +126,11 @@ step("Now: jumps from an imported page to its visit and remembers when recent wo
   await picture("04a-linked-visit");
   await app.open("Now");
   await app.see("Kitchen renovation budget.pdf", ".recent-list");
-  await app.see("No activity linked yet", ".home-cards");
+  // The project list is read again every 30 seconds, and the budget belongs to the project.
+  await until("the project card to show the budget's activity", async () => {
+    const cards = await app.text(".home-cards");
+    return cards.includes("Kitchen renovation") && !cards.includes("No activity linked yet");
+  }, 60);
   await picture("04b-now-with-app");
   await app.press("Hide recent work");
   await app.browser.$(".recent-list").waitForExist({ reverse: true });

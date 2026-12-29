@@ -8,8 +8,9 @@
 //! `MEMOPRISM_BENCH_SIZE` (`small`, `medium`, `large`) keeps one data set, so
 //! peak memory can be read per size, and `MEMOPRISM_BENCH_NOW` (Unix seconds)
 //! fixes the clock, so the digests of two builds can be compared.
-//! `MEMOPRISM_BENCH_HARD=1` makes every title different and archives a project
-//! that has work, which leaves the least to share between events.
+//! `MEMOPRISM_BENCH_HARD=titles` makes every title different, which leaves the
+//! least to share between events, `archived` archives a project that has work,
+//! and `1` does both.
 
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -20,7 +21,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    deliverables::{correct_time, undo_time, ProjectTarget, TimeCorrection},
+    deliverables::{correct_time, tests::before_lock, undo_time, ProjectTarget, TimeCorrection},
     overview,
     report::{self, HandoffRequest, ReportRequest},
     tasks::{self, TaskRow},
@@ -52,8 +53,9 @@ fn sizes() -> impl Iterator<Item = (&'static str, usize, i64, i64)> {
         .filter(move |(name, ..)| only.as_deref().is_none_or(|only| only == *name))
 }
 
-fn hard() -> bool {
-    std::env::var_os("MEMOPRISM_BENCH_HARD").is_some()
+/// Whether to make `what` (`titles` or `archived`) hard.
+fn hard(what: &str) -> bool {
+    std::env::var("MEMOPRISM_BENCH_HARD").is_ok_and(|hard| hard == "1" || hard == what)
 }
 
 fn event(start: i64, seconds: i64, app: &str, title: String) -> ActivityEvent {
@@ -83,7 +85,7 @@ fn seed(db: &Database, projects: usize, events: i64, days: i64, now: i64) -> Vec
                 .id
         })
         .collect();
-    let hard = hard();
+    let unique = hard("titles");
     let apps = ["Figma", "Preview", "Notes", "Cursor", "Keynote", "Numbers"];
     let topics = [
         "Pricing", "Homepage", "Gallery", "Settings", "Checkout", "Signup",
@@ -99,7 +101,7 @@ fn seed(db: &Database, projects: usize, events: i64, days: i64, now: i64) -> Vec
                 let topic = topics[(index as usize / 17) % topics.len()];
                 format!("Studio{project} {topic} v{}", index % 9)
             };
-            let title = if hard {
+            let title = if unique {
                 format!("{title} part{index}")
             } else {
                 title
@@ -112,14 +114,14 @@ fn seed(db: &Database, projects: usize, events: i64, days: i64, now: i64) -> Vec
         })
         .collect::<Vec<_>>();
     db.insert_events(&batch).unwrap();
-    if hard {
+    if hard("archived") {
         set_project_status(db, &ids[projects - 1], "archived").unwrap();
     }
     ids
 }
 
 fn import_tasks(db: &Database, ids: &[String], now: i64) {
-    let active = ids.len() - usize::from(hard());
+    let active = ids.len() - usize::from(hard("archived"));
     for id in &ids[..active] {
         let row = TaskRow {
             title: "Pricing draft".into(),
@@ -477,5 +479,27 @@ fn corrections() {
         }
         // Memory cites this one, so a move withdraws it.
         show("cited", edit(5, Some(ids[3].as_str()), None));
+
+        // Something new is recorded each time the change was worked out.
+        let written = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut runs = [50, 51, 52].map(|id| {
+            let written = written.clone();
+            before_lock(
+                move |db| {
+                    written.set(written.get() + 1);
+                    let start = now - 40_000 - written.get() * 10;
+                    let event = event(start, 5, "Figma", "Studio0 Pricing v2".into());
+                    let key = format!("between-{}", written.get());
+                    db.insert_events(&[(event, key)]).unwrap();
+                },
+                || edit(id, None, Some("Ground plan")),
+            )
+        });
+        runs.sort_by(|left, right| left[0].total_cmp(&right[0]));
+        show("deliverable_conflicting", runs[1]);
+        eprintln!(
+            "BENCH unrelated={unrelated} conflicts={}",
+            written.get() / runs.len() as i64
+        );
     }
 }

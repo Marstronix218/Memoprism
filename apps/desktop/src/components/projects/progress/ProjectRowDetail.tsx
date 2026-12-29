@@ -1,12 +1,11 @@
-import { ArrowUpRight, ChevronRight } from "lucide-react";
-import { type ReactNode, useId, useMemo, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { ChevronRight } from "lucide-react";
+import { type ReactNode, useId, useMemo } from "react";
 import { Spinner } from "@/components/ui/spinner";
 import { useProjectProgress } from "../../../hooks/useProjectProgress";
-import { api, isDesktopRuntime } from "../../../lib/api";
-import { comparisonShown, dayLabel, dueLabel, pastOnly, previousDates, readableDuration } from "../../../lib/progressFormat";
+import { comparisonShown, dayLabel, dueLabel, pastOnly, previousDates, readableDuration, splitOutcomes } from "../../../lib/progressFormat";
 import { projectHref } from "../../../lib/routes";
-import type { DeliverableRow, ProgressOpenItem, ProgressRange, ProjectProgressDetail, ProjectRecord } from "../../../types";
+import type { DeliverableRow, ProgressOpenItem, ProgressRange, ProjectRecord } from "../../../types";
+import { LastWork } from "../projectShared";
 import { DeliverableList } from "./DeliverableActions";
 import { Outcomes } from "./Outcomes";
 import { RecordedWork } from "./RecordedWork";
@@ -15,7 +14,7 @@ import { ReviewQueue } from "./ReviewQueue";
 import { WorkTypes } from "./WorkTypes";
 import "./progress.css";
 
-const OPEN_KINDS: Record<ProgressOpenItem["kind"], string> = { blocker: "Blocker", question: "Open question", waiting: "Waiting", testing: "Testing", task: "Task" };
+const OPEN_KINDS: Record<ProgressOpenItem["kind"], string> = { blocker: "Blocker", question: "Pending", waiting: "Waiting", testing: "Testing", task: "Task" };
 
 export function DetailBlock({ title, wide = false, heading: Heading = "h4", children }: { title: string; wide?: boolean; heading?: "h3" | "h4"; children: ReactNode }) {
   const id = useId();
@@ -45,13 +44,18 @@ export function ProjectRowDetail({ project, range, deliverablesOf }: {
   }
   const comparable = comparisonShown(detail.coverage);
   const { project: row } = detail;
+  const milestones = row.milestones && <p className="detail-milestones"><strong>{row.milestones.done} of {row.milestones.total}</strong> {row.milestones.basis}</p>;
+  const { confirmed, reported } = splitOutcomes(detail.outcomes);
+  const pending = outdated || detail.open.length > 0;
   return (
     <div className="row-detail">
       {failure && <RefreshProblem shared className="error-message is-wide" what="Couldn't refresh this project's figures" error={failure} since={detail.period.end} onRetry={retry} />}
-      <div className="is-wide row-review"><ReviewQueue reviews={detail.reviews} decisions={detail.decisions} paused={outdated} /></div>
-      {(project.description || project.latestHeadline) && (
-        <p className="detail-about">{project.description}{project.description && project.latestHeadline && " "}{project.latestHeadline && <span>Latest: {project.latestHeadline}</span>}</p>
-      )}
+      <div className="is-wide row-review"><ReviewQueue proactive={false} reviews={detail.reviews} decisions={detail.decisions} paused={outdated} /></div>
+      {project.description && <p className="detail-about">{project.description}</p>}
+      <DetailBlock title="Where you left off" wide>
+        {row.last ? <LastWork last={row.last} periodStart={detail.period.start} /> : <p className="progress-quiet">Memoprism has no window, page or file to go back to.</p>}
+        <a className="now-link detail-overview" href={projectHref(project.id)}>Open the project's overview <ChevronRight size={14} aria-hidden="true" /></a>
+      </DetailBlock>
       <DetailBlock title="Time by work type">
         <WorkTypes detail={detail} comparable={comparable} deliverablesOf={deliverablesOf} />
         {comparable && <p className="progress-quiet">Before is {previousDates(detail.period)}, up to the same time: {readableDuration(row.previousSeconds)} in all.</p>}
@@ -59,11 +63,14 @@ export function ProjectRowDetail({ project, range, deliverablesOf }: {
       <DetailBlock title="Time by deliverable">
         <DeliverableList projectId={project.id} deliverables={row.deliverables} comparable={comparable} />
       </DetailBlock>
-      <DetailBlock title="What moved forward"><Outcomes outcomes={detail.outcomes} /></DetailBlock>
-      <DetailBlock title="Still open and next">
-        {outdated ? <p className="progress-quiet">What is open can't be checked right now.</p> : <StillOpen detail={detail} />}
-        <Resume project={project} app={detail.blocks[0]?.app} />
-      </DetailBlock>
+      {confirmed.length > 0 && <DetailBlock title="Confirmed progress"><Outcomes outcomes={confirmed} /></DetailBlock>}
+      {(reported.length > 0 || (milestones && !pending)) && <DetailBlock title="Reported and recorded"><Outcomes outcomes={reported} />{!pending && milestones}</DetailBlock>}
+      {pending && (
+        <DetailBlock title="Pending work">
+          {outdated ? <p className="progress-quiet">Pending work can't be checked right now.</p> : <PendingItems items={detail.open} />}
+          {milestones}
+        </DetailBlock>
+      )}
       <DetailBlock title="Recorded work" wide>
         <RecordedWork projectId={project.id} blocks={detail.blocks} deliverables={row.deliverables} deliverablesOf={deliverablesOf} />
       </DetailBlock>
@@ -71,38 +78,18 @@ export function ProjectRowDetail({ project, range, deliverablesOf }: {
   );
 }
 
-function StillOpen({ detail }: { detail: ProjectProgressDetail }) {
-  const { milestones } = detail.project;
+function PendingItems({ items }: { items: ProgressOpenItem[] }) {
   return (
-    <>
-      {detail.open.length ? (
-        <ul className="fact-lines">
-          {detail.open.map((item, index) => (
-            <li key={item.id}>
-              {index === 0 && <b>Next: </b>}{item.text}
-              <small>
-                {OPEN_KINDS[item.kind]} · {item.sourceLabel} · {dayLabel(item.at)}
-                {item.dueOn && <> · {item.overdue ? "Past its due date, " : "Due "}{dueLabel(item.dueOn)}</>}
-              </small>
-            </li>
-          ))}
-        </ul>
-      ) : <p className="progress-quiet">Nothing is known to be open.</p>}
-      {milestones && <p className="detail-milestones"><strong>{milestones.done} of {milestones.total}</strong> {milestones.basis}</p>}
-    </>
-  );
-}
-
-/** Back to the work: the app last used for it, or the project's own page with its files and links. */
-function Resume({ project, app }: { project: ProjectRecord; app?: string }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <div className="detail-resume">
-      {app && isDesktopRuntime() && (
-        <Button size="sm" variant="secondary" iconRight={<ArrowUpRight size={14} />} onClick={() => { setFailed(false); void api.openApplication(app).catch(() => setFailed(true)); }}>{`Resume in ${app}`}</Button>
-      )}
-      <a className="now-link" href={projectHref(project.id)}>Where you left off <ChevronRight size={14} aria-hidden="true" /></a>
-      {failed && <span className="error-message" role="alert">Couldn't open {app}.</span>}
-    </div>
+    <ul className="fact-lines">
+      {items.map((item) => (
+        <li key={item.id}>
+          {item.text}
+          <small>
+            {OPEN_KINDS[item.kind]} · {item.sourceLabel} · {dayLabel(item.at)}
+            {item.dueOn && <> · {item.overdue ? "Past its due date, " : "Due "}{dueLabel(item.dueOn)}</>}
+          </small>
+        </li>
+      ))}
+    </ul>
   );
 }

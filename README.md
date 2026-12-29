@@ -2,8 +2,8 @@
 
 Memoprism helps you pick up where you left off on an Apple Silicon Mac.
 Find a page you closed, look up the document you were editing before a
-meeting, or turn a project's decisions and open questions into a brief for
-your next AI chat.
+meeting, or turn a project's decisions and pending work into a brief for
+your next AI chat. You do the work; Memoprism remembers it.
 
 Search works on your Mac without a browser extension or an AI account.
 The on-device model can answer questions about your work. If you connect
@@ -20,8 +20,10 @@ you wrote is ever shared with an agent. Ask and Search on your Mac use them too.
 
 Work is organized around projects. Create a project (or accept one Memoprism
 suggests from your activity), write its description, objective and
-instructions, and attach notes, text files, folders or links. Each project
-page shows where you left off, decisions, open items and history, lets you
+instructions if you like, and attach notes, text files, folders or links. Each
+project page shows where you left off, what you worked on, decisions, pending
+work you or a connected source stated, and history. Memoprism doesn't guess your
+objective or make up open questions from your activity. The page also lets you
 search and ask within the project, and prepares an editable context brief you
 copy into a new AI session. Attached resources stay private unless you share
 them with agents, links are never fetched, and you choose per project which

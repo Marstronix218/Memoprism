@@ -121,6 +121,7 @@ describe("application navigation", () => {
   });
 
   it("sends old Threads links to All projects, where unassigned topic work keeps its evidence", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
     await renderRoute("#/threads");
 
     expect(await screen.findByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
@@ -391,9 +392,10 @@ describe("activity days and links", () => {
   });
 
   it("doesn't claim everything belongs to a project when no topic is listed", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
     vi.mocked(api.dashboard).mockResolvedValue({ ...clone(mockDashboard), threads: [mockThread("Atlas", [], { origin: "project" })] });
     await renderRoute("#/projects");
-    expect(await screen.findByText(/only lists topics here while you have no active projects/)).toBeInTheDocument();
+    expect(await screen.findByText(/No topic had enough activity in the last 7 days to list here\./)).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Unassigned work" })).queryByRole("radio", { name: "Today" })).not.toBeInTheDocument();
   });
 });
@@ -702,6 +704,7 @@ describe("editor file changes", () => {
       recommendations: [],
     });
 
+    vi.spyOn(api, "listProjects").mockResolvedValue([]);
     await renderRoute("#/threads");
     fireEvent.click(await screen.findByRole("button", { name: /Software development/i }));
 

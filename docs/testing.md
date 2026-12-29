@@ -56,7 +56,8 @@ cargo test --release --manifest-path "$M" --lib progress::bench::corrections -- 
 
 `MEMOPRISM_BENCH_SIZE` is `small`, `medium` or `large`. `MEMOPRISM_BENCH_NOW`
 (Unix seconds) fixes the clock, which the digests need. `MEMOPRISM_BENCH_HARD=1`
-makes every window title different and archives a project, the slowest case.
+makes every window title different and archives a project, the slowest case;
+`titles` or `archived` does only one of them.
 
 ## Automated coverage
 

@@ -21,6 +21,22 @@ const resourceCache = new Map<string, CacheEntry>();
 let cacheEpoch = 0;
 /** The last epoch that began with a change that may take something out of view. */
 let withdrawnEpoch = 0;
+/** Such changes that have begun but not landed, by command. What is read meanwhile may still hold what they take out. */
+const underway = new Map<string, number>();
+let landing: (() => void)[] = [];
+
+const landed = () => (underway.size ? new Promise<void>((resolve) => { landing.push(resolve); }) : Promise.resolve());
+
+/**
+ * For a read outside `useResource`: call it before the read, and the function
+ * it returns afterwards. False when something may have been taken out of view
+ * since, so the answer must not be shown.
+ */
+export function readGuard(): () => boolean {
+  const epoch = cacheEpoch;
+  const clean = !underway.size;
+  return () => clean && withdrawnEpoch <= epoch;
+}
 
 type ClearListener = (command: string | undefined, landed: boolean) => void;
 const clearListeners = new Set<ClearListener>();
@@ -35,12 +51,38 @@ export function onResourceCacheClear(listener: ClearListener): () => void {
 }
 
 /** Drops every cached result, e.g. after settings, exclusions or a purge change what views may show. */
-export function clearResourceCache(command?: string, landed = true) {
+export function clearResourceCache(command?: string, hasLanded = true) {
   resourceCache.clear();
   cacheEpoch += 1;
   if (withdraws(command)) withdrawnEpoch = cacheEpoch;
-  clearListeners.forEach((listener) => listener(command, landed));
+  if (command === undefined) underway.clear();
+  else if (!hasLanded && withdraws(command)) underway.set(command, (underway.get(command) ?? 0) + 1);
+  else if (hasLanded && underway.has(command)) {
+    const left = underway.get(command)! - 1;
+    if (left) underway.set(command, left);
+    else underway.delete(command);
+  }
+  if (!underway.size) {
+    landing.forEach((resolve) => resolve());
+    landing = [];
+  }
+  clearListeners.forEach((listener) => listener(command, hasLanded));
 }
+
+interface ResourceOptions<T> {
+  /**
+   * Whether a change that may take something out of view clears the data at
+   * once, visible or not, until it is loaded again. A function keeps what it
+   * returns instead. On by default for cached data: that is what is derived
+   * from activity and shared between views. The exception is facts about the
+   * user, whose rows hold text being typed and whose every answer is a new list.
+   */
+  dropWithdrawn?: boolean | ((data: T) => T);
+  /** Loads dropped data again once the change landed. Off for a caller that does so itself. */
+  reloadDropped?: boolean;
+}
+
+const dropsByDefault = (cacheKey?: string) => cacheKey !== undefined && cacheKey !== "personal-facts";
 
 /**
  * Loads `loader` and reloads it when `dependencies` change. With a `cacheKey`,
@@ -50,10 +92,15 @@ export function clearResourceCache(command?: string, landed = true) {
  *
  * `error` is the last failure while nothing is loading; `failure` stays until a
  * request succeeds, for a warning that must not come and go with each retry.
- * With `dropWithdrawn`, a failure also drops data from before a change that may
- * have taken something out of view, instead of leaving it on screen.
+ * Dropped data (see `dropWithdrawn`) is `undefined` with `loading` set: not yet
+ * known, which is not the same as empty.
  */
-export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string, { dropWithdrawn = false } = {}) {
+export function useResource<T>(
+  loader: () => Promise<T>,
+  dependencies: unknown[] = [],
+  cacheKey?: string,
+  { dropWithdrawn = dropsByDefault(cacheKey), reloadDropped = true }: ResourceOptions<T> = {},
+) {
   const cached = cacheKey === undefined ? undefined : resourceCache.get(cacheKey);
   const [data, setDataState] = useState<T | undefined>(cached?.data as T | undefined);
   const [failure, setFailure] = useState<string>();
@@ -66,6 +113,8 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
   /** Epoch of the data on screen. */
   const dataEpoch = useRef(cacheEpoch);
   const pending = useRef<{ epoch: number; done: Promise<void> }>(undefined);
+  const drop = useRef(dropWithdrawn);
+  drop.current = dropWithdrawn;
 
   const request = useCallback(async () => {
     const generation = ++requestGeneration.current;
@@ -74,6 +123,7 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
     setLoading(true);
     try {
       const next = await loader();
+      if (drop.current && underway.size) await landed();
       if (generation === requestGeneration.current) {
         if (epoch !== cacheEpoch) {
           // Settings or data changed while this was in flight: the response may
@@ -84,13 +134,10 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
         dataEpoch.current = epoch;
         setDataState(next);
         setFailure(undefined);
-        if (cacheKey !== undefined) resourceCache.set(cacheKey, { data: next, at: Date.now() });
+        if (cacheKey !== undefined && !underway.size) resourceCache.set(cacheKey, { data: next, at: Date.now() });
       }
     } catch (cause) {
-      if (generation === requestGeneration.current) {
-        if (dropWithdrawn && dataEpoch.current < withdrawnEpoch) setDataState(undefined);
-        setFailure(errorMessage(cause));
-      }
+      if (generation === requestGeneration.current) setFailure(errorMessage(cause));
     } finally {
       if (generation === requestGeneration.current) setLoading(false);
     }
@@ -130,7 +177,20 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload]);
 
+  useEffect(() => onResourceCacheClear((command, hasLanded) => {
+    const keep = drop.current;
+    if (!keep || !withdraws(command)) return;
+    requestGeneration.current += 1;
+    pending.current = undefined;
+    setDataState((previous) => (typeof keep === "function" && previous !== undefined ? keep(previous) : undefined));
+    setFailure(undefined);
+    setLoading(true);
+    if (hasLanded && reloadDropped) void reload();
+  }), [reload, reloadDropped]);
+
   const setData = useCallback((value: T | undefined | ((previous: T | undefined) => T | undefined)) => {
+    // It can't be told whether this was read before something was taken out; the reload under way settles it.
+    if (drop.current && value !== undefined && (underway.size || dataEpoch.current < withdrawnEpoch)) return;
     dataEpoch.current = epochRef.current;
     setDataState((previous) => {
       const next = typeof value === "function"
@@ -138,7 +198,7 @@ export function useResource<T>(loader: () => Promise<T>, dependencies: unknown[]
         : value;
       const key = keyRef.current;
       if (key !== undefined) {
-        if (next === undefined || epochRef.current !== cacheEpoch) resourceCache.delete(key);
+        if (next === undefined || underway.size || epochRef.current !== cacheEpoch) resourceCache.delete(key);
         // Caller-supplied data may come from a request this hook cannot date, so
         // it is kept for instant display but the next mount still revalidates.
         else resourceCache.set(key, { data: next, at: 0 });

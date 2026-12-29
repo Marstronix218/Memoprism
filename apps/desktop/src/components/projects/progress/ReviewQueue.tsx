@@ -4,17 +4,17 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TextField } from "@/components/ui/text-field";
 import { useFocusAfterChange } from "../../../hooks/useProjectProgress";
+import { useKeptState } from "../../../hooks/useKeptState";
 import { onResourceCacheClear } from "../../../hooks/useResource";
+import { useReviewOffer } from "../../../hooks/useReviewOffer";
 import { api } from "../../../lib/api";
-import { count, dayLabel, exactMomentLabel, momentLabel } from "../../../lib/progressFormat";
+import { count, dayLabel, exactMomentLabel, momentLabel, reviewConsequence } from "../../../lib/progressFormat";
 import type { ReviewAnswer, ReviewCandidate, ReviewDecision } from "../../../types";
 import { EvidenceLinks } from "../../ProjectMemory";
 import { errorMessage } from "../../ui";
 import "./progress.css";
 
-const SHOWN = 3;
-
-const CONFIRM_LABELS: Record<ReviewCandidate["kind"], string> = { finished: "Yes, it's finished", guessed: "Yes, that's right", recheck: "Yes, it still holds" };
+const CONFIRM_LABELS: Record<ReviewCandidate["kind"], string> = { finished: "Yes, it's finished", recheck: "Yes, it still holds" };
 
 /** `question` is what was asked, while it may still be shown; the stored answer keeps no words of its own. */
 function decisionText(decision: ReviewDecision, question?: string): string {
@@ -24,18 +24,22 @@ function decisionText(decision: ReviewDecision, question?: string): string {
 }
 
 /**
- * Updates Memoprism can't settle by itself, for one project or all of them.
- * Nothing counts as confirmed until the user says so, and answers can be undone.
+ * Updates Memoprism can't settle by itself, for one project or all of them. Only
+ * the one on offer is asked; the rest wait behind a button. Nothing counts as
+ * confirmed until the user says so, and answers can be undone.
  */
-export function ReviewQueue({ reviews, decisions, projectNames, paused = false, onChanged }: {
+export function ReviewQueue({ reviews: known, decisions, projectNames, paused = false, proactive = true, onChanged }: {
   reviews: ReviewCandidate[];
   decisions: ReviewDecision[];
   /** Names the project of each question; leave out where there is only one. */
   projectNames?: ReadonlyMap<string, string>;
   /** The latest activity couldn't be checked, so a question may be settled already: it can be read, not answered. */
   paused?: boolean;
+  /** Off for a part of a page that already asks: what is on offer is left to that. */
+  proactive?: boolean;
   onChanged?: () => unknown;
 }) {
+  const offer = useReviewOffer();
   const [openId, setOpenId] = useState<string>();
   const [all, setAll] = useState(false);
   const [showAnswers, setShowAnswers] = useState(false);
@@ -51,8 +55,15 @@ export function ReviewQueue({ reviews, decisions, projectNames, paused = false, 
   const [undoing, setUndoing] = useState<string>();
   const root = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const listToggle = useRef<HTMLButtonElement>(null);
+  /** The question just left the page, and its button with it. */
+  const left = useRef(false);
+  const listId = useId();
   const answersId = useId();
   const titleId = useId();
+  // A question being answered stays, whatever is on offer by then.
+  const reviews = proactive ? known : known.filter((review) => review.id !== offer.reviewId || review.id === openId);
+  const shown = all ? reviews : reviews.filter((review) => review.id === openId || (proactive && review.id === offer.reviewId));
   const changed = useFocusAfterChange(reviews.length || decisions.length ? heading : root, reviews);
 
   useEffect(() => onResourceCacheClear((command) => {
@@ -62,6 +73,24 @@ export function ReviewQueue({ reviews, decisions, projectNames, paused = false, 
     setStatus("");
   }), []);
 
+  useEffect(() => {
+    if (!left.current) return;
+    left.current = false;
+    if (!document.activeElement || document.activeElement === document.body) listToggle.current?.focus({ preventScroll: true });
+  });
+
+  const notNow = async (review: ReviewCandidate) => {
+    left.current = true;
+    setError("");
+    setOpenId(undefined);
+    setStatus("Not asked again. It's still in the list of updates.");
+    try {
+      await offer.hide(review.id);
+    } catch (cause) {
+      setStatus("");
+      setError(errorMessage(cause));
+    }
+  };
   const answerReview = async (review: ReviewCandidate, given: ReviewAnswer, message: string) => {
     const before = wipes.current;
     const decision = await api.answerProgressReview(review.id, given);
@@ -91,7 +120,6 @@ export function ReviewQueue({ reviews, decisions, projectNames, paused = false, 
     }
   };
 
-  const shown = all ? reviews : reviews.slice(0, SHOWN);
   const answers = decisions.filter((decision) => !undone.includes(decision.id));
   const fresh = answers.filter((decision) => recent.includes(decision.id));
   const older = answers.filter((decision) => !recent.includes(decision.id));
@@ -123,29 +151,29 @@ export function ReviewQueue({ reviews, decisions, projectNames, paused = false, 
     <div ref={root} tabIndex={-1} className="review-queue-root">
       <p className="sr-only" role="status">{status}</p>
       {(reviews.length > 0 || answers.length > 0) && (
-        <section className={`review-queue${reviews.length || fresh.length ? "" : " is-quiet"}`} aria-labelledby={titleId}>
-          {/* A single question already says what the heading would. */}
-          <h2 ref={heading} id={titleId} tabIndex={-1} className={reviews.length === 1 ? "sr-only" : undefined}>
-            {reviews.length ? `${count(reviews.length, "update needs", "updates need")} your answer` : "Your recent answers"}
-          </h2>
-          {paused && reviews.length > 0 && <p className="progress-quiet">You can answer once Memoprism can check your latest activity.</p>}
-          {reviews.length > 0 && (
-            <ul className="review-list">
+        <section className={`review-queue${shown.length || fresh.length ? "" : " is-quiet"}`} aria-labelledby={titleId}>
+          <h2 ref={heading} id={titleId} tabIndex={-1} className={reviews.length ? "sr-only" : undefined}>{reviews.length ? "Updates to review" : "Your recent answers"}</h2>
+          {paused && shown.length > 0 && <p className="progress-quiet">You can answer once Memoprism can check your latest activity.</p>}
+          {shown.length > 0 && (
+            <ul id={listId} className="review-list">
               {shown.map((review) => (
                 <ReviewItem
                   key={review.id}
                   review={review}
                   projectName={projectNames?.get(review.projectId)}
                   open={openId === review.id}
-                  onToggle={() => setOpenId((id) => (id === review.id ? undefined : review.id))}
+                  onToggle={() => { left.current = openId === review.id; setOpenId((id) => (id === review.id ? undefined : review.id)); }}
+                  onNotNow={proactive && review.id === offer.reviewId ? () => void notNow(review) : undefined}
                   paused={paused}
                   onAnswer={(given, message) => answerReview(review, given, message)}
                 />
               ))}
             </ul>
           )}
-          {reviews.length > SHOWN && (
-            <button type="button" className="now-link" aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? "Show fewer" : `Show ${reviews.length - SHOWN} more`}</button>
+          {(all ? reviews.length > 0 : reviews.length > shown.length) && (
+            <button ref={listToggle} type="button" className="now-link review-all" aria-expanded={all} aria-controls={all ? listId : undefined} onClick={() => { setAll((value) => !value); setOpenId(undefined); }}>
+              {all ? "Hide updates" : `Review ${count(reviews.length, "update")}`}
+            </button>
           )}
           {fresh.length > 0 && (
             <>
@@ -168,16 +196,18 @@ export function ReviewQueue({ reviews, decisions, projectNames, paused = false, 
   );
 }
 
-function ReviewItem({ review, projectName, open, paused, onToggle, onAnswer }: {
+function ReviewItem({ review, projectName, open, paused, onToggle, onNotNow, onAnswer }: {
   review: ReviewCandidate;
   projectName?: string;
   open: boolean;
   paused: boolean;
   onToggle: () => void;
+  /** Only for the question that is asked unprompted. */
+  onNotNow?: () => void;
   onAnswer: (answer: ReviewAnswer, message: string) => Promise<void>;
 }) {
   /** The user's own wording and ticks. Until they change something, the suggestion's present ones apply. */
-  const [ownText, setOwnText] = useState<string>();
+  const [ownText, setOwnText] = useKeptState<string | undefined>(`review-text:${review.id}`, undefined);
   const [ticks, setTicks] = useState<Record<string, boolean>>({});
   const text = ownText ?? review.text;
   // Only the task the evidence is about. Approval and delivery are separate, so the user ticks them.
@@ -198,6 +228,7 @@ function ReviewItem({ review, projectName, open, paused, onToggle, onAnswer }: {
     setError("");
     try {
       await onAnswer(answer, message);
+      setOwnText(undefined);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -206,8 +237,10 @@ function ReviewItem({ review, projectName, open, paused, onToggle, onAnswer }: {
   };
   const confirm = () => send(
     { decision: "confirmed", text: text.trim(), close: closing },
-    `Confirmed: ${text.trim()}.${staying.length ? ` Still open: ${staying.map((item) => item.text).join(", ")}.` : ""}`,
+    `Confirmed: ${text.trim()}.${staying.length ? ` Still pending: ${staying.map((item) => item.text).join(", ")}.` : ""}`,
   );
+
+  const named = `${projectName ? `${projectName}: ` : ""}${review.question}`;
 
   return (
     <li className={`review-item${open ? " is-open" : ""}`}>
@@ -215,13 +248,16 @@ function ReviewItem({ review, projectName, open, paused, onToggle, onAnswer }: {
         <CircleHelp size={18} aria-hidden="true" />
         <div>
           <strong>{review.question}</strong>
-          <small>{projectName && <b>{projectName} · </b>}{review.why}</small>
+          <small>{projectName && <b>{projectName} · </b>}{reviewConsequence(review)}</small>
         </div>
-        <Button size="sm" variant="secondary" aria-expanded={open} aria-controls={open ? panelId : undefined} aria-label={`${open ? "Close" : "Review"}: ${projectName ? `${projectName}: ` : ""}${review.question}`} onClick={onToggle}>{open ? "Close" : "Review"}</Button>
+        <div className="review-item-actions">
+          <Button size="sm" variant="secondary" aria-expanded={open} aria-controls={open ? panelId : undefined} aria-label={`${open ? "Close" : "Review"}: ${named}`} onClick={onToggle}>{open ? "Close" : "Review"}</Button>
+          {onNotNow && !open && <Button size="sm" variant="ghost" aria-label={`Not now: ${named}`} onClick={onNotNow}>Not now</Button>}
+        </div>
       </div>
       {open && (
         <form id={panelId} className="review-panel" onSubmit={(event) => { event.preventDefault(); if (text.trim() && !blocked) void confirm(); }}>
-          <EvidenceLinks sources={review.evidence} />
+          <div className="review-why"><p>{review.why}</p><EvidenceLinks sources={review.evidence} /></div>
           <TextField ref={field} label="Record it as" value={text} maxLength={300} onChange={(event) => setOwnText(event.target.value)} />
           {settled.length > 0 && <p className="progress-quiet">If it still holds, this counts as done: {settled.map((item) => item.text).join(", ")}.</p>}
           {choices.length > 0 && (
@@ -235,7 +271,7 @@ function ReviewItem({ review, projectName, open, paused, onToggle, onAnswer }: {
                   onChange={(event) => { const { checked } = event.target; setTicks((all) => ({ ...all, [item.id]: checked })); }}
                 />
               ))}
-              <p className="progress-quiet">Anything you leave unticked stays open.</p>
+              <p className="progress-quiet">Anything you leave unticked stays pending.</p>
             </fieldset>
           )}
           {error && <p className="error-message" role="alert">{error}</p>}

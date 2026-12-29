@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { TextArea } from "@/components/ui/text-area";
 import { useResource } from "../../hooks/useResource";
+import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { api } from "../../lib/api";
 import { findHighlights, type Highlight } from "../../lib/projectImport";
 import { projectHref } from "../../lib/routes";
@@ -36,13 +37,15 @@ export function ProjectSources({ projectId, data, onChanged }: {
   data?: ProjectUnderstanding | null;
   onChanged: () => Promise<void>;
 }) {
-  const sources = useResource(() => readSources(projectId), [projectId]);
+  const sources = useResource(() => readSources(projectId), [projectId], undefined, { dropWithdrawn: true });
   const [importing, setImporting] = useState(false);
   const [viewing, setViewing] = useState<Excerpt>();
   const [saving, setSaving] = useState<Excerpt>();
   const [notice, setNotice] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [confirmed, setConfirmed] = useState(new Map<string, string>());
+  // A source still open to read, or named in a notice, may be what was just removed.
+  useWithdrawn(() => { setViewing(undefined); setNotice(""); });
   const { count = 0, excerpts = [] } = sources.data ?? {};
   const existing = [...(data?.decisions ?? []), ...(data?.open ?? []), ...(data?.stale ?? [])];
   const alreadyAdded = (item: Excerpt) => existing.some((memory) =>
@@ -66,6 +69,7 @@ export function ProjectSources({ projectId, data, onChanged }: {
         <div>
           <h3>From email and documents</h3>
           <p>{count ? <>{excerpts.length ? "Suggestions from" : "No suggestions in"} {count > 6 ? "the 6 most recent" : count} text {count === 1 ? "source" : "sources"}. <a href={projectHref(projectId, "context")} className="now-link">Manage in About</a></>
+            : !sources.data && sources.loading ? "Reading your sources…"
             : "Bring in email, Google Drive exports, Notion pages, meeting notes or a task list."}</p>
         </div>
         <Button size="sm" variant="secondary" icon={<Import size={15} />} onClick={() => { setNotice(""); setImporting(true); }}>Import a source</Button>
@@ -109,7 +113,7 @@ function SourceText({ excerpt }: { excerpt: Excerpt }) {
 }
 
 function addLabel(item: Highlight) {
-  return item.kind === "Decision" ? "Add decision" : "Add to Still open";
+  return item.kind === "Decision" ? "Add decision" : "Add to Pending work";
 }
 
 function decisionText(text: string) {
@@ -120,6 +124,9 @@ function ConfirmExcerpt({ item, projectId, onClose, onAdded }: { item: Excerpt; 
   const [text, setText] = useState(item.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** The text may be the user's own by now, so it stays, with a warning. */
+  const [outdated, setOutdated] = useState(false);
+  useWithdrawn(() => setOutdated(true));
   const add = async () => {
     setBusy(true);
     try {
@@ -136,6 +143,7 @@ function ConfirmExcerpt({ item, projectId, onClose, onAdded }: { item: Excerpt; 
         <Button variant="primary" disabled={busy || !text.trim() || text.trim().length > 300} onClick={() => void add()}>Add to project memory</Button>
       </>}>
       <TextArea label="Review the text" value={text} disabled={busy} onChange={(event) => setText(event.target.value)} hint="Up to 300 characters." error={text.trim().length > 300 ? "Shorten to 300 characters before adding." : undefined} />
+      {outdated && <p role="status">Something changed since you opened this. Check that the text holds nothing you have since removed or excluded.</p>}
       {error && <p className="source-error" role="alert">{error}</p>}
     </Dialog>
   );

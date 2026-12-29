@@ -1,6 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { api } from "../lib/api";
-import { withdraws } from "../lib/privacyEvents";
 import type { ProgressMode, ProgressSort } from "../lib/progressFormat";
 import type { ProgressRange } from "../types";
 import { onResourceCacheClear, useResource } from "./useResource";
@@ -9,17 +8,12 @@ const REFRESH_MS = 60_000;
 /** Focus, the window showing again and a change often come together; one reload covers them. */
 const SETTLE_MS = 40;
 
-interface ProgressView {
-  refresh: () => Promise<void>;
-  drop: () => void;
-}
-
-/** Every mounted view of recorded time. They reload together, so the app can measure once for all of them. */
-const views = new Set<ProgressView>();
+/** Reloads every mounted view of recorded time. They do so together, so the app can measure once for all of them. */
+const views = new Set<() => Promise<void>>();
 let settling: number | undefined;
 let stopRefreshing: (() => void) | undefined;
 
-const refreshViews = async () => { await Promise.all([...views].map((view) => view.refresh())); };
+const refreshViews = async () => { await Promise.all([...views].map((refresh) => refresh())); };
 
 /** Reloads after any stored change, on focus, when the window shows again and every minute. A hidden window, which a covered one is too, only follows changes. */
 function startRefreshing() {
@@ -35,9 +29,7 @@ function startRefreshing() {
   const timer = window.setInterval(run, REFRESH_MS);
   window.addEventListener("focus", run);
   document.addEventListener("visibilitychange", run);
-  const stopClears = onResourceCacheClear((command, landed) => {
-    // Timers may stand still until the window shows again, and it must not open on what was taken out meanwhile.
-    if (document.hidden && withdraws(command)) views.forEach((view) => view.drop());
+  const stopClears = onResourceCacheClear((_command, landed) => {
     if (!landed) return;
     changed = true;
     run();
@@ -53,19 +45,18 @@ function startRefreshing() {
 
 /** Recorded time and what follows from it, kept current. `retry` is for a failure: the views share its cause, so all of them try again. */
 function useProgressResource<T>(load: () => Promise<T>, key: string) {
-  const resource = useResource(load, [key], key, { dropWithdrawn: true });
-  const { refresh, setData } = resource;
+  const resource = useResource(load, [key], key, { dropWithdrawn: true, reloadDropped: false });
+  const { refresh } = resource;
   useEffect(() => {
-    const view: ProgressView = { refresh, drop: () => setData(undefined) };
-    views.add(view);
+    views.add(refresh);
     stopRefreshing ??= startRefreshing();
     return () => {
-      views.delete(view);
+      views.delete(refresh);
       if (views.size) return;
       stopRefreshing?.();
       stopRefreshing = undefined;
     };
-  }, [refresh, setData]);
+  }, [refresh]);
   return { ...resource, retry: refreshViews };
 }
 
@@ -90,11 +81,8 @@ export function useUnassignedTime(range: ProgressRange) {
  */
 export function usePreparedText<T>(load: () => Promise<T>, choices: unknown[]) {
   const resource = useResource(load, choices, undefined, { dropWithdrawn: true });
-  const { refresh, setData } = resource;
-  useEffect(() => onResourceCacheClear((command) => {
-    if (withdraws(command)) setData(undefined);
-    void refresh();
-  }), [refresh, setData]);
+  const { refresh } = resource;
+  useEffect(() => onResourceCacheClear((_command, landed) => { if (landed) void refresh(); }), [refresh]);
   return resource;
 }
 
@@ -137,7 +125,8 @@ export function useProjectsView(): ProjectsView {
 export function useFocusAfterChange(target: RefObject<HTMLElement | null>, shown: unknown): () => void {
   const armed = useRef(false);
   useEffect(() => {
-    if (!armed.current) return;
+    // Nothing is shown while it loads again.
+    if (!armed.current || shown === undefined) return;
     armed.current = false;
     if (!document.activeElement || document.activeElement === document.body) target.current?.focus({ preventScroll: true });
   }, [shown, target]);

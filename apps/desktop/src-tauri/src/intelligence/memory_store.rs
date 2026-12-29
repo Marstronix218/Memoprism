@@ -21,8 +21,8 @@ use uuid::Uuid;
 use super::{
     sessions::StoredSession,
     summary::{
-        has_failure_marker, significant_tokens, subject_tokens, Certainty, ClaimKind, KnownLine,
-        ValidatedSummary, PROMPT_KNOWN,
+        display_headline, has_failure_marker, significant_tokens, subject_tokens, Certainty,
+        ClaimKind, KnownLine, SessionFacts, ValidatedClaim, ValidatedSummary, PROMPT_KNOWN,
     },
 };
 use crate::{
@@ -234,11 +234,48 @@ pub(crate) struct MemoryItem {
     /// agents never get it.
     pub changed_at: Option<i64>,
     pub evidence: Vec<EvidenceRef>,
+    /// An agent report that still stands supports it, whoever wrote it first.
+    #[serde(skip)]
+    pub agent_backed: bool,
     #[serde(skip)]
     dedupe_key: String,
 }
 
 impl MemoryItem {
+    /// An objective, blocker or question that only activity or the model
+    /// suggested. Activity shows what happened, not what someone wants or
+    /// owes, so no view, count, draft, prompt or agent gets one as a fact. It
+    /// stays stored: the user can still delete it, and it can still hold back
+    /// a completion.
+    pub(crate) fn is_retired_guess(&self) -> bool {
+        match self.kind {
+            MemoryKind::Objective => self.provenance != Provenance::UserConfirmed,
+            MemoryKind::Blocker | MemoryKind::OpenQuestion => {
+                !matches!(
+                    self.provenance,
+                    Provenance::UserConfirmed | Provenance::AgentReported
+                ) && !self.agent_backed
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a view may state it. A completion only the model read out of
+    /// activity is no more an outcome than a guessed blocker is a blocker.
+    pub(crate) fn may_be_stated(&self) -> bool {
+        !self.is_retired_guess()
+            && (self.kind != MemoryKind::Completed
+                || self.provenance != Provenance::Inferred
+                || self.agent_backed)
+    }
+
+    /// An objective, blocker or question nobody has put in their own words
+    /// yet: whoever does so first takes it over.
+    fn is_unclaimed(&self) -> bool {
+        (self.kind == MemoryKind::Objective || self.kind.is_open_kind())
+            && matches!(self.provenance, Provenance::Observed | Provenance::Inferred)
+    }
+
     fn tokens(&self) -> Vec<String> {
         self.dedupe_key.split(' ').map(str::to_string).collect()
     }
@@ -387,7 +424,13 @@ const ITEM_COLUMNS: &str = "id,project_key,kind,text,dedupe_key,provenance,statu
     created_at,last_supported_at,updated_at,user_edited,
     (SELECT d.reason FROM project_decision_details d WHERE d.item_id=project_memory_items.id),
     (SELECT d.ruled_out FROM project_decision_details d WHERE d.item_id=project_memory_items.id),
-    (SELECT d.changed_at FROM project_decision_details d WHERE d.item_id=project_memory_items.id)";
+    (SELECT d.changed_at FROM project_decision_details d WHERE d.item_id=project_memory_items.id),
+    EXISTS(SELECT 1 FROM project_memory_evidence e JOIN agent_project_reports r ON r.id=e.ref_id
+        WHERE e.item_id=project_memory_items.id AND e.ref_kind='agent_report' AND r.status='active')";
+/// The last of [`ITEM_COLUMNS`] as a condition.
+const AGENT_BACKED: &str = "EXISTS(SELECT 1 FROM project_memory_evidence e
+    JOIN agent_project_reports r ON r.id=e.ref_id
+    WHERE e.item_id=project_memory_items.id AND e.ref_kind='agent_report' AND r.status='active')";
 
 fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     let kind: String = row.get(2)?;
@@ -415,6 +458,7 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
         reason: row.get(18)?,
         ruled_out: row.get(19)?,
         changed_at: row.get(20)?,
+        agent_backed: row.get(21)?,
         evidence: Vec::new(),
     })
 }
@@ -498,7 +542,7 @@ pub(super) fn hashed_tokens(secret: &str, tokens: &[String]) -> Vec<String> {
 }
 
 /// The stored form of a dedupe key: `h:` and its hashed words.
-fn hashed_key(secret: &str, key: &str) -> String {
+pub(crate) fn hashed_key(secret: &str, key: &str) -> String {
     let tokens = key
         .split(' ')
         .filter(|token| !token.is_empty())
@@ -645,6 +689,60 @@ fn may_change(actor: &MemoryItem, target: &MemoryItem) -> bool {
             && target.source_agent == actor.source_agent)
 }
 
+/// Whether the completion `done` may close `open`. What the model read out of
+/// activity closes nothing an agent or the user opened.
+fn may_resolve(done: &MemoryItem, open: &MemoryItem) -> bool {
+    let guessed = matches!(done.provenance, Provenance::Observed | Provenance::Inferred);
+    (done.provenance == Provenance::UserConfirmed || open.provenance != Provenance::UserConfirmed)
+        && may_change(done, open)
+        && !(guessed && (open.provenance == Provenance::AgentReported || open.agent_backed))
+}
+
+/// The user or an agent says what was only guessed: the row becomes their
+/// statement, made now. The activity behind the guess no longer supports it,
+/// so deleting that activity does not delete what they said.
+fn take_over(
+    conn: &Connection,
+    item: &MemoryItem,
+    candidate: &Candidate,
+    key: &str,
+    now: i64,
+) -> AppResult<()> {
+    drop_guess(conn, &item.id)?;
+    add_evidence(conn, &item.id, &candidate.evidence)?;
+    conn.execute(
+        "UPDATE project_memory_items SET text=?2,dedupe_key=?3,provenance=?4,status=?5,
+           certainty=?6,source_agent=?7,source_agent_name=?8,superseded_by=NULL,resolved_by=NULL,
+           conflicts_with=NULL,created_at=?9,last_supported_at=?10,updated_at=?9 WHERE id=?1",
+        params![
+            item.id,
+            candidate.text,
+            key,
+            candidate.provenance.as_str(),
+            candidate.kind.default_status(),
+            candidate.certainty.as_str(),
+            candidate.agent.map(|agent| &agent.client_id),
+            candidate.agent.map(|agent| &agent.client_name),
+            now,
+            candidate.support_at,
+        ],
+    )?;
+    review::forget_wording(conn, &item.id)
+}
+
+/// Removes why a guess was made, and the activity it was made from.
+fn drop_guess(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM project_memory_evidence WHERE item_id=?1 AND ref_kind<>'agent_report'",
+        [id],
+    )?;
+    conn.execute(
+        "UPDATE project_memory_items SET reasoning=NULL WHERE id=?1",
+        [id],
+    )?;
+    Ok(())
+}
+
 /// Stores `candidate`: merged into a duplicate (exact or fuzzy key, same
 /// project and kind) or inserted. Returns the item to run the lifecycle
 /// rules for, or `None` when nothing (more) may change.
@@ -670,15 +768,20 @@ fn record(
         return Ok(None);
     }
     let existing = items_of_kind(conn, candidate.keys, candidate.kind)?;
+    // What someone said comes before a guess that reads the same.
     let found = existing
         .iter()
-        .find(|item| item.dedupe_key == key)
+        .filter(|item| item.dedupe_key == key)
+        .min_by_key(|item| item.is_unclaimed())
         .or_else(|| {
             existing
                 .iter()
                 .filter(|item| duplicates(candidate.kind, &item.tokens(), &tokens))
                 .max_by(|left, right| {
-                    jaccard(&left.tokens(), &tokens).total_cmp(&jaccard(&right.tokens(), &tokens))
+                    right.is_unclaimed().cmp(&left.is_unclaimed()).then(
+                        jaccard(&left.tokens(), &tokens)
+                            .total_cmp(&jaccard(&right.tokens(), &tokens)),
+                    )
                 })
         });
     let Some(item) = found else {
@@ -740,6 +843,19 @@ fn record(
         }
         return Ok(None);
     }
+    if item.is_unclaimed() && (user || candidate.provenance == Provenance::AgentReported) {
+        // It counts as new, so it needs the room of a new item.
+        if !candidate.may_create {
+            changes.limited += 1;
+            return Ok(None);
+        }
+        if user {
+            untombstone(conn, &item.project_key, candidate.kind, &item.dedupe_key)?;
+        }
+        take_over(conn, item, candidate, &key, now)?;
+        changes.created += 1;
+        return Ok(Some(item.id.clone()));
+    }
     add_evidence(conn, &item.id, &candidate.evidence)?;
     changes.merged += 1;
     if user {
@@ -767,7 +883,17 @@ fn record(
         // An agent's report supports what was observed, inferred or reported
         // by another agent as evidence only: it never relabels the item, takes
         // it over, renews it or brings it back. The item keeps the
-        // provenance, source and lifetime of its own evidence.
+        // provenance, source and lifetime of its own evidence. What the
+        // agent reports finished still closes what it opened itself.
+        if item.kind == MemoryKind::Completed && item.status == "recorded" {
+            let reported = MemoryItem {
+                provenance: Provenance::AgentReported,
+                source_agent: candidate.agent.map(|agent| agent.client_id.clone()),
+                last_supported_at: candidate.support_at,
+                ..item.clone()
+            };
+            resolve_own(conn, &reported, candidate.keys, now, changes)?;
+        }
         return Ok(None);
     }
     let certainty = item.certainty.max(candidate.certainty);
@@ -971,10 +1097,7 @@ fn resolve_matching(
         if item.last_supported_at < target.last_supported_at {
             continue;
         }
-        if (target.provenance == Provenance::UserConfirmed
-            && item.provenance != Provenance::UserConfirmed)
-            || !may_change(item, &target)
-        {
+        if !may_resolve(item, &target) {
             set_conflict(conn, &item.id, &target.id, now)?;
             continue;
         }
@@ -983,6 +1106,35 @@ fn resolve_matching(
             params![target.id, item.id, now],
         )?;
         changes.resolved += 1;
+    }
+    Ok(())
+}
+
+/// Closes the open items the reporting agent opened and `done` answers,
+/// without touching what others opened.
+fn resolve_own(
+    conn: &Connection,
+    done: &MemoryItem,
+    keys: &[String],
+    now: i64,
+    changes: &mut MemoryChanges,
+) -> AppResult<()> {
+    for kind in [MemoryKind::Blocker, MemoryKind::OpenQuestion] {
+        for open in items_of_kind(conn, keys, kind)? {
+            if matches!(open.status.as_str(), "open" | "stale")
+                && may_resolve(done, &open)
+                && jaccard(&done.tokens(), &open.tokens()) >= RESOLVES_SIMILARITY
+                && done.last_supported_at >= open.last_supported_at
+            {
+                set_resolution(
+                    conn,
+                    &open.id,
+                    &("resolved".into(), Some(done.id.clone())),
+                    now,
+                )?;
+                changes.resolved += 1;
+            }
+        }
     }
     Ok(())
 }
@@ -1016,10 +1168,7 @@ fn resolve_by_existing(
     let Some(done) = resolver else {
         return Ok(());
     };
-    if (item.provenance == Provenance::UserConfirmed
-        && done.provenance != Provenance::UserConfirmed)
-        || !may_change(&done, item)
-    {
+    if !may_resolve(&done, item) {
         return set_conflict(conn, &done.id, &item.id, now);
     }
     conn.execute(
@@ -1028,11 +1177,6 @@ fn resolve_by_existing(
     )?;
     changes.resolved += 1;
     Ok(())
-}
-
-/// Whether a completion saying `done` answers an open item saying `open`.
-pub(crate) fn resolves(done: &str, open: &str) -> bool {
-    jaccard(&key_tokens(done), &key_tokens(open)) >= RESOLVES_SIMILARITY
 }
 
 fn record_and_apply(
@@ -1078,6 +1222,21 @@ pub(crate) fn apply_session_summary(
     keys: &[String],
     now: i64,
 ) -> AppResult<MemoryChanges> {
+    // Whether something is blocked or still open is not in the activity.
+    let claims = validated
+        .claims
+        .iter()
+        .filter(|claim| !matches!(claim.kind, ClaimKind::Blocker | ClaimKind::OpenQuestion));
+    apply_claims(conn, session, claims, keys, now)
+}
+
+fn apply_claims<'a>(
+    conn: &Connection,
+    session: &StoredSession,
+    claims: impl IntoIterator<Item = &'a ValidatedClaim>,
+    keys: &[String],
+    now: i64,
+) -> AppResult<MemoryChanges> {
     let mut changes = MemoryChanges::default();
     let Some(project) = session.project_key.as_deref() else {
         return Ok(changes);
@@ -1097,27 +1256,7 @@ pub(crate) fn apply_session_summary(
         );
         refs
     };
-    if let Some(objective) = &validated.objective {
-        record_and_apply(
-            conn,
-            &Candidate {
-                keys,
-                kind: MemoryKind::Objective,
-                text: &objective.text,
-                provenance: Provenance::Inferred,
-                certainty: objective.certainty,
-                reasoning: Some("Inferred from the session's observed evidence."),
-                agent: None,
-                support_at: evidence_time(conn, &objective.event_ids, session.ended_at)?,
-                evidence: evidence(&objective.event_ids, &objective.segment_ids),
-                relates_to: &[],
-                may_create: true,
-            },
-            now,
-            &mut changes,
-        )?;
-    }
-    for claim in &validated.claims {
+    for claim in claims {
         record_and_apply(
             conn,
             &Candidate {
@@ -1152,8 +1291,9 @@ pub(crate) fn mark_stale(conn: &Connection, now: i64) -> AppResult<usize> {
 }
 
 /// What the summarizer is told is already known about a project (K lines):
-/// the current objective and decisions, open blockers and questions, and
-/// constraints, most recently supported first.
+/// current decisions, constraints, and the blockers and questions an agent or
+/// the user reported, most recently supported first. Never a guess of its own,
+/// nor the objective, which it would only repeat as the reason for the work.
 pub(crate) fn known_lines(
     conn: &Connection,
     project: &str,
@@ -1164,7 +1304,8 @@ pub(crate) fn known_lines(
         &format!(
             "SELECT {ITEM_COLUMNS} FROM project_memory_items
              WHERE project_key=?1 AND status IN ('current','open')
-               AND kind IN ('objective','decision','blocker','open_question','constraint')
+               AND (kind IN ('decision','constraint') OR (kind IN ('blocker','open_question')
+                 AND (provenance IN ('user_confirmed','agent_reported') OR {AGENT_BACKED})))
              ORDER BY last_supported_at DESC, id LIMIT ?2"
         ),
         params![project, (PROMPT_KNOWN * 2) as i64],
@@ -1176,7 +1317,6 @@ pub(crate) fn known_lines(
         .take(PROMPT_KNOWN)
         .map(|item| KnownLine {
             label: match item.kind {
-                MemoryKind::Objective => "current objective",
                 MemoryKind::Decision => "current decision",
                 MemoryKind::Blocker => "open blocker",
                 MemoryKind::OpenQuestion => "open question",
@@ -1744,7 +1884,7 @@ pub(super) fn user_text(text: &str, rules: &Exclusions) -> AppResult<String> {
 }
 
 /// Applies the user's action to an item. Confirm, Edit, Resolve and Reopen
-/// make it user-confirmed; Dispute marks it disputed and Forget deletes it,
+/// make it user-confirmed, except that resolving a guess only puts it away; Dispute marks it disputed and Forget deletes it,
 /// both leaving a tombstone so inference never re-creates it. Returns the
 /// item afterwards (`None` once forgotten).
 #[allow(dead_code)] // Called by the Tauri command in a later wave.
@@ -1803,6 +1943,9 @@ pub(crate) fn apply_user_action(
                        source_agent_name=NULL,updated_at=?5 WHERE id=?1",
                     params![item.id, text, key, reopened_status(&item), now],
                 )?;
+                if item.is_unclaimed() {
+                    drop_guess(&tx, &item.id)?;
+                }
                 review::forget_wording(&tx, &item.id)?;
             }
             UserAction::Dispute => {
@@ -1834,11 +1977,16 @@ pub(crate) fn apply_user_action(
                         "Only blockers and open questions can be resolved.".into(),
                     ));
                 }
-                tx.execute(
-                    "UPDATE project_memory_items SET status='resolved',resolved_by=NULL,
-                       provenance='user_confirmed',certainty='high',updated_at=?2 WHERE id=?1",
-                    params![item.id, now],
-                )?;
+                if item.is_retired_guess() {
+                    // Putting a guess away does not say it was ever true.
+                    set_resolution(&tx, &item.id, &("resolved".into(), None), now)?;
+                } else {
+                    tx.execute(
+                        "UPDATE project_memory_items SET status='resolved',resolved_by=NULL,
+                           provenance='user_confirmed',certainty='high',updated_at=?2 WHERE id=?1",
+                        params![item.id, now],
+                    )?;
+                }
             }
             UserAction::Reopen => {
                 untombstone(&tx, &item.project_key, item.kind, &item.dedupe_key)?;
@@ -2478,8 +2626,8 @@ pub(crate) fn undo_outcome(
 /// longer tell whether it would be hidden, so it is never shown again);
 /// then evidence links to deleted events, segments, sessions, reports and
 /// corrections are dropped; agent items left without their report fall
-/// back to `inferred` when other observed evidence remains and are deleted
-/// otherwise; observed and inferred items without non-model evidence are
+/// back to `inferred` when other observed evidence remains (never a blocker
+/// or question: activity alone supports none) and are deleted otherwise; observed and inferred items without non-model evidence are
 /// deleted; items resolved or superseded by an item that is gone (or
 /// disputed) are restored. A deleted item that disagreed with an outcome the
 /// user confirmed leaves that in doubt.
@@ -2509,7 +2657,7 @@ fn reconcile_items(conn: &Connection) -> AppResult<()> {
               WHERE c.id=project_memory_evidence.ref_id));
          UPDATE project_memory_items
            SET provenance='inferred',source_agent=NULL,source_agent_name=NULL
-           WHERE provenance='agent_reported'
+           WHERE provenance='agent_reported' AND kind NOT IN ('blocker','open_question')
              AND NOT EXISTS (SELECT 1 FROM project_memory_evidence e
                WHERE e.item_id=project_memory_items.id AND e.ref_kind='agent_report')
              AND EXISTS (SELECT 1 FROM project_memory_evidence e
@@ -3059,17 +3207,30 @@ fn labels(
         wanted("segment"),
     )?;
     by_id(
-        "session",
-        "SELECT id,json_extract(facts_json,'$.headline') FROM work_sessions
-         WHERE id IN (SELECT value FROM json_each(?1))",
-        wanted("session"),
-    )?;
-    by_id(
         "agent_report",
         "SELECT id,'Reported by ' || client_name FROM agent_project_reports
          WHERE status='active' AND id IN (SELECT value FROM json_each(?1))",
         wanted("agent_report"),
     )?;
+    let sessions = wanted("session");
+    if !sessions.is_empty() {
+        let mut statement = conn.prepare(
+            "SELECT id,facts_json,active_seconds FROM work_sessions
+             WHERE id IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = statement.query_map([serde_json::to_string(&sessions)?], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, facts, active_seconds) = row?;
+            let facts: SessionFacts = serde_json::from_str(&facts).unwrap_or_default();
+            texts.push(("session", id, display_headline(&facts, active_seconds)));
+        }
+    }
     Ok(texts
         .into_iter()
         .filter_map(|(kind, id, text)| {
@@ -3084,7 +3245,7 @@ fn labels(
 mod tests {
     use super::*;
     use crate::{
-        intelligence::summary::{ValidatedClaim, ValidatedObjective},
+        intelligence::summary::ValidatedClaim,
         models::{ActivityEvent, ActivitySource, ProfileDocument},
     };
 
@@ -3172,14 +3333,11 @@ mod tests {
         }
     }
 
-    /// Applies one claim from a new session ending at `at`; returns the item.
+    /// Applies one claim from a new session ending at `at`, as summaries once
+    /// did whatever its kind; returns the item.
     fn infer(db: &Database, name: &str, at: i64, kind: ClaimKind, text: &str) -> MemoryItem {
         let (stored, event) = session(db, name, at);
-        let summary = ValidatedSummary {
-            claims: vec![claim(kind, text, event)],
-            ..Default::default()
-        };
-        apply_session_summary(&db.conn(), &stored, &summary, &[], at).unwrap();
+        apply_claims(&db.conn(), &stored, &[claim(kind, text, event)], &[], at).unwrap();
         // The new item, or the existing one it merged into.
         find(db, kind.into(), text)
             .or_else(|| {
@@ -3971,34 +4129,30 @@ mod tests {
     #[test]
     fn newer_objectives_make_older_inferred_ones_historical() {
         let db = database();
-        let (stored, event) = session(&db, "mon", MON);
-        let objective = |text: &str| ValidatedSummary {
-            objective: Some(ValidatedObjective {
-                text: text.into(),
-                certainty: Certainty::Low,
-                evidence: vec!["E1".into(), "E2".into()],
-                event_ids: vec![event],
-                segment_ids: vec![],
-            }),
-            ..Default::default()
+        let objective = |event: i64, text: &str, at: i64| {
+            record_and_apply(
+                &db.conn(),
+                &Candidate {
+                    keys: &["memoprism".into()],
+                    kind: MemoryKind::Objective,
+                    text,
+                    provenance: Provenance::Inferred,
+                    certainty: Certainty::Low,
+                    reasoning: None,
+                    agent: None,
+                    support_at: at,
+                    evidence: vec![("event", event.to_string(), false)],
+                    relates_to: &[],
+                    may_create: true,
+                },
+                at,
+                &mut MemoryChanges::default(),
+            )
+            .unwrap();
         };
-        apply_session_summary(
-            &db.conn(),
-            &stored,
-            &objective("Ship the auth rewrite"),
-            &[],
-            MON,
-        )
-        .unwrap();
-        let (later, _) = session(&db, "tue", MON + DAY);
-        apply_session_summary(
-            &db.conn(),
-            &later,
-            &objective("Prepare the updater release"),
-            &[],
-            MON + DAY,
-        )
-        .unwrap();
+        let event = event_at(&db, MON, "notes");
+        objective(event, "Ship the auth rewrite", MON);
+        objective(event, "Prepare the updater release", MON + DAY);
         let first = find(&db, MemoryKind::Objective, "Ship the auth rewrite").unwrap();
         let second = find(&db, MemoryKind::Objective, "Prepare the updater release").unwrap();
         assert_eq!(first.status, "historical");
@@ -4013,15 +4167,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(reload(&db, &second).status, "historical");
-        let (wed, _) = session(&db, "wed", MON + 3 * DAY);
-        apply_session_summary(
-            &db.conn(),
-            &wed,
-            &objective("Polish onboarding screens"),
-            &[],
-            MON + 3 * DAY,
-        )
-        .unwrap();
+        objective(event, "Polish onboarding screens", MON + 3 * DAY);
         assert_eq!(reload(&db, &mine).status, "current", "never demoted");
         let polish = find(&db, MemoryKind::Objective, "Polish onboarding screens").unwrap();
         assert_eq!(polish.conflicts_with.as_deref(), Some(mine.id.as_str()));
@@ -4091,6 +4237,390 @@ mod tests {
                 "SELECT COUNT(*) FROM project_memory_evidence WHERE ref_kind IN ('event','session')"
             ),
             0
+        );
+    }
+
+    fn evidence_kinds(db: &Database, id: &str) -> Vec<String> {
+        let conn = db.conn();
+        let mut statement = conn
+            .prepare(
+                "SELECT DISTINCT ref_kind FROM project_memory_evidence WHERE item_id=?1 ORDER BY 1",
+            )
+            .unwrap();
+        let rows = statement.query_map([id], |row| row.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    fn delete_activity(db: &Database) {
+        db.conn()
+            .execute("DELETE FROM activity_events", [])
+            .unwrap();
+        crate::intelligence::reconcile(&db.conn()).unwrap();
+    }
+
+    #[test]
+    fn a_summary_stores_no_blocker_or_question() {
+        let db = database();
+        let (stored, event) = session(&db, "mon", MON);
+        let summary = ValidatedSummary {
+            claims: vec![
+                claim(ClaimKind::Blocker, "Login redirect loop fails", event),
+                claim(ClaimKind::OpenQuestion, "Which updater to use?", event),
+                claim(ClaimKind::Finding, "Login uses cookie sessions", event),
+            ],
+            ..Default::default()
+        };
+        let changes = apply_session_summary(&db.conn(), &stored, &summary, &[], MON).unwrap();
+        assert_eq!(changes.created, 1);
+        let kinds = items_for_projects(&db, &["memoprism".into()], true)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, [MemoryKind::Finding]);
+    }
+
+    #[test]
+    fn an_agent_saying_what_was_guessed_makes_it_its_own() {
+        for (guess, said) in [
+            ("Login redirect loop fails", "Login redirect loop fails"),
+            (
+                "Login redirect loop fails",
+                "The login redirect loop fails often",
+            ),
+            (
+                "ログインのリダイレクトが error で止まる",
+                "ログインのリダイレクトが error で止まる",
+            ),
+        ] {
+            let db = database();
+            let blocker = infer(&db, "mon", MON, ClaimKind::Blocker, guess);
+            db.conn()
+                .execute(
+                    "UPDATE project_memory_items SET status='stale',reasoning='A guess.'",
+                    [],
+                )
+                .unwrap();
+            assert!(reload(&db, &blocker).is_retired_guess());
+            let outcome = report(
+                &db,
+                "req-1",
+                MON + DAY,
+                AgentReport {
+                    open_items: vec![said.into()],
+                    ..Default::default()
+                },
+            );
+            assert_eq!(outcome.changes.created, 1, "{said}");
+            let theirs = reload(&db, &blocker);
+            assert_eq!(theirs.text, said);
+            assert_eq!(theirs.dedupe_key, dedupe_key(said));
+            assert_eq!(theirs.provenance, Provenance::AgentReported);
+            assert_eq!(theirs.source_agent_name.as_deref(), Some("Claude Code"));
+            assert_eq!((theirs.status.as_str(), theirs.reasoning), ("open", None));
+            assert_eq!(theirs.created_at, MON + DAY);
+            assert_eq!(theirs.last_supported_at, MON + DAY);
+            assert_eq!(evidence_kinds(&db, &blocker.id), ["agent_report"]);
+            // It no longer rests on that activity…
+            delete_activity(&db);
+            assert_eq!(reload(&db, &blocker).text, said);
+            // …only on the report.
+            assert!(delete_agent_report(&db, &outcome.report_id).unwrap());
+            assert!(item_by_id(&db, &blocker.id).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn a_guess_never_stands_in_for_what_an_agent_already_said() {
+        let db = database();
+        report(
+            &db,
+            "req-1",
+            MON,
+            AgentReport {
+                open_items: vec!["Login redirect loop fails on refresh".into()],
+                ..Default::default()
+            },
+        );
+        let own = find(
+            &db,
+            MemoryKind::Blocker,
+            "Login redirect loop fails on refresh",
+        )
+        .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('guess','memoprism','blocker','Login redirect loop fails often',?1,'inferred',
+                   'open','low',1,1,1)",
+                [dedupe_key("Login redirect loop fails often")],
+            )
+            .unwrap();
+        report(
+            &db,
+            "req-2",
+            MON + DAY,
+            AgentReport {
+                open_items: vec!["Login redirect loop fails".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(reload(&db, &own).last_supported_at, MON + DAY);
+        let guess = item_by_id(&db, "guess").unwrap().unwrap();
+        assert!(guess.is_retired_guess(), "{guess:?}");
+    }
+
+    #[test]
+    fn a_user_typing_what_was_guessed_makes_it_their_own() {
+        let db = database();
+        let question = infer(
+            &db,
+            "mon",
+            MON,
+            ClaimKind::OpenQuestion,
+            "Which updater framework?",
+        );
+        db.conn()
+            .execute(
+                "UPDATE project_memory_items SET status='resolved',reasoning='A guess.'",
+                [],
+            )
+            .unwrap();
+        let mine = add_user_item(
+            &db,
+            "Memoprism",
+            MemoryKind::OpenQuestion,
+            "Which updater framework",
+            MON + DAY,
+        )
+        .unwrap();
+        assert_eq!(mine.id, question.id);
+        assert_eq!(mine.text, "Which updater framework");
+        assert_eq!(mine.provenance, Provenance::UserConfirmed);
+        assert_eq!((mine.status.as_str(), mine.reasoning), ("open", None));
+        assert_eq!(mine.created_at, MON + DAY);
+        assert!(evidence_kinds(&db, &mine.id).is_empty());
+        delete_activity(&db);
+        assert!(item_by_id(&db, &mine.id).unwrap().is_some());
+        // Rewording a guess keeps nothing of it either.
+        let blocker = infer(
+            &db,
+            "tue",
+            MON + DAY,
+            ClaimKind::Blocker,
+            "Signing fails in CI",
+        );
+        let edited = apply_user_action(
+            &db,
+            &blocker.id,
+            UserAction::Edit("Signing needs a new certificate".into()),
+            MON + 2 * DAY,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!edited.is_retired_guess());
+        assert!(evidence_kinds(&db, &blocker.id).is_empty());
+    }
+
+    #[test]
+    fn only_the_users_own_word_makes_a_guess_theirs() {
+        let db = database();
+        let guess = |name: &str, text: &str| infer(&db, name, MON, ClaimKind::Blocker, text);
+        let act = |item: &MemoryItem, action: UserAction| {
+            apply_user_action(&db, &item.id, action, MON + DAY).unwrap()
+        };
+        // Clearing one away does not confirm it was ever true.
+        let resolved = act(&guess("a", "Signing fails in CI"), UserAction::Resolve).unwrap();
+        assert_eq!(resolved.status, "resolved");
+        assert_eq!(resolved.provenance, Provenance::Inferred);
+        assert!(resolved.is_retired_guess());
+        let disputed = act(&guess("b", "Tray icon renders black"), UserAction::Dispute).unwrap();
+        assert!(disputed.is_retired_guess());
+        for (name, text, action) in [
+            ("c", "Updater cannot find the feed", UserAction::Confirm),
+            ("d", "Menu crash after sleep", UserAction::Reopen),
+        ] {
+            let kept = act(&guess(name, text), action).unwrap();
+            assert_eq!(kept.provenance, Provenance::UserConfirmed);
+            assert!(!kept.is_retired_guess());
+        }
+        // A user's own blocker keeps being theirs when resolved.
+        let own =
+            add_user_item(&db, "Memoprism", MemoryKind::Blocker, "Legal review", MON).unwrap();
+        let own = act(&own, UserAction::Resolve).unwrap();
+        assert_eq!(own.provenance, Provenance::UserConfirmed);
+
+        // A forgotten guess stays gone, whoever but the user says it.
+        let gone = guess("e", "Export fails on large files");
+        assert!(act(&gone, UserAction::Forget).is_none());
+        let outcome = report(
+            &db,
+            "req-1",
+            MON + 2 * DAY,
+            AgentReport {
+                open_items: vec!["Export fails on large files".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!((outcome.changes.created, outcome.changes.skipped), (0, 1));
+        assert!(find(&db, MemoryKind::Blocker, "Export fails on large files").is_none());
+    }
+
+    #[test]
+    fn a_model_completion_closes_nothing_an_agent_or_the_user_opened() {
+        let db = database();
+        report(
+            &db,
+            "req-1",
+            MON,
+            AgentReport {
+                open_items: vec!["Login redirect loop fails".into()],
+                ..Default::default()
+            },
+        );
+        let agents = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();
+        let mine = add_user_item(
+            &db,
+            "Memoprism",
+            MemoryKind::Blocker,
+            "Signing fails in CI",
+            MON,
+        )
+        .unwrap();
+        let done = infer(
+            &db,
+            "tue",
+            MON + DAY,
+            ClaimKind::Completed,
+            "Fixed the login redirect loop",
+        );
+        assert_eq!(done.conflicts_with.as_deref(), Some(agents.id.as_str()));
+        infer(
+            &db,
+            "wed",
+            MON + DAY,
+            ClaimKind::Completed,
+            "Signing fixed in CI",
+        );
+        assert_eq!(reload(&db, &agents).status, "open");
+        assert_eq!(reload(&db, &mine).status, "open");
+        // An agent opening something the model already saw finished.
+        infer(
+            &db,
+            "thu",
+            MON + 3 * DAY,
+            ClaimKind::Completed,
+            "Fixed the tray icon rendering",
+        );
+        report(
+            &db,
+            "req-2",
+            MON + 2 * DAY,
+            AgentReport {
+                open_items: vec!["Tray icon rendering fails".into()],
+                ..Default::default()
+            },
+        );
+        let tray = find(&db, MemoryKind::Blocker, "Tray icon rendering fails").unwrap();
+        assert_eq!(tray.status, "open");
+        // The agent's own word closes its own item, also where the model said
+        // the same before.
+        let outcome = report(
+            &db,
+            "req-3",
+            MON + 4 * DAY,
+            AgentReport {
+                completed: vec!["Fixed the login redirect loop".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(outcome.changes.resolved, 1);
+        assert_eq!(reload(&db, &agents).status, "resolved");
+    }
+
+    #[test]
+    fn the_model_is_not_told_its_own_guesses() {
+        let db = database();
+        for index in 0..PROMPT_KNOWN * 3 {
+            infer(
+                &db,
+                &format!("guess-{index}"),
+                MON + DAY + index as i64,
+                ClaimKind::Blocker,
+                &format!("Widget{index} build fails"),
+            );
+        }
+        db.conn()
+            .execute(
+                "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+                   status,certainty,created_at,last_supported_at,updated_at)
+                 VALUES('goal','memoprism','objective','Ship the beta','beta ship','inferred',
+                   'current','low',?1,?1,?1)",
+                [MON + 2 * DAY],
+            )
+            .unwrap();
+        add_user_item(&db, "Memoprism", MemoryKind::Blocker, "Legal review", MON).unwrap();
+        add_user_item(&db, "Memoprism", MemoryKind::Decision, "Use SQLite", MON).unwrap();
+        report(
+            &db,
+            "req-1",
+            MON + 1,
+            AgentReport {
+                open_items: vec!["Which signing identity to use".into()],
+                ..Default::default()
+            },
+        );
+        let rules = Exclusions::default();
+        let known = known_lines(&db.conn(), "memoprism", &rules).unwrap();
+        let mut texts = known
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                "Legal review",
+                "Use SQLite",
+                "Which signing identity to use"
+            ]
+        );
+    }
+
+    #[test]
+    fn session_labels_do_not_give_one_window_the_whole_time() {
+        let db = database();
+        let finding = infer(
+            &db,
+            "mon",
+            MON,
+            ClaimKind::Finding,
+            "Pricing has three boards",
+        );
+        let facts = serde_json::json!({
+            "headline":"Used Figma for 2 h.","files":[],"pages":[],"searches":[],
+            "apps":[{"name":"Figma","seconds":7200}],"workspaces":[],"segmentIds":[],
+            "interruptionSeconds":0,
+            "windows":[
+                {"app":"Figma","title":"Pricing v2","seconds":2700,"document":true,"eventIds":[1]},
+                {"app":"Figma","title":"Pricing v3","seconds":2700,"document":true,"eventIds":[1]}
+            ]
+        });
+        db.conn()
+            .execute(
+                "UPDATE work_sessions SET facts_json=?1,active_seconds=7200",
+                [facts.to_string()],
+            )
+            .unwrap();
+        let label = reload(&db, &finding)
+            .evidence
+            .into_iter()
+            .find(|evidence| evidence.ref_kind == "session")
+            .and_then(|evidence| evidence.label);
+        assert_eq!(
+            label.as_deref(),
+            Some("2 h session, including \"Pricing v2\" and \"Pricing v3\" in Figma.")
         );
     }
 
@@ -4278,7 +4808,7 @@ mod tests {
             )],
             ..Default::default()
         };
-        apply_session_summary(&db.conn(), &stored, &summary, &[], MON + 30 * 60).unwrap();
+        apply_claims(&db.conn(), &stored, &summary.claims, &[], MON + 30 * 60).unwrap();
         let blocker = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();
         assert_eq!(blocker.last_supported_at, MON + 5 * 60);
         // 10:50 another session shows the fix.
@@ -4293,7 +4823,7 @@ mod tests {
         // The session runs until noon and is summarized again: the same
         // 10:05 failure does not reopen what was fixed at 11:00.
         stored.ended_at = MON + 2 * 3_600;
-        apply_session_summary(&db.conn(), &stored, &summary, &[], MON + 2 * 3_600).unwrap();
+        apply_claims(&db.conn(), &stored, &summary.claims, &[], MON + 2 * 3_600).unwrap();
         let after = reload(&db, &blocker);
         assert_eq!(after.status, "resolved");
         assert_eq!(after.last_supported_at, MON + 5 * 60);
@@ -4311,7 +4841,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let changes = apply_session_summary(&db.conn(), &stored, &summary, &[], MON).unwrap();
+        let changes = apply_claims(&db.conn(), &stored, &summary.claims, &[], MON).unwrap();
         assert_eq!(changes.resolved, 1);
         let fix = find(&db, MemoryKind::Completed, "Fixed the login redirect loop").unwrap();
         let blocker = find(&db, MemoryKind::Blocker, "Login redirect loop fails").unwrap();

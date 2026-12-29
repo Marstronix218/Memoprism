@@ -63,7 +63,7 @@ import type {
   ProjectResourceRecord,
   ProjectAgentAccess,
   DeliverableEdit, ProgressHandoff, ProgressHandoffRequest, ProgressRange, ProgressReport, ProgressReportRequest, ProjectProgressDetail,
-  ProjectsProgress, ReviewAnswer, ReviewDecision, TaskImportPreview, TaskList, TaskRow, TimeBlock, TimeCorrection,
+  ProjectsProgress, ReviewAnswer, ReviewDecision, ReviewOffer, TaskImportPreview, TaskList, TaskRow, TimeBlock, TimeCorrection,
   AgentContextPreview,
   AgentProfilePreview,
 } from "../types";
@@ -111,7 +111,7 @@ import {
 import { previewAddDecision, previewAgentProfile, previewConfirmProfileItem, previewFactAction, previewFacts, previewProfile, previewSharedProfile, previewUndo } from "./factsPreview";
 import {
   previewAnswerReview, previewCorrectTime, previewEditDeliverable, previewImportTasks, previewProgressHandoff, previewProgressReport, previewProjectProgress,
-  previewProjectsProgress, previewRemoveTasks, previewTaskImport, previewUnassignedTime, previewUndoReview, previewUndoTime,
+  previewHideReview, previewOfferReview, previewProjectsProgress, previewRemoveTasks, previewTaskImport, previewUnassignedTime, previewUndoReview, previewUndoTime,
 } from "./progressPreview";
 import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAccess, previewSetProjectAgentRead } from "./agentAccessPreview";
 
@@ -167,6 +167,20 @@ async function call<T>(command: string, args?: Record<string, unknown>, fallback
 async function callPreview<T>(command: string, args: Record<string, unknown> | undefined, preview: () => T): Promise<T> {
   if (isTauri()) return call<T>(command, args);
   return call<T>(command, args, preview());
+}
+
+/**
+ * For an action that takes something out of view although its command as a
+ * whole doesn't: announced like a command of its own, before it runs and after.
+ */
+async function withdrawing<T>(event: string, applies: boolean, work: () => Promise<T>): Promise<T> {
+  if (!applies) return work();
+  if (isTauri()) clearResourceCache(event, false);
+  try {
+    return await work();
+  } finally {
+    clearResourceCache(event);
+  }
 }
 
 /** `save_project_user_context` rejects a stale `expectedUpdatedAt` with an error starting "conflict:". */
@@ -284,6 +298,7 @@ export const api = {
     ),
   setCollectionEnabled: (enabled: boolean) =>
     call<SettingsData>("set_collection_enabled", { enabled }, { ...mockSettings, collectionStatus: { ...mockSettings.collectionStatus, enabled } }),
+  openAutomationSettings: () => call<void>("open_automation_settings", undefined, undefined),
   requestAccessibility: () => call<boolean>("request_accessibility_permission", undefined, false),
   /** With a range, every summary overlapping it; without, the 100 most recent. */
   screenContext: (range?: ActivityRange) =>
@@ -311,12 +326,10 @@ export const api = {
    * Confirm, edit (with text), dispute, forget, resolve or reopen a memory item; null once forgotten.
    * A decision also takes `explain` (why, and what was ruled out) and `change` (the new decision, which it returns).
    */
-  projectMemoryAction: async (itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails) => {
-    const item = await call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details));
-    // Answers already shown may cite what was just forgotten or disputed.
-    if (action === "forget" || action === "dispute" || action === "change") clearResourceCache(FORGET_MEMORY_EVENT);
-    return item;
-  },
+  projectMemoryAction: (itemId: string, action: ProjectMemoryAction, text?: string, details?: DecisionDetails) =>
+    // Answers already shown may cite what is forgotten or disputed, or its old wording.
+    withdrawing(FORGET_MEMORY_EVENT, action === "forget" || action === "dispute" || action === "change" || action === "edit", () =>
+      call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details))),
   addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: DecisionDetails) =>
     call<ProjectMemoryItem>("add_project_memory", { project, kind, text, ...details }, previewAddedMemory(project, kind, text, details)),
   /** Project memory including history, for one project or all. */
@@ -347,6 +360,10 @@ export const api = {
   /** Works after a restart too, unlike `undoChange`. */
   undoProgressReview: (decisionId: string) =>
     callPreview<void>("undo_progress_review", { decisionId }, () => previewUndoReview(decisionId)),
+  /** The one question that may be shown unasked now, if any. The app counts how many it offers in a day. */
+  offerProgressReview: () => callPreview<ReviewOffer>("offer_progress_review", undefined, previewOfferReview),
+  /** "Not now": the question is no longer offered, but stays in the full list and settles nothing. */
+  hideProgressReview: (reviewId: string) => callPreview<void>("hide_progress_review", { reviewId }, () => previewHideReview(reviewId)),
   progressReport: (request: ProgressReportRequest) =>
     callPreview<ProgressReport>("get_progress_report", { request }, () => previewProgressReport(request)),
   progressHandoff: (request: ProgressHandoffRequest) =>
@@ -415,12 +432,10 @@ export const api = {
   /** Private (not shared with agents) until the user shares it. Links are never fetched. */
   addProjectResource: (projectId: string, input: ProjectResourceInput) =>
     callPreview<ProjectResourceRecord>("add_project_resource", { projectId, input }, () => previewAddResource(projectId, input)),
-  updateProjectResource: async (id: string, patch: ProjectResourcePatch) => {
-    const resource = await callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch));
+  updateProjectResource: (id: string, patch: ProjectResourcePatch) =>
     // New text replaces the old; answers built on it must go. Pinning or renaming leaves them.
-    if (patch.content !== undefined) clearResourceCache(FORGET_MEMORY_EVENT);
-    return resource;
-  },
+    withdrawing(FORGET_MEMORY_EVENT, patch.content !== undefined, () =>
+      callPreview<ProjectResourceRecord>("update_project_resource", { id, patch }, () => previewUpdateResource(id, patch))),
   /** Re-imports a file; a missing file comes back with status "missing". */
   refreshProjectResource: (id: string) =>
     callPreview<ProjectResourceRecord>("refresh_project_resource", { id }, () => previewRefreshResource(id)),
@@ -466,12 +481,10 @@ export const api = {
    * Approve (with `text`: approve that wording), edit, reject or delete a fact, or answer "Still true?".
    * `change` replaces a decision with `text`. `details` are the user's reason and what they ruled out.
    */
-  personalFactAction: async (id: string, action: PersonalFactAction, text?: string, details?: DecisionDetails) => {
-    const facts = await callPreview<PersonalFacts>("personal_fact_action", { id, action, text, ...details }, () => previewFactAction(id, action, text, details));
-    // Answers already shown may rest on what was just removed.
-    if (action === "reject" || action === "delete" || action === "no_longer_true" || action === "change") clearResourceCache(FORGET_FACT_EVENT);
-    return facts;
-  },
+  personalFactAction: (id: string, action: PersonalFactAction, text?: string, details?: DecisionDetails) =>
+    // Answers already shown may rest on what is removed or reworded.
+    withdrawing(FORGET_FACT_EVENT, action === "reject" || action === "delete" || action === "no_longer_true" || action === "change" || action === "edit" || (action === "approve" && text !== undefined), () =>
+      callPreview<PersonalFacts>("personal_fact_action", { id, action, text, ...details }, () => previewFactAction(id, action, text, details))),
   /** Every approved fact, decision and note an AI app could read (`clientId`: this one). Nothing is sent. */
   sharedProfile: (clientId?: string) => callPreview<SharedProfile>("preview_shared_profile", { clientId }, previewSharedProfile),
   /** Exactly what the app would get from the profile for a topic; nothing is sent. */

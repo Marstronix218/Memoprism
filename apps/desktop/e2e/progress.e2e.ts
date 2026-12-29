@@ -2,7 +2,7 @@
  * Where a freelancer's projects stand, without a timer, a model, an AI app or
  * the extension: two days of recorded work, then the projects, a correction,
  * an answered question, a weekly review and a hand-off. The app is quit and
- * opened again along the way.
+ * opened again along the way. Last, a model that guesses changes none of it.
  */
 import assert from "node:assert/strict";
 import { after, afterEach, before, test } from "node:test";
@@ -31,6 +31,7 @@ const mac = new TestMac("progress");
 let app: RunningApp;
 let broken = false;
 
+const QUESTION = "Is the pricing draft finished?";
 const row = (project: string) => `//li[contains(@class, "compare-row")][.//a[normalize-space(.)=${JSON.stringify(project)}]]`;
 const timeOf = (project: string) => app.browser.$(`${row(project)}//div[contains(@class, "compare-time")]//strong`).getText();
 const seeTime = (project: string, time: string) => until(`${project} at ${time}`, async () => (await timeOf(project)) === time);
@@ -78,7 +79,7 @@ async function importPlan(plan: string) {
 /** The text of Acme's update, as it would be copied. */
 async function preparedUpdate(name: string, listed = false) {
   await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
-  await app.see("Time and progress", "main");
+  await app.see("What you worked on", "main");
   await app.press("Prepare an update");
   await until("the update text", async () => (await textarea("Update text")).includes("Acme"));
   if (listed) {
@@ -164,6 +165,19 @@ step("projects created after the work show its time, each second once", async ()
   await pick("By work type");
 });
 
+step("a project shows the last thing worked on, and nothing it would have to guess", async () => {
+  await app.browser.$(`${row("Atlas")}//a[normalize-space(.)="Atlas"]`).click();
+  await app.see("login.ts", ".last-work");
+  await app.see("Cursor", ".last-work");
+  await app.see("What you worked on", "main");
+  assert.ok(await app.browser.$(`//button[normalize-space(.)="Add pending work"]`).isExisting(), "pending work can be added while there is none");
+  const headings = await app.browser.execute(() => Array.from(document.querySelectorAll(".project-overview h2"), (heading) => heading.textContent));
+  assert.deepEqual(headings, ["Where you left off", "What you worked on", "Recent work and resources"], "no empty Confirmed progress, Pending work or question");
+  assert.ok(!/objective|open question/i.test(await app.text(".project-overview")), "an unset objective takes no room");
+  await picture("06a-overview-without-guesses");
+  await app.open("Projects");
+});
+
 step("moving ten minutes to another project keeps the total, also after opening the app again", async () => {
   await app.press("Show details of Acme");
   await app.see("Recorded work", ".row-detail");
@@ -211,11 +225,15 @@ step("an imported task list is reviewed first, kept private, and never doubled",
 });
 
 step("a likely finished draft is asked about; confirming it leaves the approval open", async () => {
-  await app.see("1 update needs your answer", ".review-queue", 30);
-  await app.see("Review needed", ".compare-rows");
+  await app.see(QUESTION, ".review-queue", 30);
+  await app.see("Yes adds “Pricing draft finished” to confirmed progress and marks “Pricing draft” as done.", ".review-queue");
+  const rows = await app.text(".compare-rows");
+  assert.ok(!rows.includes(QUESTION), "the question is asked once, not again in the project's row");
+  assert.ok(!rows.includes("Sources disagree"), "a draft that may be finished is no conflict");
+  assert.ok(rows.includes("Waiting"), "the list's own status still says where the work stands");
   await picture("10-question");
   await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).click();
-  await app.see("Anything you leave unticked stays open.", ".review-queue");
+  await app.see("Anything you leave unticked stays pending.", ".review-queue");
   assert.equal(await app.field("Client approval of the pricing").isSelected(), false, "approval is never preselected");
   await picture("11-answering");
   await app.press("Yes, it's finished");
@@ -242,14 +260,14 @@ step("the weekly review says what was confirmed and what still waits, and can be
 
 step("the hand-off covers one project only and leaves the private list out", async () => {
   await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
-  await app.see("Time and progress", "main");
+  await app.see("What you worked on", "main");
   await app.see("1h 50m", ".project-progress-total");
   await picture("14-overview");
   await app.browser.$("#overview-progress").scrollIntoView();
   await picture("15-overview-progress");
   await app.press("Design");
   const design = await app.text(".work-type-panel");
-  for (const words of ["What moved forward", "Pricing draft finished", "Acme Pricing page v2", "1h 15m", "Acme Homepage v1"]) assert.ok(design.includes(words), `${words} in:\n${design}`);
+  for (const words of ["Confirmed progress", "Pricing draft finished", "Acme Pricing page v2", "1h 15m", "Acme Homepage v1"]) assert.ok(design.includes(words), `${words} in:\n${design}`);
   assert.ok(!(await app.text(".work-type-panel .recorded-work")).includes("draft.pdf"), "the unclassified PDF is not listed under Design");
   await picture("15a-design");
   await app.press("Design");
@@ -267,19 +285,32 @@ step("undoing the answer brings the question back everywhere", async () => {
   await app.open("Projects");
   await app.press("Show 1 earlier answer");
   await app.browser.$(`//button[starts-with(@aria-label, "Undo: You confirmed")]`).click();
-  await app.see("1 update needs your answer", ".review-queue");
+  await app.see(QUESTION, ".review-queue");
   await app.press("Weekly review");
   await until("the review text", async () => (await textarea("Weekly review text")).includes("Acme"));
   assert.ok(!(await textarea("Weekly review text")).includes("Confirmed by you"));
   await app.press("Close dialog");
   await app.browser.$("dialog").waitForExist({ reverse: true });
   await app.open("Now");
-  await app.see("Acme:", ".home-tasks");
+  await app.see(`Acme: ${QUESTION}`, ".home-tasks");
   await picture("17-now");
 });
 
-step("a task that is blocked again is no longer proposed as done, until the user says so again", async () => {
+step("“Not now” stops the asking on every page and keeps the question in the list", async () => {
+  await app.press(`Not now: Acme: ${QUESTION}`);
+  await until("the question to leave Now", async () => !(await app.text("main")).includes(QUESTION));
   await app.open("Projects");
+  await app.see("Review 1 update", ".review-queue");
+  assert.ok(!(await app.text("main")).includes(QUESTION), "Projects doesn't ask it either");
+  await picture("17a-not-now");
+  await reopen();
+  assert.ok(!(await app.text("main")).includes(QUESTION), "it isn't asked after opening the app again");
+  await app.open("Projects");
+  await app.press("Review 1 update");
+  await app.see(QUESTION, ".review-queue");
+});
+
+step("a task that is blocked again is no longer proposed as done, until the user says so again", async () => {
   await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).click();
   await app.press("Yes, it's finished");
   await app.see("You confirmed", ".review-answers");
@@ -287,6 +318,8 @@ step("a task that is blocked again is no longer proposed as done, until the user
 
   await importPlan(PLAN.replace("Pricing draft,In progress", "Pricing draft,Blocked"));
   await app.see("Is the pricing draft still finished?", ".review-queue");
+  await app.see("Sources disagree", ".compare-rows");
+  assert.ok(!(await app.text(".compare-rows")).includes("still finished?"), "the row names the conflict, not the question");
   await picture("19-blocked-again");
   const listed = await preparedUpdate("20-update-withheld", true);
   assert.ok(!listed.includes("mark as done"), listed);
@@ -305,5 +338,35 @@ step("a task that is blocked again is no longer proposed as done, until the user
   await app.browser.$(`//button[starts-with(@aria-label, "Review: ")]`).waitForExist({ reverse: true });
   const again = await preparedUpdate("23-update-confirmed-again", true);
   assert.match(again, /Pricing draft \(ACM-1\): mark as done/);
-  assert.equal(again.split("## Still open")[1]?.includes("Pricing draft"), false, again);
+  assert.equal(again.split("## Pending work")[1]?.includes("Pricing draft"), false, again);
+});
+
+step("a model's goals, questions and blockers are never kept or shown", async () => {
+  assert.equal(await app.quit(), 0);
+  app = await mac.launch({ model: true });
+  await app.see("Capturing on this Mac");
+  // The stand-in sends its guesses beside a finding in the same answer. The
+  // scheduler looks once a minute, and may build the first profile before it.
+  await until("a finding from the model", () =>
+    mac.query("SELECT 1 FROM project_memory_items WHERE kind='finding' AND text LIKE 'Had % open'").length > 0, 300);
+  assert.deepEqual(mac.query("SELECT kind, text FROM project_memory_items WHERE kind IN ('objective','blocker','open_question') OR text LIKE '%discount%'"), []);
+  assert.deepEqual(mac.query("SELECT id FROM work_sessions WHERE summary_json LIKE '%discount%'"), []);
+  await app.open("Projects");
+  await app.see("1h 50m", ".compare-rows");
+  assert.ok(!(await app.text("main")).includes("discount"), "Projects shows no guess");
+  await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
+  await app.see("What you worked on", "main");
+  await app.see("Client approval of the pricing", ".project-overview");
+  const overview = await app.text(".project-overview");
+  assert.ok(!overview.includes("discount") && !overview.includes("Objective:"), overview);
+  await picture("24-with-a-model");
+  await app.press("Prepare an AI brief");
+  const brief = await until("the brief", async () => {
+    const text = await app.browser.$(".now-brief-editor textarea").getValue() as string;
+    return text.includes("Acme") && text;
+  });
+  assert.ok(!brief.includes("discount"), brief);
+  await app.open("Now");
+  await app.see("Acme", ".home-cards");
+  assert.ok(!(await app.text("main")).includes("discount"), "Now shows no guess");
 });

@@ -120,7 +120,6 @@ export function PredictionSection({
         <div className="prediction-copy">
           <h2>{prediction.intent}</h2>
           <p>{prediction.reasoningSummary}</p>
-          {prediction.goal && <p className="prediction-goal">Toward your goal: <strong>{prediction.goal}</strong></p>}
           <div className="prediction-action"><small>Likely next</small><strong>{prediction.nextAction}</strong></div>
           <div className="prediction-controls">
             {(prediction.nextResource || prediction.threadId) && (

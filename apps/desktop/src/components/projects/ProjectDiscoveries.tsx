@@ -5,6 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { useResource } from "../../hooks/useResource";
+import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { reopenableWebUrl } from "../../lib/activityDetails";
 import { api, isDesktopRuntime } from "../../lib/api";
 import { activityHref, projectHref } from "../../lib/routes";
@@ -31,6 +32,7 @@ function activitySummary({ basedOn: basis }: ProjectUnderstanding) {
 
 export function ProjectDiscoveries({ project, data, refreshing, onRefresh, onChanged }: {
   project: ProjectRecord;
+  /** Undefined while it isn't known; null when there is nothing. */
   data?: ProjectUnderstanding | null;
   refreshing: boolean;
   onRefresh: () => Promise<void>;
@@ -45,7 +47,7 @@ export function ProjectDiscoveries({ project, data, refreshing, onRefresh, onCha
       <div className="discoveries-summary">
         <div>
           <h3>From your activity</h3>
-          <p>{found ? activitySummary(data) : "No matches yet. Memoprism looks for the project name in past and new activity. Add a folder or website to help it find more."}</p>
+          <p>{found ? activitySummary(data) : data === undefined && refreshing ? "Looking through your recent work…" : "No matches yet. Memoprism looks for the project name in past and new activity. Add a folder or website to help it find more."}</p>
         </div>
         <div className="discoveries-actions">
           <IconButton label="Refresh matches" icon={<RefreshCw size={15} />} size="sm" disabled={refreshing} onClick={() => void onRefresh()} />
@@ -55,7 +57,7 @@ export function ProjectDiscoveries({ project, data, refreshing, onRefresh, onCha
       </div>
       {notice && <p role="status">{notice} <a className="now-link" href={projectHref(project.id, "context")}>View in About</a></p>}
       {dialog === "rules" && <ProjectMatchesDialog projectId={project.id} onClose={close} onChanged={() => void onChanged()} />}
-      {dialog === "review" && data && (
+      {dialog === "review" && data !== null && (
         <ReviewMatches project={project} data={data} onChanged={onChanged} onClose={close} onSaved={(number) => {
           setNotice(`Saved ${count(number, "link")} to this project.`);
           close();
@@ -81,17 +83,20 @@ function pagesToKeep(resources: ProjectResource[]) {
 
 function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
   project: ProjectRecord;
-  data: ProjectUnderstanding;
+  /** Undefined while it loads again: the dialog stays, with its choices and any failure. */
+  data?: ProjectUnderstanding;
   onClose: () => void;
   onChanged: () => Promise<void>;
   onSaved: (number: number) => void;
 }) {
-  const attached = useResource(() => api.listProjectResources(project.id), [project.id]);
+  const attached = useResource(() => api.listProjectResources(project.id), [project.id], undefined, { dropWithdrawn: true });
   const [selected, setSelected] = useState<string[]>([]);
   const [removing, setRemoving] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const pages = pagesToKeep(data.resources);
+  // A failure can name a page that was just taken out.
+  useWithdrawn(() => setError(""));
+  const pages = pagesToKeep(data?.resources ?? []);
   const saved = new Set(attached.data?.filter((item) => item.kind === "url").map((item) => item.location));
   const choices = pages.filter(([url]) => !saved.has(url) && selected.includes(url));
 
@@ -140,7 +145,7 @@ function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       footer={<>
         <Button variant="secondary" disabled={busy} onClick={onClose}>Close</Button>
-        {pages.length > 0 && <Button variant="primary" disabled={busy || !attached.data || !choices.length || data.sessions.some(({ id }) => id === removing)} onClick={() => void save()}>Save selected</Button>}
+        {pages.length > 0 && <Button variant="primary" disabled={busy || !attached.data || !choices.length || data?.sessions.some(({ id }) => id === removing)} onClick={() => void save()}>Save selected</Button>}
       </>}
     >
       <div className="review-matches">
@@ -163,8 +168,9 @@ function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
         </section>}
         <section>
           <h3>Recent sessions</h3>
-          {!data.sessions.length && <p>No recent sessions to review.</p>}
-          {data.sessions.map((session) => (
+          {!data && <p role="status">Loading sessions…</p>}
+          {data && !data.sessions.length && <p>No recent sessions to review.</p>}
+          {data?.sessions.map((session) => (
             <div className="review-session" key={session.id}>
               <SessionEvidence session={session} />
               {isDesktopRuntime() && (removing === session.id ? (
@@ -178,7 +184,7 @@ function ReviewMatches({ project, data, onClose, onChanged, onSaved }: {
               ))}
             </div>
           ))}
-          {data.basedOn.sessions > data.sessions.length && <a href={projectHref(project.id, "history")} className="now-link" onClick={onClose}>See all sessions in History</a>}
+          {data && data.basedOn.sessions > data.sessions.length && <a href={projectHref(project.id, "history")} className="now-link" onClick={onClose}>See all sessions in History</a>}
         </section>
         {error && <p role="alert">{error}</p>}
       </div>

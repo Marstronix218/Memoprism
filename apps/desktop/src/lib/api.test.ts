@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { onResourceCacheClear } from "../hooks/useResource";
+import { withdraws } from "./privacyEvents";
 
 describe("browser preview API", () => {
   beforeEach(() => {
@@ -81,7 +82,7 @@ describe("browser preview API", () => {
     expect(await api.projectUnderstanding("Unknown project")).toBeNull();
 
     const brief = await api.projectBrief("memoprism-implementation", ["project", "outstanding"]);
-    expect(brief?.markdown).toContain("## Open items");
+    expect(brief?.markdown).toContain("## Pending work");
     expect(brief?.markdown).not.toContain("## Decisions");
     expect(brief?.sections.find((section) => section.id === "decisions")).toMatchObject({ available: true, included: false });
     expect(brief?.markdown).not.toMatch(/\/Users\/|\?\w+=/);
@@ -98,6 +99,33 @@ describe("browser preview API", () => {
     await api.projectMemoryAction("mem-decision", "dispute");
     expect(reasons).toContain("forget_project_memory");
     stop();
+  });
+
+  it("announces what takes something out before the app has done it, and again after, also when it fails", async () => {
+    Object.assign(window, { __TAURI_INTERNALS__: { invoke: vi.fn().mockRejectedValue("Busy") } });
+    const seen: [string | undefined, boolean][] = [];
+    const stop = onResourceCacheClear((command, landed) => seen.push([command, landed]));
+    await expect(api.projectMemoryAction("mem-blocker", "forget")).rejects.toBe("Busy");
+    expect(seen.filter(([command]) => withdraws(command))).toEqual([["forget_project_memory", false], ["forget_project_memory", true]]);
+    seen.length = 0;
+    await expect(api.projectMemoryAction("mem-blocker", "resolve")).rejects.toBe("Busy");
+    expect(seen.some(([command]) => withdraws(command))).toBe(false);
+    stop();
+  });
+
+  it("asks for a review question, and hides one, without clearing anything", async () => {
+    const seen: unknown[] = [];
+    const stop = onResourceCacheClear((command) => seen.push(command));
+    const { reviewId } = await api.offerProgressReview();
+    expect(reviewId).toBeTruthy();
+    await api.hideProgressReview(reviewId!);
+    expect((await api.offerProgressReview()).reviewId).not.toBe(reviewId);
+    expect(seen).toEqual([]);
+    stop();
+  });
+
+  it.each(["save_settings", "purge_excluded_data", "remove_project_tasks", "import_project_tasks", "remove_project_association", "reassign_work_session", "merge_projects", "set_project_status", "review_goal", undefined, "a_command_added_later"])("takes %s for a change that may take something out", (command) => {
+    expect(withdraws(command)).toBe(true);
   });
 
   it("previews memory actions, memory lists and agent reports", async () => {

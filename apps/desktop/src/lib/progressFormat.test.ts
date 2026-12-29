@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { DeliverableRow, ProgressCoverage, ProgressFact, ProgressPeriod, TimeBlock } from "../types";
+import type { DeliverableRow, ProgressCoverage, ProgressFact, ProgressPeriod, ReviewCandidate, TimeBlock } from "../types";
 import {
   activities, comparedWith, comparisonShown, dayLabel, deliverableSegments, differenceLabel, dueLabel, gapNotes, modeOptions, outcomesOf, periodDates, previousDates, readableDuration,
-  segmentsText, shownMode, workTypeSegments,
+  reviewConsequence, segmentsText, shownMode, wordKey, workFact, workTypeSegments,
 } from "./progressFormat";
 
 const at = (month: number, day: number, hour = 0) => Math.floor(new Date(2026, month - 1, day, hour).getTime() / 1000);
 const period: ProgressPeriod = { range: "7d", start: at(12, 21), end: at(12, 27, 15), previousStart: at(12, 14), previousEnd: at(12, 20, 15) };
 const coverage: ProgressCoverage = {
-  recordedSince: at(11, 1), collectionEnabled: true, pausedSeconds: 0, previousPausedSeconds: 0, emptyDays: [], comparison: "full", comparisonNote: null, titlesMissing: false,
+  recordedSince: at(11, 1), collectionEnabled: true, pausedSeconds: 0, previousPausedSeconds: 0, emptyDays: [], comparison: "full", comparisonNote: null, titlesMissing: false, untitledBrowsers: [],
 };
-const deliverable = (id: string | null, name: string, seconds: number): DeliverableRow => ({ id, name, seconds, previousSeconds: 0, renamed: false, why: [], lastAt: null, change: null, openIssue: null });
+const deliverable = (id: string | null, name: string, seconds: number): DeliverableRow => ({ id, name, seconds, previousSeconds: 0, renamed: false, why: [], apps: [], versions: 0, lastAt: null, change: null, openIssue: null });
 
 describe("durations", () => {
   it("reads as hours and minutes, rounded only for display", () => {
@@ -125,5 +125,33 @@ describe("the work behind a work type", () => {
     expect(of("communication")).toEqual(["Reply sent"]);
     expect(of("development")).toEqual(["Committed"]);
     expect(of("unclassified")).toEqual([]);
+  });
+});
+
+describe("what the work was", () => {
+  const facts = (apps: string[], versions: number, name = "Pricing") => workFact({ deliverables: [{ ...deliverable("d", name, 5_400), apps, versions }] });
+
+  it("names the largest deliverable with its versions and apps, and leaves out what isn't known", () => {
+    expect(facts(["Figma"], 2)).toBe("Pricing · 1h 30m across two Figma versions");
+    expect(facts(["Figma", "Keynote"], 12)).toBe("Pricing · 1h 30m across 12 versions");
+    expect(facts([], 3)).toBe("Pricing · 1h 30m across three versions");
+    expect(facts(["Figma", "Keynote", "Preview"], 1)).toBe("Pricing · 1h 30m in Figma and Keynote");
+    expect(facts([], 0, "料金ページ")).toBe("料金ページ · 1h 30m");
+  });
+
+  it("says nothing when only unnamed work was recorded", () => {
+    expect(workFact({ deliverables: [deliverable(null, "Other project work", 600), deliverable("d", "Pricing", 0)] })).toBeUndefined();
+  });
+
+  it("matches the same words whatever their case, width and closing mark", () => {
+    expect(wordKey("Ask for the  logo.")).toBe(wordKey("ask for the logo"));
+    expect(wordKey("ＡＢＣ社に送る。")).toBe(wordKey("abc社に送る"));
+    expect(wordKey("Send invoice 1")).not.toBe(wordKey("Send invoice 2"));
+  });
+
+  it("tells what a Yes changes", () => {
+    const review: ReviewCandidate = { id: "r", projectId: "p", kind: "finished", question: "?", text: "Draft finished", why: "", source: "observed", at: 1, evidence: [], closes: [{ id: "a", text: "Write draft", sameTask: true }, { id: "b", text: "Approval", sameTask: false }] };
+    expect(reviewConsequence(review)).toBe("Yes adds “Draft finished” to confirmed progress and marks “Write draft” as done.");
+    expect(reviewConsequence({ ...review, kind: "recheck" })).toBe("Yes keeps “Draft finished” in confirmed progress.");
   });
 });

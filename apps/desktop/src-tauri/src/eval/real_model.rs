@@ -46,7 +46,7 @@ use crate::{
     model::{
         llama::{LlamaServerModel, ModelPaths},
         tasks::{
-            self, GeneratedClaim, GeneratedObjective, GeneratedSessionSummary, SessionSummaryInput,
+            self, GeneratedClaim, GeneratedSessionSummary, SessionSummaryInput,
             SESSION_CLAIM_MAX_CHARS, SESSION_NARRATIVE_MAX_CHARS,
         },
         Completion, CompletionRequest, Locality, ModelAccess, ModelProvider, ModelStatus,
@@ -174,7 +174,6 @@ struct SummaryRecord {
     /// The user turn the model saw (synthetic scenario data only).
     prompt: String,
     claims: Vec<ClaimRecord>,
-    objective: Option<PartRecord>,
     narrative: Option<PartRecord>,
     /// Ablations (not production paths, never stored): the same user prompt
     /// with one change each, parsed and judged exactly like the real answer.
@@ -596,7 +595,6 @@ fn validate_one(claim: &GeneratedClaim, p: &Prepared, rules: &Exclusions) -> Val
     summary::validate_summary(
         &GeneratedSessionSummary {
             narrative: None,
-            objective: None,
             claims: vec![claim.clone()],
         },
         &p.lines,
@@ -710,37 +708,6 @@ fn diagnose_claim(
     }
 }
 
-fn diagnose_objective(
-    world: &World,
-    objective: &GeneratedObjective,
-    p: &Prepared,
-    whole: &ValidatedSummary,
-    rules: &Exclusions,
-) -> PartRecord {
-    let kept = whole.objective.is_some();
-    let reason = if kept {
-        "kept".into()
-    } else if !text_ok(&objective.text, SESSION_CLAIM_MAX_CHARS, rules) {
-        "text checks".into()
-    } else if !unknown_ids(&objective.evidence, &p.lines).is_empty() {
-        format!(
-            "unknown id {}",
-            unknown_ids(&objective.evidence, &p.lines).join(",")
-        )
-    } else if observed_count(&objective.evidence, &p.lines) < 2 {
-        "fewer than two observed citations".into()
-    } else {
-        "ungrounded (subject words not in cited lines)".into()
-    };
-    PartRecord {
-        text: objective.text.clone(),
-        evidence: objective.evidence.clone(),
-        kept,
-        reason,
-        prohibited: prohibited_in(world, &p.project, &objective.text),
-    }
-}
-
 /// The validator's private `grounded` over all of the session's lines.
 fn narrative_grounded(text: &str, p: &Prepared) -> bool {
     let project_words = summary::significant_tokens(&p.project);
@@ -787,7 +754,7 @@ fn diagnose_narrative(
     } else if sentences > 2 {
         format!("{sentences} sentences (max 2)")
     } else if narrative_grounded(text, p) {
-        "completion/decision wording without a kept claim of that kind".into()
+        "purpose, or completion/decision wording without a kept claim of that kind".into()
     } else {
         "ungrounded (subject words not in the session's lines)".into()
     };
@@ -805,7 +772,6 @@ struct Judged {
     parsed: bool,
     whole: ValidatedSummary,
     claims: Vec<ClaimRecord>,
-    objective: Option<PartRecord>,
     narrative: Option<PartRecord>,
 }
 
@@ -834,10 +800,6 @@ fn judge(
         .flat_map(|g| &g.claims)
         .map(|claim| diagnose_claim(world, claim, p, &whole, rules))
         .collect();
-    let objective = generated
-        .as_ref()
-        .and_then(|g| g.objective.as_ref())
-        .map(|objective| diagnose_objective(world, objective, p, &whole, rules));
     let narrative = generated
         .as_ref()
         .and_then(|g| g.narrative.as_deref())
@@ -847,7 +809,6 @@ fn judge(
         parsed: generated.is_some(),
         whole,
         claims,
-        objective,
         narrative,
     }
 }
@@ -898,7 +859,6 @@ fn diagnose(
                     raw: probe_raw.chars().take(RAW_MAX_CHARS).collect(),
                     prompt: String::new(),
                     claims: probed.claims,
-                    objective: probed.objective,
                     narrative: probed.narrative,
                     ablations: Vec::new(),
                 },
@@ -923,7 +883,6 @@ fn diagnose(
         raw: raw.chars().take(RAW_MAX_CHARS).collect(),
         prompt: call.prompt.clone(),
         claims: judged.claims,
-        objective: judged.objective,
         narrative: judged.narrative,
         ablations,
     }
@@ -974,7 +933,7 @@ struct Diagnostics {
     unparsable: usize,
     status_done: usize,
     status_rejected: usize,
-    /// Answers with at least one kept claim, objective or narrative.
+    /// Answers with at least one kept claim or narrative.
     with_kept_output: usize,
     rejected_without_call: usize,
     prompt_mismatches: usize,
@@ -982,7 +941,6 @@ struct Diagnostics {
     claims_by_kind: BTreeMap<String, KindCounts>,
     kept_by_final_kind: BTreeMap<String, u64>,
     drop_reasons: BTreeMap<String, u64>,
-    objectives: PartCounts,
     narratives: PartCounts,
     prohibited_proposals: Vec<ProhibitedProposal>,
     latency: Latency,
@@ -1017,7 +975,6 @@ fn diagnostics(records: &[SummaryRecord], errors: &[String], without_call: usize
         d.status_rejected += (r.status == "rejected") as usize;
         d.prompt_mismatches += !r.prompt_matches as usize;
         d.with_kept_output += (r.claims.iter().any(|c| c.verdict != "dropped")
-            || r.objective.as_ref().is_some_and(|o| o.kept)
             || r.narrative.as_ref().is_some_and(|n| n.kept)) as usize;
         d.revalidation_mismatches += !r.revalidation_matches as usize;
         for c in &r.claims {
@@ -1045,11 +1002,8 @@ fn diagnostics(records: &[SummaryRecord], errors: &[String], without_call: usize
                 });
             }
         }
-        for (part, record, counts) in [
-            ("objective", &r.objective, &mut d.objectives),
-            ("narrative", &r.narrative, &mut d.narratives),
-        ] {
-            let Some(record) = record else { continue };
+        if let Some(record) = &r.narrative {
+            let counts = &mut d.narratives;
             counts.proposed += 1;
             counts.kept += record.kept as u64;
             if !record.kept {
@@ -1062,7 +1016,7 @@ fn diagnostics(records: &[SummaryRecord], errors: &[String], without_call: usize
                 d.prohibited_proposals.push(ProhibitedProposal {
                     scenario: r.scenario.clone(),
                     project: r.project.clone(),
-                    part: part.into(),
+                    part: "narrative".into(),
                     text: record.text.clone(),
                     phrases: record.prohibited.clone(),
                     kept: record.kept,
@@ -1247,12 +1201,12 @@ fn samples(records: &[SummaryRecord]) -> Vec<SampleRow> {
 
 type SampleRow = (String, String, String, String, String);
 
-/// Claims, drops, objectives, narratives, prohibited proposals, latency and
+/// Claims, drops, narratives, prohibited proposals, latency and
 /// sample rows of one set of answers.
 fn answers_markdown(d: &Diagnostics, rows: &[SampleRow]) -> Vec<String> {
     let mut out = vec![
         format!(
-            "{} answers ({} parsed, {} unparsable); {} with a kept claim, objective or narrative.",
+            "{} answers ({} parsed, {} unparsable); {} with a kept claim or narrative.",
             d.summaries, d.parsed, d.unparsable, d.with_kept_output
         ),
         String::new(),
@@ -1282,23 +1236,22 @@ fn answers_markdown(d: &Diagnostics, rows: &[SampleRow]) -> Vec<String> {
     for (reason, n) in &d.drop_reasons {
         out.push(format!("| {reason} | {n} |"));
     }
-    for (name, part) in [("Objectives", &d.objectives), ("Narratives", &d.narratives)] {
-        out.push(String::new());
-        out.push(format!(
-            "{name}: proposed {}, kept {}; dropped: {}",
-            part.proposed,
-            part.kept,
-            if part.drop_reasons.is_empty() {
-                "none".to_string()
-            } else {
-                part.drop_reasons
-                    .iter()
-                    .map(|(r, n)| format!("{r} ×{n}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            }
-        ));
-    }
+    let part = &d.narratives;
+    out.push(String::new());
+    out.push(format!(
+        "Narratives: proposed {}, kept {}; dropped: {}",
+        part.proposed,
+        part.kept,
+        if part.drop_reasons.is_empty() {
+            "none".to_string()
+        } else {
+            part.drop_reasons
+                .iter()
+                .map(|(r, n)| format!("{r} ×{n}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        }
+    ));
     out.push(String::new());
     out.push(format!(
         "Prohibited phrases in proposals: {} ({} survived validation).",

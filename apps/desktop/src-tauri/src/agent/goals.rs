@@ -1,6 +1,5 @@
-//! State engine helpers: durable goal inference and in-progress workflow
-//! matching. Goals are provisional claims the user can confirm, rename,
-//! complete, or dismiss.
+//! State engine helpers: the goals the user confirmed, and in-progress
+//! workflow matching. Activity alone never states a goal.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -13,9 +12,6 @@ use super::{
 use crate::prediction::{sanitize_text, stable_thread_id};
 
 pub(crate) const GOAL_LOOKBACK_DAYS: i64 = 14;
-const MIN_GOAL_DAYS: usize = 2;
-const MIN_GOAL_SECONDS: i64 = 20 * 60;
-const MIN_GOAL_SIGNALS: usize = 8;
 const MAX_GOALS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +34,7 @@ pub(crate) fn goal_id(topic: &str) -> String {
     format!("goal-{}", stable_thread_id(topic))
 }
 
-pub(crate) fn infer_goals(
+pub(crate) fn confirmed_goals(
     steps: &[SemanticStep],
     reviews: &HashMap<String, GoalReview>,
 ) -> Vec<Goal> {
@@ -62,18 +58,9 @@ pub(crate) fn infer_goals(
         .into_iter()
         .filter_map(|(topic, stats)| {
             let id = goal_id(topic);
-            let review = reviews.get(&id);
-            if review
-                .is_some_and(|review| matches!(review.status.as_str(), "dismissed" | "completed"))
-            {
-                return None;
-            }
-            let confirmed = review.is_some_and(|review| review.status == "confirmed");
-            let persistent = stats.days.len() >= MIN_GOAL_DAYS
-                && (stats.seconds >= MIN_GOAL_SECONDS || stats.signals >= MIN_GOAL_SIGNALS);
-            if !persistent && !confirmed {
-                return None;
-            }
+            let review = reviews
+                .get(&id)
+                .filter(|review| review.status == "confirmed")?;
             let dominant_category = stats
                 .categories
                 .iter()
@@ -82,21 +69,9 @@ pub(crate) fn infer_goals(
                 .unwrap_or("other");
             let topic_label = sanitize_text(topic, 80);
             let title = review
-                .and_then(|review| review.user_title.clone())
+                .user_title
+                .clone()
                 .unwrap_or_else(|| format!("{} {topic_label}", goal_verb(dominant_category)));
-            let confidence = if confirmed {
-                1.0
-            } else {
-                (0.35
-                    + 0.08 * stats.days.len() as f64
-                    + if stats.categories.len() >= 2 {
-                        0.1
-                    } else {
-                        0.0
-                    }
-                    + if stats.seconds >= 3_600 { 0.1 } else { 0.0 })
-                .min(0.95)
-            };
             let mut labels = stats.labels.iter().collect::<Vec<_>>();
             labels.sort_by(|left, right| right.1.cmp(left.1).then_with(|| left.0.cmp(right.0)));
             let top_labels = labels
@@ -109,8 +84,8 @@ pub(crate) fn infer_goals(
                 id,
                 title,
                 topic: topic_label,
-                status: if confirmed { "confirmed" } else { "inferred" }.into(),
-                confidence: (confidence * 100.0).round() / 100.0,
+                status: "confirmed".into(),
+                confidence: 1.0,
                 evidence: vec![
                     format!(
                         "Active on {} of the last {GOAL_LOOKBACK_DAYS} days",
@@ -130,9 +105,9 @@ pub(crate) fn infer_goals(
         })
         .collect::<Vec<_>>();
     goals.sort_by(|left, right| {
-        (right.status == "confirmed")
-            .cmp(&(left.status == "confirmed"))
-            .then_with(|| right.last_active_at.cmp(&left.last_active_at))
+        right
+            .last_active_at
+            .cmp(&left.last_active_at)
             .then_with(|| right.active_days.cmp(&left.active_days))
     });
     goals.truncate(MAX_GOALS);
@@ -268,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn infers_multi_day_goals_and_honors_reviews() {
+    fn only_goals_the_user_confirmed_are_goals() {
         let steps = (0..3)
             .flat_map(|day| {
                 let base = 1_800_000_000 + day * 86_400;
@@ -278,38 +253,52 @@ mod tests {
                 ]
             })
             .collect::<Vec<_>>();
-        let goals = infer_goals(&steps, &HashMap::new());
-        assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].title, "Build Memoprism desktop");
-        assert_eq!(goals[0].active_days, 3);
-        assert!(goals[0].confidence > 0.5 && goals[0].confidence < 1.0);
+        // Days of work on one thing do not say what it is for.
+        assert!(confirmed_goals(&steps, &HashMap::new()).is_empty());
 
+        let id = goal_id("Memoprism desktop");
         let mut reviews = HashMap::new();
         reviews.insert(
-            goals[0].id.clone(),
+            id.clone(),
             GoalReview {
                 status: "confirmed".into(),
                 user_title: Some("Ship the Memoprism alpha".into()),
             },
         );
-        let confirmed = infer_goals(&steps, &reviews);
+        let confirmed = confirmed_goals(&steps, &reviews);
+        assert_eq!(confirmed.len(), 1);
+        assert_eq!(confirmed[0].id, id);
         assert_eq!(confirmed[0].title, "Ship the Memoprism alpha");
+        assert_eq!(confirmed[0].active_days, 3);
         assert_eq!(confirmed[0].confidence, 1.0);
 
-        reviews.insert(
-            goals[0].id.clone(),
-            GoalReview {
-                status: "dismissed".into(),
-                user_title: None,
-            },
-        );
-        assert!(infer_goals(&steps, &reviews).is_empty());
+        for status in ["dismissed", "completed", "inferred"] {
+            reviews.insert(
+                id.clone(),
+                GoalReview {
+                    status: status.into(),
+                    user_title: None,
+                },
+            );
+            assert!(confirmed_goals(&steps, &reviews).is_empty(), "{status}");
+        }
     }
 
     #[test]
-    fn a_single_day_burst_is_not_a_goal() {
-        let steps = vec![step("app:visual studio code", "code", 1_800_000_000, 7_200)];
-        assert!(infer_goals(&steps, &HashMap::new()).is_empty());
+    fn a_confirmed_goal_stays_one_after_a_single_day() {
+        let steps = vec![step("app:visual studio code", "code", 1_800_000_000, 60)];
+        let reviews = HashMap::from([(
+            goal_id("Memoprism desktop"),
+            GoalReview {
+                status: "confirmed".into(),
+                user_title: None,
+            },
+        )]);
+        assert_eq!(
+            confirmed_goals(&steps, &reviews)[0].title,
+            "Build Memoprism desktop"
+        );
+        assert!(confirmed_goals(&steps, &HashMap::new()).is_empty());
     }
 
     #[test]

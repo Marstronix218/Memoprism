@@ -231,6 +231,15 @@ pub(super) enum FileKind {
     Export,
 }
 
+/// Whether a word is a file name of a known type: "login.ts", not "login.example.com".
+pub(crate) fn names_file(word: &str) -> bool {
+    let word = word.trim_end_matches(|end: char| !end.is_alphanumeric());
+    !word.contains('/')
+        && word
+            .rsplit_once('.')
+            .is_some_and(|(stem, ending)| !stem.is_empty() && file_kind(ending).is_some())
+}
+
 fn file_kind(ending: &str) -> Option<FileKind> {
     Some(match ending.to_ascii_lowercase().as_str() {
         "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rb" | "go" | "java" | "kt"

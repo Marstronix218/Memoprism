@@ -5,7 +5,8 @@
 //! project's evidence splits only where nothing of it happened for
 //! [`SESSION_GAP_SECONDS`]. Unmatched evidence joins a project's session as
 //! contextual when it is about the same thing (or carries no topic at all and
-//! sits between the project's evidence); other unmatched activity inside the
+//! sits between the project's evidence, unless it is a browser window that
+//! says nothing of its page); other unmatched activity inside the
 //! session is an interruption, recorded but not attributed. Only evidence that
 //! joined by what it says can bring in more, and games never join.
 
@@ -20,10 +21,12 @@ use super::{
     summary::{build_facts, fact_text, SessionFacts},
 };
 use crate::{
+    agent::normalize::{app_category, canonical_app_name},
     db::Database,
     error::AppResult,
     exclusions::Exclusions,
-    games::Games,
+    games::{page_title, Games},
+    models::{ActivityEvent, ActivitySource},
     projects::{project_key, Project},
     work_threads::{attribute_events, distinctive_words},
 };
@@ -198,6 +201,13 @@ pub(crate) fn reconstruct(
         }
     }
 
+    // A browser window has only its page's title. History can say which page
+    // that was, and the user linked its site.
+    for (index, project) in linked_windows(evidence, &order, &direct, &role, projects) {
+        direct[index] = Some(project);
+        role[index] = None;
+    }
+
     // What the user said about an event decides, for and against a project.
     // Applied last: a correction moves that event and nothing beside it.
     for (index, item) in items.iter().enumerate() {
@@ -283,6 +293,121 @@ pub(crate) fn reconstruct(
     }
     sessions.sort_by(|left, right| (left.started_at, &left.id).cmp(&(right.started_at, &right.id)));
     sessions
+}
+
+/// How far a visit's start may be from that of the window it explains.
+const SAME_PAGE_SECONDS: i64 = 180;
+/// Titles many sites have: which page it was, they do not say.
+const SHARED_TITLES: &[&str] = &[
+    "404 not found",
+    "account",
+    "blank page",
+    "dashboard",
+    "home",
+    "home page",
+    "homepage",
+    "inbox",
+    "index",
+    "loading",
+    "log in",
+    "login",
+    "new tab",
+    "new window",
+    "overview",
+    "page not found",
+    "search",
+    "settings",
+    "sign in",
+    "sign up",
+    "start page",
+    "untitled",
+    "welcome",
+];
+
+/// Unmatched browser windows that show a page of a site linked to one project:
+/// a page of exactly that title was visited in the same browser as the window
+/// came up. Two sites, projects or profiles with that title explain nothing.
+/// Everything looked at is in [`SAME_PAGE_SECONDS`] of the window.
+fn linked_windows(
+    evidence: &EvidenceSet,
+    order: &[usize],
+    direct: &[Option<usize>],
+    role: &[Option<(usize, Attribution)>],
+    projects: &[Project],
+) -> Vec<(usize, usize)> {
+    let links = |project: &Project, include: bool, event: &ActivityEvent| {
+        // Only folder rules look at the names this could be ambiguous in.
+        project.associations.iter().any(|rule| {
+            rule.include == include
+                && (!include || rule.kind == "domain")
+                && rule.matches(event, &HashSet::new())
+        })
+    };
+    if !projects
+        .iter()
+        .flat_map(|project| &project.associations)
+        .any(|rule| rule.include && rule.kind == "domain")
+    {
+        return Vec::new();
+    }
+    let events = &evidence.events;
+    let mut pages: HashMap<&str, Vec<usize>> = HashMap::new();
+    for &index in order.iter().filter(|&&index| events[index].url.is_some()) {
+        if let Some(title) = page_title(&events[index]) {
+            pages.entry(title).or_default().push(index);
+        }
+    }
+    let project_of = |window: usize| {
+        let event = &events[window];
+        let browser = canonical_app_name(&event.app_name);
+        let elsewhere = matches!(role[window], Some((_, Attribution::Contextual)));
+        if event.source != ActivitySource::AppFocus
+            || event.url.is_some()
+            || direct[window].is_some()
+            || elsewhere
+            || app_category(browser) != "browser"
+        {
+            return None;
+        }
+        let title = page_title(event)?;
+        if SHARED_TITLES.contains(&title.to_lowercase().trim_end_matches(['.', '…'])) {
+            return None;
+        }
+        let pages = pages.get(title)?;
+        let from = event.occurred_at - SAME_PAGE_SECONDS;
+        let first = pages.partition_point(|&page| events[page].occurred_at < from);
+        let near = pages[first..]
+            .iter()
+            .copied()
+            .take_while(|&page| events[page].occurred_at <= event.occurred_at + SAME_PAGE_SECONDS)
+            .collect::<Vec<_>>();
+        let visits = near
+            .iter()
+            .copied()
+            .filter(|&page| events[page].source == ActivitySource::ChromeHistory)
+            .collect::<Vec<_>>();
+        let visit = *visits.first()?;
+        let mut linking =
+            (0..projects.len()).filter(|&project| links(&projects[project], true, &events[visit]));
+        let project = linking.next().filter(|_| linking.next().is_none())?;
+        let one_site = near.iter().all(|&page| {
+            evidence.items[page].domain == evidence.items[visit].domain
+                && direct[page] == Some(project)
+                && !evidence
+                    .corrected
+                    .contains_key(&evidence.items[page].event_id)
+                && !links(&projects[project], false, &events[page])
+        });
+        let one_profile = visits.iter().all(|&page| {
+            events[page].browser_profile_id == events[visit].browser_profile_id
+                && canonical_app_name(&events[page].app_name) == browser
+        });
+        (one_site && one_profile && !links(&projects[project], false, event)).then_some(project)
+    };
+    order
+        .iter()
+        .filter_map(|&window| Some((window, project_of(window)?)))
+        .collect()
 }
 
 /// Unmatched evidence that recurs this often away from every project's own
@@ -504,9 +629,11 @@ impl Cluster {
         }
         // Topic-less activity (a terminal, a new tab) between the project's own
         // evidence on both sides belongs to it; an app's bare main window
-        // ("Messages") is a different place, not a pause in the work.
+        // ("Messages") is a different place, not a pause in the work. Neither is
+        // a browser without a title: any page could have been in it.
         if words.is_empty()
             && !item.navigation
+            && !unknown_page(item)
             && !bare_app_window(item)
             && self.direct.precedes(item, CONTEXT_WINDOW_SECONDS)
             && self.direct.follows(item, CONTEXT_WINDOW_SECONDS)
@@ -565,6 +692,14 @@ impl ClusterIndex {
         found.dedup();
         found
     }
+}
+
+/// A browser window with neither a title nor an address.
+fn unknown_page(item: &EvidenceItem) -> bool {
+    item.title.is_none()
+        && item.url.is_none()
+        && item.domain.is_none()
+        && app_category(canonical_app_name(&item.app)) == "browser"
 }
 
 /// A window titled only with its app's name ("Messages", "Spotify").
@@ -917,6 +1052,8 @@ pub(crate) struct StoreCounts {
     pub updated: usize,
     pub unchanged: usize,
     pub deleted: usize,
+    /// Whether moves became corrections, which only the next rebuild follows.
+    pub corrected: bool,
 }
 
 /// Replaces the stored sessions that start at or after `from` with
@@ -931,20 +1068,53 @@ pub(crate) fn store(
 ) -> AppResult<StoreCounts> {
     let mut counts = StoreCounts::default();
     let existing = {
-        let mut statement = conn.prepare("SELECT id FROM work_sessions WHERE started_at >= ?1")?;
-        let rows = statement.query_map([from], |row| row.get::<_, String>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        let mut statement =
+            conn.prepare("SELECT id,project_key FROM work_sessions WHERE started_at >= ?1")?;
+        let rows = statement.query_map([from], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<(String, Option<String>)>, _>>()?
     };
     let produced = sessions
         .iter()
         .map(|session| session.id.as_str())
         .collect::<HashSet<_>>();
-    for id in existing.iter().filter(|id| !produced.contains(id.as_str())) {
+    let gone = existing
+        .into_iter()
+        .filter(|(id, _)| !produced.contains(id.as_str()))
+        .collect::<HashMap<_, _>>();
+    counts.corrected = settle_moves(conn, sessions, &gone, now)?;
+    let mut renamed = Vec::new();
+    for session in sessions.iter().filter(|_| !gone.is_empty()) {
+        let members = session.members.iter();
+        let direct = members.filter(|member| member.attribution == Attribution::Direct);
+        let old = direct.map(|member| session_id(member.event_id));
+        renamed.extend(
+            old.filter(|id| gone.contains_key(id))
+                .map(|id| (id, session)),
+        );
+    }
+    for id in gone.keys() {
         delete_session(conn, id)?;
         counts.deleted += 1;
     }
     // The user's manual reassignments win over attribution.
     let overrides = crate::project_registry::session_overrides_in(conn)?;
+    // Memory that rests on a session follows it within its project.
+    for (old, session) in renamed {
+        let project = match overrides.get(&session.id) {
+            Some(project) => project.as_ref().map(|(key, _)| key),
+            None => session.project_key.as_ref(),
+        };
+        if gone[&old].as_ref() == project {
+            conn.execute(
+                "UPDATE project_memory_evidence SET ref_id=?2
+                 WHERE ref_kind='session' AND ref_id=?1
+                   AND NOT EXISTS (SELECT 1 FROM project_memory_evidence other
+                     WHERE other.item_id=project_memory_evidence.item_id
+                       AND other.ref_kind='session' AND other.ref_id=?2)",
+                params![old, session.id],
+            )?;
+        }
+    }
     for session in sessions {
         let reassigned = overrides.get(&session.id).map(|project| {
             let mut session = session.clone();
@@ -960,6 +1130,166 @@ pub(crate) fn store(
         }
     }
     Ok(counts)
+}
+
+/// Settles what the user said about each stored session that `sessions`
+/// replace. An id comes from a session's first direct event, so sessions that
+/// gain or lose one, merge or split change it. A move goes along to the session
+/// that is mostly the moved one; otherwise it stays with the activity it was
+/// made for, as corrections. Either way it is settled once, not again as a
+/// session grows. Runs before old sessions go. Returns whether anything was
+/// corrected, which `sessions` don't reflect yet.
+fn settle_moves(
+    conn: &Connection,
+    sessions: &[WorkSession],
+    gone: &HashMap<String, Option<String>>,
+    now: i64,
+) -> AppResult<bool> {
+    let moves = {
+        let mut statement = conn.prepare(
+            "SELECT o.session_id,o.project_id,s.id IS NULL FROM work_session_overrides o
+             LEFT JOIN work_sessions s ON s.id=o.session_id ORDER BY o.created_at,o.session_id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<Vec<(String, Option<String>, bool)>, _>>()?
+    };
+    if moves.is_empty() {
+        return Ok(false);
+    }
+    let own = |session: &'_ WorkSession| {
+        let members = session.members.iter();
+        let own = members.filter(|member| member.attribution != Attribution::Interruption);
+        own.map(|member| member.event_id).collect::<Vec<_>>()
+    };
+    let by_id = sessions
+        .iter()
+        .map(|session| (session.id.as_str(), session))
+        .collect::<HashMap<_, _>>();
+    let mut holder = HashMap::new();
+    for session in sessions {
+        for event in own(session) {
+            holder.insert(event, session);
+        }
+    }
+    let mut stored = conn.prepare(
+        "SELECT event_id FROM work_session_events
+         WHERE session_id=?1 AND attribution<>'interruption'",
+    )?;
+    let mut events_of = |id: &str| -> AppResult<Vec<i64>> {
+        let rows = stored.query_map([id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let moved = moves.iter().map(|(id, _, _)| id).collect::<HashSet<_>>();
+    // Per new session, how much of it was in sessions nobody moved.
+    let mut unmoved: HashMap<&str, usize> = HashMap::new();
+    for id in gone.keys().filter(|id| !moved.contains(id)) {
+        for session in events_of(id)?.iter().filter_map(|event| holder.get(event)) {
+            *unmoved.entry(&session.id).or_default() += 1;
+        }
+    }
+    // Where a session began is all that is known of one an earlier rebuild lost.
+    let lost = if moves.iter().any(|(_, _, left_behind)| *left_behind) {
+        holder
+            .keys()
+            .map(|event| (session_id(*event), *event))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let mut corrected = false;
+    for (old, project, left_behind) in &moves {
+        let (events, carried) = if let Some(session) = by_id.get(old.as_str()) {
+            let events = events_of(old)?;
+            // It keeps its id and its move, unless more was added to it from
+            // sessions that were not moved.
+            if unmoved.get(old.as_str()).copied().unwrap_or(0) <= events.len() {
+                let still = session.members.iter().map(|member| member.event_id);
+                let still = still.collect::<HashSet<_>>();
+                let left = events
+                    .into_iter()
+                    .filter(|event| !still.contains(event))
+                    .collect::<Vec<_>>();
+                if !left.is_empty() {
+                    // A correction ends the move of the session it is in.
+                    let since: Option<i64> = conn
+                        .query_row(
+                            "DELETE FROM work_session_overrides WHERE session_id=?1
+                         RETURNING created_at",
+                            [old],
+                            |row| row.get(0),
+                        )
+                        .optional()?;
+                    crate::progress::correct_events_in(conn, &left, project.as_deref(), now)?;
+                    if let Some(since) = since {
+                        conn.execute(
+                            "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                         VALUES(?1,?2,?3)",
+                            params![old, project, since],
+                        )?;
+                    }
+                    corrected = true;
+                }
+                continue;
+            }
+            (events, None)
+        } else if *left_behind {
+            let Some(&event) = lost.get(old) else {
+                continue;
+            };
+            let session = holder[&event];
+            let all = own(session);
+            let after = all.iter().skip_while(|id| **id != event).count();
+            (vec![event], (after * 2 >= all.len()).then_some(session))
+        } else if gone.contains_key(old) {
+            let events = events_of(old)?;
+            let mut shared: HashMap<&str, usize> = HashMap::new();
+            for session in events.iter().filter_map(|event| holder.get(event)) {
+                *shared.entry(&session.id).or_default() += 1;
+            }
+            let most = shared.into_iter().max_by_key(|(id, count)| (*count, *id));
+            let most = most.and_then(|(id, count)| {
+                let session = by_id[id];
+                (count * 2 >= own(session).len()).then_some(session)
+            });
+            (events, most)
+        } else {
+            // It starts before what was rebuilt.
+            continue;
+        };
+        // Not over a move the session has already.
+        let carried = match carried {
+            Some(session)
+                if conn.execute(
+                    "UPDATE OR IGNORE work_session_overrides SET session_id=?2 WHERE session_id=?1",
+                    params![old, session.id],
+                )? == 1 =>
+            {
+                Some(session)
+            }
+            _ => None,
+        };
+        let rest = events
+            .into_iter()
+            .filter(|event| {
+                carried.is_none_or(|session| {
+                    holder
+                        .get(event)
+                        .is_none_or(|holder| holder.id != session.id)
+                })
+            })
+            .collect::<Vec<_>>();
+        if carried.is_none() {
+            conn.execute(
+                "DELETE FROM work_session_overrides WHERE session_id=?1",
+                [old],
+            )?;
+        }
+        if !rest.is_empty() {
+            crate::progress::correct_events_in(conn, &rest, project.as_deref(), now)?;
+            corrected = true;
+        }
+    }
+    Ok(corrected)
 }
 
 enum Written {
@@ -1076,7 +1406,8 @@ pub(crate) fn frozen_event_ids(conn: &Connection, from: i64) -> AppResult<HashSe
 /// span and counts are recomputed, and a changed session's summary goes
 /// back to `pending`. A session left without direct or contextual evidence
 /// is deleted. When its anchor event is gone the id changes, and project
-/// memory links to the old id follow it. Returns (rebuilt, deleted).
+/// memory links and the user's move of the
+/// session follow it. Returns (rebuilt, deleted).
 pub(crate) fn repair_after_deletion(
     conn: &Connection,
     rules: &Exclusions,
@@ -1170,6 +1501,10 @@ pub(crate) fn repair_after_deletion(
                    AND NOT EXISTS (SELECT 1 FROM project_memory_evidence other
                      WHERE other.item_id=project_memory_evidence.item_id
                        AND other.ref_kind='session' AND other.ref_id=?2)",
+                params![id, repaired.id],
+            )?;
+            conn.execute(
+                "UPDATE OR IGNORE work_session_overrides SET session_id=?2 WHERE session_id=?1",
                 params![id, repaired.id],
             )?;
             delete_session(conn, &id)?;
@@ -1326,6 +1661,22 @@ pub(crate) fn sessions_touching_exclusions(
     Ok(hidden)
 }
 
+/// Which `work_sessions` rows belong to the projects whose names have the keys
+/// in `?1` (a JSON array): the user's word on a session wins over the project
+/// it was stored under, unless they moved it to a project put away since.
+pub(crate) const OF_PROJECTS: &str = "(
+    (work_sessions.project_key IN (SELECT value FROM json_each(?1))
+     AND NOT EXISTS (
+       SELECT 1 FROM work_session_overrides o LEFT JOIN projects p ON p.id=o.project_id
+       WHERE o.session_id=work_sessions.id AND (o.project_id IS NULL OR (p.status='active'
+         AND NOT EXISTS (SELECT 1 FROM project_names n WHERE n.project_id=p.id
+           AND n.key IN (SELECT value FROM json_each(?1)))))))
+    OR work_sessions.id IN (
+       SELECT o.session_id FROM work_session_overrides o
+       JOIN projects p ON p.id=o.project_id AND p.status='active'
+       JOIN project_names n ON n.project_id=p.id
+       WHERE n.key IN (SELECT value FROM json_each(?1))))";
+
 /// Sessions of the projects with these keys that ended at or after `since`,
 /// newest first, at most `limit`.
 #[allow(dead_code)] // Read API for the understanding wave.
@@ -1343,7 +1694,7 @@ pub(crate) fn sessions_for_projects(
         db,
         &format!(
             "SELECT {SESSION_COLUMNS} FROM work_sessions
-             WHERE project_key IN (SELECT value FROM json_each(?1)) AND ended_at >= ?2
+             WHERE {OF_PROJECTS} AND ended_at >= ?2
              ORDER BY ended_at DESC, id"
         ),
         params![keys, since],
@@ -1408,7 +1759,6 @@ pub(crate) fn session_members(db: &Database, id: &str) -> AppResult<Vec<SessionM
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ActivityEvent, ActivitySource};
 
     /// 2026-12-21 10:00 UTC.
     const T: i64 = 1_798_538_400;
@@ -1743,6 +2093,282 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_session_stays_moved_when_an_earlier_event_joins_it() {
+        let rebuilt = |events: Vec<ActivityEvent>| {
+            let sessions = rebuild(events, &["Memoprism"]);
+            let index = sessions
+                .iter()
+                .position(|session| session.project_key.is_some())
+                .unwrap();
+            (sessions, index)
+        };
+        let work = |id, at| focus(id, at, 9 * MIN, "Code", "main.rs — memoprism");
+        let later = vec![work(2, T + 10 * MIN), work(3, T + 20 * MIN)];
+        let all = [vec![work(1, T)], later.clone()].concat();
+        let (before, old) = rebuilt(later);
+        let (after, new) = rebuilt(all);
+        assert_ne!(before[old].id, after[new].id);
+        let moved = |conn: &Connection| {
+            conn.execute(
+                "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                 VALUES(?1,NULL,1)",
+                [&before[old].id],
+            )
+            .unwrap();
+        };
+        let project = |conn: &Connection| -> Option<String> {
+            conn.query_row(
+                "SELECT project_key FROM work_sessions WHERE id=?1",
+                [&after[new].id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        // In the rebuild that changes the id.
+        let db = Database::in_memory().unwrap();
+        store(&db.conn(), &before, 0, T).unwrap();
+        moved(&db.conn());
+        store(&db.conn(), &after, 0, T).unwrap();
+        assert_eq!(project(&db.conn()), None);
+        // And when an earlier rebuild already changed it.
+        let db = Database::in_memory().unwrap();
+        store(&db.conn(), &after, 0, T).unwrap();
+        assert_eq!(project(&db.conn()).as_deref(), Some("memoprism"));
+        moved(&db.conn());
+        store(&db.conn(), &after, 0, T).unwrap();
+        assert_eq!(project(&db.conn()), None);
+    }
+
+    #[test]
+    fn a_small_moved_part_of_a_longer_session_keeps_its_move_and_nothing_more() {
+        let work = |id: i64| {
+            focus(
+                id,
+                T + id * 10 * MIN,
+                9 * MIN,
+                "Code",
+                "main.rs — memoprism",
+            )
+        };
+        let rebuilt = |ids: std::ops::RangeInclusive<i64>| {
+            let sessions = rebuild(ids.map(work).collect(), &["Memoprism"]);
+            assert_eq!(sessions.len(), 1);
+            sessions
+        };
+        for left_behind in [false, true] {
+            let db = Database::in_memory().unwrap();
+            for id in 1..=10 {
+                let mut event = work(id);
+                event.id = None;
+                db.insert_event(&event, &format!("e{id}")).unwrap();
+            }
+            let conn = db.conn();
+            if !left_behind {
+                store(&conn, &rebuilt(5..=5), 0, T).unwrap();
+            }
+            conn.execute(
+                "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                 VALUES(?1,NULL,1)",
+                [session_id(5)],
+            )
+            .unwrap();
+            // However long it gets.
+            for last in 5..=10 {
+                store(&conn, &rebuilt(1..=last), 0, T).unwrap();
+                let key: Option<String> = conn
+                    .query_row("SELECT project_key FROM work_sessions", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                assert_eq!(key.as_deref(), Some("memoprism"), "{left_behind} {last}");
+            }
+            let corrected: (i64, Option<String>) = conn
+                .query_row(
+                    "SELECT event_id,project_id FROM activity_corrections WHERE project_set=1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(corrected, (5, None));
+            let left: i64 = conn
+                .query_row("SELECT COUNT(*) FROM work_session_overrides", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(left, 0);
+        }
+    }
+
+    /// What was moved, and to which project.
+    type Moves<T> = Vec<(T, Option<String>)>;
+
+    /// Stores `before` (ranges of events and where the user moved each),
+    /// then what they become, and returns each event's correction.
+    fn settled(
+        before: &[(std::ops::RangeInclusive<i64>, Option<Option<&str>>)],
+        after: &[std::ops::RangeInclusive<i64>],
+    ) -> (Moves<String>, Moves<i64>) {
+        let db = Database::in_memory().unwrap();
+        let ids = ["Vega", "Orbit"].map(|name| {
+            crate::project_registry::create_project(&db, name, None)
+                .unwrap()
+                .id
+        });
+        let named = |id: Option<String>| {
+            id.map(|id| if id == ids[0] { "Vega" } else { "Orbit" }.to_string())
+        };
+        let work = |id: i64| {
+            focus(
+                id,
+                T + id * 10 * MIN,
+                9 * MIN,
+                "Code",
+                "main.rs — memoprism",
+            )
+        };
+        for id in 1..=10 {
+            let mut event = work(id);
+            event.id = None;
+            db.insert_event(&event, &format!("e{id}")).unwrap();
+        }
+        let conn = db.conn();
+        let build = |ranges: Vec<std::ops::RangeInclusive<i64>>| {
+            ranges
+                .into_iter()
+                .flat_map(|ids| rebuild(ids.map(work).collect(), &["Memoprism"]))
+                .collect::<Vec<_>>()
+        };
+        for (range, moved) in before {
+            if let Some(project) = moved {
+                let project = project.map(|name| &ids[usize::from(name == "Orbit")]);
+                conn.execute(
+                    "INSERT INTO work_session_overrides(session_id,project_id,created_at)
+                     VALUES(?1,?2,1)",
+                    params![session_id(*range.start()), project],
+                )
+                .unwrap();
+            }
+        }
+        store(
+            &conn,
+            &build(before.iter().map(|(range, _)| range.clone()).collect()),
+            0,
+            T,
+        )
+        .unwrap();
+        store(&conn, &build(after.to_vec()), 0, T).unwrap();
+        let moves = conn
+            .prepare("SELECT session_id,project_id FROM work_session_overrides ORDER BY session_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, named(row.get(1)?))))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let corrections = conn
+            .prepare("SELECT event_id,project_id FROM activity_corrections ORDER BY event_id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, named(row.get(1)?))))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (moves, corrections)
+    }
+
+    #[test]
+    fn no_move_is_lost_or_spread_when_sessions_merge_or_split() {
+        let vega = || Some("Vega".to_string());
+        // Two that were moved become one: both keep their own.
+        for (first, second) in [(None, Some("Vega")), (Some("Vega"), None)] {
+            let (moves, corrections) =
+                settled(&[(1..=2, Some(first)), (3..=6, Some(second))], &[1..=6]);
+            assert_eq!(moves, [(session_id(1), first.map(String::from))]);
+            let second = second.map(String::from);
+            assert_eq!(
+                corrections,
+                (3..=6).map(|id| (id, second.clone())).collect::<Vec<_>>()
+            );
+        }
+        // A small one that was moved doesn't take a longer one with it.
+        assert_eq!(
+            settled(&[(1..=1, Some(Some("Vega"))), (2..=9, None)], &[1..=9]),
+            (vec![], vec![(1, vega())])
+        );
+        // One that only goes on stays moved, however long it gets.
+        assert_eq!(
+            settled(&[(1..=1, Some(Some("Vega")))], &[1..=9]),
+            (vec![(session_id(1), vega())], vec![])
+        );
+        // Its first activity left it.
+        assert_eq!(
+            settled(&[(1..=4, Some(Some("Vega")))], &[2..=4]),
+            (vec![(session_id(2), vega())], vec![(1, vega())])
+        );
+        // Its later part is a session of its own, or what was between is gone.
+        for (after, left) in [(vec![1..=3, 4..=6], 4..=6), (vec![1..=2, 4..=6], 3..=6)] {
+            assert_eq!(
+                settled(&[(1..=6, Some(None))], &after),
+                (
+                    vec![(session_id(1), None)],
+                    left.map(|id| (id, None)).collect()
+                )
+            );
+        }
+        // It is in two parts now.
+        assert_eq!(
+            settled(&[(1..=6, Some(None))], &[2..=4, 5..=6]),
+            (
+                vec![(session_id(2), None)],
+                vec![(1, None), (5, None), (6, None)]
+            )
+        );
+    }
+
+    #[test]
+    fn memory_follows_a_moved_session_to_its_new_id() {
+        let db = Database::in_memory().unwrap();
+        let vega = crate::project_registry::create_project(&db, "Vega", None)
+            .unwrap()
+            .id;
+        let conn = db.conn();
+        let work = |id: i64| {
+            focus(
+                id,
+                T + id * 10 * MIN,
+                9 * MIN,
+                "Code",
+                "main.rs — memoprism",
+            )
+        };
+        let before = rebuild(vec![work(2), work(3)], &["Memoprism"]);
+        let after = rebuild(vec![work(1), work(2), work(3)], &["Memoprism"]);
+        conn.execute(
+            "INSERT INTO work_session_overrides(session_id,project_id,created_at) VALUES(?1,?2,1)",
+            params![before[0].id, vega],
+        )
+        .unwrap();
+        store(&conn, &before, 0, T).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO project_memory_items(id,project_key,kind,text,dedupe_key,provenance,
+               status,certainty,created_at,last_supported_at,updated_at)
+             VALUES('worked','vega','fact','Worked','worked','observed','recorded','medium',1,1,1);
+             INSERT INTO project_memory_evidence(item_id,ref_kind,ref_id,model_derived)
+             VALUES('worked','session','{}',0);",
+            before[0].id
+        ))
+        .unwrap();
+        store(&conn, &after, 0, T).unwrap();
+        let (key, cited): (Option<String>, String) = conn
+            .query_row(
+                "SELECT s.project_key,e.ref_id FROM work_sessions s,project_memory_evidence e",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(key.as_deref(), Some("vega"));
+        assert_eq!(cited, after[0].id);
+    }
+
+    #[test]
     fn a_rename_keeps_the_stored_summary() {
         let db = Database::in_memory().unwrap();
         let conn = db.conn();
@@ -1857,6 +2483,25 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_without_a_title_between_edits_is_not_project_work() {
+        let events = vec![
+            focus(1, T, 10 * MIN, "Code", "retry.rs — orbit"),
+            focus(2, T + 10 * MIN, 20 * MIN, "Google Chrome", ""),
+            focus(3, T + 30 * MIN, 10 * MIN, "Code", "retry.rs — orbit"),
+            // A terminal without a title is still a pause in the work.
+            focus(4, T + 40 * MIN, MIN, "Terminal", ""),
+            focus(5, T + 41 * MIN, 10, "Brave Browser", ""),
+            focus(6, T + 42 * MIN, 10 * MIN, "Code", "retry.rs — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        let orbit = session_with(&sessions, 1);
+        assert_eq!(ids(orbit, Attribution::Direct), [1, 3, 6]);
+        assert_eq!(ids(orbit, Attribution::Contextual), [4]);
+        assert_eq!(ids(orbit, Attribution::Interruption), [2, 5]);
+        assert_eq!(orbit.active_seconds, 31 * MIN);
+    }
+
+    #[test]
     fn an_evening_game_between_edits_is_not_project_work() {
         let page = |id, at, title: &str, url: &str| visit(id, at, title, url, None);
         let events = vec![
@@ -1916,25 +2561,235 @@ mod tests {
         let sessions = rebuild(events(), &["One Piece"]);
         assert_eq!(ids(&sessions[0], Attribution::Interruption), [2]);
         // The browser window that holds the time has only the page's title.
-        let mut played = events();
-        played.push(focus(
-            3,
-            T + 6 * MIN,
-            3 * MIN,
-            "Google Chrome",
-            "ONE PIECE Odyssey on Steam - Google Chrome",
-        ));
-        let sessions = rebuild(played, &["One Piece"]);
+        let played = || {
+            let mut events = events();
+            events.push(focus(
+                3,
+                T + 6 * MIN,
+                3 * MIN,
+                "Google Chrome",
+                "ONE PIECE Odyssey on Steam - Google Chrome",
+            ));
+            events
+        };
+        let sessions = rebuild(played(), &["One Piece"]);
         assert_eq!(ids(&sessions[0], Attribution::Interruption), [2, 3]);
-        let mut linked = projects(&["One Piece"]);
-        linked[0].associations = vec![crate::projects::AssociationRule {
+        let sessions = relink(played(), &linked(&["One Piece"], "store.steampowered.com"));
+        assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2, 3]);
+    }
+
+    /// Projects of which the first links `site`.
+    fn linked(names: &[&str], site: &str) -> Vec<Project> {
+        let mut projects = projects(names);
+        projects[0].associations = vec![domain(site, true)];
+        projects
+    }
+
+    fn domain(site: &str, include: bool) -> crate::projects::AssociationRule {
+        crate::projects::AssociationRule {
             kind: "domain".into(),
-            value: "store.steampowered.com".into(),
-            include: true,
-        }];
-        let evidence = EvidenceSet::from_parts(events(), Vec::new(), &Exclusions::default());
-        let sessions = reconstruct(&evidence, &linked, T + 86_400);
-        assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2]);
+            value: site.into(),
+            include,
+        }
+    }
+
+    fn relink(events: Vec<ActivityEvent>, projects: &[Project]) -> Vec<WorkSession> {
+        let evidence = EvidenceSet::from_parts(events, Vec::new(), &Exclusions::default());
+        reconstruct(&evidence, projects, T + 86_400)
+    }
+
+    /// A page of Orbit's store, a window with its title a minute later, and
+    /// what else is known. Which project the window itself is matched to. A
+    /// game joins none by what is going on around it.
+    fn window_in(
+        change: impl FnOnce(&mut Vec<ActivityEvent>, &mut Vec<Project>),
+    ) -> Option<String> {
+        let mut events = vec![
+            visit(
+                1,
+                T,
+                "Spring collection",
+                "https://store.steampowered.com/spring",
+                None,
+            ),
+            focus(
+                2,
+                T + MIN,
+                9 * MIN,
+                "Google Chrome",
+                "Spring collection - Google Chrome",
+            ),
+        ];
+        events[0].browser_profile_id = Some("Default".into());
+        let mut projects = linked(&["Orbit", "Relay"], "steampowered.com");
+        change(&mut events, &mut projects);
+        matched(&relink(events, &projects), 2)
+    }
+
+    fn matched(sessions: &[WorkSession], id: i64) -> Option<String> {
+        let session = session_with(sessions, id);
+        let direct = ids(session, Attribution::Direct).contains(&id);
+        session.project_name.clone().filter(|_| direct)
+    }
+
+    #[test]
+    fn a_browser_window_joins_the_project_that_links_the_page_it_shows() {
+        let orbit = || Some("Orbit".to_string());
+        assert_eq!(window_in(|_, _| {}), orbit());
+        // The page can be recorded after its window came up.
+        assert_eq!(
+            window_in(|events, _| events[0].occurred_at = T + 4 * MIN),
+            orbit()
+        );
+        assert_eq!(
+            window_in(|events, _| events[0].occurred_at = T - 2 * MIN),
+            orbit()
+        );
+        // The same page twice, and another one of the site.
+        let again = |events: &mut Vec<ActivityEvent>, _: &mut Vec<Project>| {
+            let mut second = events[0].clone();
+            second.id = Some(3);
+            second.occurred_at = T + 2 * MIN;
+            second.url = Some("https://store.steampowered.com/spring?page=2".into());
+            events.push(second);
+            let mut chained = events[0].clone();
+            chained.id = Some(4);
+            chained.occurred_at = T + 3 * MIN;
+            chained.page_title = Some("Basket".into());
+            events.push(chained);
+        };
+        assert_eq!(window_in(again), orbit());
+        // Something else open at the time says nothing about this page.
+        assert_eq!(
+            window_in(|events, _| {
+                events.push(visit(3, T + 30, "Weather", "https://weather.test/", None));
+            }),
+            orbit()
+        );
+    }
+
+    #[test]
+    fn a_title_alone_joins_no_window_to_a_linked_site() {
+        let none = |why: &str, joined: Option<String>| assert_eq!(joined, None, "{why}");
+        none(
+            "no link",
+            window_in(|_, projects| projects[0].associations.clear()),
+        );
+        none(
+            "too long before",
+            window_in(|events, _| events[0].occurred_at = T - 2 * MIN - 1),
+        );
+        none(
+            "too long after",
+            window_in(|events, _| events[0].occurred_at = T + 4 * MIN + 1),
+        );
+        none(
+            "another title",
+            window_in(|events, _| events[0].page_title = Some("Spring collections".into())),
+        );
+        none(
+            "another browser",
+            window_in(|events, _| events[0].app_name = "Safari".into()),
+        );
+        none(
+            "no browser",
+            window_in(|events, _| events[1].app_name = "Preview".into()),
+        );
+        none(
+            "two projects link it",
+            window_in(|_, projects| {
+                projects[1]
+                    .associations
+                    .push(domain("steampowered.com", true))
+            }),
+        );
+        none(
+            "the project rules a part of it out",
+            window_in(|_, projects| {
+                projects[0]
+                    .associations
+                    .push(domain("store.steampowered.com", false));
+            }),
+        );
+        // A second page of that title, from somewhere else.
+        let also = |change: fn(&mut ActivityEvent)| {
+            window_in(|events, _| {
+                let mut other = events[0].clone();
+                other.id = Some(3);
+                other.occurred_at = T + 2 * MIN;
+                change(&mut other);
+                events.push(other);
+            })
+        };
+        let elsewhere = |event: &mut ActivityEvent| event.url = Some("https://news.test/".into());
+        none("another site", also(elsewhere));
+        none(
+            "another part of the site",
+            also(|event| event.url = Some("https://help.steampowered.com/".into())),
+        );
+        none(
+            "another profile",
+            also(|event| event.browser_profile_id = Some("Work".into())),
+        );
+        none(
+            "a second browser",
+            also(|event| event.app_name = "Safari".into()),
+        );
+        none(
+            "a live tab of another site",
+            also(|event| {
+                event.source = ActivitySource::ChromeExtension;
+                event.url = Some("https://news.test/".into());
+            }),
+        );
+        for title in ["Home", "New tab", "Untitled", "Sign in"] {
+            let named = window_in(|events, _| {
+                events[0].page_title = Some(title.into());
+                events[1].window_title = Some(format!("{title} - Google Chrome"));
+            });
+            none(title, named);
+        }
+        // Another project's own window stays with it.
+        let relay = window_in(|events, projects| {
+            projects[0].associations = vec![domain("acme.test", true)];
+            events[0].url = Some("https://acme.test/relay".into());
+            for event in events.iter_mut() {
+                event.window_title = Some("Relay - Google Chrome".into());
+                event.page_title = event.url.as_ref().map(|_| "Relay".into());
+            }
+        });
+        assert_eq!(relay.as_deref(), Some("Relay"));
+    }
+
+    #[test]
+    fn exclusions_and_corrections_come_before_a_linked_page() {
+        let events = || {
+            vec![
+                visit(
+                    1,
+                    T,
+                    "Spring collection",
+                    "https://shop.acme.test/spring",
+                    None,
+                ),
+                focus(2, T + MIN, 9 * MIN, "Google Chrome", "Spring collection"),
+            ]
+        };
+        let projects = linked(&["Orbit"], "acme.test");
+        let hidden = Exclusions::new(&[], &["shop.acme.test".into()], &[]);
+        let evidence = EvidenceSet::from_parts(events(), Vec::new(), &hidden);
+        let sessions = reconstruct(&evidence, &projects, T + 86_400);
+        assert!(sessions.iter().all(|session| session.project_key.is_none()));
+
+        let mut evidence = EvidenceSet::from_parts(events(), Vec::new(), &Exclusions::default());
+        // The page is not Orbit's after all: then nothing says the window is.
+        evidence.corrected = HashMap::from([(1, None)]);
+        let sessions = reconstruct(&evidence, &projects, T + 86_400);
+        assert_eq!(matched(&sessions, 2), None);
+        evidence.corrected = HashMap::from([(2, None)]);
+        let sessions = reconstruct(&evidence, &projects, T + 86_400);
+        assert_eq!(session_with(&sessions, 2).project_key, None);
+        assert_eq!(ids(session_with(&sessions, 1), Attribution::Direct), [1]);
     }
 
     #[test]

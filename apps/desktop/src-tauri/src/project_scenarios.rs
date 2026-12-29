@@ -325,10 +325,9 @@ fn scenario_d_instruction_change_and_objective_correction_survive_reinference() 
         project_understanding(&db, &rules(&db), &atlas.id, now(), Purpose::Ui)
             .unwrap()
             .unwrap()
-            .objective
-            .unwrap()
-            .text,
-        "Prepare the kiwi beta release"
+            .objective,
+        None,
+        "activity does not say what the project is for"
     );
 
     // The user changes the instruction and corrects the objective.
@@ -379,12 +378,14 @@ fn scenario_d_instruction_change_and_objective_correction_survive_reinference() 
         objective.contains("Ship the offline sync milestone"),
         "{markdown}"
     );
-    assert!(!objective.contains("kiwi"), "{markdown}");
+    assert!(!markdown.contains("kiwi"), "{markdown}");
     assert!(markdown.contains("cargo nextest"), "{markdown}");
     assert!(!markdown.contains("npm test"), "{markdown}");
     let served = agent(&db, None, &atlas.id).unwrap();
     assert!(
-        served.contains("cargo nextest") && !served.contains("npm test"),
+        served.contains("cargo nextest")
+            && !served.contains("npm test")
+            && !served.contains("kiwi"),
         "{served}"
     );
     assert_eq!(
@@ -412,7 +413,7 @@ fn scenario_e_returning_after_weeks_separates_stale_from_resolved_and_briefs() {
         "Atlas Mobile",
         "blocker",
         "Push notifications fail on Android 15",
-        "observed",
+        "agent_reported",
         "stale",
         weeks_ago,
     );
@@ -421,10 +422,24 @@ fn scenario_e_returning_after_weeks_separates_stale_from_resolved_and_briefs() {
         "Atlas Mobile",
         "blocker",
         "App Store review rejected the build",
-        "observed",
+        "agent_reported",
         "resolved",
         weeks_ago + DAY,
     );
+    for (text, status) in [
+        ("Kiwi build fails on launch", "stale"),
+        ("Kiwi upload was refused", "resolved"),
+    ] {
+        item(
+            &db,
+            "Atlas Mobile",
+            "blocker",
+            text,
+            "observed",
+            status,
+            weeks_ago,
+        );
+    }
     item(
         &db,
         "Atlas Mobile",
@@ -472,6 +487,12 @@ fn scenario_e_returning_after_weeks_separates_stale_from_resolved_and_briefs() {
         markdown.contains("Resolved: App Store review rejected the build"),
         "{markdown}"
     );
+    // What was only guessed from activity comes back in neither list.
+    let shown = serde_json::to_string(&understanding).unwrap();
+    assert!(
+        !shown.contains("Kiwi") && !markdown.contains("Kiwi"),
+        "{markdown}"
+    );
 }
 
 #[test]
@@ -505,7 +526,7 @@ fn scenario_i_without_a_model_projects_context_and_search_work_and_nothing_is_ma
         understanding.narrative.is_none(),
         "no model summary, no narrative"
     );
-    assert!(understanding.inferred_objective.is_none());
+    assert!(understanding.objective.is_none());
     let markdown = brief(&db, &project.id);
     // The header explains the markers; no line carries one.
     assert!(!markdown.contains("- [inferred]"), "{markdown}");

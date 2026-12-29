@@ -1,6 +1,6 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAutoRefresh } from "../hooks/useAutoRefresh";
-import { onResourceCacheClear, useResource } from "../hooks/useResource";
+import { onResourceCacheClear, readGuard, useResource } from "../hooks/useResource";
 import { api, PROJECT_COMMAND } from "../lib/api";
 import type { ContextOverview, CaptureState, McpOverview, PauseRequest, ProjectRecord, SettingsData } from "../types";
 
@@ -21,6 +21,9 @@ interface AppStatus {
   projects: ReturnType<typeof useResource<ProjectRecord[]>>;
 }
 
+/** What a project is stays; what was seen in its activity may have been taken out. */
+const withoutActivity = (projects: ProjectRecord[]) => projects.map((project) => ({ ...project, latestHeadline: undefined, suggestionReason: undefined }));
+
 const AppStatusContext = createContext<AppStatus | undefined>(undefined);
 
 /**
@@ -30,24 +33,30 @@ export function AppStatusProvider({ children }: { children: ReactNode }) {
   const settings = useResource(() => api.settings(), []);
   const mcp = useResource(() => api.mcpOverview(), []);
   const context = useResource(() => api.contextOverview(), [], "context");
-  const projects = useResource(() => api.listProjects(true), []);
-  const { reload: reloadProjects } = projects;
+  // The records stay on screen, because the open project, with what is typed in it, hangs on them.
+  const projects = useResource(() => api.listProjects(true), [], undefined, { dropWithdrawn: withoutActivity });
+  const { reload: reloadProjects, refresh: refreshProjects } = projects;
 
-  useEffect(() => onResourceCacheClear((command) => {
-    if (command && PROJECT_COMMAND.test(command)) void reloadProjects();
-  }), [reloadProjects]);
+  useEffect(() => onResourceCacheClear((command, landed) => {
+    if (landed && command && PROJECT_COMMAND.test(command)) void refreshProjects();
+  }), [refreshProjects]);
   // Activity reaches projects in the background, with no command to react to.
   useAutoRefresh(() => void reloadProjects(), PROJECTS_REFRESH_MS);
   const { setData: setSettings } = settings;
-  const { setData: setContext } = context;
+  const { setData: setContext, refresh: loadContext } = context;
+  const hasContext = useRef(false);
+  hasContext.current = context.data !== undefined;
 
   const refreshContext = useCallback(async () => {
+    if (!hasContext.current) return loadContext();
+    const current = readGuard();
     try {
-      setContext(await api.contextOverview());
+      const next = await api.contextOverview();
+      if (current()) setContext(next);
     } catch {
       // Keep the last known state; the next refresh will retry.
     }
-  }, [setContext]);
+  }, [setContext, loadContext]);
 
   useEffect(() => {
     const interval = window.setInterval(() => void refreshContext(), CONTEXT_REFRESH_MS);

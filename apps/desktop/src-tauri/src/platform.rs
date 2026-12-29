@@ -1298,24 +1298,28 @@ pub fn start_collector(db: Arc<Database>, runtime: Arc<RwLock<RuntimeStatus>>) {
             }
             match active_window() {
                 Ok(mut sample) => {
-                    if let Ok(mut state) = runtime.write() {
-                        state.accessibility_available = sample.title.is_some();
-                        state.accessibility_message = if sample.title.is_none() {
-                            Some("Foreground apps are available, but window titles require Accessibility permission.".into())
-                        } else {
-                            None
-                        };
-                    }
+                    let titled = sample.title.is_some();
                     let browser_is_covered = extension_covers(&sample.app_name, now);
                     // A covered browser is not recorded at all, so it is not asked.
-                    let privacy = if browser_is_covered {
-                        WindowPrivacy::Normal
+                    let (privacy, own_title) = if browser_is_covered {
+                        (WindowPrivacy::Normal, None)
                     } else {
-                        private_browsing::front_window_privacy(
+                        private_browsing::front_window(
                             sample.bundle_id.as_deref(),
                             sample.title.as_deref(),
                         )
                     };
+                    // A browser that gives its title only itself says nothing
+                    // about the permission to read the others.
+                    if titled || own_title.is_none() {
+                        if let Ok(mut state) = runtime.write() {
+                            state.accessibility_available = titled;
+                            state.accessibility_message = (!titled).then(|| {
+                                "Foreground apps are available, but window titles require Accessibility permission.".into()
+                            });
+                        }
+                    }
+                    sample.title = sample.title.or(own_title);
                     // A browser that cannot say whether its window is private
                     // keeps its time but not the window's title or text.
                     if privacy == WindowPrivacy::Unknown {
