@@ -79,6 +79,21 @@ describe("time and progress on a project's Overview", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("goes back to the list when a long one is closed", async () => {
+    const progress = await api.projectProgress("prj_portfolio", "7d");
+    const blocks = Array.from({ length: 40 }, (_, index) => ({ ...progress.blocks[0], id: `block-${index}`, title: `Window ${index}` }));
+    vi.spyOn(api, "projectProgress").mockResolvedValue({ ...progress, blocks });
+    const { section } = await openOverview();
+    const recorded = within(await section.findByRole("group", { name: "Recorded work" }));
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    fireEvent.click(recorded.getByRole("button", { name: "Show 35 more entries" }));
+    expect(recorded.getAllByRole("listitem")).toHaveLength(40);
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(recorded.getByRole("button", { name: "Show fewer" }));
+    expect(recorded.getAllByRole("listitem")).toHaveLength(5);
+    expect(scroll.mock.contexts).toEqual([section.getByRole("group", { name: "Recorded work" })]);
+  });
+
   it("keeps the rest of the page when recorded work can't load", async () => {
     vi.spyOn(api, "projectProgress").mockRejectedValueOnce(new Error("Busy."));
     const { section } = await openOverview();
