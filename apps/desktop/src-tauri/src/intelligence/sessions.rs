@@ -6,7 +6,7 @@
 //! [`SESSION_GAP_SECONDS`]. Unmatched evidence joins a project's session as
 //! contextual when it is about the same thing (or carries no topic at all and
 //! sits between the project's evidence, unless it is a browser window that
-//! says nothing of its page); other unmatched activity inside the
+//! says nothing of its page, or a chat, call or mail app); other unmatched activity inside the
 //! session is an interruption, recorded but not attributed. Only evidence that
 //! joined by what it says can bring in more, and games never join.
 
@@ -27,6 +27,7 @@ use crate::{
     exclusions::Exclusions,
     games::{page_title, Games},
     models::{ActivityEvent, ActivitySource},
+    progress::classify::is_talk,
     projects::{project_key, Project},
     work_threads::{attribute_events, distinctive_words},
 };
@@ -630,11 +631,13 @@ impl Cluster {
         // Topic-less activity (a terminal, a new tab) between the project's own
         // evidence on both sides belongs to it; an app's bare main window
         // ("Messages") is a different place, not a pause in the work. Neither is
-        // a browser without a title: any page could have been in it.
+        // a browser without a title: any page could have been in it. Nor a chat,
+        // call or mail app: the conversation could have been about anything.
         if words.is_empty()
             && !item.navigation
             && !unknown_page(item)
             && !bare_app_window(item)
+            && !is_talk(item)
             && self.direct.precedes(item, CONTEXT_WINDOW_SECONDS)
             && self.direct.follows(item, CONTEXT_WINDOW_SECONDS)
         {
@@ -2501,6 +2504,29 @@ mod tests {
         assert_eq!(ids(orbit, Attribution::Contextual), [4]);
         assert_eq!(ids(orbit, Attribution::Interruption), [2, 5]);
         assert_eq!(orbit.active_seconds, 31 * MIN);
+    }
+
+    #[test]
+    fn a_chat_or_mail_app_without_a_title_between_edits_is_not_project_work() {
+        let events = vec![
+            focus(1, T, 10 * MIN, "Code", "retry.rs — orbit"),
+            focus(2, T + 10 * MIN, 20, "LINE", ""),
+            focus(3, T + 11 * MIN, 20, "Telegram", ""),
+            focus(4, T + 12 * MIN, 20, "Mail", ""),
+            focus(5, T + 13 * MIN, 20, "Slack", ""),
+            focus(6, T + 14 * MIN, 20, "FaceTime", ""),
+            // One that names the project is still its work.
+            focus(7, T + 15 * MIN, MIN, "Mail", "Orbit beta feedback"),
+            // So is a pause in the work.
+            focus(8, T + 16 * MIN, MIN, "Terminal", ""),
+            focus(9, T + 17 * MIN, 10 * MIN, "Code", "retry.rs — orbit"),
+        ];
+        let sessions = rebuild(events, &["Orbit"]);
+        let orbit = session_with(&sessions, 1);
+        assert_eq!(ids(orbit, Attribution::Direct), [1, 7, 9]);
+        assert_eq!(ids(orbit, Attribution::Contextual), [8]);
+        assert_eq!(ids(orbit, Attribution::Interruption), [2, 3, 4, 5, 6]);
+        assert_eq!(orbit.active_seconds, 22 * MIN);
     }
 
     #[test]
