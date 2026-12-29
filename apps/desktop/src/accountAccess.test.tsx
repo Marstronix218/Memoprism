@@ -98,3 +98,45 @@ it("shows a failed deletion inside its confirmation dialog so it can be retried"
   expect(await dialog.findByRole("alert")).toHaveTextContent("Memoprism is busy saving something. Try again in a moment.");
   expect(dialog.getByRole("button", { name: "Delete permanently" })).toBeEnabled();
 });
+
+it("opens Google sign-in in the browser and redeems its Mac code before restarting", async () => {
+  vi.spyOn(licenseApi, "status").mockResolvedValue({ active: false, expiresAt: null, email: null });
+  const open = vi.spyOn(api, "openResource").mockResolvedValue(undefined);
+  const redeem = vi.spyOn(licenseApi, "redeem").mockResolvedValue(undefined);
+  const restart = vi.spyOn(licenseApi, "restart").mockResolvedValue(undefined);
+  render(<AccountAccess><p>Workspace</p></AccountAccess>);
+  fireEvent.click(await screen.findByRole("button", { name: "Continue with Google" }));
+  const field = await screen.findByLabelText("Mac activation code");
+  expect(open).toHaveBeenCalledWith("https://memoprism.com/account?mac=1");
+  expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: "abcdefghijklmnopqrstuvwxyz0123_-" } });
+  fireEvent.click(screen.getByRole("button", { name: "Activate with browser code" }));
+  await waitFor(() => expect(restart).toHaveBeenCalledOnce());
+  expect(redeem).toHaveBeenCalledWith("abcdefghijklmnopqrstuvwxyz0123_-");
+  expect(screen.queryByText("Workspace")).not.toBeInTheDocument();
+});
+
+it("keeps browser sign-in errors recoverable and preserves email fallback", async () => {
+  vi.spyOn(licenseApi, "status").mockResolvedValue({ active: false, expiresAt: null, email: null });
+  vi.spyOn(api, "openResource").mockRejectedValue(new Error("Couldn’t open your browser."));
+  render(<AccountAccess><p>Workspace</p></AccountAccess>);
+  fireEvent.click(await screen.findByRole("button", { name: "Continue with Google" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t open your browser.");
+  expect(screen.queryByLabelText("Mac activation code")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Email me a code" })).toBeEnabled();
+});
+
+it("keeps a failed Mac code available for correction without restarting", async () => {
+  vi.spyOn(licenseApi, "status").mockResolvedValue({ active: false, expiresAt: null, email: null });
+  vi.spyOn(api, "openResource").mockResolvedValue(undefined);
+  vi.spyOn(licenseApi, "redeem").mockRejectedValue(new Error("That activation code has expired."));
+  const restart = vi.spyOn(licenseApi, "restart").mockResolvedValue(undefined);
+  render(<AccountAccess><p>Workspace</p></AccountAccess>);
+  fireEvent.click(await screen.findByRole("button", { name: "Continue with Google" }));
+  const field = await screen.findByLabelText("Mac activation code");
+  fireEvent.change(field, { target: { value: "abcdefghijklmnopqrstuvwxyz0123_-" } });
+  fireEvent.click(screen.getByRole("button", { name: "Activate with browser code" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("That activation code has expired.");
+  expect(field).toHaveValue("abcdefghijklmnopqrstuvwxyz0123_-");
+  expect(restart).not.toHaveBeenCalled();
+});

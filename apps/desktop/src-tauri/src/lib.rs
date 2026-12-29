@@ -249,6 +249,7 @@ pub fn run() {
                 license::license_status,
                 license::license_request,
                 license::license_activate,
+                license::license_redeem,
                 license::license_restart,
                 commands::export_local_data,
                 commands::delete_discovery_interview,
@@ -419,6 +420,7 @@ fn command_available_without_license(command: &str) -> bool {
         "license_status"
             | "license_request"
             | "license_activate"
+            | "license_redeem"
             | "license_restart"
             | "export_local_data"
             | "delete_all_data"
@@ -537,6 +539,7 @@ mod tests {
     fn expiry_preserves_data_access_and_blocks_paid_work() {
         for command in [
             "license_activate",
+            "license_redeem",
             "open_resource",
             "export_local_data",
             "delete_all_data",

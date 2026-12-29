@@ -27,16 +27,23 @@ decides what gets built next.
 
 ## Activate your invitation
 
-Enter the email address you were invited with, then enter the eight-digit
-code from your inbox. It lasts ten minutes. Your free 14 days start when
-you activate the Mac app. You can check your dates at
-[Your account](https://memoprism.com/account). Reinstalling or activating
-another Mac uses the same end date. There is no automatic charge.
+Choose **Continue with Google** to open your browser. Use the Google account
+whose email received your beta invitation. Once signed in, copy the Mac
+activation code shown on your account page and paste it into Memoprism.
+The code can be used once. If it expires, create a new code on the website.
 
-Activation sends your email, code and a random installation ID to Memoprism.
-Activity and local AI context stay out of this request. Once the model is
-downloaded you can work offline. When access ends, you can export your local
-database or delete your data. Keep exported copies private.
+You can also enter your invited email in the app and use the eight-digit
+code from your inbox. That code lasts ten minutes.
+
+Your free 14 days start when you activate the Mac app. You can check your
+dates at [Your account](https://memoprism.com/account). Reinstalling or
+activating another Mac uses the same end date. There is no automatic charge.
+
+Google sign-in uses your browser, Google and Supabase. Activation sends your
+email or a one-use code and a random installation ID to Memoprism. Activity
+and local AI context stay out of this request. Once the model is downloaded
+you can work offline. When access ends, you can export your local database or
+delete your data. Keep exported copies private.
 
 ## Set it up
 

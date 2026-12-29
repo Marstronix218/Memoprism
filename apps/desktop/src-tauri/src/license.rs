@@ -161,9 +161,38 @@ pub(crate) async fn license_activate(email: String, code: String) -> Result<(), 
     let reply =
         post(serde_json::json!({"action":"activate","email":email,"code":code,"device":device}))
             .await?;
+    save_activation(directory, device, reply, Some(&email))
+}
+
+fn valid_ticket(ticket: &str) -> bool {
+    ticket.len() == 32
+        && ticket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+#[tauri::command]
+pub(crate) async fn license_redeem(ticket: String) -> Result<(), String> {
+    let ticket = ticket.trim();
+    if !valid_ticket(ticket) {
+        return Err("Paste the complete Mac activation code from the Memoprism website.".into());
+    }
+    let directory = DIRECTORY.get().ok_or(STORAGE_ERROR)?;
+    let device = installation(directory)?;
+    let reply =
+        post(serde_json::json!({"action":"redeem","ticket":ticket,"device":device})).await?;
+    save_activation(directory, device, reply, None)
+}
+
+fn save_activation(
+    directory: &Path,
+    device: Uuid,
+    reply: Reply,
+    email: Option<&str>,
+) -> Result<(), String> {
     let token = reply.license.ok_or(INVALID)?;
     let claims = verify(&token, device, PUBLIC_KEY).ok_or(INVALID)?;
-    if claims.email != email || !claims.valid_at(now()) {
+    if email.is_some_and(|email| claims.email != email) || !claims.valid_at(now()) {
         return Err(INVALID.into());
     }
     save(&directory.join("beta.license"), &token)
@@ -223,6 +252,20 @@ mod tests {
         assert!(verify(FIXTURE, device, PUBLIC_KEY).is_none());
         assert!(verify(&format!("a{}", &FIXTURE[1..]), device, KEY).is_none());
         assert!(verify("bad.token", device, KEY).is_none());
+    }
+
+    #[test]
+    fn browser_activation_codes_are_complete_and_url_safe() {
+        assert!(valid_ticket("abcdefghijklmnopqrstuvwxyz0123_-"));
+        for invalid in [
+            "",
+            "abcdefghijklmnopqrstuvwxyz0123_",
+            "abcdefghijklmnopqrstuvwxyz0123_-a",
+            "abcdefghijklmnopqrstuvwxyz0123 +",
+            "abcdefghijklmnopqrstuvwxyz0123é",
+        ] {
+            assert!(!valid_ticket(invalid));
+        }
     }
 
     #[test]

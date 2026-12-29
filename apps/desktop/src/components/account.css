@@ -14,3 +14,7 @@
 .account-check-error { margin-top: var(--space-4); }
 .account-settings-note { margin: var(--space-3) var(--space-5); color: var(--text-3); font-size: var(--text-xs); }
 @media (max-width: 480px) { .account-shell { padding: var(--space-3); } .account-panel { padding: var(--space-5); } }
+
+.account-google { display: grid; gap: var(--space-4); }
+.account-divider { display: flex; align-items: center; gap: var(--space-3); color: var(--text-3); font-size: var(--text-xs); margin: 0 0 var(--space-4); }
+.account-divider::before, .account-divider::after { content: ""; height: 1px; flex: 1; background: var(--line); }
