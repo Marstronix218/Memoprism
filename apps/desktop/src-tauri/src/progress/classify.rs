@@ -151,6 +151,11 @@ pub(super) fn names_site(segment: &str) -> bool {
     SITES.iter().any(|(name, _)| *name == lower) || is_browser(segment)
 }
 
+/// Whether it was a chat, call or mail app or site.
+pub(crate) fn is_talk(item: &EvidenceItem) -> bool {
+    place(item) == Place::Talk
+}
+
 pub(super) fn place(item: &EvidenceItem) -> Place {
     if item.kind == EvidenceKind::Search
         || item.url.as_deref().is_some_and(is_search_url)
