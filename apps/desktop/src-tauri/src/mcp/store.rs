@@ -247,19 +247,27 @@ impl Database {
         let Some(owner) = self.mcp_lookup_token(token)? else {
             return Ok(None);
         };
-        match owner.other_claude(reported_name) {
-            Some(kind) if owner.status != "revoked" => Ok(self
-                .conn()
-                .query_row(
-                    &format!(
-                        "SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE shares_key_with=?1 AND kind=?2"
-                    ),
-                    [owner.id.as_str(), kind],
-                    client_row,
-                )
-                .optional()?),
-            _ => Ok(Some(owner)),
+        let Some(kind) = super::consent::claude_kind(reported_name) else {
+            return Ok(Some(owner));
+        };
+        if owner.status == "revoked" {
+            return Ok(Some(owner));
         }
+        // One made earlier stays that app's, whatever the owner is used for now.
+        let sharing = self
+            .conn()
+            .query_row(
+                &format!(
+                    "SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE shares_key_with=?1 AND kind=?2"
+                ),
+                [owner.id.as_str(), kind],
+                client_row,
+            )
+            .optional()?;
+        if sharing.is_some() || owner.other_claude(reported_name).is_some() {
+            return Ok(sharing);
+        }
+        Ok(Some(owner))
     }
     /// [`Self::mcp_lookup_caller`], making the other Claude app's connection
     /// the first time it calls. It starts waiting for approval, with no rules.
@@ -418,6 +426,15 @@ impl Database {
     pub fn mcp_restore_revoked_client(&self, client: &RevokedClient) -> AppResult<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let dead_key = tx
+            .prepare(
+                "SELECT 1 FROM mcp_clients c JOIN mcp_clients o ON o.id=c.shares_key_with
+                 WHERE c.id=?1 AND o.status='revoked'",
+            )?
+            .exists([&client.id])?;
+        if dead_key {
+            return Err(invalid(DEAD_KEY));
+        }
         if !restore_revoked(&tx, client)? {
             return Err(invalid("This AI app is no longer here."));
         }
@@ -533,6 +550,34 @@ impl Database {
     pub fn mcp_restore_removed_client(&self, removed: &RemovedClient) -> AppResult<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        for row in &removed.client {
+            let text = |column: &str| {
+                row.iter().find_map(|(name, value)| match value {
+                    rusqlite::types::Value::Text(text) if name == column => Some(text.as_str()),
+                    _ => None,
+                })
+            };
+            let Some(owner) = text("shares_key_with") else {
+                continue;
+            };
+            // It called again meanwhile and was asked to connect: the one the
+            // user already knew takes that place.
+            tx.execute(
+                "DELETE FROM mcp_clients WHERE shares_key_with=?1 AND kind=?2 AND status='pending'
+                   AND NOT EXISTS(SELECT 1 FROM mcp_grants WHERE client_id=mcp_clients.id)",
+                params![owner, text("kind")],
+            )?;
+            let set_up_again = tx
+                .prepare("SELECT 1 FROM mcp_clients WHERE shares_key_with=?1 AND kind=?2")?
+                .exists(params![owner, text("kind")])?;
+            if set_up_again {
+                return Err(invalid("This AI app was already connected again."));
+            }
+        }
+        // Without its key, one that borrows it can't come back.
+        if let Some(owner) = missing_owner(&tx, &removed.client)? {
+            return Err(invalid(owner));
+        }
         for (table, rows) in [
             ("mcp_clients", &removed.client),
             ("mcp_grants", &removed.grants),
@@ -619,6 +664,16 @@ impl Database {
             if decision == "allow" {
                 if client.token_hint.is_none() || client.reported_name.is_none() {
                     return Err(invalid("Set up this AI app first."));
+                }
+                // Asked before each Claude app had its own connection.
+                if client
+                    .reported_name
+                    .as_deref()
+                    .is_some_and(|name| client.other_claude(name).is_some())
+                {
+                    return Err(invalid(
+                        "This request is out of date. Use the AI app again, then approve the new one.",
+                    ));
                 }
                 tx.execute("UPDATE mcp_clients SET status='approved',approved_at=?2,approved_name=reported_name WHERE id=?1",params![client.id,now])?;
             }
@@ -723,6 +778,24 @@ impl Database {
     }
 }
 type Row = Vec<(String, rusqlite::types::Value)>;
+
+const DEAD_KEY: &str = "The key it used was revoked or removed, so it can't come back.";
+
+/// Why the first of `clients` can't be put back, when the connection whose
+/// key it uses is gone or revoked.
+fn missing_owner(conn: &rusqlite::Connection, clients: &[Row]) -> AppResult<Option<&'static str>> {
+    // An owner is restored together with the ones after it.
+    let Some((_, rusqlite::types::Value::Text(owner))) = clients
+        .first()
+        .and_then(|row| row.iter().find(|(name, _)| name == "shares_key_with"))
+    else {
+        return Ok(None);
+    };
+    let works = conn
+        .prepare("SELECT 1 FROM mcp_clients WHERE id=?1 AND status<>'revoked'")?
+        .exists([owner])?;
+    Ok((!works).then_some(DEAD_KEY))
+}
 
 /// The connections that use the key of `id`.
 fn sharing_key(conn: &rusqlite::Connection, id: &str) -> AppResult<Vec<String>> {
@@ -1187,6 +1260,66 @@ mod tests {
         assert!(db.mcp_clients().unwrap().is_empty());
         db.mcp_restore_removed_client(&removed).unwrap();
         assert_eq!(format!("{:?}", db.mcp_clients().unwrap()), before);
+    }
+    #[test]
+    fn undo_for_a_borrowed_key_survives_new_calls_and_refuses_a_dead_key() {
+        let db = Database::in_memory().unwrap();
+        let (chat, token) = db
+            .mcp_create_client("claude_desktop", "Claude chat", None, NOW)
+            .unwrap();
+        let code = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        db.mcp_put_grant(Some(&code.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        let before = format!("{:?}", db.mcp_clients().unwrap());
+
+        // It calls between the removal and the undo.
+        let removed = db.mcp_remove_client(&code.id).unwrap().unwrap();
+        let again = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        assert_ne!(again.id, code.id);
+        db.mcp_restore_removed_client(&removed).unwrap();
+        assert_eq!(format!("{:?}", db.mcp_clients().unwrap()), before);
+
+        // One the user has given rules since then isn't overwritten.
+        let removed = db.mcp_remove_client(&code.id).unwrap().unwrap();
+        let again = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        db.mcp_put_grant(Some(&again.id), &profile("deny"), "user", NOW)
+            .unwrap();
+        assert!(db.mcp_restore_removed_client(&removed).is_err());
+        assert!(db.mcp_client(&again.id).unwrap().is_some());
+
+        // Nothing comes back onto a revoked or removed key.
+        let revoked = db.mcp_revoke_client(&again.id, NOW).unwrap().unwrap();
+        db.mcp_revoke_client(&chat.id, NOW).unwrap();
+        assert!(db.mcp_restore_revoked_client(&revoked).is_err());
+        let removed = db.mcp_remove_client(&again.id).unwrap().unwrap();
+        db.mcp_remove_client(&chat.id).unwrap();
+        assert!(db.mcp_restore_removed_client(&removed).is_err());
+        assert!(db.mcp_clients().unwrap().is_empty());
+    }
+    #[test]
+    fn a_claude_app_keeps_its_connection_and_approval_never_moves() {
+        let db = Database::in_memory().unwrap();
+        let (chat, token) = db
+            .mcp_create_client("claude_desktop", "Claude chat", None, NOW)
+            .unwrap();
+        // A request left from when Claude Code called as this connection.
+        db.mcp_touch_client(&chat.id, "claude-code", "1", NOW)
+            .unwrap();
+        let (left, _) = db
+            .mcp_pending_request(&chat.id, RequestKind::Connect, &ask(Scope::Profile), NOW)
+            .unwrap();
+        assert!(db.mcp_decide_request(&left.id, "allow", NOW).is_err());
+        assert_eq!(db.mcp_client(&chat.id).unwrap().unwrap().status, "pending");
+        // Whatever the owner is approved as later, Claude Code stays apart.
+        let code = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        db.conn()
+            .execute(
+                "UPDATE mcp_clients SET kind='cursor',approved_name='Cursor' WHERE id=?1",
+                [&chat.id],
+            )
+            .unwrap();
+        let caller = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        assert_eq!(caller.id, code.id);
     }
     #[test]
     fn a_revoked_key_makes_no_connection_for_the_other_claude_app() {

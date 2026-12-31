@@ -363,7 +363,11 @@ impl ConsentHub {
         if authenticated {
             let lock = self.client_lock(&tracked.id);
             let _client = lock.write().unwrap_or_else(|e| e.into_inner());
-            if self.identity(request)?.is_some() {
+            // A revoked one keeps the name of the app the user revoked.
+            if self
+                .identity(request)?
+                .is_some_and(|client| client.status != "revoked")
+            {
                 self.db.mcp_touch_client(
                     &tracked.id,
                     request.client.name.trim(),

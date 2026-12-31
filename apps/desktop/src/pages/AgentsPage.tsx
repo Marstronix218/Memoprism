@@ -215,7 +215,7 @@ export function AgentsPage() {
           onEdit={() => setGrantClient(client)}
           onRotate={() => void run(async () => setSetup([await api.rotateMcpClientToken(client.id)]))}
           onRevoke={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${name}. ${sharing.length ? "They" : "It"} can no longer read anything.`, mcp.reload))}
-          onRemove={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${name} and ${sharing.length ? "their" : "its"} rules.`, mcp.reload))}
+          onRemove={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${name} and ${sharing.length ? "their" : "its"} rules.${client.sharesKeyWith ? " It can ask to connect again while the key it used works. To block it, revoke it instead." : ""}`, mcp.reload))}
         />;
       })}</ClientGroup>)}
       {overview.clients.length > 0 && <p className="agents-note">“Asks you first” and “Asks each time” mean the app gets nothing until you answer. It also has to ask for more days than its rule covers.</p>}
