@@ -30,6 +30,8 @@ pub struct RevokedClient {
     pub id: String,
     pub status: String,
     grants: Vec<String>,
+    /// The ones that used its key and were revoked with it.
+    sharing: Vec<RevokedClient>,
 }
 /// A removed agent and its rules, as stored (the token only as its hash).
 #[derive(Debug, Clone)]
@@ -127,7 +129,7 @@ fn optional_decode<T: DeserializeOwned>(
         })
         .transpose()
 }
-const CLIENT_COLUMNS: &str = "id,label,kind,status,token_hint,reported_name,reported_version,approved_name,created_at,approved_at,revoked_at,last_seen_at,project_allowlist";
+const CLIENT_COLUMNS: &str = "id,label,kind,status,token_hint,reported_name,reported_version,approved_name,created_at,approved_at,revoked_at,last_seen_at,project_allowlist,shares_key_with";
 fn client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientView> {
     Ok(ClientView {
         id: row.get(0)?,
@@ -147,6 +149,7 @@ fn client_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClientView> {
         project_allowlist: row
             .get::<_, Option<String>>(12)?
             .map(|json| serde_json::from_str(&json).unwrap_or_default()),
+        shares_key_with: row.get(13)?,
     })
 }
 fn grant_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantView> {
@@ -232,6 +235,61 @@ impl Database {
             )
             .optional()?)
     }
+    /// The connection `reported_name` uses with `token`: the one that owns the
+    /// key, or for the other Claude app its own one on the same key, so each
+    /// is approved and allowed by itself. `None` when that one is missing.
+    /// Once the owner is revoked its key is worth nothing to either.
+    pub fn mcp_lookup_caller(
+        &self,
+        token: &str,
+        reported_name: &str,
+    ) -> AppResult<Option<ClientView>> {
+        let Some(owner) = self.mcp_lookup_token(token)? else {
+            return Ok(None);
+        };
+        match owner.other_claude(reported_name) {
+            Some(kind) if owner.status != "revoked" => Ok(self
+                .conn()
+                .query_row(
+                    &format!(
+                        "SELECT {CLIENT_COLUMNS} FROM mcp_clients WHERE shares_key_with=?1 AND kind=?2"
+                    ),
+                    [owner.id.as_str(), kind],
+                    client_row,
+                )
+                .optional()?),
+            _ => Ok(Some(owner)),
+        }
+    }
+    /// [`Self::mcp_lookup_caller`], making the other Claude app's connection
+    /// the first time it calls. It starts waiting for approval, with no rules.
+    pub fn mcp_caller(
+        &self,
+        token: &str,
+        reported_name: &str,
+        now: i64,
+    ) -> AppResult<Option<ClientView>> {
+        let found = self.mcp_lookup_caller(token, reported_name)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+        let Some(owner) = self.mcp_lookup_token(token)? else {
+            return Ok(None);
+        };
+        let Some(kind) = owner.other_claude(reported_name) else {
+            return Ok(None);
+        };
+        let label = if kind == "claude_code" {
+            "Claude Code in the Claude app"
+        } else {
+            "Claude chat"
+        };
+        let id = Uuid::new_v4().to_string();
+        // An approved row needs a hash; this one is of no token anyone holds.
+        let hash = token_hash(&format!("no key of its own: {id}"));
+        self.conn().execute("INSERT OR IGNORE INTO mcp_clients(id,label,kind,status,token_hash,token_hint,created_at,shares_key_with) SELECT ?1,?2,?3,'pending',?4,token_hint,?5,id FROM mcp_clients WHERE id=?6 AND status<>'revoked'",params![id,label,kind,hash,now,owner.id])?;
+        self.mcp_lookup_caller(token, reported_name)
+    }
     pub fn mcp_anonymous_client(
         &self,
         name: &str,
@@ -293,6 +351,14 @@ impl Database {
         ))
     }
     pub fn mcp_rotate_token(&self, id: &str, now: i64) -> AppResult<String> {
+        if self
+            .mcp_client(id)?
+            .is_some_and(|client| client.shares_key_with.is_some())
+        {
+            return Err(invalid(
+                "This connection uses another one's key. Make a new key there.",
+            ));
+        }
         let token = token()?;
         if self.conn().execute("UPDATE mcp_clients SET token_hash=?2,token_hint=?3,token_created_at=?4 WHERE id=?1 AND status<>'revoked'",params![id,token_hash(&token),&token[token.len()-4..],now])? != 1 { return Err(invalid("Agent is unavailable.")); }
         Ok(token)
@@ -333,58 +399,31 @@ impl Database {
         )?;
         Ok(())
     }
-    /// Stops an agent's access. Returns what it takes to give it back, or
-    /// `None` when it was already revoked.
+    /// Stops an agent's access, and that of the one using its key. Returns
+    /// what it takes to give it back, or `None` when it was already revoked.
     pub fn mcp_revoke_client(&self, id: &str, now: i64) -> AppResult<Option<RevokedClient>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let status = tx
-            .query_row(
-                "SELECT status FROM mcp_clients WHERE id=?1 AND status<>'revoked'",
-                [id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        let grants = tx
-            .prepare("SELECT id FROM mcp_grants WHERE client_id=?1 AND revoked_at IS NULL")?
-            .query_map([id], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if status.is_none() {
+        let Some(mut revoked) = revoke(&tx, id, now)? else {
             return Ok(None);
+        };
+        for sharing in sharing_key(&tx, id)? {
+            revoked.sharing.extend(revoke(&tx, &sharing, now)?);
         }
-        tx.execute(
-            "UPDATE mcp_clients SET status='revoked',revoked_at=?2 WHERE id=?1",
-            params![id, now],
-        )?;
-        tx.execute(
-            "UPDATE mcp_grants SET revoked_at=?2 WHERE client_id=?1 AND revoked_at IS NULL",
-            params![id, now],
-        )?;
-        tx.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
         tx.commit()?;
-        Ok(status.map(|status| RevokedClient {
-            id: id.into(),
-            status,
-            grants,
-        }))
+        Ok(Some(revoked))
     }
     /// Gives a just revoked agent back the access it had, and no more.
     /// Requests it had waiting stay cancelled.
     pub fn mcp_restore_revoked_client(&self, client: &RevokedClient) -> AppResult<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        if tx.execute(
-            "UPDATE mcp_clients SET status=?2,revoked_at=NULL WHERE id=?1 AND status='revoked'",
-            params![client.id, client.status],
-        )? != 1
-        {
+        if !restore_revoked(&tx, client)? {
             return Err(invalid("This AI app is no longer here."));
         }
-        for grant in &client.grants {
-            tx.execute(
-                "UPDATE mcp_grants SET revoked_at=NULL WHERE id=?1 AND client_id=?2",
-                params![grant, client.id],
-            )?;
+        for sharing in &client.sharing {
+            // One removed since then stays removed.
+            restore_revoked(&tx, sharing)?;
         }
         tx.commit()?;
         Ok(())
@@ -472,10 +511,19 @@ impl Database {
     pub fn mcp_remove_client(&self, id: &str) -> AppResult<Option<RemovedClient>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let removed = RemovedClient {
+        // One using its key goes with it, and comes back after it.
+        let mut removed = RemovedClient {
             client: rows(&tx, "mcp_clients", "id", id)?,
             grants: rows(&tx, "mcp_grants", "client_id", id)?,
         };
+        for sharing in sharing_key(&tx, id)? {
+            removed
+                .client
+                .extend(rows(&tx, "mcp_clients", "id", &sharing)?);
+            removed
+                .grants
+                .extend(rows(&tx, "mcp_grants", "client_id", &sharing)?);
+        }
         tx.execute("DELETE FROM mcp_clients WHERE id=?1", [id])?;
         tx.commit()?;
         Ok((!removed.client.is_empty()).then_some(removed))
@@ -675,6 +723,66 @@ impl Database {
     }
 }
 type Row = Vec<(String, rusqlite::types::Value)>;
+
+/// The connections that use the key of `id`.
+fn sharing_key(conn: &rusqlite::Connection, id: &str) -> AppResult<Vec<String>> {
+    Ok(conn
+        .prepare("SELECT id FROM mcp_clients WHERE shares_key_with=?1")?
+        .query_map([id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// Revokes one agent, its rules and its waiting requests; `None` when it
+/// already was.
+fn revoke(conn: &rusqlite::Connection, id: &str, now: i64) -> AppResult<Option<RevokedClient>> {
+    let Some(status) = conn
+        .query_row(
+            "SELECT status FROM mcp_clients WHERE id=?1 AND status<>'revoked'",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let grants = conn
+        .prepare("SELECT id FROM mcp_grants WHERE client_id=?1 AND revoked_at IS NULL")?
+        .query_map([id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    conn.execute(
+        "UPDATE mcp_clients SET status='revoked',revoked_at=?2 WHERE id=?1",
+        params![id, now],
+    )?;
+    conn.execute(
+        "UPDATE mcp_grants SET revoked_at=?2 WHERE client_id=?1 AND revoked_at IS NULL",
+        params![id, now],
+    )?;
+    conn.execute("UPDATE mcp_requests SET status='cancelled',decided_at=?2 WHERE client_id=?1 AND status='pending'",params![id,now])?;
+    Ok(Some(RevokedClient {
+        id: id.into(),
+        status,
+        grants,
+        sharing: vec![],
+    }))
+}
+
+/// Gives one agent back what [`revoke`] took; false when it isn't revoked.
+fn restore_revoked(conn: &rusqlite::Connection, client: &RevokedClient) -> AppResult<bool> {
+    if conn.execute(
+        "UPDATE mcp_clients SET status=?2,revoked_at=NULL WHERE id=?1 AND status='revoked'",
+        params![client.id, client.status],
+    )? != 1
+    {
+        return Ok(false);
+    }
+    for grant in &client.grants {
+        conn.execute(
+            "UPDATE mcp_grants SET revoked_at=NULL WHERE id=?1 AND client_id=?2",
+            params![grant, client.id],
+        )?;
+    }
+    Ok(true)
+}
 
 /// Every column of the rows of `table` where `column` is `id`.
 fn rows(conn: &rusqlite::Connection, table: &str, column: &str, id: &str) -> AppResult<Vec<Row>> {
@@ -1023,6 +1131,93 @@ mod tests {
         assert_eq!(grants.len(), 1);
         assert_eq!(grants[0].mode, "ask");
         assert!(db.mcp_restore_revoked_client(&revoked).is_err());
+    }
+    #[test]
+    fn each_claude_app_has_its_own_connection_on_one_key() {
+        let db = Database::in_memory().unwrap();
+        let (chat, token) = db
+            .mcp_create_client("claude_desktop", "Claude chat", None, NOW)
+            .unwrap();
+        let caller = |token: &str, name: &str| db.mcp_caller(token, name, NOW).unwrap().unwrap();
+        // The Code tab may call before any chat does.
+        let code = caller(&token, "claude-code");
+        assert_eq!(code.shares_key_with.as_deref(), Some(chat.id.as_str()));
+        assert_eq!(
+            (code.kind.as_str(), code.status.as_str()),
+            ("claude_code", "pending")
+        );
+        assert_eq!(caller(&token, "claude-code").id, code.id);
+        assert_eq!(caller(&token, "claude-ai").id, chat.id);
+        // Another app on the key is still a changed identity, not a new row.
+        assert_eq!(caller(&token, "Cursor").id, chat.id);
+        assert_eq!(db.mcp_clients().unwrap().len(), 2);
+        // What the user allows one is not allowed to the other.
+        db.mcp_put_grant(Some(&chat.id), &profile("allow"), "user", NOW)
+            .unwrap();
+        assert!(db
+            .mcp_clients()
+            .unwrap()
+            .iter()
+            .all(|client| client.grants.is_empty() == (client.id == code.id)));
+
+        // The key is the owner's: a new one is made there, and works for both.
+        assert!(db.mcp_rotate_token(&code.id, NOW).is_err());
+        let fresh = db.mcp_rotate_token(&chat.id, NOW).unwrap();
+        assert!(db.mcp_caller(&token, "claude-code", NOW).unwrap().is_none());
+        assert_eq!(caller(&fresh, "claude-code").id, code.id);
+
+        // Revoking the borrower leaves the owner; revoking the owner ends the key.
+        let alone = db.mcp_revoke_client(&code.id, NOW).unwrap().unwrap();
+        assert_eq!(caller(&fresh, "claude-ai").status, "pending");
+        assert_eq!(caller(&fresh, "claude-code").status, "revoked");
+        db.mcp_restore_revoked_client(&alone).unwrap();
+        let both = db.mcp_revoke_client(&chat.id, NOW).unwrap().unwrap();
+        assert_eq!(caller(&fresh, "claude-code").status, "revoked");
+        assert!(db
+            .mcp_clients()
+            .unwrap()
+            .iter()
+            .all(|client| client.status == "revoked"));
+        db.mcp_restore_revoked_client(&both).unwrap();
+        assert_eq!(caller(&fresh, "claude-code").status, "pending");
+
+        // Removing the owner takes both, and undo brings both back.
+        let before = format!("{:?}", db.mcp_clients().unwrap());
+        let removed = db.mcp_remove_client(&chat.id).unwrap().unwrap();
+        assert!(db.mcp_clients().unwrap().is_empty());
+        db.mcp_restore_removed_client(&removed).unwrap();
+        assert_eq!(format!("{:?}", db.mcp_clients().unwrap()), before);
+    }
+    #[test]
+    fn a_revoked_key_makes_no_connection_for_the_other_claude_app() {
+        let db = Database::in_memory().unwrap();
+        let (chat, token) = db
+            .mcp_create_client("claude_desktop", "Claude chat", None, NOW)
+            .unwrap();
+        db.mcp_revoke_client(&chat.id, NOW).unwrap();
+        let caller = db.mcp_caller(&token, "claude-code", NOW).unwrap().unwrap();
+        assert_eq!((caller.id, caller.status.as_str()), (chat.id, "revoked"));
+        assert_eq!(db.mcp_clients().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_connection_claude_code_was_approved_on_stays_its_own() {
+        let db = Database::in_memory().unwrap();
+        // Set up as Claude Desktop, then used and approved for Claude Code.
+        let (client, token) = db
+            .mcp_create_client("claude_desktop", "Claude Desktop", None, NOW)
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE mcp_clients SET status='approved',approved_at=1,
+                   reported_name='claude-code',approved_name='claude-code'",
+                [],
+            )
+            .unwrap();
+        let caller = |name: &str| db.mcp_caller(&token, name, NOW).unwrap().unwrap();
+        assert_eq!(caller("claude-code").id, client.id);
+        assert_eq!(db.mcp_clients().unwrap().len(), 1);
+        assert_ne!(caller("claude-ai").id, client.id);
+        assert_eq!(caller("claude-code").status, "approved");
     }
     #[test]
     fn undoing_a_new_token_puts_the_earlier_one_back() {

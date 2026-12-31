@@ -222,6 +222,8 @@ fn access_of(
             .approved_name
             .clone()
             .or_else(|| client.reported_name.clone())
+            // One on another's key has a name that says so.
+            .filter(|_| client.shares_key_with.is_none())
             .filter(|name| !name.trim().is_empty())
             .map(|name| crate::intelligence::memory_store::agent_display_name(&name))
             .unwrap_or_else(|| client.label.clone()),

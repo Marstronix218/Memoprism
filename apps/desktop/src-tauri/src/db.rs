@@ -593,6 +593,12 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
 /// so it isn't in `MIGRATIONS`.
 const MCP_AUDIT_DETAILS: &str = "ALTER TABLE mcp_audit ADD COLUMN details TEXT;";
 
+/// A connection made for the other Claude app on the same key: which one owns
+/// the key. It has no key of its own (its `token_hash` matches none). Only
+/// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
+const MCP_SHARED_KEY: &str = "ALTER TABLE mcp_clients ADD COLUMN shares_key_with TEXT REFERENCES mcp_clients(id) ON DELETE CASCADE;";
+const MCP_SHARED_KEY_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS mcp_clients_shared_key_idx ON mcp_clients(shares_key_with,kind) WHERE shares_key_with IS NOT NULL;";
+
 /// The last local day of a plan, as "YYYY-MM-DD", when the user gave one. Only
 /// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
 const PERSONAL_FACT_END: &str = "ALTER TABLE personal_facts ADD COLUMN ends_on TEXT;";
@@ -1079,6 +1085,13 @@ impl Database {
         if !allowlist {
             conn.execute_batch(MIGRATION_MCP_PROJECT_ALLOWLIST)?;
         }
+        let shared_key = conn
+            .prepare("SELECT 1 FROM pragma_table_info('mcp_clients') WHERE name='shares_key_with'")?
+            .exists([])?;
+        if !shared_key {
+            conn.execute_batch(MCP_SHARED_KEY)?;
+        }
+        conn.execute_batch(MCP_SHARED_KEY_INDEX)?;
         let audit_project = conn
             .prepare("SELECT 1 FROM pragma_table_info('mcp_audit') WHERE name='project_id'")?
             .exists([])?;

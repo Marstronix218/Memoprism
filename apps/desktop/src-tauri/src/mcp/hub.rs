@@ -132,6 +132,8 @@ impl ConsentHub {
     }
     /// The new token, and the one it replaced for undo.
     pub fn rotate_client_token(&self, id: &str) -> AppResult<(String, Option<ReplacedToken>)> {
+        // Also waits for answers to a connection that uses this one's key.
+        let _policy = self.policy_lock.write().unwrap_or_else(|e| e.into_inner());
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
         let replaced = self.db.mcp_current_token(id)?;
@@ -140,6 +142,7 @@ impl ConsentHub {
         Ok((token, replaced))
     }
     pub fn revoke_client(&self, id: &str) -> AppResult<Option<RevokedClient>> {
+        let _policy = self.policy_lock.write().unwrap_or_else(|e| e.into_inner());
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
         let revoked = self.db.mcp_revoke_client(id, Utc::now().timestamp())?;
@@ -147,6 +150,7 @@ impl ConsentHub {
         Ok(revoked)
     }
     pub fn remove_client(&self, id: &str) -> AppResult<Option<RemovedClient>> {
+        let _policy = self.policy_lock.write().unwrap_or_else(|e| e.into_inner());
         let lock = self.client_lock(id);
         let _guard = lock.write().unwrap_or_else(|e| e.into_inner());
         let removed = self.db.mcp_remove_client(id)?;
@@ -199,7 +203,7 @@ impl ConsentHub {
         request
             .token
             .as_deref()
-            .map(|token| self.db.mcp_lookup_token(token))
+            .map(|token| self.db.mcp_lookup_caller(token, request.client.name.trim()))
             .transpose()
             .map(Option::flatten)
     }
@@ -340,7 +344,13 @@ impl ConsentHub {
         }
         let report = call_args.as_ref().and_then(|args| args.report.as_ref());
         self.db.mcp_sweep_requests(Utc::now().timestamp())?;
-        let initial = self.identity(request)?;
+        let initial = match request.token.as_deref() {
+            Some(token) => {
+                self.db
+                    .mcp_caller(token, request.client.name.trim(), Utc::now().timestamp())?
+            }
+            None => None,
+        };
         let authenticated = initial.is_some();
         let tracked = match initial {
             Some(client) => client,
@@ -1002,6 +1012,51 @@ mod tests {
             .unwrap();
         hub.decide_request(&pending.id, "allow").unwrap();
         (hub.db.mcp_client(&client.id).unwrap().unwrap(), token)
+    }
+    #[test]
+    fn claude_code_on_the_chat_key_is_approved_and_allowed_by_itself() {
+        let (hub, rx) = setup(Duration::ZERO);
+        let grant = GrantInput {
+            scope: Scope::Profile,
+            mode: "allow".into(),
+            max_range: None,
+            include_search_queries: false,
+            expires_at: None,
+        };
+        let (chat, token) = hub
+            .create_client("claude_desktop", "Claude chat", None, &[grant])
+            .unwrap();
+        let call = |name: &str| {
+            let mut request = request(Some(&token), "get_profile");
+            request.client.name = name.into();
+            hub.handle(request).outcome
+        };
+        assert!(matches!(call("claude-ai"), WireOutcome::Pending { .. }));
+        hub.decide_request(&rx.try_recv().unwrap().id, "allow")
+            .unwrap();
+        assert!(matches!(call("claude-ai"), WireOutcome::Ok { .. }));
+
+        // Claude Code asks to connect, and chat's approval stays as it was.
+        assert!(matches!(call("claude-code"), WireOutcome::Pending { .. }));
+        let connect = rx.try_recv().unwrap();
+        assert_ne!(connect.client_id, chat.id);
+        assert!(matches!(call("claude-ai"), WireOutcome::Ok { .. }));
+        // Once connected it still has to ask for what chat may read.
+        hub.decide_request(&connect.id, "allow").unwrap();
+        assert!(matches!(call("claude-code"), WireOutcome::Pending { .. }));
+        assert_eq!(rx.try_recv().unwrap().scope, Some(Scope::Profile));
+        // Going back and forth asks for nothing more.
+        assert!(matches!(call("claude-ai"), WireOutcome::Ok { .. }));
+        assert!(rx.try_recv().is_err());
+
+        // A report would be recorded under the app that sent it.
+        let code = hub.db.mcp_client(&connect.client_id).unwrap().unwrap();
+        assert_eq!(code.approved_name.as_deref(), Some("claude-code"));
+
+        hub.revoke_client(&chat.id).unwrap();
+        for name in ["claude-ai", "claude-code"] {
+            assert!(matches!(call(name), WireOutcome::Denied { .. }), "{name}");
+        }
     }
     #[test]
     fn unknown_identity_never_served_and_pending_is_deduplicated() {

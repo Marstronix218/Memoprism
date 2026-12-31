@@ -246,6 +246,10 @@ existing entries, and restart the Claude app.
 }
 ```
 
+The Claude app's Code tab also reads this file. If Claude Code calls with the Claude
+chat key, it appears as **Claude Code in the Claude app** and needs its own approval
+and permissions.
+
 ### Claude Code
 
 Run the generated command, which quotes paths and values as needed:

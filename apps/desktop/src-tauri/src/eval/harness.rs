@@ -136,6 +136,7 @@ fn client(scenario: &Scenario) -> ClientView {
         revoked_at: (scenario.agent.status == "revoked").then_some(NOW - 86_400),
         last_seen_at: None,
         grants: vec![],
+        shares_key_with: None,
         project_allowlist: None,
     }
 }
