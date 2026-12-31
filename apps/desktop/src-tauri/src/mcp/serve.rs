@@ -1243,6 +1243,7 @@ mod tests {
             revoked_at: None,
             last_seen_at: None,
             grants: vec![],
+            shares_key_with: None,
             project_allowlist: None,
         }
     }

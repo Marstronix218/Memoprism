@@ -35,6 +35,8 @@
 /* Connected apps ------------------------------------------------------------------ */
 .agents-connected { margin-top: var(--space-6); }
 .agents-none { display: flex; align-items: center; gap: var(--space-3); margin: 0; padding: var(--space-5); border-radius: var(--radius-lg); color: var(--text); background: var(--panel); font-size: var(--text-md); }
+.agent-group + .agent-group { margin-top: var(--space-6); }
+.agent-group > h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; letter-spacing: -.01em; }
 .agent-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: var(--space-3); }
 .agent-card { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .agent-card .app-card-head { padding: var(--space-4) var(--space-4) 0; }

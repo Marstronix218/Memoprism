@@ -46,7 +46,10 @@ the same macOS account can read those configurations, read the database, or
 impersonate the agent. Token hashing protects against accidental disclosure of
 the token from the database alone; it is not a defense against a compromised
 user session. The reported client name is a display label and drift check, and
-is spoofable. Separate tokens make permission scoping, revocation, rotation and
+is spoofable. The Claude app's settings can also start Claude Code, so the two may
+call with one token. Each then gets its own connection, approval and rules, chosen by
+the reported name: this keeps legitimate clients apart but doesn't stop software that
+lies about its name. Revoking or replacing the token ends both. Separate tokens make permission scoping, revocation, rotation and
 audit attribution possible for ordinary legitimate clients.
 
 A prompt-injected or malicious agent may try to request broader scope, more

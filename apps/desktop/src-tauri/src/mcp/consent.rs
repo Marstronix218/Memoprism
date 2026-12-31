@@ -31,6 +31,33 @@ pub struct ClientView {
     /// Project keys this agent may see; `None` = every project.
     #[serde(default)]
     pub project_allowlist: Option<Vec<String>>,
+    /// The connection whose key it uses, when it has none of its own.
+    #[serde(default)]
+    pub shares_key_with: Option<String>,
+}
+
+/// Which Claude app a reported name is, as a connection kind.
+pub(crate) fn claude_kind(reported_name: &str) -> Option<&'static str> {
+    match reported_name.trim().to_ascii_lowercase().as_str() {
+        "claude-code" => Some("claude_code"),
+        "claude-ai" => Some("claude_desktop"),
+        _ => None,
+    }
+}
+
+impl ClientView {
+    /// The kind of the other Claude app when that is what `reported_name`
+    /// says is calling with this connection's key. The Claude app's Code tab
+    /// runs Claude Code with the key meant for chats, for example.
+    pub(crate) fn other_claude(&self, reported_name: &str) -> Option<&'static str> {
+        let own = self
+            .approved_name
+            .as_deref()
+            .and_then(claude_kind)
+            .unwrap_or(&self.kind);
+        claude_kind(reported_name)
+            .filter(|kind| ["claude_code", "claude_desktop"].contains(&own) && *kind != own)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +329,7 @@ mod tests {
             last_seen_at: None,
             grants: vec![],
             project_allowlist: None,
+            shares_key_with: None,
         }
     }
     fn ask(scope: Scope, range: Option<Range>) -> CallAsk {

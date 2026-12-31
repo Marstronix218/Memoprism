@@ -203,17 +203,21 @@ export function AgentsPage() {
     </div>
     <ResourceState {...mcp}>{(overview) => <section className="agents-connected" aria-label="Connected apps">
       {!overview.clients.length && <p className="agents-none"><span className="app-card-icon" aria-hidden="true"><Bot size={20} /></span>No AI apps connected yet.</p>}
-      {overview.clients.length > 0 && <div className="agent-cards">{overview.clients.map((client) => <ClientCard
-        key={client.id}
-        client={client}
-        overview={overview}
-        busy={busy}
-        onSetUp={() => setWizard({ client })}
-        onEdit={() => setGrantClient(client)}
-        onRotate={() => void run(async () => setSetup([await api.rotateMcpClientToken(client.id)]))}
-        onRevoke={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${clientDisplayLabel(client)}. It can no longer read anything.`, mcp.reload))}
-        onRemove={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${clientDisplayLabel(client)} and its rules.`, mcp.reload))}
-      />)}</div>}
+      {groupClients(overview.clients).map(({ title, clients }) => <ClientGroup key={title ?? "all"} title={title}>{clients.map((client) => {
+        const sharing = overview.clients.filter((other) => other.sharesKeyWith === client.id);
+        const name = [client, ...sharing].map(clientDisplayLabel).join(" and ");
+        return <ClientCard
+          key={client.id}
+          client={client}
+          overview={overview}
+          busy={busy}
+          onSetUp={() => setWizard({ client })}
+          onEdit={() => setGrantClient(client)}
+          onRotate={() => void run(async () => setSetup([await api.rotateMcpClientToken(client.id)]))}
+          onRevoke={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${name}. ${sharing.length ? "They" : "It"} can no longer read anything.`, mcp.reload))}
+          onRemove={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${name} and ${sharing.length ? "their" : "its"} rules.${client.sharesKeyWith ? " It can ask to connect again while the key it used works. To block it, revoke it instead." : ""}`, mcp.reload))}
+        />;
+      })}</ClientGroup>)}
       {overview.clients.length > 0 && <p className="agents-note">“Asks you first” and “Asks each time” mean the app gets nothing until you answer. It also has to ask for more days than its rule covers.</p>}
     </section>}</ResourceState>
     <div className="copy-strip"><p>Using ChatGPT or another app that can't connect? Copy what you approved and paste it into your chat.</p><CopyProfile /></div>
@@ -222,6 +226,23 @@ export function AgentsPage() {
     {setup && <SetupSnippet setups={setup} onClose={() => setSetup(undefined)} />}
     {(grantClient || generalGrant) && <GrantEditor client={grantClient} onClose={() => { setGrantClient(undefined); setGeneralGrant(false); }} onSaved={() => void mcp.reload()} />}
   </div>;
+}
+
+/** Claude's connections under one heading when there are several, then the other apps. */
+export function groupClients(clients: McpClient[]): { title?: string; clients: McpClient[] }[] {
+  const claude = clients.filter((client) => isClaude(reportedClient(client.approvedName ?? client.reportedName)?.kind ?? client.kind));
+  if (claude.length < 2) return clients.length ? [{ clients }] : [];
+  const rest = clients.filter((client) => !claude.includes(client));
+  return [{ title: "Claude", clients: claude }, ...(rest.length ? [{ title: "Other apps", clients: rest }] : [])];
+}
+
+function ClientGroup({ title, children }: { title?: string; children: ReactNode }) {
+  const titleId = useId();
+  if (!title) return <div className="agent-cards">{children}</div>;
+  return <section className="agent-group" aria-labelledby={titleId}>
+    <h2 id={titleId}>{title}</h2>
+    <div className="agent-cards">{children}</div>
+  </section>;
 }
 
 /** Requests nobody has answered yet, above everything else on the page. */
@@ -256,6 +277,7 @@ function ClientCard({ client, overview, busy, onSetUp, onEdit, onRotate, onRevok
   const status = standing === "approved" && overview.sharingPaused ? "paused" : standing;
   const { icon: StatusIcon, tone } = STATUS_LOOKS[status];
   const revoked = client.status === "revoked";
+  const owner = overview.clients.find((other) => other.id === client.sharesKeyWith);
   const projects = overview.projects ?? [];
   const covered = client.projectAllowlist ? coveredProjects(client.projectAllowlist, projects) : [];
   const gone = client.projectAllowlist ? staleKeys(client.projectAllowlist, projects).length : 0;
@@ -275,6 +297,7 @@ function ClientCard({ client, overview, busy, onSetUp, onEdit, onRotate, onRevok
     <div className="agent-card-body">
       <p className="agent-identity">{client.reportedName ? `Connected as ${reportedClientName(client.reportedName)}` : `Set up for ${CLIENT_NAMES[client.kind]}`} · {client.lastSeenAt ? `Last access ${relativeTime(client.lastSeenAt)}` : "No access yet"}</p>
       {client.reportedName && reportedClientName(client.reportedName) !== client.reportedName && <p className="agent-identity">It calls itself {client.reportedName}</p>}
+      {owner && <p className="agent-identity">Uses the key of {clientDisplayLabel(owner)}, with permissions of its own</p>}
       {revoked ? <p className="agent-card-note">It can't read or report anything. Revoking can't recall what was already sent.</p>
         : !client.tokenHint && client.status === "pending" ? <p className="agent-card-note">It gets nothing until you set it up and approve the connection.</p>
         : <>
@@ -288,7 +311,7 @@ function ClientCard({ client, overview, busy, onSetUp, onEdit, onRotate, onRevok
     <footer>
       {!client.tokenHint && client.status === "pending" && <Button variant="primary" size="sm" onClick={onSetUp}>Set up this AI app</Button>}
       {!revoked && <Button variant="secondary" size="sm" onClick={onEdit}>Edit sharing</Button>}
-      {client.tokenHint && !revoked && <Button variant="ghost" size="sm" disabled={busy} onClick={onRotate}>Make a new key</Button>}
+      {client.tokenHint && !revoked && !client.sharesKeyWith && <Button variant="ghost" size="sm" disabled={busy} onClick={onRotate}>Make a new key</Button>}
       {!revoked && <Button variant="ghost" size="sm" className="is-danger" disabled={busy} onClick={onRevoke}>Revoke</Button>}
       <Button variant="ghost" size="sm" disabled={busy} onClick={onRemove}>Remove</Button>
     </footer>
@@ -368,6 +391,7 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
     <p className="agent-ask">{name} {requestSentence(request)}.</p>
     {reported !== name && <p className="status-detail">{reported ? `The app says it is ${reported}.` : "The app hasn't said what it is."}</p>}
     {request.kind === "connect" && <p>{allowed.length ? `You chose to let it use: ${allowed.map((grant) => SCOPE_NAMES[grant.scope]).join(", ")}.` : "It can't read anything yet. It asks you first."}</p>}
+    {request.kind === "connect" && client.sharesKeyWith && <p>It uses a key you set up for another Claude connection. That one's permissions don't apply to it.</p>}
     {readsProfile && <SharedProfileList clientId={client.id} />}
     {raw && <p>This includes individual titles and web addresses. Access ends after 1 hour.</p>}
     {request.kind !== "connect" && request.scope === "recent_activity" && <p>{RECENT_ACTIVITY_COPY}</p>}

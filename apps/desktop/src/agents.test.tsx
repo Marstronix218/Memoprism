@@ -126,6 +126,39 @@ it("makes two connections for someone who uses Claude both ways, and never the f
   expect(within(setup).getByRole("region", { name: "Claude Code" })).toHaveTextContent("claude mcp add");
 });
 
+it("groups Claude's connections, each with its own controls, and names both when their key goes", async () => {
+  overview.clients.push(
+    { ...structuredClone(client), id: "chat", label: "Claude chat", kind: "claude_desktop", reportedName: "claude-ai", approvedName: "claude-ai" },
+    { ...structuredClone(client), id: "code", label: "Claude Code in the Claude app", kind: "claude_code", reportedName: "claude-code", approvedName: "claude-code", grants: [], sharesKeyWith: "chat" },
+  );
+  vi.spyOn(api, "revokeMcpClient").mockResolvedValue({ undoId: "u1" });
+  await agents();
+  const claude = within(screen.getByRole("region", { name: "Claude" }));
+  expect(within(screen.getByRole("region", { name: "Other apps" })).getByRole("article", { name: "My editor" })).toBeInTheDocument();
+  const chat = claude.getByRole("article", { name: "Claude chat" });
+  const code = claude.getByRole("article", { name: "Claude Code in the Claude app" });
+  expect(accessRow(chat, "Recent activity")).toHaveTextContent("Allowed");
+  expect(accessRow(code, "Recent activity")).toHaveTextContent("Asks you first");
+  expect(code).toHaveTextContent("Uses the key of Claude chat, with permissions of its own");
+  // The key is made and replaced where it belongs.
+  expect(within(code).queryByRole("button", { name: "Make a new key" })).not.toBeInTheDocument();
+  expect(within(chat).getByRole("button", { name: "Make a new key" })).toBeInTheDocument();
+  fireEvent.click(within(chat).getByRole("button", { name: "Revoke" }));
+  expect(await screen.findByRole("button", { name: "Undo: Revoked Claude chat and Claude Code in the Claude app. They can no longer read anything." })).toBeInTheDocument();
+});
+
+it("doesn't group a single Claude connection", async () => {
+  overview.clients.push({ ...structuredClone(client), id: "code", label: "Claude Code", kind: "claude_code", reportedName: "claude-code" });
+  await agents();
+  expect(screen.queryByRole("region", { name: "Claude" })).not.toBeInTheDocument();
+});
+
+it("says whose key a Claude app uses before the user approves it", () => {
+  render(<ApprovalModal request={{ ...request, kind: "connect" }} client={{ ...client, label: "Claude Code in the Claude app", reportedName: "claude-code", sharesKeyWith: "chat", grants: [] }} onDecided={vi.fn()} />);
+  expect(screen.getByText(/permissions don't apply to it/)).toBeInTheDocument();
+  expect(screen.getByText("It can't read anything yet. It asks you first.")).toBeInTheDocument();
+});
+
 it("names a connection by the app using it unless the user named it", () => {
   expect(clientDisplayLabel({ label: "Claude Desktop", reportedName: "claude-code", approvedName: "claude-code" })).toBe("Claude Code");
   expect(clientDisplayLabel({ label: "Claude Desktop" })).toBe("Claude chat");

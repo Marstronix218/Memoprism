@@ -680,6 +680,8 @@ export interface McpClient {
   grants: McpGrant[];
   /** Project keys this agent may see; null/absent = every project. */
   projectAllowlist?: string[] | null;
+  /** The connection whose key it uses, when it has none of its own. */
+  sharesKeyWith?: string | null;
 }
 /** A current project, as offered by the per-agent project control. */
 export interface McpProjectChoice {
