@@ -1,4 +1,4 @@
-import { FormEvent, type RefObject, useId, useLayoutEffect, useRef, useState } from "react";
+import { FormEvent, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select-clean";
 import { TextField } from "@/components/ui/text-field";
@@ -9,10 +9,12 @@ import { activityHref } from "../../../lib/routes";
 import { offerUndo } from "../../../lib/undo";
 import { useAppStatus } from "../../../state/AppStatus";
 import type { DeliverableRow, TimeBlock, TimeCorrection, WorkType } from "../../../types";
+import { ShowAll } from "../../ShowAll";
 import { errorMessage } from "../../ui";
 import "./progress.css";
 
 const SHOWN = 5;
+const moreEntries = (hidden: number) => `Show ${count(hidden, "more entry", "more entries")}`;
 const UNASSIGNED = "unassigned";
 /** Deliverable choices that are not one: let Memoprism decide, no deliverable, or a new name. */
 const AUTOMATIC = "automatic";
@@ -53,7 +55,7 @@ export function RecordedWork({ projectId, blocks, deliverables, deliverablesOf, 
           />
         ))}
       </ul>
-      {blocks.length > SHOWN && <ShowAll list={root} all={all} hidden={blocks.length - SHOWN} onChange={setAll} />}
+      {blocks.length > SHOWN && <ShowAll list={root} all={all} more={moreEntries(blocks.length - SHOWN)} onChange={setAll} />}
     </div>
   );
 }
@@ -85,20 +87,9 @@ export function WorkedOn({ projectId, blocks, deliverablesOf, onChanged }: {
           />
         ))}
       </ul>
-      {items.length > SHOWN && <ShowAll list={root} all={all} hidden={items.length - SHOWN} onChange={setAll} />}
+      {items.length > SHOWN && <ShowAll list={root} all={all} more={moreEntries(items.length - SHOWN)} onChange={setAll} />}
     </div>
   );
-}
-
-/** Opens and closes a long list. While open it stays in view, so closing never means scrolling to the end. */
-function ShowAll({ list, all, hidden, onChange }: { list: RefObject<HTMLElement | null>; all: boolean; hidden: number; onChange: (all: boolean) => void }) {
-  const wasAll = useRef(all);
-  useLayoutEffect(() => {
-    // The rows on screen are gone: go back to the list, not to whatever followed it.
-    if (wasAll.current && !all) list.current?.scrollIntoView({ block: "nearest" });
-    wasAll.current = all;
-  }, [all, list]);
-  return <button type="button" className="now-link recorded-toggle" aria-expanded={all} onClick={() => onChange(!all)}>{all ? "Show fewer" : `Show ${count(hidden, "more entry", "more entries")}`}</button>;
 }
 
 function Sitting({ projectId, block, activity, deliverablesOf, moving, onMove, onChanged }: {

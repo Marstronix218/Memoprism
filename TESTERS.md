@@ -76,14 +76,21 @@ start with your Mac, turn on **Settings → Launch at login**.
 
 ## What to try
 
-- **Start a project from an email.** Open a project's **Overview**, choose
-  **Import a source** and select an example message in Apple Mail or paste its
-  text. Try a message containing a decision, a deadline and a paragraph you
-  want to leave out. Choose **Review import**, keep one line and press
-  **Import privately**. Check the saved text in **About**. Can you find
+- **Save a project decision.** Open an active project's **Overview**, choose **Add
+  decision** and write something you settled, with or without a reason. Check
+  that it appears as **Chosen** under **Recent decisions**, then choose
+  **Prepare an AI brief** and look for it there. AI apps with project access may
+  read it, so use an example if you'd rather not share a real one.
+- **Start a project from an email.** Select an example message in Apple Mail.
+  Open the project's **About** tab, choose **Import a copy**, then **Read
+  selected email in Apple Mail**. You can also paste its text. Try a
+  message containing a decision, a deadline and a paragraph you want to leave out. Choose **Review import**, keep one line and press
+  **Import privately**. Check the saved text further down **About**. Can you find
   that line again from Overview and turn it into a decision? Only confirm
   the decision if it's OK for AI apps with project access to read it.
-- **Try a handoff.** Import an unzipped Notion page or Google Sheets CSV.
+- **Try a handoff.** In **About**, choose **Import a copy → Choose file** and
+  pick a page exported from Notion or a CSV exported from Google Sheets. This
+  copies the file once. It doesn't connect to either service.
   Check that each deadline still belongs to the right task and person.
   Tell us which detail you had to look up in the original.
 - **If you imported history**, pick a page you visited in the past week. Can

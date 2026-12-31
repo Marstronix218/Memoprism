@@ -166,8 +166,6 @@
 /* Recorded sittings ----------------------------------------------------------- */
 .recorded-work { scroll-margin-block: 72px var(--space-4); font-size: var(--text-sm); }
 .recorded-work > .now-link { margin-top: var(--space-2); font-size: var(--text-xs); }
-/* Within reach however long the open list is. */
-.recorded-toggle[aria-expanded="true"] { position: sticky; bottom: var(--space-4); z-index: 5; display: block; width: fit-content; padding: var(--space-1-5) var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-raised); }
 .sitting + .sitting { border-top: 1px solid var(--surface-tint-strong); }
 .sitting-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto 72px; align-items: center; gap: var(--space-3); padding: var(--space-1-5) 0; }
 .sitting-row time { color: var(--text-3); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }

@@ -41,23 +41,29 @@ with debug assertions run without an account. Never distribute those builds.
 
 ## Start a project with work you already have
 
-1. Create a project and open **Overview**. Memoprism looks for matches in
+1. Create a project and open its **Overview**. Memoprism looks for matches in
    retained activity and refreshes as you work. Use **Match work** to add a
    folder or project web address. Use **Review matches** to unlink a misplaced
    session or save selected page addresses as private references.
-2. Choose **Import a source**. Read one message selected in Apple Mail,
-   choose a [Gmail message](https://support.google.com/mail/answer/9261412?hl=en)
+2. When you settle something, choose **Add decision** on Overview. Write what
+   you decided and, if you like, why. It appears as **Chosen** under **Recent
+   decisions** and in the project's AI brief when you include decisions. AI apps
+   granted project access may read it. A choice an AI app reported is labelled
+   **Reported choice** until you confirm it.
+3. To bring in existing text, open the project's **About** tab and choose
+   **Import a copy**. Then choose **Paste text**, **Choose file** or **Read
+   selected email in Apple Mail**. A file can be a [Gmail message](https://support.google.com/mail/answer/9261412?hl=en)
    (`.eml` with a plain text body), a [Google Docs or Sheets export](https://developers.google.com/workspace/drive/api/guides/ref-export-formats)
    (`.txt`, `.md`, `.csv`, `.tsv`) or an unzipped
    [Notion export](https://www.notion.com/help/export-your-content) (Markdown or CSV).
-   You can also paste meeting notes or rows copied from a spreadsheet.
+   Pasted text can be meeting notes or rows copied from a spreadsheet.
    For a table, include column names in the first row. Files are limited to
    1 MB and stored text to 200,000 characters.
-3. Edit the draft and choose **Review import**. Keep the full text or just
+4. Edit the draft and choose **Review import**. Keep the full text or just
    selected lines. **Import privately** saves one local copy in **About**.
    This is a one-time import. Memoprism doesn't sign in to Google or Notion,
    watch a mailbox, or sync changes back.
-4. Overview highlights possible decisions, deadlines, requests, questions and
+5. Overview highlights possible decisions, deadlines, requests, questions and
    blockers in the six most recent text sources. These are English and Japanese
    wording matches. They work without a model and can miss context. Choose a
    line number to check the stored copy. To make a separate project memory
@@ -86,9 +92,11 @@ click the arrow beside **Projects** in the sidebar and pick it from the list.
    If a later task list says otherwise, such as “Blocked” or “Reopened”, it no
    longer counts as finished and Memoprism asks you again.
    The same evidence is never asked about twice.
-4. **Import a source → Task list** reads a CSV export or pasted rows from your
-   tracker. Check the columns and matches before saving. Import the list again
-   later to update it. Memoprism doesn't connect to the tracker or change it.
+4. In a project's **About** tab, **Import a copy → Import task list** reads a CSV
+   export or pasted rows from your tracker. Check the columns and matches before
+   saving. The saved list is on the project's **Overview** under **Imported
+   tasks**, where you can remove it. Import the list again later to update it.
+   Memoprism doesn't connect to the tracker or change it.
 5. **Weekly review** drafts a daily or weekly review to edit and copy. Choose
    the projects and sections. **Prepare an update** on a project's Overview does
    the same for one project, for an assistant that can update your tracker.

@@ -904,11 +904,11 @@ function ActivityPage({ at }: { at?: string }) {
           <ResourceState {...summary}>
             {(data) => (
               <>
-              <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="usage-cards">
                 <UsageBars kind="app" title="Application attention" subtitle="Total time each app was in front, and its share of all app time" items={data.appUsage} />
                 <UsageBars kind="site" title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" items={data.siteUsage} />
               </div>
+              <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               </>
             )}
           </ResourceState>

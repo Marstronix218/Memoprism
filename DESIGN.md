@@ -161,7 +161,7 @@ Historical note: Rewind/Limitless defined the “perfect memory” category, but
 7. There is one way to approve something. **Confirm** on an inferred Memory item also creates a confirmed fact. Notes are only what the user types.
 8. After a Yes to a plan or preference, one optional question asks “Why did you choose this?”, and for a plan also “When does it end?”. Once there is a reason, a second field asks what they decided against. Skills are not asked about, since learning something is rarely a choice between options; a reason can still be added by editing. The fields start empty and are never prefilled, because activity cannot show why. **Skip** is as easy as Save, and Memoprism does not ask again.
 9. A fact with a reason or something ruled out is a **decision**, listed under Decisions in the same shared part. The user can also add one directly. **Changed my mind** replaces it: agents get only the new one, and the old one moves to a folded **Earlier decisions**. Edit is for wording, Changed my mind is for a new choice.
-10. Personal decisions are about the user. Decisions about a project stay on that project’s page, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
+10. Personal decisions are about the user. Decisions about a project stay on that project’s page, where **Add decision** on Overview takes one with an optional reason, with the same reason, ruled out and **Changed my mind**, and the Decisions note says so.
 11. AI apps get what fits their question, not the whole list, and **See what an app gets** shows the exact text for one app and topic. Ask and Search in the app use the same approved facts and decisions.
 12. Before the first fact, Now says what will appear, when, and what it depends on.
 
@@ -236,7 +236,8 @@ Time says where work happened, never how well or how far along it is. There is n
 
 ### Signature Now composition
 
-- A single reading column. The ask/search input is the one raised surface.
+- One column; from 1420px wide, “Needs your attention” and “Recently remembered” sit in a right column. The ask/search input is the one raised surface.
+- A project’s Overview does the same from 1420px with pending work and recent decisions. Its header and tabs widen on every tab; the other tabs keep their width.
 - A quiet status line: capture on, “Context from 12 minutes ago,” agents that can use your context, pending requests.
 - Ask shows matching activity, on-screen summaries and memory. The local model can answer once it is ready.
 - **Recent work** shows up to three distinct titles from the last seven days, with a source and time. Browser titles need a known site. Skip searches, sign-ins and recognized sensitive or communication sources. Keep query strings and fragments out of the preview. When removing them would change the link, offer the timeline instead.

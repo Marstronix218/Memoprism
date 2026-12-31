@@ -4,19 +4,21 @@ import { findHighlights, readExport } from "./projectImport";
 const encode = (source: string) => btoa(String.fromCharCode(...new TextEncoder().encode(source)));
 
 describe("project export readers", () => {
-  it("reads a selected Gmail message as mail and refuses it in a document workflow", () => {
+  it("reads a selected Gmail message as mail and refuses it as a task list", () => {
     const data = encode("Subject: Delivery\r\nFrom: Lin\r\n\r\nPlease check the first draft.");
-    expect(readExport("Email", "test.EML", data)).toEqual({ title: "Delivery", text: "Subject: Delivery\nFrom: Lin\n\nPlease check the first draft." });
-    expect(() => readExport("Notion", "test.EML", data)).toThrow(/Choose Email/);
+    expect(readExport("test.EML", data)).toEqual({ from: "Email", title: "Delivery", text: "Subject: Delivery\nFrom: Lin\n\nPlease check the first draft." });
+    expect(() => readExport("test.EML", data, true)).toThrow(/Use “Choose file” to import it/);
   });
   it("cleans a Notion filename and preserves blank leading TSV cells", () => {
-    expect(readExport("Notion", "Plans " + "a".repeat(32) + ".md", encode("Plan A"))).toEqual({ title: "Plans", text: "Plan A" });
-    expect(readExport("Google Drive", "Plans.tsv", encode("\tOwner\nTask 1\tMika"))).toEqual({ title: "Plans", text: "Column 1: Task 1 · Owner: Mika" });
+    expect(readExport("Plans " + "a".repeat(32) + ".md", encode("Plan A"))).toEqual({ from: "File", title: "Plans", text: "Plan A" });
+    expect(readExport("Plans.txt", encode("# Launch plan\nShip it")).title).toBe("Launch plan");
+    expect(readExport("Plans.csv", encode("Task,Status\nDraft,Open"), true).text).toBe("Task,Status\nDraft,Open");
+    expect(readExport("Plans.tsv", encode("\tOwner\nTask 1\tMika"))).toEqual({ from: "File", title: "Plans", text: "Column 1: Task 1 · Owner: Mika" });
   });
   it("rejects invalid UTF-8, binary data and unhandled formats", () => {
-    expect(() => readExport("Email", "mail.txt", "/w==")).toThrow(/UTF-8/);
-    expect(() => readExport("Meeting notes", "plan.txt", encode("a\0b"))).toThrow(/readable text/);
-    expect(() => readExport("Notion", "file.zip", "YWJj")).toThrow(/Markdown/);
+    expect(() => readExport("mail.txt", "/w==")).toThrow(/UTF-8/);
+    expect(() => readExport("plan.txt", encode("a\0b"))).toThrow(/readable text/);
+    expect(() => readExport("file.zip", "YWJj")).toThrow(/Markdown/);
   });
 });
 

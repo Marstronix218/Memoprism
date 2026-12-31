@@ -329,7 +329,7 @@ them.
   instructions.
 - **Links are never fetched.** A link is stored as an address; Memoprism does
   not download or preview it.
-- **Project source imports are explicit.** In **Overview → Import a source**,
+- **Project source imports are explicit.** In **About → Import a copy**,
   you can ask macOS to read one message selected in Apple Mail. This requires
   Automation permission for Mail. Memoprism requests its sender, subject,
   date and message text only when you click the button. It never scans the

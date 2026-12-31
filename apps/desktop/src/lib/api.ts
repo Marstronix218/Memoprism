@@ -330,7 +330,8 @@ export const api = {
     // Answers already shown may cite what is forgotten or disputed, or its old wording.
     withdrawing(FORGET_MEMORY_EVENT, action === "forget" || action === "dispute" || action === "change" || action === "edit", () =>
       call<ProjectMemoryItem | null>("project_memory_action", { itemId, action, text, ...details }, previewMemoryAction(itemId, action, text, details))),
-  addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: DecisionDetails) =>
+  /** A detail left out stays as it is when the decision is already saved; an empty one clears it. */
+  addProjectMemory: (project: string, kind: MemoryKind, text: string, details?: Partial<DecisionDetails>) =>
     call<ProjectMemoryItem>("add_project_memory", { project, kind, text, ...details }, previewAddedMemory(project, kind, text, details)),
   /** Project memory including history, for one project or all. */
   projectMemory: (project?: string) =>
@@ -652,7 +653,7 @@ function previewMemoryAction(itemId: string, action: ProjectMemoryAction, text?:
   return confirmed;
 }
 
-function previewAddedMemory(project: string, kind: MemoryKind, text: string, details?: DecisionDetails): ProjectMemoryItem {
+function previewAddedMemory(project: string, kind: MemoryKind, text: string, details?: Partial<DecisionDetails>): ProjectMemoryItem {
   const at = Math.floor(Date.now() / 1000);
   const status = kind === "blocker" || kind === "open_question" ? "open" : ["completed", "finding", "fact"].includes(kind) ? "recorded" : "current";
   return {

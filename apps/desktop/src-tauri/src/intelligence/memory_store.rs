@@ -3422,6 +3422,41 @@ mod tests {
     }
 
     #[test]
+    fn saving_a_decision_again_keeps_the_details_left_out_and_other_decisions() {
+        let db = database();
+        let save = |text: &str, words: &DecisionWords, at: i64| {
+            add_user_item_with(&db, "Memoprism", MemoryKind::Decision, text, words, at).unwrap()
+        };
+        let first = save(
+            "Store sessions in SQLite",
+            &words("One file to back up", "Postgres"),
+            MON,
+        );
+        let only_reason = DecisionWords {
+            reason: Some("Nothing to run".into()),
+            ruled_out: None,
+        };
+        let again = save("Store sessions in SQLite", &only_reason, MON + 1);
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.reason.as_deref(), Some("Nothing to run"));
+        assert_eq!(again.ruled_out.as_deref(), Some("Postgres"));
+        let again = save(
+            "Store sessions in SQLite",
+            &DecisionWords::default(),
+            MON + 2,
+        );
+        assert_eq!(again.reason.as_deref(), Some("Nothing to run"));
+        // Another subject leaves it alone; the same subject replaces it.
+        let other = save("Ship the updater with Sparkle", &only_reason, MON + 3);
+        assert_eq!(reload(&db, &first).status, "current");
+        let changed = save("Store sessions in Postgres", &only_reason, MON + 4);
+        let first = reload(&db, &first);
+        assert_eq!(first.status, "superseded");
+        assert_eq!(first.superseded_by.as_deref(), Some(changed.id.as_str()));
+        assert_eq!(reload(&db, &other).status, "current");
+    }
+
+    #[test]
     fn changing_a_project_decision_keeps_the_old_one_as_history_only() {
         let db = database();
         let old = add_user_item_with(

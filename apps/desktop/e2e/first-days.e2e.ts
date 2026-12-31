@@ -397,13 +397,35 @@ step("Projects: new work appears in the open project without a model", async () 
   await picture("13d-project-keeps-growing");
 });
 
+step("Projects: the first decision is saved from Overview, with why, and reaches the brief", async () => {
+  await app.press("Add decision");
+  await app.field("What did you decide?").setValue("Travel in November");
+  await app.field("Why? (optional)").setValue("The maples are red");
+  await picture("13da-add-decision");
+  await app.press("Save decision");
+  await app.see("Travel in November", ".decision-cards");
+  await app.see("Chosen", ".decision-cards");
+  await app.see("The maples are red", ".decision-cards");
+  assert.deepEqual(
+    mac.query("SELECT i.kind, i.provenance, d.reason FROM project_memory_items i JOIN project_decision_details d ON d.item_id=i.id WHERE i.text='Travel in November'").map((row) => ({ ...row })),
+    [{ kind: "decision", provenance: "user_confirmed", reason: "The maples are red" }],
+  );
+  await app.browser.$("#overview-decisions").scrollIntoView();
+  await picture("13db-first-decision");
+  await app.press("Prepare an AI brief");
+  await until("the decision in the brief", async () => (await app.browser.$(".now-brief-editor textarea").getValue()).includes("Travel in November"));
+  await app.press("Prepare an AI brief");
+});
+
 step("Projects: a selected email becomes private project knowledge only after review", async () => {
   const sources = "//section[@aria-label='From email and documents']";
   const textResources = () => mac.query(
     "SELECT r.label, r.content, r.shared_with_agents, r.pinned FROM project_resources r JOIN projects p ON p.id=r.project_id WHERE p.name='Kyoto' AND r.kind='text'",
   ).map((row) => ({ ...row }));
-  await app.press("Import a source", sources);
-  await app.press("Read selected email in Mail", "//dialog");
+  assert.equal(await app.browser.$(sources).isExisting(), false, "Overview says nothing of sources while there are none");
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="About"]`).click();
+  await app.press("Import a copy");
+  await app.press("Read selected email in Apple Mail", "//dialog");
   await until("the selected message to appear", async () => (await app.field("Source text").getValue()).includes("Private background."));
   await picture("13e-preview-email");
   await app.press("Review import", "//dialog");
@@ -414,6 +436,10 @@ step("Projects: a selected email becomes private project knowledge only after re
   await deadline.click();
   await picture("13f-choose-lines");
   await app.press("Import privately", "//dialog");
+  await app.see("Imported “Email · Kyoto booking” privately.");
+  await app.see("Email · Kyoto booking", ".resource-tiles");
+  await picture("13fa-imported-in-about");
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="Overview"]`).click();
   await app.see("Decision: Stay in Gion.", ".project-sources");
   assert.deepEqual(textResources(), [{ label: "Email · Kyoto booking", content: "Decision: Stay in Gion.", shared_with_agents: 0, pinned: 0 }]);
   assert.equal(mac.query("SELECT id FROM project_memory_items WHERE text='Decision: Stay in Gion.'").length, 0);

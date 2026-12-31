@@ -30,6 +30,12 @@
 
 /* Shared page rhythm -------------------------------------------------------- */
 .project-page { max-width: 920px; }
+/* Wide windows: a project's header and tabs widen for the Overview's two columns,
+   the same on every tab. The other tabs keep their width and place. */
+@media (min-width: 1420px) {
+  .project-page.project-workspace { width: min(1440px, 100%); max-width: none; }
+  .project-workspace > .project-tab-panel:not(:has(> .project-overview)) { max-width: calc(920px - 2 * clamp(28px, 4vw, 58px)); margin-inline: auto; }
+}
 .projects-empty { margin: var(--space-2) 0 0; color: var(--text-3); font-size: var(--text-sm); line-height: var(--leading-relaxed); }
 .projects-count { margin-left: var(--space-1-5); color: var(--text-3); font-weight: var(--weight-regular); font-variant-numeric: tabular-nums; }
 

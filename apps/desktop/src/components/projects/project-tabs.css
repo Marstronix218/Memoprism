@@ -15,6 +15,7 @@
 .context-doc .context-field-body { max-width: 72ch; margin: var(--space-4) 0 0 46px; color: var(--text); font-size: var(--text-md); overflow-wrap: anywhere; }
 .context-doc .context-field-body .message-content { color: var(--text); font-size: var(--text-md); }
 .context-doc.is-objective .context-field-body { font-size: var(--text-lg); font-weight: var(--weight-medium); line-height: 1.45; }
+.context-doc .context-field-body.is-clipped { max-height: 320px; overflow: clip; mask-image: linear-gradient(#000 calc(100% - 48px), transparent); }
 .context-doc-empty { margin: var(--space-3) 0 0 46px; color: var(--text-2); font-size: var(--text-sm); }
 .context-doc .context-field-form { max-width: none; margin-top: var(--space-4); }
 .context-doc footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-4); margin: var(--space-4) 0 0 46px; padding: var(--space-3) 0 var(--space-1); border-top: 1px solid var(--line); }
@@ -25,10 +26,17 @@
 .context-doc.is-empty { border: 1px dashed var(--line-hover); background: none; }
 .context-doc.is-empty .context-doc-icon { color: var(--text-3); background: var(--track); }
 
+/* Show all / Show fewer on the About tab */
+.context-doc, .capped-list { scroll-margin-block: 72px var(--space-4); }
+:is(.context-doc, .capped-list) > .show-all { display: block; width: fit-content; margin-top: var(--space-2); font-size: var(--text-xs); }
+.context-doc > .show-all { margin-left: 46px; }
+
 /* About: the parts below the documents -------------------------------------- */
 .project-context .project-memory { display: block; margin-top: 0; }
 .about-tab-part { min-width: 0; margin-top: var(--space-12); }
 .about-tab-part-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-3); margin-bottom: var(--space-4); }
+/* The heading above already leaves the space. */
+.about-tab-part > .refresh-status { margin: 0; }
 .about-tab-part-head h2 { margin: 0; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.25; letter-spacing: -.015em; }
 .about-tab-part-head p { max-width: 68ch; margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--text-sm); line-height: var(--leading-normal); }
 .about-part-icon.is-reported { color: var(--blue); background: var(--blue-tint); }
@@ -233,7 +241,7 @@ p.resource-tile-problem span { min-width: 0; }
 
 @media (max-width: 899px) {
   .context-doc { padding: var(--space-4) var(--space-4) var(--space-2); }
-  .context-doc :is(.context-field-body, .context-doc-empty), .context-doc footer { margin-left: 0; }
+  .context-doc :is(.context-field-body, .context-doc-empty), .context-doc footer, .context-doc > .show-all { margin-left: 0; }
   .timeline-day { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .timeline-day h2 { position: relative; padding: 0 0 var(--space-3) 40px; color: var(--text); text-align: left; }
   .timeline-day h2::before { content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: var(--track); }

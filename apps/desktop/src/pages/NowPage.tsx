@@ -105,11 +105,13 @@ export function NowPage() {
         <h1>Now</h1>
         <TrustLine latest={activity.data?.lastRecordedAt ?? 0} />
       </header>
-      <AskPanel activity={activity.data} />
-      {!chatting && <RecentWork activity={activity} />}
-      <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} failure={failure} onRetry={retry} />
-      {!chatting && <FactsToReview />}
-      {!chatting && <FirstFactsNote />}
+      <div className="now-main">
+        <AskPanel activity={activity.data} />
+        {!chatting && <RecentWork activity={activity} />}
+        <ContinueWorking showingRecent={!chatting && !activity.hidden && Boolean(activity.data?.recent.length)} progress={progress} failure={failure} onRetry={retry} />
+        {!chatting && <FactsToReview />}
+        {!chatting && <FirstFactsNote />}
+      </div>
       <HomeMemory reviews={progress?.reviews} />
       <LabsPrediction />
     </div>
@@ -374,7 +376,11 @@ function HomeMemory({ reviews }: { /** Missing until they are known. */ reviews?
   };
   const remembered = recentlyRemembered(memory.data ?? [], all, nowSeconds);
 
-  if (!attention.length && !remembered.length && !error) return null;
+  if (!attention.length && !remembered.length && !error) {
+    // Hold the right column until it is known to be empty, so the page doesn't change width and back.
+    const unknown = [projects, memory, reports].some((resource) => resource.loading && !resource.data);
+    return unknown ? <div className="home-pair" /> : null;
+  }
   return (
     <div className="home-pair">
       {(attention.length > 0 || error) && (

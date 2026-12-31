@@ -18,6 +18,7 @@ import { displayUrl } from "../../lib/workRecap";
 import { ProjectAsk, ProjectBriefPanel } from "../../pages/NowPage";
 import type { MemoryProvenance, ProgressFact, ProgressOpenItem, ProjectContext, ProjectProgressItem, ProjectRecord, ProjectResource, ProjectUnderstanding, UnderstandingItem } from "../../types";
 import { LastWork, provenanceLabel } from "./projectShared";
+import { AddDecision } from "./AddDecision";
 import { ImportedLists, ProjectProgress } from "./ProjectProgress";
 import { ProjectDiscoveries } from "./ProjectDiscoveries";
 import { ProjectSources } from "./ProjectSources";
@@ -180,8 +181,8 @@ function Section({ id, title, action, children }: { id: string; title: string; a
 /**
  * Overview: ask within the project, where you left off, what the time went
  * into, the work and resources behind it, what is confirmed, what is only
- * reported and what is pending. The last three take no room while there is
- * nothing to say.
+ * reported, what is pending and what was decided. The last four take no room
+ * while there is nothing to say. In wide windows the last two are a right column.
  */
 export function ProjectOverview({ project, context, visible, onActivityChange }: {
   project: ProjectRecord;
@@ -201,6 +202,12 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
     if (!understanding.loading) void reload();
   }, 30_000, visible && project.status === "active");
   const [briefOpen, setBriefOpen] = useState(false);
+  const [deciding, setDeciding] = useState(false);
+  const decide = useRef<HTMLButtonElement>(null);
+  const closeDecision = () => {
+    setDeciding(false);
+    decide.current?.focus();
+  };
   const [revision, setRevision] = useState(0);
   const now = useNow(60_000);
   const data = understanding.data ?? undefined;
@@ -211,6 +218,11 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   const projectChanged = async () => {
     onActivityChange();
     await corrected();
+  };
+  const decisionSaved = async () => {
+    await projectChanged();
+    // In one column the decisions are far below the form.
+    setTimeout(() => document.getElementById("overview-decisions")?.closest("section")?.scrollIntoView?.({ block: "nearest" }), 0);
   };
   const loaded = understanding.data !== undefined;
   const active = project.status === "active";
@@ -223,82 +235,96 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   // Both come from the same place; whichever is here first will do.
   const last = data?.lastArtifact ?? progress.data?.project.last;
   const objective = savedValue(context.data, "objective").trim();
+  // Hold the right column until what goes in it is known, so the page doesn't change width and back.
+  // A project that had none keeps its one column.
+  const unknown = [understanding, progress].some((resource) => resource.loading && resource.data === undefined);
+  const rail = useRef<HTMLDivElement>(null);
+  const hadRail = useRef(true);
+  useEffect(() => {
+    if (!unknown) hadRail.current = Boolean(rail.current?.querySelector(":scope > .home-block"));
+  });
 
   return (
     <div className="project-overview">
-      <ProjectAsk projectId={project.id} name={project.name} />
+      <div className="overview-main">
+        <ProjectAsk projectId={project.id} name={project.name} />
 
-      <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
-        {/* Above what loads, so the buttons never move. */}
-        <div className="overview-leftoff-head">
-          <div>
-            <h2 id="overview-leftoff-title">Where you left off</h2>
-            {lastActive && <small>Last active {relativeSeconds(lastActive, now)}</small>}
+        <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
+          {/* Above what loads, so the buttons never move. */}
+          <div className="overview-leftoff-head">
+            <div>
+              <h2 id="overview-leftoff-title">Where you left off</h2>
+              {lastActive && <small>Last active {relativeSeconds(lastActive, now)}</small>}
+            </div>
+            <div className="overview-actions">
+              <Button size="sm" variant={briefOpen ? "secondary" : "primary"} icon={<Copy size={15} />} aria-expanded={briefOpen} onClick={() => setBriefOpen((open) => !open)}>Prepare an AI brief</Button>
+              {/* Project memory takes entries for active projects only. Pressing it again keeps what was typed. */}
+              {active && <Button ref={decide} size="sm" variant="secondary" icon={<Plus size={15} />} aria-expanded={deciding} onClick={() => setDeciding(true)}>Add decision</Button>}
+              <a className="overview-action" href={projectHref(project.id, "history")}><History size={15} aria-hidden="true" /> View history</a>
+              <a className="overview-action" href={searchHref({ projectId: project.id })}><Search size={15} aria-hidden="true" /> Search this project</a>
+            </div>
           </div>
-          <div className="overview-actions">
-            <Button size="sm" variant={briefOpen ? "secondary" : "primary"} icon={<Copy size={15} />} aria-expanded={briefOpen} onClick={() => setBriefOpen((open) => !open)}>Prepare an AI brief</Button>
-            <a className="overview-action" href={projectHref(project.id, "history")}><History size={15} aria-hidden="true" /> View history</a>
-            <a className="overview-action" href={searchHref({ projectId: project.id })}><Search size={15} aria-hidden="true" /> Search this project</a>
-          </div>
-        </div>
-        {briefOpen && <ProjectBriefPanel projectId={project.id} name={project.name} revision={revision} onClose={() => setBriefOpen(false)} />}
-        {understanding.loading && !loaded && <p className="overview-quiet" role="status">Reading this project's recent work…</p>}
-        {understanding.error && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
-        {last ? <LastWork last={last} periodStart={progress.data?.period.start} />
-          : loaded && <p className="overview-quiet">{data?.recap?.text ?? (active ? "Memoprism has no window, page or file to go back to yet. It fills in as you work on this project." : "No recent work to show.")}</p>}
-        {objective && (
-          <p className="overview-objective-line">
-            <span title={objective}>Objective: {objective}</span>
-            <a className="now-link" href={projectHref(project.id, "context")} aria-label="Edit objective">Edit</a>
-          </p>
-        )}
-      </section>
+          {active && deciding && <AddDecision projectId={project.id} onSaved={decisionSaved} onClose={closeDecision} />}
+          {briefOpen && <ProjectBriefPanel projectId={project.id} name={project.name} revision={revision} onClose={() => setBriefOpen(false)} />}
+          {understanding.loading && !loaded && <p className="overview-quiet" role="status">Reading this project's recent work…</p>}
+          {understanding.error && <p className="now-error" role="alert">Couldn't load what Memoprism understands: {understanding.error} <Button variant="secondary" size="sm" onClick={() => void understanding.reload()}>Try again</Button></p>}
+          {last ? <LastWork last={last} periodStart={progress.data?.period.start} />
+            : loaded && <p className="overview-quiet">{data?.recap?.text ?? (active ? "Memoprism has no window, page or file to go back to yet. It fills in as you work on this project." : "No recent work to show.")}</p>}
+          {objective && (
+            <p className="overview-objective-line">
+              <span title={objective}>Objective: {objective}</span>
+              <a className="now-link" href={projectHref(project.id, "context")} aria-label="Edit objective">Edit</a>
+            </p>
+          )}
+        </section>
 
-      {/* Now's Review link leads here, so the question is near the top. */}
-      {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} paused={Boolean(progress.failure)} onChanged={corrected} />}
+        {/* Now's Review link leads here, so the question is near the top. */}
+        {progress.data && <ReviewQueue reviews={progress.data.reviews} decisions={progress.data.decisions} paused={Boolean(progress.failure)} onChanged={corrected} />}
 
-      <ProjectProgress project={project} progress={progress} onChanged={projectChanged} />
+        <ProjectProgress project={project} progress={progress} onChanged={projectChanged} />
 
-      <Section id="overview-work" title="Recent work and resources">
-        {sessions.length > 0 && (
-          <div className="overview-part">
-            <h3>Recent sessions</h3>
-            <ShowMore className="home-trail" items={sessions} limit={CLAIM_LIMIT} render={(item) => <SessionItem key={`${item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
-          </div>
-        )}
-        {data && data.resources.length > 0 && (
-          <div className="overview-part">
-            <h3>Resources</h3>
-            <ShowMore className="overview-resources" items={data.resources} limit={RESOURCE_LIMIT} render={(resource) => <ResourceItem key={`${resource.kind}-${resource.url ?? resource.detail ?? resource.label}`} resource={resource} now={now} />} />
-          </div>
-        )}
-        <ImportedLists projectId={project.id} detail={progress.data} outdated={Boolean(progress.failure)} onChanged={projectChanged} />
-        {active && (
-          <ProjectDiscoveries project={project} data={understanding.data} refreshing={understanding.loading} onRefresh={reload} onChanged={projectChanged} />
-        )}
-        {visible && active && <ProjectSources projectId={project.id} data={understanding.data} onChanged={projectChanged} />}
-      </Section>
-
-      {confirmed.length > 0 && (
-        <Section id="overview-confirmed" title="Confirmed progress">
-          <ShowMore className="fact-lines" items={confirmed} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
+        <Section id="overview-work" title="Recent work and resources">
+          {sessions.length > 0 && (
+            <div className="overview-part">
+              <h3>Recent sessions</h3>
+              <ShowMore className="home-trail" items={sessions} limit={CLAIM_LIMIT} render={(item) => <SessionItem key={`${item.sessionId ?? item.text}-${item.at}`} item={item} now={now} />} />
+            </div>
+          )}
+          {data && data.resources.length > 0 && (
+            <div className="overview-part">
+              <h3>Resources</h3>
+              <ShowMore className="overview-resources" items={data.resources} limit={RESOURCE_LIMIT} render={(resource) => <ResourceItem key={`${resource.kind}-${resource.url ?? resource.detail ?? resource.label}`} resource={resource} now={now} />} />
+            </div>
+          )}
+          <ImportedLists projectId={project.id} detail={progress.data} outdated={Boolean(progress.failure)} onChanged={projectChanged} />
+          {active && (
+            <ProjectDiscoveries project={project} data={understanding.data} refreshing={understanding.loading} onRefresh={reload} onChanged={projectChanged} />
+          )}
+          {visible && active && <ProjectSources projectId={project.id} data={understanding.data} onChanged={projectChanged} />}
         </Section>
-      )}
 
-      {reported.length > 0 && (
-        <Section id="overview-reported" title="Reported and recorded">
-          <ShowMore className="fact-lines" items={reported} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
-        </Section>
-      )}
+        {confirmed.length > 0 && (
+          <Section id="overview-confirmed" title="Confirmed progress">
+            <ShowMore className="fact-lines" items={confirmed} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
+          </Section>
+        )}
 
-      <PendingWork project={project} understanding={data} listed={progress.failure ? undefined : progress.data?.open ?? []} failed={Boolean(understanding.error) && !loaded} onChanged={corrected} />
+        {reported.length > 0 && (
+          <Section id="overview-reported" title="Reported and recorded">
+            <ShowMore className="fact-lines" items={reported} limit={CLAIM_LIMIT} render={(fact) => <Outcome key={`${fact.at}-${fact.text}`} fact={fact} />} />
+          </Section>
+        )}
+      </div>
 
-      {data && data.decisions.length > 0 && (
-        <Section id="overview-decisions" title="Recent decisions">
-          <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
-        </Section>
-      )}
+      <div ref={rail} className={`overview-rail${unknown && hadRail.current ? " is-held" : ""}`}>
+        <PendingWork project={project} understanding={data} listed={progress.failure ? undefined : progress.data?.open ?? []} failed={Boolean(understanding.failure) && !loaded} onChanged={corrected} />
 
+        {data && data.decisions.length > 0 && (
+          <Section id="overview-decisions" title="Recent decisions">
+            <ShowMore className="decision-cards" items={data.decisions} limit={CLAIM_LIMIT} render={(item) => <DecisionCard key={item.id} item={item} onChanged={corrected} />} />
+          </Section>
+        )}
+      </div>
     </div>
   );
 }
@@ -360,6 +386,7 @@ function PendingWork({ project, understanding, listed, failed, onChanged }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim()) return;
+    const first = remembered.length + more.length === 0;
     setBusy(true);
     setError("");
     try {
@@ -367,6 +394,8 @@ function PendingWork({ project, understanding, listed, failed, onChanged }: {
       setText("");
       setAdding(false);
       await onChanged();
+      // The first item can open the right column, which starts above what is on screen.
+      if (first) setTimeout(() => document.getElementById("overview-pending")?.closest("section")?.scrollIntoView?.({ block: "nearest" }), 0);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
