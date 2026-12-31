@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { requestAskFocus } from "./NowPage";
 import App from "../App";
+import { licenseApi } from "../components/AccountAccess";
 import { clearResourceCache } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { mockAgentReports, mockBrowsers, mockContextOverview, mockDashboard, mockPredictionDashboard, mockProfile, mockSettings } from "../lib/mockData";
+import { FORGET_FACT_EVENT } from "../lib/privacyEvents";
 import type { AgentProjectReport, CaptureState, ChatRunResult, McpClient, McpOverview, ProjectMemory, ProjectMemoryItem, ProjectRecord, ProjectsProgress, WorkSearchResult } from "../types";
 
 const clone = <T,>(value: T): T => structuredClone(value);
@@ -542,6 +544,24 @@ describe("Now: recently remembered", () => {
 
     expect(screen.queryByRole("heading", { name: "Recently remembered" })).not.toBeInTheDocument();
   });
+
+  it("holds its place while it reloads, and gives it up once there is nothing to show", async () => {
+    vi.spyOn(api, "listProjects").mockResolvedValue([project("atlas", "Atlas")]);
+    vi.spyOn(api, "agentReports").mockResolvedValue([]);
+    const load = vi.spyOn(api, "projectMemory").mockResolvedValue([memoryFor("Atlas", [memoryItem({})])]);
+    const { container } = await renderNow();
+    await screen.findByRole("heading", { level: 2, name: "Recently remembered" });
+
+    let finish!: (memory: ProjectMemory[]) => void;
+    load.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    act(() => clearResourceCache(FORGET_FACT_EVENT));
+
+    expect(screen.queryByRole("heading", { level: 2, name: "Recently remembered" })).not.toBeInTheDocument();
+    expect(container.querySelector(".home-pair")).toBeEmptyDOMElement();
+
+    await act(async () => finish([]));
+    await waitFor(() => expect(container.querySelector(".home-pair")).toBeNull());
+  });
 });
 
 describe("Now without the on-device model", () => {
@@ -549,6 +569,7 @@ describe("Now without the on-device model", () => {
 
   it("shows only stored headlines, never a made-up summary, and still searches", async () => {
     (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.spyOn(licenseApi, "status").mockResolvedValue({ active: true, expiresAt: null, email: null });
     vi.spyOn(api, "captureState").mockResolvedValue({ state: "capturing", inExcludedWindow: false, label: "Capturing" });
     vi.spyOn(api, "listProjects").mockResolvedValue([
       project("p-1", "Atlas", { lastActiveAt: nowSeconds() - 120 }),

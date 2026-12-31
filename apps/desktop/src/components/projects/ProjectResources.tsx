@@ -329,8 +329,8 @@ function ResourceRow({ resource, onChanged, onOpen }: { resource: ProjectResourc
 }
 
 /** The Context tab's "Knowledge and resources": attach, share, pin, view, refresh, rename and remove. */
-export function ProjectResources({ projectId }: { projectId: string }) {
-  const resources = useResource(() => api.listProjectResources(projectId), [projectId], undefined, { dropWithdrawn: true });
+export function ProjectResources({ projectId, revision = 0 }: { projectId: string; revision?: number }) {
+  const resources = useResource(() => api.listProjectResources(projectId), [projectId, revision], undefined, { dropWithdrawn: true });
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const reload = () => void resources.refresh();
   useWithdrawn(() => setDialog((open) => (open?.type === "view" ? null : open)));

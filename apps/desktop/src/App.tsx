@@ -100,6 +100,7 @@ import { discardUnsavedChanges, hasUnsavedChanges, isProjectRoute, parseActivity
 import { commitDetails, editorFilePath, makeThreadContext } from "./lib/activityDetails";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AppStatusProvider, useAppStatus } from "./state/AppStatus";
+import { AccountAccess, AccountSettings } from "./components/AccountAccess";
 import type {
   ActivityEvent,
   BrowserProfile,
@@ -147,6 +148,10 @@ const ACTIVITY_PAGE_SIZE = 100;
 const TIMELINE_REFRESH_MS = 30_000;
 
 function App() {
+  return <AccountAccess><ActivatedApp /></AccountAccess>;
+}
+
+function ActivatedApp() {
   const [setupComplete, setSetupComplete] = useState(
     () => localStorage.getItem("memoprism.setup-complete") === "true",
   );
@@ -899,11 +904,11 @@ function ActivityPage({ at }: { at?: string }) {
           <ResourceState {...summary}>
             {(data) => (
               <>
-              <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               <div className="usage-cards">
                 <UsageBars kind="app" title="Application attention" subtitle="Total time each app was in front, and its share of all app time" items={data.appUsage} />
                 <UsageBars kind="site" title="Web attention" subtitle="Share of the time spent on websites, including imported browser history" items={data.siteUsage} />
               </div>
+              <SuggestionSection recommendations={data.recommendations} insights={data.insights} />
               </>
             )}
           </ResourceState>
@@ -1415,6 +1420,7 @@ function SettingsPage() {
             </SettingsGroup>
 
             <SettingsGroup id="advanced">
+              <AccountSettings />
               <ModelStatusPanel />
               <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 

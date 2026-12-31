@@ -4697,6 +4697,81 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_decision_reaches_the_overview_and_brief_beside_a_reported_one() {
+        let db = database(&["Ledger API"]);
+        memory_store::add_user_item_with(
+            &db,
+            "Ledger API",
+            MemoryKind::Decision,
+            "Host the ledger on Render",
+            &memory_store::DecisionWords {
+                reason: Some("Fixed monthly price".into()),
+                ruled_out: None,
+            },
+            NOW - 2 * HOUR,
+        )
+        .unwrap();
+        report(
+            &db,
+            "Ledger API",
+            AgentReport {
+                decisions: vec!["Round invoices to cents".into()],
+                ..Default::default()
+            },
+            "decision-1",
+            NOW - HOUR,
+        );
+        let understanding = understand(&db, "Ledger API", Purpose::Ui);
+        let decisions = understanding
+            .decisions
+            .iter()
+            .map(|item| {
+                (
+                    item.text.as_str(),
+                    item.provenance,
+                    item.reason.as_deref(),
+                    item.source_agent_name.as_deref(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decisions,
+            [
+                (
+                    "Host the ledger on Render",
+                    Provenance::UserConfirmed,
+                    Some("Fixed monthly price"),
+                    None
+                ),
+                (
+                    "Round invoices to cents",
+                    Provenance::AgentReported,
+                    None,
+                    Some("Claude Code")
+                ),
+            ]
+        );
+        let understanding = understand(&db, "Ledger API", Purpose::Brief);
+        let brief = |section: &str| {
+            render_brief(&understanding, Some(&[section.to_string()]), 8_000).markdown
+        };
+        let with = brief("decisions");
+        assert!(
+            with.contains("- [confirmed] Host the ledger on Render (reason: Fixed monthly price)"),
+            "{with}"
+        );
+        assert!(
+            with.contains("- [reported by Claude Code] Round invoices to cents"),
+            "{with}"
+        );
+        for section in ["project", "current_work", "outstanding", "resources"] {
+            let without = brief(section);
+            assert!(!without.contains("Render"), "{section}: {without}");
+            assert!(!without.contains("Round invoices"), "{section}: {without}");
+        }
+    }
+
+    #[test]
     fn agent_context_sees_only_the_agents_allowed_projects() {
         let db = busy();
         let rules = rules(&db);

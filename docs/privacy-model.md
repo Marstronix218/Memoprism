@@ -329,7 +329,7 @@ them.
   instructions.
 - **Links are never fetched.** A link is stored as an address; Memoprism does
   not download or preview it.
-- **Project source imports are explicit.** In **Overview → Import a source**,
+- **Project source imports are explicit.** In **About → Import a copy**,
   you can ask macOS to read one message selected in Apple Mail. This requires
   Automation permission for Mail. Memoprism requests its sender, subject,
   date and message text only when you click the button. It never scans the
@@ -396,7 +396,10 @@ them.
 
 | Activity | Data handling |
 | --- | --- |
-| Model setup | Starts automatically at launch whenever the model is missing or incomplete, and is disclosed on the first setup screen. HTTPS download from the pinned model repository and allowed CDN redirects. File size and SHA-256 are verified. No activity is included. |
+| Beta activation | Only when you sign in, the app sends your email and email code, or a one-use website activation code, with a random installation ID to `https://memoprism.com/api/license`. Google sign-in opens the system browser and shares the Google account identity with Supabase and the website. The app receives the signed license through the one-use activation code. Supabase Auth stores the email and account ID, generates codes and verifies sign-ins. Resend delivers codes. Private Vercel storage holds application details, code verification and rate-limit metadata, activation time and installation IDs. No activity, prompts, hardware serial or model data are sent. Request removal at https://memoprism.com/beta?withdraw=1. |
+| Offline access | The Mac stores the installation ID and signed license including email and dates in its app data folder. The license is checked locally. It lasts 14 days from first activation across all installations. Archiving an invitation blocks new sign-ins and activations. Already-issued licenses continue through expiry. |
+| Model setup | Starts automatically at activated launch whenever the model is missing or incomplete, and is disclosed on the first setup screen. HTTPS download from the pinned model repository and allowed CDN redirects. File size and SHA-256 are verified. No activity is included. |
+| Local export | A user-requested SQLite copy in Downloads/Memoprism exports includes sensitive local data. Keep it private. Clearing activity leaves exported copies and the installation license in place. Removing the app data directory also removes the license. |
 | Profiles, chat, prediction and discovery | The bundled llama.cpp server receives locally selected context over a Unix socket. No remote inference provider is contacted. |
 | Chrome companion | Authenticated local Native Messaging/Unix socket, or development-only loopback HTTP when explicitly enabled. |
 | Connecting an agent | Local stdio MCP helper forwards requests over the app's owner-only Unix socket. No MCP HTTP listener, tunnel or relay. |

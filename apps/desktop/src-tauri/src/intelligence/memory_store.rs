@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
+    private_addresses,
     sessions::StoredSession,
     summary::{
         display_headline, has_failure_marker, significant_tokens, subject_tokens, Certainty,
@@ -1917,7 +1918,8 @@ pub(crate) fn apply_user_action(
                 untombstone(&tx, &item.project_key, item.kind, &item.dedupe_key)?;
             }
             UserAction::Edit(text) => {
-                let text = user_text(&text, &rules)?;
+                let typed = text;
+                let text = user_text(&typed, &rules)?;
                 let key = dedupe_key(&text);
                 let taken: Option<String> = tx
                     .query_row(
@@ -1943,6 +1945,16 @@ pub(crate) fn apply_user_action(
                        source_agent_name=NULL,updated_at=?5 WHERE id=?1",
                     params![item.id, text, key, reopened_status(&item), now],
                 )?;
+                if item.kind == MemoryKind::Decision {
+                    private_addresses::keep(
+                        &tx,
+                        private_addresses::Owner::Item,
+                        &item.id,
+                        "text",
+                        &typed,
+                        &text,
+                    )?;
+                }
                 if item.is_unclaimed() {
                     drop_guess(&tx, &item.id)?;
                 }
@@ -2029,7 +2041,8 @@ pub(crate) fn add_user_item_with(
 ) -> AppResult<MemoryItem> {
     let keys = resolve_project(db, project)?;
     let rules = Exclusions::from_settings(&db.settings()?);
-    let text = user_text(text, &rules)?;
+    let typed = text;
+    let text = user_text(typed, &rules)?;
     let id = {
         let mut conn = db.conn();
         let tx = conn.transaction()?;
@@ -2059,6 +2072,22 @@ pub(crate) fn add_user_item_with(
             AppError::InvalidInput("There is nothing to remember in that text.".into())
         })?;
         if kind == MemoryKind::Decision {
+            // Said before in other words, it keeps the stored ones.
+            let stored: String = tx.query_row(
+                "SELECT text FROM project_memory_items WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )?;
+            if stored == text {
+                private_addresses::keep(
+                    &tx,
+                    private_addresses::Owner::Item,
+                    &id,
+                    "text",
+                    typed,
+                    &text,
+                )?;
+            }
             explain(&tx, &id, words, &rules)?;
         }
         tx.commit()?;
@@ -2089,6 +2118,14 @@ fn explain(
             "" => None,
             value => Some(user_text(value, rules)?),
         };
+        private_addresses::keep(
+            conn,
+            private_addresses::Owner::Item,
+            id,
+            column,
+            value,
+            text.as_deref().unwrap_or(""),
+        )?;
         conn.execute(
             &format!(
                 "INSERT INTO project_decision_details(item_id,{column}) VALUES(?1,?2)
@@ -2156,7 +2193,8 @@ pub(crate) fn change_decision(
     now: i64,
 ) -> AppResult<MemoryItem> {
     let rules = Exclusions::from_settings(&db.settings()?);
-    let text = user_text(text, &rules)?;
+    let typed = text;
+    let text = user_text(typed, &rules)?;
     let key = dedupe_key(&text);
     let id = {
         let mut conn = db.conn();
@@ -2199,6 +2237,7 @@ pub(crate) fn change_decision(
                     "DELETE FROM project_decision_details WHERE item_id=?1",
                     [&id],
                 )?;
+                private_addresses::forget(&tx, private_addresses::Owner::Item, &id)?;
                 id
             }
             None => {
@@ -2212,6 +2251,14 @@ pub(crate) fn change_decision(
                 id
             }
         };
+        private_addresses::keep(
+            &tx,
+            private_addresses::Owner::Item,
+            &id,
+            "text",
+            typed,
+            &text,
+        )?;
         explain(&tx, &id, words, &rules)?;
         // The user held the old one, whoever wrote it down first, so it stays
         // as their history when the activity behind it expires.
@@ -3419,6 +3466,41 @@ mod tests {
         settings.excluded_domains = vec!["postgres.example".into()];
         db.save_settings(&settings).unwrap();
         assert!(item_by_id(&db, &item.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn saving_a_decision_again_keeps_the_details_left_out_and_other_decisions() {
+        let db = database();
+        let save = |text: &str, words: &DecisionWords, at: i64| {
+            add_user_item_with(&db, "Memoprism", MemoryKind::Decision, text, words, at).unwrap()
+        };
+        let first = save(
+            "Store sessions in SQLite",
+            &words("One file to back up", "Postgres"),
+            MON,
+        );
+        let only_reason = DecisionWords {
+            reason: Some("Nothing to run".into()),
+            ruled_out: None,
+        };
+        let again = save("Store sessions in SQLite", &only_reason, MON + 1);
+        assert_eq!(again.id, first.id);
+        assert_eq!(again.reason.as_deref(), Some("Nothing to run"));
+        assert_eq!(again.ruled_out.as_deref(), Some("Postgres"));
+        let again = save(
+            "Store sessions in SQLite",
+            &DecisionWords::default(),
+            MON + 2,
+        );
+        assert_eq!(again.reason.as_deref(), Some("Nothing to run"));
+        // Another subject leaves it alone; the same subject replaces it.
+        let other = save("Ship the updater with Sparkle", &only_reason, MON + 3);
+        assert_eq!(reload(&db, &first).status, "current");
+        let changed = save("Store sessions in Postgres", &only_reason, MON + 4);
+        let first = reload(&db, &first);
+        assert_eq!(first.status, "superseded");
+        assert_eq!(first.superseded_by.as_deref(), Some(changed.id.as_str()));
+        assert_eq!(reload(&db, &other).status, "current");
     }
 
     #[test]

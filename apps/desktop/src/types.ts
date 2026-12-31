@@ -404,6 +404,8 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   createdAt: string;
+  /** The address behind each stand-in ("email-address-3") in `content`. Kept apart, because `content` goes back to the model with a follow-up. */
+  addresses?: Record<string, string>;
 }
 
 export interface ThreadContextEvent {

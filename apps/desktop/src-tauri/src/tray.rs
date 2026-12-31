@@ -155,6 +155,11 @@ pub fn hide_window(app: &AppHandle) {
 /// Applies "1h", "tomorrow", "indefinite" or "resume", then refreshes the
 /// menu and notifies the UI.
 pub fn change_pause(app: &AppHandle, db: &Database, request: &str) -> AppResult<CaptureState> {
+    if !crate::license::active() {
+        return Err(AppError::InvalidInput(
+            "Sign in to activate beta access before changing capture.".into(),
+        ));
+    }
     apply_pause_request(db, request)?;
     Ok(refresh(app))
 }
@@ -179,6 +184,14 @@ pub(crate) fn apply_pause_request(db: &Database, request: &str) -> AppResult<()>
 
 /// Current capture state. Moves an expired pause into history first.
 pub fn current_state(db: &Database) -> AppResult<CaptureState> {
+    if !crate::license::active() {
+        return Ok(CaptureState {
+            state: "off",
+            paused_until: None,
+            in_excluded_window: false,
+            label: "Sign in to activate beta access".into(),
+        });
+    }
     let now = Utc::now().timestamp();
     let expired = db
         .settings()?

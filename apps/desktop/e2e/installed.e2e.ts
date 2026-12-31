@@ -1,8 +1,9 @@
 /**
- * The app people download, not the test copy: it opens, saves, survives a test
- * run beside it, closes and opens again. It uses the real home folder, exactly
- * as it would after an install, so it runs only on a Mac that is thrown away
- * afterwards (GitHub's), never on someone's own.
+ * The app people download, not the test copy, before its beta is activated: it
+ * opens, stays locked, survives a test run beside it, closes and opens again.
+ * It has no signed license, so the activated app is not covered here. It uses
+ * the real home folder, exactly as it would after an install, so it runs only
+ * on a Mac that is thrown away afterwards (GitHub's), never on someone's own.
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -100,7 +101,7 @@ test("the app people download has no test server in it", { skip }, () => {
   assert.ok(!readFileSync(inside("MacOS/memoprism-desktop")).includes(marker), "and not in the app people download");
 });
 
-test("the app people download opens, saves, closes, and is not disturbed by a test run", { skip }, async () => {
+test("the app people download opens, stays locked until activated, closes, and is not disturbed by a test run", { skip }, async () => {
   let pid = await open();
   assert.equal(run("/usr/sbin/lsof", "-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN"), "", "it listens on no network port");
   try {
@@ -109,11 +110,17 @@ test("the app people download opens, saves, closes, and is not disturbed by a te
     console.log("This Mac does not allow pictures of the whole screen.");
   }
 
-  // It refuses an AI app nobody approved, and writes that down.
-  assert.match(await askAsUnknownApp(), /"isError":true/);
-  const audit = () => query("SELECT tool, decision, reported_name FROM mcp_audit WHERE tool='get_profile'");
-  const saved = await until("the refusal to be saved", () => audit().length === 1 && audit());
-  assert.equal(saved[0].reported_name, "release-check");
+  // Until it is activated it answers no AI app and records nothing.
+  const recorded = () => ({ activity: query("SELECT * FROM activity_events"), agents: query("SELECT * FROM mcp_audit") });
+  const locked = async () => {
+    const answer = await askAsUnknownApp();
+    assert.match(answer, /"isError":true/);
+    assert.match(answer, /Memoprism isn't running on this Mac/, "nothing in the app answers");
+    assert.ok(!existsSync(join(REAL_DATA, "mcp.sock")), "it opened no door for AI apps");
+    assert.ok(!existsSync(join(REAL_DATA, "beta.license")), "it is not activated");
+    assert.deepEqual(recorded(), { activity: [], agents: [] }, "it recorded nothing");
+  };
+  await locked();
 
   // A test copy starts, changes and deletes its own data, and quits beside it.
   const settings = () => query("SELECT value FROM settings WHERE key='settings'");
@@ -132,12 +139,13 @@ test("the app people download opens, saves, closes, and is not disturbed by a te
     mac.remove();
   }
   assert.deepEqual(processes(), [pid], "the installed app keeps running");
-  assert.deepEqual(audit(), saved, "its record is untouched");
-  assert.deepEqual({ settings: settings(), traces: traces() }, before, "so are its settings, and the test copy left nothing behind");
+  assert.deepEqual({ settings: settings(), traces: traces() }, before, "its settings are untouched, and the test copy left nothing behind");
+  await locked();
 
   await close(pid);
   assert.deepEqual(query("PRAGMA integrity_check"), [{ integrity_check: "ok" }]);
   pid = await open();
-  assert.deepEqual(audit(), saved, "what it saved is still there after opening it again");
+  assert.deepEqual(settings(), before.settings, "its settings are still there after opening it again");
+  await locked();
   await close(pid);
 });

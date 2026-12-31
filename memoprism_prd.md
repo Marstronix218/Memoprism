@@ -68,9 +68,9 @@ The following table sets the boundary of the MVP. Items marked out of scope are 
 | In-app work-continuity and behavioral recommendations (suggestions in Activity → Attention) | Autonomous actions taken on the user's behalf |
 | Activity insights and topical/media summaries | Medical, mental-health, or productivity diagnosis |
 | Selection of one or more Chrome profiles during onboarding | Automatic ingestion from Chrome profiles the user did not select |
-| Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Memoprism-hosted proxy, billing, or user accounts |
+| Local downloaded model with integrity verification, and scoped MCP access | Remote model provider keys, Memoprism-hosted proxy, billing, or cloud activity accounts |
 | User view + edit + delete of profile | Interruptive background notifications or coaching |
-| Single device, single user | Multi-device sync; cloud accounts |
+| Single device, single user | Multi-device activity sync |
 | Chrome profile selection and local history bootstrap | Optional Chrome extension for active-tab URL, title, and duration |
 
 **Note on recommendations and notifications.** Contextual next-step and behavioral recommendations are included inside the activity dashboard and local context UI. These may suggest continuing a project, following up on research, changing focus, or taking a break after a long uninterrupted session. Background, push, or interruptive nudges remain explicitly excluded from the MVP. Guidance must be optional, non-judgmental, grounded in visible evidence, and easy to dismiss or disable.
@@ -344,7 +344,10 @@ The editable generated profile and preserved user corrections remain available b
 
 SQLite is the beta's embedded local database. It stores activity events, browser-profile source metadata, profile versions, authoritative user corrections, provenance metadata, recommendations, settings that are not secrets, and retention state. Schema changes must use versioned migrations.
 
-The beta uses no hosted backend, account system or sync service.
+The private beta uses email-code accounts for invitations and activation only.
+The first Mac activation starts 14 days of offline access with a signed
+installation license. Expiry stops collection and inference and leaves
+export and deletion available. No activity or model context is synced.
 
 ---
 
@@ -512,6 +515,6 @@ The earlier autonomous execution system is retired. Activity-derived workflow mi
 | MCP-10 | Drop legacy action execution tables with pre-migration backup and preserve workflow and goal review data. | Must |
 | BETA-1 | Display a Beta badge and provide Feedback through a mail draft. | Must |
 | BETA-2 | Crash and usage reporting are opt-in and off by default. Crash records and usage counts remain local, contain no titles, URLs or paths in reports, and are reviewed before the user opens a mail draft. | Must |
-| BETA-3 | No automatic reporting uploads, pricing, paywall or subscription code. | Must |
+| BETA-3 | No automatic reporting uploads, pricing, payment collection or subscription code. Beta activation is free. | Must |
 
 The detailed behavior and threat boundaries are documented in [MCP consent](docs/autonomous-agent.md), [privacy](docs/privacy-model.md), and [threat model](docs/threat-model.md). Validation requires the complete Rust and frontend/extension checks plus native smoke verification.

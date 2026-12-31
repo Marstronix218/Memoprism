@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import { ProjectSources } from "./ProjectSources";
@@ -12,6 +12,15 @@ function open() {
 }
 
 describe("project source suggestions", () => {
+  it("takes no room while loading or without saved text", async () => {
+    const list = vi.spyOn(api, "listProjectResources").mockResolvedValue([]);
+    const { container } = open();
+    expect(container).toBeEmptyDOMElement();
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await act(async () => {});
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it("lets the owner trace lines to a saved private source and explicitly promote an edited decision", async () => {
     const add = vi.spyOn(api, "addProjectMemory");
     const source = await api.addProjectImport(projectId, "Notion · Launch", "Other background.\nDecision: Ship on Tuesday.");

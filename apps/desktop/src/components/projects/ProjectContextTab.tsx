@@ -1,5 +1,5 @@
 import { FileText, Pencil, ScrollText, Share2, Target, type LucideIcon } from "lucide-react";
-import { ReactNode } from "react";
+import { ReactNode, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { TextArea } from "@/components/ui/text-area";
 import { MarkdownMessage } from "../MarkdownMessage";
@@ -7,6 +7,8 @@ import { ProjectMemorySection } from "../ProjectMemory";
 import { relativeSeconds } from "../ProjectMemory";
 import { useResource } from "../../hooks/useResource";
 import type { ProjectContext, ProjectContextField, ProjectRecord } from "../../types";
+import { LongText } from "./LongText";
+import { ProjectImportSection } from "./ProjectImportSection";
 import { ProjectResources } from "./ProjectResources";
 import { type ContextFieldEditor, useContextField } from "./useContextField";
 import "./project-tabs.css";
@@ -105,8 +107,9 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
   const value = editor.saved;
   const headingId = `context-${config.field}-title`;
   const Icon = config.icon;
+  const card = useRef<HTMLElement>(null);
   return (
-    <section className={`context-doc is-${config.field}${value.trim() || editor.editing ? "" : " is-empty"}`} aria-labelledby={headingId}>
+    <section ref={card} className={`context-doc is-${config.field}${value.trim() || editor.editing ? "" : " is-empty"}`} aria-labelledby={headingId}>
       <div className="context-doc-head">
         <span className="context-doc-icon" aria-hidden="true"><Icon size={18} /></span>
         <div>
@@ -121,7 +124,9 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
         <ContextFieldForm editor={editor} label={config.title} hint={config.hint} minRows={config.field === "objective" ? 2 : 8} />
       ) : (
         value.trim()
-          ? <div className="context-field-body">{config.markdown ? <MarkdownMessage>{value}</MarkdownMessage> : <p>{value}</p>}</div>
+          ? config.markdown
+            ? <LongText text={value} card={card}><MarkdownMessage>{value}</MarkdownMessage></LongText>
+            : <div className="context-field-body"><p>{value}</p></div>
           : <p className="context-doc-empty">{config.empty}</p>
       )}
       <footer>
@@ -134,9 +139,9 @@ function ContextFieldSection({ projectId, context, config }: { projectId: string
 
 /**
  * The project's Context tab: what the user wrote (about, objective, instructions),
- * then what Memoprism learned and what agents reported, then attached resources.
+ * then what Memoprism learned and what agents reported, then importing and attached resources.
  */
-export function ProjectContextTab({ project, context, activityRevision }: { project: ProjectRecord; context: ContextResource; activityRevision: number }) {
+export function ProjectContextTab({ project, context, activityRevision, onImported }: { project: ProjectRecord; context: ContextResource; activityRevision: number; onImported: () => void }) {
   return (
     <div className="project-context">
       {context.error && !context.data && (
@@ -148,7 +153,9 @@ export function ProjectContextTab({ project, context, activityRevision }: { proj
 
       <ProjectMemorySection revision={activityRevision} project={{ id: project.id, name: project.name, names: [project.name, ...project.aliases] }} />
 
-      <ProjectResources key={activityRevision} projectId={project.id} />
+      {project.status === "active" && <ProjectImportSection projectId={project.id} onImported={onImported} />}
+
+      <ProjectResources revision={activityRevision} projectId={project.id} />
     </div>
   );
 }

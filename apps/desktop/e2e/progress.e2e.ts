@@ -63,17 +63,20 @@ async function createProject(name: string) {
   await app.browser.$(`//h1[normalize-space(.)=${JSON.stringify(name)}]`).waitForDisplayed();
 }
 
-/** Imports Acme's task list from its page, and comes back to Projects. */
+/** Imports Acme's task list from its About tab, sees it on Overview, and comes back to Projects. */
 async function importPlan(plan: string) {
   await app.browser.$(`${row("Acme")}//a[normalize-space(.)="Acme"]`).click();
-  await app.press("Import a source");
-  await app.press("Task list", "//dialog");
+  await app.browser.$(`//nav[@aria-label="Project sections"]//a[normalize-space(.)="About"]`).click();
+  await app.press("Import a copy");
+  await app.press("Import task list", "//dialog");
   await app.field("List name").setValue("Client plan");
   await app.field("Source text").setValue(plan);
   await app.press("Review tasks", "//dialog");
   await app.see("Client approval of the pricing", "dialog");
   await app.press("Import 2 tasks privately", "//dialog");
   await app.see("Imported 2 tasks from “Client plan” privately.");
+  await app.browser.$(`//a[normalize-space(.)="See the list in Overview"]`).click();
+  await app.see("Client plan", ".imported-lists");
   await app.open("Projects");
 }
 /** The text of Acme's update, as it would be copied. */

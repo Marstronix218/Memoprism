@@ -1044,7 +1044,7 @@ fieldset:disabled { color: var(--text-disabled); }
 .screen-span-body ul { margin: 0; padding-left: var(--space-5); color: var(--text-2); font-size: var(--text-xs); }
 
 /* Now: recent projects under the header, then ask, then where you left off and context for an AI.
-   One reading column; the input is the only raised surface (DESIGN.md · Visual language).
+   One column, two on wide windows (home.css); the input is the only raised surface (DESIGN.md · Visual language).
    While a conversation is open the chat takes the page and the project summary folds away. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .now-page { width: min(920px, 100%); padding-top: var(--space-8); }

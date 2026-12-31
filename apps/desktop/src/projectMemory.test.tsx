@@ -5,6 +5,7 @@ import App from "./App";
 import { MemoryActions, ProjectMemorySection } from "./components/ProjectMemory";
 import { api } from "./lib/api";
 import { mockAgentReports, mockProjectMemory } from "./lib/mockData";
+import type { ProjectMemoryItem } from "./types";
 
 const clone = <T,>(value: T): T => structuredClone(value);
 
@@ -233,5 +234,120 @@ describe("Memory: projects", () => {
     expect(api.projectMemory).toHaveBeenCalledWith("prj_memoprism");
     const reports = screen.getByRole("heading", { level: 2, name: "Updates from AI apps" }).closest("section")!;
     expect(await within(reports).findByText("Moved permission checks to Tauri capabilities.")).toBeInTheDocument();
+  });
+
+  const many = (count: number): ProjectMemoryItem[] => {
+    const base = mockProjectMemory[0].items.find((item) => item.kind === "completed")!;
+    return Array.from({ length: count }, (_, index) => ({ ...base, id: `done-${index}`, text: `Step ${index}`, conflictsWith: null }));
+  };
+  const scoped = { id: "prj_memoprism", name: "Memoprism", names: ["Memoprism", "Memoprism implementation"] };
+  const group = async () => (await screen.findByRole("heading", { name: "Progress and findings" })).parentElement!;
+
+  it("lists a long group's first five items, and closing goes back to that group", async () => {
+    const [entry] = clone(mockProjectMemory);
+    const decision = entry.items.find((item) => item.kind === "decision")!;
+    vi.mocked(api.projectMemory).mockResolvedValue([{ ...entry, items: [decision, ...many(8)] }]);
+    render(<ProjectMemorySection project={scoped} />);
+
+    const progress = await group();
+    expect(within(progress).getAllByRole("listitem")).toHaveLength(5);
+    expect(progress).not.toHaveTextContent("Step 5");
+    const decisions = screen.getByRole("heading", { name: "Decisions" }).parentElement!;
+    expect(within(decisions).queryByRole("button", { name: /^Show/ })).not.toBeInTheDocument();
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    const more = within(progress).getByRole("button", { name: "Show 3 more items" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(more);
+    expect(within(progress).getAllByRole("listitem")).toHaveLength(8);
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(within(progress).getByRole("button", { name: "Show fewer" }));
+    expect(within(progress).getAllByRole("listitem")).toHaveLength(5);
+    expect(scroll.mock.contexts).toEqual([progress]);
+  });
+
+  const texts = (element: HTMLElement) => within(element).getAllByRole("listitem").map((item) => item.querySelector(".memory-text")!.textContent);
+  const memory = (items: ProjectMemoryItem[]) => [{ ...clone(mockProjectMemory[0]), items }];
+  const first = ["Step 0", "Step 1", "Step 2", "Step 3", "Step 4"];
+
+  it("lists progress by date, whatever its kind", async () => {
+    const items = many(6).map((item, index) => ({ ...item, lastSupportedAt: 100 - index }));
+    vi.mocked(api.projectMemory).mockResolvedValue(memory([...items, { ...items[0], id: "new", text: "Fresh finding", kind: "finding", lastSupportedAt: 200 }]));
+    render(<ProjectMemorySection project={scoped} />);
+
+    expect(texts(await group())).toEqual(["Fresh finding", ...first.slice(0, 4)]);
+  });
+
+  it("keeps a later conflicting item in sight, also in a group the user closed", async () => {
+    const items = many(8);
+    const clashing = items.map((item) => (item.id === "done-6" ? { ...item, conflictsWith: "done-0" } : item));
+    vi.mocked(api.projectMemory).mockResolvedValueOnce(memory(items)).mockResolvedValue(memory(clashing));
+    render(<ProjectMemorySection project={scoped} />);
+
+    const progress = await group();
+    fireEvent.click(within(progress).getByRole("button", { name: "Show 3 more items" }));
+    fireEvent.click(within(progress).getByRole("button", { name: "Show fewer" }));
+    // Any correction loads the list again.
+    fireEvent.click(within(progress).getByRole("button", { name: "Correct “Step 0”" }));
+    fireEvent.click(screen.getByRole("button", { name: "That's right" }));
+
+    await waitFor(async () => expect(texts(await group())).toEqual([...first, "Step 6"]));
+    expect(within(await group()).getByRole("button", { name: "Show 2 more items" })).toBeInTheDocument();
+  });
+
+  it.each([["the conflicting item itself", "Step 6"], ["the other item", "Step 0"]])("keeps the rows when a conflict is settled by correcting %s", async (_name, corrected) => {
+    const items = many(8);
+    const clashing = items.map((item) => (item.id === "done-6" ? { ...item, conflictsWith: "done-0" } : item));
+    vi.mocked(api.projectMemory).mockResolvedValueOnce(memory(clashing)).mockResolvedValue(memory(items));
+    render(<ProjectMemorySection project={scoped} />);
+
+    expect(texts(await group())).toEqual([...first, "Step 6"]);
+    fireEvent.click(screen.getByRole("button", { name: `Correct “${corrected}”` }));
+    fireEvent.click(screen.getByRole("button", { name: "That's right" }));
+
+    await waitFor(() => expect(screen.queryByText(/^Conflicts with/)).not.toBeInTheDocument());
+    expect(texts(await group())).toEqual([...first, "Step 6"]);
+  });
+
+  it("opens a group for an item brought back from History below the fold", async () => {
+    const items = many(6);
+    const old = { ...items[0], id: "old", text: "Old finding", lastSupportedAt: 1 };
+    vi.mocked(api.projectMemory).mockResolvedValueOnce(memory([...items, { ...old, status: "disputed" }])).mockResolvedValue(memory([...items, old]));
+    render(<ProjectMemorySection project={scoped} />);
+
+    await group();
+    fireEvent.click(screen.getByRole("button", { name: "Correct “Old finding”", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen", hidden: true }));
+
+    await waitFor(async () => expect(texts(await group())).toContain("Old finding"));
+  });
+
+  it("opens a long group to show what the user just added to it", async () => {
+    // Blockers are stored ahead of questions, however new the question is.
+    const blockers: ProjectMemoryItem[] = many(6).map((item) => ({ ...item, kind: "blocker", status: "open" }));
+    const added: ProjectMemoryItem = { ...blockers[0], id: "added", kind: "open_question", text: "Just added", lastSupportedAt: blockers[0].lastSupportedAt + 1 };
+    vi.mocked(api.projectMemory).mockResolvedValueOnce(memory(blockers)).mockResolvedValue(memory([...blockers, added]));
+    vi.mocked(api.addProjectMemory).mockResolvedValue(added);
+    render(<ProjectMemorySection project={scoped} />);
+
+    await screen.findByRole("heading", { name: "Pending work" });
+    fireEvent.click(screen.getByRole("button", { name: "Add to Memoprism implementation" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "What should Memoprism keep?" }), { target: { value: "Just added" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Just added")).toBeInTheDocument();
+  });
+
+  it("lists the first five reports until asked for more", async () => {
+    const reports = Array.from({ length: 7 }, (_, index) => ({ ...clone(mockAgentReports[0]), id: `report-${index}`, summary: `Report ${index}` }));
+    vi.mocked(api.agentReports).mockResolvedValue(reports);
+    render(<ProjectMemorySection />);
+
+    const section = (await screen.findByRole("heading", { name: "Updates from AI apps" })).closest("section")!;
+    expect(await within(section).findByText("Report 4")).toBeInTheDocument();
+    expect(within(section).queryByText("Report 5")).not.toBeInTheDocument();
+    fireEvent.click(within(section).getByRole("button", { name: "Show 2 more updates" }));
+    expect(within(section).getByText("Report 6")).toBeInTheDocument();
+    fireEvent.click(within(section).getByRole("button", { name: "Show fewer" }));
+    expect(within(section).queryByText("Report 5")).not.toBeInTheDocument();
   });
 });

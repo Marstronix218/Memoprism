@@ -19,7 +19,7 @@
 .home-card { position: relative; border-radius: var(--radius-lg); background: var(--panel); transition: background-color var(--duration-fast) ease; }
 
 /* Now: sections --------------------------------------------------------------- */
-.home-page > .home-block, .home-pair { margin-top: var(--space-8); }
+.now-main > .home-block, .home-pair { margin-top: var(--space-8); }
 .home-block { container: home-block / inline-size; min-width: 0; }
 .home-block-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-3); }
 .home-block-head h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
@@ -29,8 +29,7 @@
 .home-blank-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 
 /* Now: the ask box, clear of whatever is above it */
-.home-page > .now-ask { margin-top: var(--space-10); }
-.home-page > .now-header + .now-ask { margin-top: var(--space-6); }
+.now-main > .now-ask { margin-top: var(--space-6); }
 .home-page .now-ask-form { background: var(--surface-raised); }
 .home-page .now-ask-form:not(:focus-within) { border-color: var(--line-strong); }
 .home-page .now-ask-scope { display: inline-flex; align-items: center; margin: 0; }
@@ -91,9 +90,11 @@
 .home-brief h3 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .home-brief .now-brief-editor { margin-top: var(--space-2); }
 
-/* Now: attention and memory, side by side when both are there and fit --------- */
+/* Now: attention and memory, side by side when both fit; in the wide rail, stacked */
 .home-pair { display: flex; flex-wrap: wrap; gap: var(--space-10) var(--space-8); }
 .home-pair > .home-block { flex: 1 1 340px; }
+/* Still loading: takes no space, but keeps the wide layout's right column. */
+.home-pair:empty { display: none; }
 
 .home-tasks { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .home-task { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--panel); }
@@ -123,6 +124,23 @@
 .home-memo small { display: flex; gap: var(--space-3); margin-top: var(--space-1); color: var(--text-3); font-size: var(--text-xs); }
 .home-memo small a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); text-decoration: underline; text-decoration-color: var(--line-hover); text-underline-offset: 3px; }
 .home-memo small span { flex: none; }
+
+/* Now: wide windows ----------------------------------------------------------
+   Attention and memory move to a right column. With neither, one wider column.
+   The last row takes the spare height, so a tall right column leaves no gaps. */
+@media (min-width: 1420px) {
+  .home-page.now-page { width: min(1120px, 100%); }
+  .home-page.now-page:has(> .home-pair) { display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 26%, 400px); grid-template-rows: auto auto 1fr; column-gap: clamp(var(--space-8), 2.5vw, var(--space-10)); width: min(1440px, 100%); }
+  .home-page:has(> .home-pair) > * { grid-column: 1; align-self: start; }
+  .home-page:has(> .home-pair) > .now-header { grid-column: 1 / -1; margin-bottom: 0; }
+  /* Level with the ask box. */
+  .home-page > .home-pair { grid-column: 2; align-self: start; grid-row: 2 / -1; flex-direction: column; flex-wrap: nowrap; min-width: 0; margin-top: var(--space-6); }
+  .home-pair > .home-block { flex: none; }
+  /* The column is too narrow for text and actions on one line. */
+  .home-pair .home-task { flex-wrap: wrap; row-gap: var(--space-2); }
+  .home-pair .home-task-what { flex-basis: 100%; }
+  .home-pair .home-task-what + * { margin-left: calc(32px + var(--space-3)); }
+}
 
 /* All projects ---------------------------------------------------------------- */
 .projects-page .projects-section { margin-top: var(--space-10); }

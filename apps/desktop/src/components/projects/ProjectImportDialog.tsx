@@ -1,4 +1,4 @@
-import { BookOpen, FileText, FolderOpen, ListChecks, Mail, NotebookPen, type LucideIcon } from "lucide-react";
+import { ClipboardPaste, FileText, ListChecks, Mail } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -7,21 +7,23 @@ import { TextArea } from "@/components/ui/text-area";
 import { TextField } from "@/components/ui/text-field";
 import { api, isDesktopRuntime } from "../../lib/api";
 import { importTable } from "../../lib/importTable";
-import { findHighlights, HIGHLIGHT_LIMIT, IMPORT_LIMIT, readExport, type Highlight, type ImportDraft, type ImportSource } from "../../lib/projectImport";
+import { findHighlights, HIGHLIGHT_LIMIT, IMPORT_LIMIT, readExport, type Highlight, type ImportDraft } from "../../lib/projectImport";
 import { readTasks, type TaskTable } from "../../lib/taskTable";
 import type { ProjectResourceRecord, TaskList } from "../../types";
 import { errorMessage } from "../ui";
 import { TaskImportReview } from "./TaskImportReview";
 import "./project-import.css";
 
-const SOURCES: { name: ImportSource; icon: LucideIcon; hint: string }[] = [
-  { name: "Email", icon: Mail, hint: "Select one message in Apple Mail, choose a downloaded .eml from Gmail, or paste the message below. Attachments stay out." },
-  { name: "Google Drive", icon: FolderOpen, hint: "Choose a Google Docs export (.txt or .md), a Sheets export (.csv or .tsv), or paste the content below." },
-  { name: "Notion", icon: BookOpen, hint: "Export as Markdown & CSV, unzip the download and choose a page or table. You can also paste the text below." },
-  { name: "Meeting notes", icon: NotebookPen, hint: "Choose a text or Markdown file, or paste meeting notes or a transcript below." },
-  { name: "Task list", icon: ListChecks, hint: "Export a table from Linear, Notion, Jira or a spreadsheet (.csv or .tsv), or paste a list below. Memoprism keeps it as a dated copy and never changes the original." },
-];
-const EMPTY = { title: "", text: "" };
+type Mode = "paste" | "file" | "tasks" | "mail";
+const EMPTY: ImportDraft = { title: "", text: "" };
+
+/** Says what the draft is, or what each way in takes. */
+function hintFor(mode: Mode, draft: ImportDraft, native: boolean): string {
+  if (mode === "tasks") return `Paste a table or one task per line${native ? ", or open a .csv, .tsv, .txt or .md file, such as an export from Linear, Notion, Jira or a spreadsheet" : ""}.`;
+  if (draft.from === "Email") return "A copy of the message, without attachments. Edits here don't change the original. Clear the draft to read another.";
+  if (draft.from === "File") return "A copy of the file. Edits here don't change the original. Clear the draft to choose another.";
+  return `Paste an email, notes, a transcript or a table below.${native ? " Or choose a file up to 1 MB: .eml, .txt, .md, .csv or .tsv. Exports from Gmail, Google Docs, Sheets and Notion work in these formats; unzip a Notion export first." : ""}`;
+}
 
 /** A table with a task column, or checkboxes: offered as tasks, still saved as text otherwise. */
 function looksLikeTasks(text: string): boolean {
@@ -40,10 +42,12 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
   onSaved: (resource: ProjectResourceRecord) => void;
   onTasksSaved: (list: TaskList) => void;
 }) {
-  const [source, setSource] = useState(SOURCES[0]);
-  const [drafts, setDrafts] = useState<Partial<Record<ImportSource, ImportDraft>>>({});
-  const draft = drafts[source.name] ?? EMPTY;
-  const setDraft = (value: ImportDraft) => setDrafts((current) => ({ ...current, [source.name]: value }));
+  const native = isDesktopRuntime();
+  const [mode, setMode] = useState<Mode>("paste");
+  const [drafts, setDrafts] = useState<Partial<Record<Mode, ImportDraft>>>({});
+  const draft = drafts[mode] ?? EMPTY;
+  const asTasks = mode === "tasks";
+  const setDraft = (value: ImportDraft, target = mode) => setDrafts((current) => ({ ...current, [target]: value }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [review, setReview] = useState<Highlight[]>();
@@ -54,10 +58,10 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
   const content = full ? draft.text.trim() : highlights.filter((row) => selected.includes(row.line)).map((row) => row.text).join("\n");
   const tooLong = draft.text.length > IMPORT_LIMIT;
   const title = draft.title.trim() || draft.text.match(/^Subject:[ \t]*(.+)$/im)?.[1]?.trim() || draft.text.match(/^# +(.+)$/m)?.[1]?.trim() || "Untitled";
-  const label = Array.from(`${source.name} · ${title}`).slice(0, 200).join("");
-  const hasTable = (source.name === "Google Drive" || source.name === "Notion") && /^[^\n]*\t[^\n]*\n/.test(draft.text);
-
-  const isTaskTable = source.name !== "Task list" && source.name !== "Email" && looksLikeTasks(draft.text);
+  const label = Array.from(`${draft.from ?? "Pasted text"} · ${title}`).slice(0, 200).join("");
+  const isDocument = !asTasks && draft.from !== "Email";
+  const hasTable = isDocument && /^[^\n]*\t[^\n]*\n/.test(draft.text);
+  const isTaskTable = isDocument && looksLikeTasks(draft.text);
 
   const run = async (work: () => Promise<void>) => {
     setError("");
@@ -66,17 +70,28 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  const loadFile = () => run(async () => {
+  const readFile = async (tasks: boolean) => {
     const path = await api.chooseProjectPath(false);
-    if (path) setDraft(readExport(source.name, path, await api.previewProjectImport(path)));
-  });
+    return path ? readExport(path, await api.previewProjectImport(path), tasks) : undefined;
+  };
+  /** Reads only on this click. A draft already there is shown again instead of being replaced. */
+  const choose = (next: Mode, read?: () => Promise<ImportDraft | undefined>) => {
+    setError("");
+    if (!read || drafts[next]?.text) { setMode(next); return; }
+    void run(async () => {
+      const value = await read();
+      if (!value) return;
+      setDraft(value, next);
+      setMode(next);
+    });
+  };
   const reviewTasks = (text: string) => {
     setError("");
     try { setTasks(readTasks(text)); }
     catch (cause) { setError(errorMessage(cause)); }
   };
   const startReview = () => {
-    if (source.name === "Task list") { reviewTasks(draft.text); return; }
+    if (asTasks) { reviewTasks(draft.text); return; }
     const matches = findHighlights(draft.text);
     setFull(!matches.length);
     setSelected(matches.map((row) => row.line));
@@ -88,10 +103,14 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
     onSaved(resource);
   });
 
+  const choice = (value: Mode) => ({ size: "sm", variant: mode === value ? "primary" : "secondary", disabled: busy, "aria-pressed": mode === value }) as const;
+
   if (tasks) return <TaskImportReview projectId={projectId} table={tasks} name={draft.title.trim() || "Task list"} onBack={() => setTasks(undefined)} onClose={onClose} onSaved={onTasksSaved} />;
   return (
-    <Dialog open size="lg" title={review ? "Review import" : "Import a source"} closeLabel="Close import"
-      description="Saved in About. Private by default. Your project search and briefs can use the text you keep."
+    <Dialog open size="lg" title={review ? "Review import" : "Import a copy"} closeLabel="Close import"
+      description={review
+        ? "Saved in About on this Mac. Private by default. Your project search and briefs can use the text you keep."
+        : "A one-time import. Memoprism saves only what you keep, on this Mac. It doesn't connect to or sync with the source, and never changes the original."}
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       footer={<>
         {error && <p className="source-error" role="alert">{error}</p>}
@@ -100,24 +119,24 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
         }}>{review ? "Back" : "Cancel"}</Button>
         {review
           ? <Button variant="primary" disabled={busy || !content} loading={busy} onClick={() => void save()}>Import privately</Button>
-          : <Button variant="primary" disabled={busy || !draft.text.trim() || tooLong} onClick={startReview}>{source.name === "Task list" ? "Review tasks" : "Review import"}</Button>}
+          : <Button variant="primary" disabled={busy || !draft.text.trim() || tooLong} onClick={startReview}>{asTasks ? "Review tasks" : "Review import"}</Button>}
       </>}
     >
       {!review ? (
         <div className="source-import" key="draft">
-          <div className="source-choices" role="group" aria-label="Source">
-            {SOURCES.map((item) => (
-              <Button key={item.name} size="sm" variant={source === item ? "primary" : "secondary"} disabled={busy} aria-pressed={source === item}
-                icon={<item.icon size={15} />} onClick={() => { setSource(item); setError(""); }}>{item.name}</Button>
-            ))}
+          <div className="source-choices" role="group" aria-label="How to import">
+            <Button {...choice("paste")} icon={<ClipboardPaste size={15} />} onClick={() => choose("paste")}>Paste text</Button>
+            {native && <Button {...choice("file")} icon={<FileText size={15} />} onClick={() => choose("file", () => readFile(false))}>Choose file</Button>}
+            <Button {...choice("tasks")} icon={<ListChecks size={15} />} onClick={() => choose("tasks")}>Import task list</Button>
+            {native && <Button {...choice("mail")} icon={<Mail size={15} />} onClick={() => choose("mail", async () => ({ ...await api.previewSelectedMail(), from: "Email" }))}>Read selected email in Apple Mail</Button>}
           </div>
-          <p>{source.hint}</p>
-          {isDesktopRuntime() && !draft.text && (
+          <p>{hintFor(mode, draft, native)}</p>
+          {native && asTasks && !draft.text && (
             <div className="source-choices">
-              {source.name === "Email" && (
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(async () => setDraft(await api.previewSelectedMail()))}>Read selected email in Mail</Button>
-              )}
-              <Button size="sm" variant="secondary" icon={<FileText size={14} />} disabled={busy} onClick={() => void loadFile()}>Choose file…</Button>
+              <Button size="sm" variant="secondary" icon={<FileText size={14} />} disabled={busy} onClick={() => void run(async () => {
+                const value = await readFile(true);
+                if (value) setDraft(value);
+              })}>Open list file</Button>
               <small>Up to 1 MB</small>
             </div>
           )}
@@ -128,13 +147,13 @@ export function ProjectImportDialog({ projectId, onClose, onSaved, onTasksSaved 
             {isTaskTable && <Button size="sm" variant="secondary" icon={<ListChecks size={14} />} disabled={busy} onClick={() => reviewTasks(draft.text)}>Use as a task list</Button>}
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(EMPTY); setError(""); }}>Clear draft</Button>
           </div>}
-          <TextField label={source.name === "Task list" ? "List name" : "Source title"} optional value={draft.title} maxLength={180} disabled={busy}
-            onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={source.name === "Task list" ? "Such as “Client plan”" : "Defaults to the subject, heading or Untitled"} />
+          <TextField label={asTasks ? "List name" : "Source title"} optional value={draft.title} maxLength={180} disabled={busy}
+            onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={asTasks ? "Such as “Client plan”" : "Defaults to the subject, heading or Untitled"} />
           <TextArea label="Source text" value={draft.text} minRows={5} maxRows={9} disabled={busy}
-            placeholder={source.name === "Task list" ? "Paste a table with a header row, or one task per line…" : "Paste or edit the text to review…"}
+            placeholder={asTasks ? "Paste a table with a header row, or one task per line…" : "Paste or edit the text to review…"}
             error={tooLong ? "Keep up to 200,000 characters. Shorten the text before review." : undefined}
             onChange={(event) => { setDraft({ ...draft, text: event.target.value }); setError(""); }}
-            hint={source.name === "Task list" ? "You check names, ids, statuses and due dates before anything is saved." : "Review finds possible decisions, deadlines, actions, blockers and questions on this Mac."} />
+            hint={asTasks ? "You check names, ids, statuses and due dates before anything is saved." : "Review finds possible decisions, deadlines, actions, blockers and questions on this Mac."} />
         </div>
       ) : (
         <div className="source-import" key="review">

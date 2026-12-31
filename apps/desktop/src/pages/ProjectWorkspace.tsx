@@ -48,7 +48,7 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
   const { refresh: refreshContext } = context;
   useEffect(() => onResourceCacheClear((command, landed) => { if (landed && command === "project_memory_action") void refreshContext(); }), [refreshContext]);
   const [visited, setVisited] = useState<Set<ProjectTab>>(() => new Set([tab]));
-  // A review can add references or correct sessions while About and History stay mounted.
+  // A review, an import or a saved decision can change what is listed while About and History stay mounted.
   const [activityRevision, setActivityRevision] = useState(0);
 
   useEffect(() => {
@@ -79,7 +79,7 @@ export function ProjectWorkspace({ projectId, tab }: { projectId: string; tab: P
       {PROJECT_TABS.filter((value) => visited.has(value)).map((value) => (
         <div key={value} className="project-tab-panel" hidden={value !== tab} aria-label={TAB_LABELS[value]} role="region">
           {value === "overview" && <ProjectOverview project={project} context={context} visible={tab === value} onActivityChange={() => setActivityRevision((revision) => revision + 1)} />}
-          {value === "context" && <ProjectContextTab project={project} context={context} activityRevision={activityRevision} />}
+          {value === "context" && <ProjectContextTab project={project} context={context} activityRevision={activityRevision} onImported={() => setActivityRevision((revision) => revision + 1)} />}
           {value === "history" && <ProjectHistoryTab key={activityRevision} project={project} />}
           {value === "agents" && <ProjectAgentsTab project={project} />}
           {value === "workflows" && <ProjectWorkflowsTab project={project} />}

@@ -27,26 +27,72 @@ function review() {
 }
 
 describe("project source imports", () => {
-  it("keeps documents separate when switching sources and lets the user replace a draft", async () => {
-    vi.spyOn(api, "chooseProjectPath").mockResolvedValue("/tmp/Meeting.md");
+  it("names each way to import once, and says it is a one-time local copy", () => {
+    const mail = vi.spyOn(api, "previewSelectedMail");
+    const file = vi.spyOn(api, "chooseProjectPath");
+    open(true);
+    const dialog = screen.getByRole("dialog", { name: "Import a copy" });
+    expect(within(screen.getByRole("group", { name: "How to import" })).getAllByRole("button").map((button) => button.textContent))
+      .toEqual(["Paste text", "Choose file", "Import task list", "Read selected email in Apple Mail"]);
+    expect(dialog).toHaveTextContent("A one-time import. Memoprism saves only what you keep, on this Mac. It doesn't connect to or sync with the source, and never changes the original.");
+    fireEvent.click(screen.getByRole("button", { name: "Import task list" }));
+    for (const name of ["Choose file", "Import task list", "Read selected email in Apple Mail"]) expect(screen.getAllByRole("button", { name })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Open list file" })).toBeEnabled();
+    expect(mail).not.toHaveBeenCalled();
+    expect(file).not.toHaveBeenCalled();
+  });
+
+  it("offers only pasting outside the Mac app", () => {
+    open();
+    expect(within(screen.getByRole("group", { name: "How to import" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["Paste text", "Import task list"]);
+    fireEvent.click(screen.getByRole("button", { name: "Import task list" }));
+    expect(screen.queryByRole("button", { name: "Open list file" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/choose a file|open a/i)).not.toBeInTheDocument();
+  });
+
+  it("opens a task list from a file with its columns, and refuses an email there", async () => {
+    const choose = vi.spyOn(api, "chooseProjectPath").mockResolvedValueOnce("/tmp/mail.eml").mockResolvedValue("/tmp/Plan.csv");
+    vi.spyOn(api, "previewProjectImport").mockResolvedValue(encoded("Task,Status\nDraft,Open"));
+    open(true);
+    fireEvent.click(screen.getByRole("button", { name: "Import task list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open list file" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("An email can't be read as a task list. Use “Choose file” to import it.");
+    fireEvent.click(screen.getByRole("button", { name: "Open list file" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("Task,Status\nDraft,Open"));
+    expect(screen.getByRole("textbox", { name: "List name" })).toHaveValue("Plan");
+    expect(choose).toHaveBeenCalledTimes(2);
+  });
+
+  it("labels an .eml file as email", async () => {
+    vi.spyOn(api, "chooseProjectPath").mockResolvedValue("/tmp/mail.eml");
+    vi.spyOn(api, "previewProjectImport").mockResolvedValue(encoded("Subject: Delivery\r\nFrom: Lin\r\n\r\nPlease check the draft."));
+    open(true);
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Source title" })).toHaveValue("Delivery"));
+    expect(within(review()).getByRole("heading", { name: "Email · Delivery" })).toBeVisible();
+  });
+
+  it("keeps drafts separate when switching, never replaces one unasked, and lets the user clear it", async () => {
+    const choose = vi.spyOn(api, "chooseProjectPath").mockResolvedValue("/tmp/Meeting.md");
     vi.spyOn(api, "previewProjectImport").mockResolvedValue(encoded("# Meeting\nDecision: Keep the date."));
     open(true);
-    fireEvent.click(screen.getByRole("button", { name: "Notion" }));
-    fireEvent.click(screen.getByRole("button", { name: "Choose file…" }));
     const text = screen.getByRole("textbox", { name: "Source text" });
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
     await waitFor(() => expect(text).toHaveValue("# Meeting\nDecision: Keep the date."));
-    fireEvent.click(screen.getByRole("button", { name: "Google Drive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste text" }));
     expect(text).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Choose file…" })).toBeEnabled();
     paste("タスク\t担当者\n見積もり送付\tミカ", "Launch");
     fireEvent.click(screen.getByRole("button", { name: "Use first row as column names" }));
     await waitFor(() => expect(text).toHaveValue("タスク: 見積もり送付 · 担当者: ミカ"));
-    fireEvent.click(screen.getByRole("button", { name: "Notion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
     expect(text).toHaveValue("# Meeting\nDecision: Keep the date.");
+    expect(choose).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Clear draft" }));
     expect(text).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "Source title" })).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Choose file…" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+    await waitFor(() => expect(text).toHaveValue("# Meeting\nDecision: Keep the date."));
+    expect(choose).toHaveBeenCalledTimes(2);
   });
 
   it("reads the selected Mail message only after an explicit click and waits for review before saving", async () => {
@@ -55,7 +101,7 @@ describe("project source imports", () => {
     open(true);
     expect(mail).not.toHaveBeenCalled();
     expect(add).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Mail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Apple Mail" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Source title" })).toHaveValue("Launch"));
     expect(mail).toHaveBeenCalledOnce();
     expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("Subject: Launch\nPlease review the launch plan.\nDecision: Ship Friday.");
@@ -72,7 +118,7 @@ describe("project source imports", () => {
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Please review the launch plan." }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Import privately" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(add).toHaveBeenCalledWith(projectId, "Email · Launch", "Decision: Ship Friday.");
+    expect(add).toHaveBeenCalledWith(projectId, "Pasted text · Launch", "Decision: Ship Friday.");
     const saved = await api.getProjectResource(onSaved.mock.calls[0][0].id);
     expect(saved).toMatchObject({ projectId, kind: "text", content: "Decision: Ship Friday.", sharedWithAgents: false, pinned: false });
   });
@@ -94,7 +140,6 @@ describe("project source imports", () => {
   it("lets the user keep the full Japanese source after reviewing detected suggestions", async () => {
     const add = vi.spyOn(api, "addProjectImport");
     const { onSaved } = open();
-    fireEvent.click(screen.getByRole("button", { name: "Meeting notes" }));
     const text = "設計について打ち合わせました。\n決定事項：青いデザインを採用。\n担当：佐藤さん\n背景も含めて保存します。";
     paste(text, "設計会議");
     review();
@@ -103,7 +148,7 @@ describe("project source imports", () => {
     expect(screen.getByText(/設計について打ち合わせました。/).textContent).toBe(text);
     fireEvent.click(screen.getByRole("button", { name: "Import privately" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(add).toHaveBeenCalledWith(projectId, "Meeting notes · 設計会議", text);
+    expect(add).toHaveBeenCalledWith(projectId, "Pasted text · 設計会議", text);
   });
 
   it("imports a Notion Markdown export with its page heading as title", async () => {
@@ -112,26 +157,24 @@ describe("project source imports", () => {
     const preview = vi.spyOn(api, "previewProjectImport").mockResolvedValue(encoded("# Release plan\n\nDecision: Publish the guide.\nBackground notes."));
     const add = vi.spyOn(api, "addProjectImport");
     const { onSaved } = open(true);
-    fireEvent.click(screen.getByRole("button", { name: "Notion" }));
     expect(preview).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Choose file…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Source title" })).toHaveValue("Release plan"));
     expect(choose).toHaveBeenCalledWith(false);
     expect(preview).toHaveBeenCalledWith(path);
     review();
     fireEvent.click(screen.getByRole("button", { name: "Import privately" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(add).toHaveBeenCalledWith(projectId, "Notion · Release plan", "Decision: Publish the guide.");
+    expect(add).toHaveBeenCalledWith(projectId, "File · Release plan", "Decision: Publish the guide.");
   });
 
-  it("turns a Google Drive CSV export into readable rows before review", async () => {
+  it("turns a CSV export into readable rows before review", async () => {
     const path = "/tmp/Launch tasks.csv";
     vi.spyOn(api, "chooseProjectPath").mockResolvedValue(path);
     const preview = vi.spyOn(api, "previewProjectImport").mockResolvedValue(encoded("Task,Owner,Status\nReview draft,Ana,Open\nPublish guide,Ken,Done"));
     const add = vi.spyOn(api, "addProjectImport");
     const { onSaved } = open(true);
-    fireEvent.click(screen.getByRole("button", { name: "Google Drive" }));
-    fireEvent.click(screen.getByRole("button", { name: "Choose file…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
     const content = "Task: Review draft · Owner: Ana · Status: Open\nTask: Publish guide · Owner: Ken · Status: Done";
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue(content));
     expect(preview).toHaveBeenCalledWith(path);
@@ -139,7 +182,7 @@ describe("project source imports", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Import privately" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(add).toHaveBeenCalledWith(projectId, "Google Drive · Launch tasks", "Task: Review draft · Owner: Ana · Status: Open");
+    expect(add).toHaveBeenCalledWith(projectId, "File · Launch tasks", "Task: Review draft · Owner: Ana · Status: Open");
   });
 
   it("allows retry after Mail refuses access and never saves the failed preview", async () => {
@@ -148,11 +191,11 @@ describe("project source imports", () => {
       .mockResolvedValueOnce({ title: "Plan", text: "Please approve the plan." });
     const add = vi.spyOn(api, "addProjectImport");
     open(true);
-    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Mail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Apple Mail" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Select one message in Mail.");
     expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("");
     expect(add).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Mail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Read selected email in Apple Mail" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("Please approve the plan."));
     expect(mail).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -180,8 +223,8 @@ describe("project source imports", () => {
     const preview = vi.spyOn(api, "previewProjectImport");
     const add = vi.spyOn(api, "addProjectImport");
     open(true);
-    fireEvent.click(screen.getByRole("button", { name: "Choose file…" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Choose file…" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Choose file" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose file" })).toBeEnabled());
     expect(preview).not.toHaveBeenCalled();
     expect(add).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("");

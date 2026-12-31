@@ -605,6 +605,23 @@ describe("project ask", () => {
     expect(screen.getByText("You chose Postgres")).toBeInTheDocument();
   });
 
+  it("answers about decisions without internal labels, and opens the form to add one", async () => {
+    vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });
+    vi.spyOn(api, "chat").mockResolvedValue({ message: { id: "a", role: "assistant", content: "- [confirmed] Use Postgres, tell email-address-3", addresses: { "email-address-3": "me@example.com" }, createdAt: new Date().toISOString() }, retrievedMemories: [] });
+    await renderRoute("#/projects/prj_memoprism");
+    const input = await screen.findByRole("textbox", { name: "Ask about Memoprism" });
+    fireEvent.change(input, { target: { value: "what are the decisions that i made" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Use Postgres, tell me@example.com")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Add a decision" }));
+    expect(screen.getByRole("textbox", { name: /What did you decide/ })).toHaveFocus();
+
+    fireEvent.change(input, { target: { value: "what did I read?" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Add a decision" })).not.toBeInTheDocument());
+  });
+
   it("starts fresh in another project and drops an answer meant for the previous one", async () => {
     let resolve!: (value: Awaited<ReturnType<typeof api.chat>>) => void;
     vi.spyOn(api, "modelStatus").mockResolvedValue({ state: "ready" });

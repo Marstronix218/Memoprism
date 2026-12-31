@@ -202,6 +202,100 @@ describe("the order of an Overview", () => {
   });
 });
 
+describe("adding a decision", () => {
+  const chosen = (text: string, reason?: string) => ({ ...understandingItem("mine", text), kind: "decision" as const, status: "current" as const, provenance: "user_confirmed" as const, sourceAgentName: undefined, reasoning: undefined, reason });
+  const save = (text: string, reason?: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Add decision" }));
+    fireEvent.change(screen.getByRole("textbox", { name: /What did you decide/ }), { target: { value: text } });
+    if (reason) fireEvent.change(screen.getByRole("textbox", { name: /Why/ }), { target: { value: reason } });
+    fireEvent.click(screen.getByRole("button", { name: "Save decision" }));
+  };
+
+  it("is offered before there is one, and the first shows as Chosen with its reason", async () => {
+    await openOverview(bare());
+    expect(screen.queryByRole("heading", { name: "Recent decisions" })).not.toBeInTheDocument();
+    const add = vi.spyOn(api, "addProjectMemory");
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(bare({ decisions: [chosen("Ship on Tuesday", "The client is away")] }));
+    save("Ship on Tuesday", "The client is away");
+    const decisions = within(await screen.findByRole("region", { name: "Recent decisions" }));
+    expect(add).toHaveBeenCalledOnce();
+    expect(add.mock.calls[0].slice(0, 3)).toEqual(["prj_memoprism", "decision", "Ship on Tuesday"]);
+    expect(add.mock.calls[0][3]).toMatchObject({ reason: "The client is away" });
+    expect(decisions.getByText("Chosen")).toBeVisible();
+    expect(decisions.getByText("The client is away")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add decision" })).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Save decision" })).not.toBeInTheDocument();
+  });
+
+  it("leaves a choice an app reported as a Reported choice, with the app's name", async () => {
+    const reported = structuredClone(mockProjectUnderstanding("Memoprism implementation")!.decisions[0]);
+    await openOverview(bare({ decisions: [reported] }));
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(bare({ decisions: [chosen("Ship on Tuesday"), reported] }));
+    save("Ship on Tuesday");
+    const mine = (await screen.findByText("Ship on Tuesday", { selector: ".decision-text" })).closest("li")!;
+    expect(mine).toHaveTextContent(/^Chosen/);
+    const theirs = screen.getByText(reported.text, { selector: ".decision-text" }).closest("li")!;
+    expect(theirs).toHaveTextContent(/^Reported choice/);
+    expect(theirs).toHaveTextContent("Claude Code");
+  });
+
+  it("keeps what was typed when the button is pressed again", async () => {
+    await openOverview(bare());
+    fireEvent.click(screen.getByRole("button", { name: "Add decision" }));
+    fireEvent.change(screen.getByRole("textbox", { name: /What did you decide/ }), { target: { value: "Ship on Tuesday" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add decision" }));
+    expect(screen.getByRole("textbox", { name: /What did you decide/ })).toHaveValue("Ship on Tuesday");
+  });
+
+  it("is not offered for an archived project, whose memory takes no entries", async () => {
+    await api.setProjectStatus("prj_memoprism", "archived");
+    try {
+      await openOverview(bare());
+      expect(screen.getByRole("button", { name: "Prepare an AI brief" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Add decision" })).not.toBeInTheDocument();
+    } finally {
+      await api.setProjectStatus("prj_memoprism", "active");
+    }
+  });
+
+  it("reads an open brief again once it is saved", async () => {
+    await openOverview(bare());
+    const brief = vi.spyOn(api, "projectBrief");
+    fireEvent.click(screen.getByRole("button", { name: "Prepare an AI brief" }));
+    await waitFor(() => expect(brief).toHaveBeenCalled());
+    const before = brief.mock.calls.length;
+    save("Ship on Tuesday");
+    await waitFor(() => expect(brief.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it("shows in About too when that was open before, and keeps what is being written there", async () => {
+    const memory = vi.spyOn(api, "projectMemory");
+    const go = async (tab: string) => { await act(async () => { window.location.hash = `#/projects/prj_memoprism${tab}`; window.dispatchEvent(new HashChangeEvent("hashchange")); }); };
+    await openOverview(bare());
+    await go("/context");
+    const learned = await screen.findByRole("region", { name: "What Memoprism has learned" });
+    await waitFor(() => expect(learned.querySelector(".project-memory-card")).toBeInTheDocument());
+    expect(learned).not.toHaveTextContent("Ship on Tuesday");
+    fireEvent.click(within(learned).getByRole("button", { name: /^Add to / }));
+    fireEvent.change(within(learned).getByRole("textbox", { name: /What should Memoprism keep/ }), { target: { value: "Half a sentence" } });
+
+    await go("");
+    const mine = { ...chosen("Ship on Tuesday", "The client is away"), id: "mine" };
+    vi.mocked(api.projectUnderstanding).mockResolvedValue(bare({ decisions: [mine] }));
+    const [entry] = await memory.mock.results[0].value;
+    memory.mockResolvedValue([{ ...entry, items: [mine, ...entry.items] }]);
+    save("Ship on Tuesday", "The client is away");
+    await screen.findByRole("region", { name: "Recent decisions" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add decision" })).toHaveFocus());
+
+    await go("/context");
+    const card = (await within(learned).findByText("Ship on Tuesday", { selector: ".decision-text" })).closest("li")!;
+    expect(card).toHaveTextContent(/^Chosen/);
+    expect(within(card).getByText("The client is away")).toBeVisible();
+    expect(within(learned).getByRole("textbox", { name: /What should Memoprism keep/ })).toHaveValue("Half a sentence");
+  });
+});
+
 describe("confirmed progress and pending work", () => {
   it("have no empty cards, and pending work can still be added", async () => {
     const add = vi.spyOn(api, "addProjectMemory");
@@ -216,6 +310,32 @@ describe("confirmed progress and pending work", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(add).toHaveBeenCalledWith("prj_memoprism", "open_question", "Ask for the logo"));
     await waitFor(() => expect(screen.getByRole("button", { name: "Add pending work" })).toHaveFocus());
+  });
+
+  it("keep their column while the project is read again, and give it up when there is nothing for it", async () => {
+    await openOverview(bare({ open: [understandingItem("a", "Send the invoice")] }));
+    const rail = () => overview().querySelector(".overview-rail")!;
+    expect(rail()).not.toHaveClass("is-held");
+    let answer!: (data: ProjectUnderstanding) => void;
+    vi.mocked(api.projectUnderstanding).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { clearResourceCache("forget_project_memory"); });
+    expect(rail()).toHaveClass("is-held");
+    expect(rail().querySelector(".home-block")).toBeNull();
+    await act(async () => { answer(bare()); });
+    await waitFor(() => expect(rail()).not.toHaveClass("is-held"));
+    expect(rail().querySelector(".home-block")).toBeNull();
+  });
+
+  it("leave a project that had none in one column while it is read again", async () => {
+    await openOverview(bare());
+    const rail = () => overview().querySelector(".overview-rail")!;
+    await waitFor(() => expect(rail()).not.toHaveClass("is-held"));
+    let answer!: (data: ProjectUnderstanding) => void;
+    vi.mocked(api.projectUnderstanding).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { clearResourceCache("forget_project_memory"); });
+    expect(rail()).not.toHaveClass("is-held");
+    await act(async () => { answer(bare({ open: [understandingItem("a", "Send the invoice")] })); });
+    expect(await within(rail() as HTMLElement).findByText("Send the invoice")).toBeVisible();
   });
 
   it("list what both sources hold once, by id and then by words, with who says so and when", async () => {

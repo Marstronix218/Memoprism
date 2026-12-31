@@ -26,7 +26,7 @@ use uuid::Uuid;
 use super::{
     evidence::{clean_text, EvidenceKind, EvidenceSet},
     memory_store::{hashed_tokens, jaccard, tombstone_secret, user_text},
-    period,
+    period, private_addresses,
     relevance::{Entry, Topic},
     rules_in,
     summary::{has_marker, looks_like_instruction, sentence_count, stem, PERSON_JUDGMENT_PHRASES},
@@ -298,6 +298,8 @@ pub(crate) struct FactsView {
 /// A confirmed fact as agents may read it, before per-client filtering.
 #[derive(Debug, Clone)]
 pub(crate) struct SharedFact {
+    /// For the app only.
+    pub id: String,
     pub text: String,
     pub category: String,
     pub reason: Option<String>,
@@ -1745,6 +1747,7 @@ pub(crate) fn shared(db: &Database, rules: &Exclusions, now: i64) -> AppResult<V
         }
         if let Some(confirmed_at) = fact.confirmed_at {
             shared.push(SharedFact {
+                id: fact.id,
                 text: fact.text,
                 category: fact.category,
                 reason: fact.reason,
@@ -1910,9 +1913,18 @@ fn detail(value: Option<&str>, rules: &Exclusions) -> AppResult<Option<String>> 
 fn explain(conn: &Connection, id: &str, words: &Words<'_>, rules: &Exclusions) -> AppResult<()> {
     for (column, value) in [("reason", words.reason), ("ruled_out", words.ruled_out)] {
         if value.is_some() {
+            let text = detail(value, rules)?;
             conn.execute(
                 &format!("UPDATE personal_facts SET {column}=?2 WHERE id=?1"),
-                params![id, detail(value, rules)?],
+                params![id, text],
+            )?;
+            private_addresses::keep(
+                conn,
+                private_addresses::Owner::Fact,
+                id,
+                column,
+                value.unwrap_or_default(),
+                text.as_deref().unwrap_or(""),
             )?;
         }
     }
@@ -1987,17 +1999,27 @@ pub(crate) fn act(
             )?;
         }
         "edit" if fact.status == "confirmed" && !expired => {
-            let text = user_text(text.unwrap_or_default(), &rules)?;
+            let typed = text.unwrap_or_default();
+            let text = user_text(typed, &rules)?;
             if text != fact.text {
                 confirm(&tx, &fact, Some(&text), now)?;
             }
+            private_addresses::keep(
+                &tx,
+                private_addresses::Owner::Fact,
+                id,
+                "text",
+                typed,
+                &text,
+            )?;
             explain(&tx, id, &words, &rules)?;
             set_end(&tx, &fact, words.ends_on, now)?;
         }
         // The user decided differently: the old decision leaves what agents
         // see in the same step that the new one enters it.
         "change" if fact.status == "confirmed" && !expired => {
-            let text = user_text(text.unwrap_or_default(), &rules)?;
+            let typed = text.unwrap_or_default();
+            let text = user_text(typed, &rules)?;
             if normalized_words(&text) == normalized_words(&fact.text) {
                 return Err(AppError::InvalidInput(
                     "That is the decision you already have. Edit it to change the details.".into(),
@@ -2008,6 +2030,7 @@ pub(crate) fn act(
                 params![id, now],
             )?;
             let new = state(&tx, &text, &fact.category, "user", now)?;
+            keep_stated(&tx, &new, typed, &text)?;
             explain(&tx, &new, &words, &rules)?;
         }
         "reject" if suggested => {
@@ -2153,6 +2176,26 @@ fn state(
     Ok(id)
 }
 
+/// Keeps the addresses in what [`state`] stored, unless it found the same
+/// thing already said in other words.
+fn keep_stated(conn: &Connection, id: &str, typed: &str, text: &str) -> AppResult<()> {
+    let stored: String =
+        conn.query_row("SELECT text FROM personal_facts WHERE id=?1", [id], |row| {
+            row.get(0)
+        })?;
+    if stored == text {
+        private_addresses::keep(
+            conn,
+            private_addresses::Owner::Fact,
+            id,
+            "text",
+            typed,
+            text,
+        )?;
+    }
+    Ok(())
+}
+
 /// Stores a decision the user entered themselves. Said again word for word,
 /// it updates the one that is there.
 pub(crate) fn add_decision(db: &Database, words: Words<'_>, now: i64) -> AppResult<()> {
@@ -2161,6 +2204,7 @@ pub(crate) fn add_decision(db: &Database, words: Words<'_>, now: i64) -> AppResu
     let rules = rules_in(&tx)?;
     let text = user_text(words.text.unwrap_or_default(), &rules)?;
     let id = state(&tx, &text, DECISION, "user", now)?;
+    keep_stated(&tx, &id, words.text.unwrap_or_default(), &text)?;
     explain(&tx, &id, &words, &rules)?;
     tx.commit()?;
     Ok(())

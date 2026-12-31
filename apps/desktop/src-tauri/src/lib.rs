@@ -17,6 +17,7 @@ mod exclusions;
 mod games;
 mod intelligence;
 mod legacy_keys;
+mod license;
 mod mail_selection;
 mod mcp;
 mod memory;
@@ -133,7 +134,14 @@ pub fn run() {
                 }
                 None => app.path().app_data_dir()?,
             };
+            license::init(&data_dir);
+            let licensed = license::active();
             let db = Arc::new(Database::open(data_dir.join("memoprism.sqlite3"))?);
+            if !licensed {
+                if let Err(error) = db.purge_expired(chrono::Utc::now().timestamp(), false) {
+                    eprintln!("expired local data could not be purged: {error}");
+                }
+            }
             diagnostics::install(data_dir.clone(), db.settings()?.crash_reporting_enabled);
             if isolated.is_none() {
                 let launch_result = if db.settings()?.launch_at_login {
@@ -159,18 +167,21 @@ pub fn run() {
             local_model.set_status_listener(move |status| {
                 let _ = events.emit("model-status", status);
             });
-            local_model.ensure_installed();
+            if licensed {
+                local_model.ensure_installed();
+            }
             let mcp = Arc::new(mcp::hub::ConsentHub::new(
                 db.clone(),
                 Arc::new(McpNotifier(app.handle().clone())),
             ));
-            let mcp_running = match mcp::transport_unix::start(&data_dir, mcp.clone()) {
-                Ok(_) => true,
-                Err(error) => {
-                    eprintln!("MCP socket unavailable: {error}");
-                    false
-                }
-            };
+            let mcp_running = licensed
+                && match mcp::transport_unix::start(&data_dir, mcp.clone()) {
+                    Ok(_) => true,
+                    Err(error) => {
+                        eprintln!("MCP socket unavailable: {error}");
+                        false
+                    }
+                };
             let state = AppState {
                 db: db.clone(),
                 model: local_model.clone(),
@@ -182,23 +193,46 @@ pub fn run() {
                 mcp_running,
                 undo: Default::default(),
             };
-            platform::start_collector(db.clone(), runtime);
-            platform::start_local_metadata_collectors(db.clone());
-            #[cfg(feature = "chrome-extension")]
-            if let Err(error) = platform::start_ingestion_server(db) {
-                eprintln!("optional extension ingestion endpoint unavailable: {error}");
+            if licensed {
+                platform::start_collector(db.clone(), runtime);
+                platform::start_local_metadata_collectors(db.clone());
             }
-            commands::start_scheduler(Arc::new(AppState {
-                db: state.db.clone(),
-                model: state.model.clone(),
-                local_model: state.local_model.clone(),
-                runtime: state.runtime.clone(),
-                refresh_lock: state.refresh_lock.clone(),
-                prediction_lock: state.prediction_lock.clone(),
-                mcp: state.mcp.clone(),
-                mcp_running: state.mcp_running,
-                undo: state.undo.clone(),
-            }));
+            #[cfg(feature = "chrome-extension")]
+            if licensed {
+                if let Err(error) = platform::start_ingestion_server(db.clone()) {
+                    eprintln!("optional extension ingestion endpoint unavailable: {error}");
+                }
+            }
+            if licensed {
+                commands::start_scheduler(Arc::new(AppState {
+                    db: state.db.clone(),
+                    model: state.model.clone(),
+                    local_model: state.local_model.clone(),
+                    runtime: state.runtime.clone(),
+                    refresh_lock: state.refresh_lock.clone(),
+                    prediction_lock: state.prediction_lock.clone(),
+                    mcp: state.mcp.clone(),
+                    mcp_running: state.mcp_running,
+                    undo: state.undo.clone(),
+                }));
+            }
+            let model = state.local_model.clone();
+            let events = app.handle().clone();
+            std::thread::spawn(move || {
+                while license::active() {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                model.shutdown();
+                let _ = events.emit("license-expired", ());
+                // Retention continues while the account screen is open. This
+                // worker never starts capture or any paid work after expiry.
+                loop {
+                    if let Err(error) = db.purge_expired(chrono::Utc::now().timestamp(), false) {
+                        eprintln!("expired local data could not be purged: {error}");
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                }
+            });
 
             app.manage(state);
             tray::setup(app)?;
@@ -206,147 +240,160 @@ pub fn run() {
             install_shutdown_signals(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::delete_discovery_interview,
-            commands::get_discovery_sessions,
-            commands::start_discovery_interview,
-            commands::advance_discovery_interview,
-            commands::set_discovery_interview_status,
-            commands::get_discovered_workflows,
-            commands::save_discovered_workflow,
-            commands::get_discovery_graph,
-            commands::get_discovery_graph_history,
-            commands::get_dashboard,
-            commands::get_activity_history,
-            commands::get_screen_context,
-            commands::search_work,
-            commands::get_project_understanding,
-            commands::get_project_brief,
-            commands::project_memory_action,
-            commands::add_project_memory,
-            commands::list_project_memory,
-            commands::list_agent_reports,
-            commands::delete_agent_report,
-            commands::summarize_screen_context_now,
-            commands::get_activity_icon,
-            commands::get_activity_preview,
-            commands::open_resource,
-            commands::open_application,
-            commands::get_profile,
-            commands::get_personal_facts,
-            commands::personal_fact_action,
-            commands::add_personal_decision,
-            commands::confirm_profile_item,
-            commands::get_settings,
-            commands::get_browser_profiles,
-            commands::get_bootstrap_status,
-            commands::set_collection_enabled,
-            commands::get_capture_state,
-            commands::set_capture_pause,
-            commands::preview_exclusion_purge,
-            commands::purge_excluded_data,
-            commands::get_recent_apps,
-            commands::request_accessibility_permission,
-            commands::open_automation_settings,
-            commands::set_browser_profiles,
-            commands::start_bootstrap,
-            commands::reimport_chrome_history,
-            commands::refresh_profile,
-            commands::save_profile_correction,
-            commands::save_project_correction,
-            commands::remove_profile_correction,
-            commands::dismiss_profile_inference,
-            commands::save_profile_summary,
-            commands::get_model_status,
-            commands::get_model_info,
-            commands::download_model,
-            commands::save_settings,
-            commands::dismiss_recommendation,
-            commands::record_product_event,
-            commands::get_diagnostic_report,
-            commands::get_feedback_address,
-            commands::open_feedback,
-            commands::clear_crash_reports,
-            commands::get_predictions_dashboard,
-            commands::get_prediction_history,
-            commands::generate_predictions,
-            commands::record_prediction_feedback,
-            commands::get_context_overview,
-            commands::review_goal,
-            commands::get_workflows,
-            commands::rescan_workflows,
-            commands::review_workflow,
-            commands::get_mcp_overview,
-            commands::create_mcp_client,
-            commands::rotate_mcp_client_token,
-            commands::connect_claude_desktop,
-            commands::revoke_mcp_client,
-            commands::remove_mcp_client,
-            commands::undo_change,
-            commands::preview_shared_profile,
-            commands::confirm_window_close,
-            commands::quit_app,
-            commands::set_mcp_grant,
-            commands::set_mcp_project_allowlist,
-            commands::list_projects,
-            commands::get_project,
-            commands::create_project,
-            commands::update_project,
-            commands::set_project_status,
-            commands::accept_project_suggestion,
-            commands::ignore_project_suggestion,
-            commands::delete_project,
-            commands::get_project_user_context,
-            commands::save_project_user_context,
-            commands::list_project_associations,
-            commands::add_project_association,
-            commands::remove_project_association,
-            commands::preview_project_merge,
-            commands::merge_projects,
-            commands::reassign_work_session,
-            commands::get_project_history,
-            commands::list_project_workflows,
-            commands::get_project_agent_access,
-            commands::set_project_agent_read,
-            commands::preview_agent_project_context,
-            commands::preview_agent_profile,
-            commands::choose_project_path,
-            commands::preview_project_import,
-            commands::preview_selected_mail,
-            commands::add_project_import,
-            commands::list_project_resources,
-            commands::get_project_resource,
-            commands::add_project_resource,
-            commands::update_project_resource,
-            commands::refresh_project_resource,
-            commands::remove_project_resource,
-            commands::get_projects_progress,
-            commands::get_project_progress,
-            commands::get_unassigned_time,
-            commands::correct_project_time,
-            commands::edit_project_deliverable,
-            commands::answer_progress_review,
-            commands::undo_progress_review,
-            commands::offer_progress_review,
-            commands::hide_progress_review,
-            commands::get_progress_report,
-            commands::get_progress_handoff,
-            commands::preview_task_import,
-            commands::import_project_tasks,
-            commands::remove_project_tasks,
-            commands::revoke_mcp_grant,
-            commands::decide_mcp_request,
-            commands::get_mcp_audit,
-            commands::export_mcp_audit,
-            commands::set_agent_sharing_paused,
-            commands::chat,
-            commands::prepare_chat,
-            commands::cancel_chat,
-            commands::get_now_activity,
-            commands::get_pairing_info,
-            commands::install_native_host,
-            commands::delete_all_data
-        ])
+        .invoke_handler(|invoke| {
+            if !license::active() && !command_available_without_license(invoke.message.command()) {
+                invoke.resolver.reject("Your beta access has ended. Sign in to activate an available license. Your local data can still be exported or deleted.");
+                return true;
+            }
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+                license::license_status,
+                license::license_request,
+                license::license_activate,
+                license::license_redeem,
+                license::license_restart,
+                commands::export_local_data,
+                commands::delete_discovery_interview,
+                commands::get_discovery_sessions,
+                commands::start_discovery_interview,
+                commands::advance_discovery_interview,
+                commands::set_discovery_interview_status,
+                commands::get_discovered_workflows,
+                commands::save_discovered_workflow,
+                commands::get_discovery_graph,
+                commands::get_discovery_graph_history,
+                commands::get_dashboard,
+                commands::get_activity_history,
+                commands::get_screen_context,
+                commands::search_work,
+                commands::get_project_understanding,
+                commands::get_project_brief,
+                commands::project_memory_action,
+                commands::add_project_memory,
+                commands::list_project_memory,
+                commands::list_agent_reports,
+                commands::delete_agent_report,
+                commands::summarize_screen_context_now,
+                commands::get_activity_icon,
+                commands::get_activity_preview,
+                commands::open_resource,
+                commands::open_application,
+                commands::get_profile,
+                commands::get_personal_facts,
+                commands::personal_fact_action,
+                commands::add_personal_decision,
+                commands::confirm_profile_item,
+                commands::get_settings,
+                commands::get_browser_profiles,
+                commands::get_bootstrap_status,
+                commands::set_collection_enabled,
+                commands::get_capture_state,
+                commands::set_capture_pause,
+                commands::preview_exclusion_purge,
+                commands::purge_excluded_data,
+                commands::get_recent_apps,
+                commands::request_accessibility_permission,
+                commands::open_automation_settings,
+                commands::set_browser_profiles,
+                commands::start_bootstrap,
+                commands::reimport_chrome_history,
+                commands::refresh_profile,
+                commands::save_profile_correction,
+                commands::save_project_correction,
+                commands::remove_profile_correction,
+                commands::dismiss_profile_inference,
+                commands::save_profile_summary,
+                commands::get_model_status,
+                commands::get_model_info,
+                commands::download_model,
+                commands::save_settings,
+                commands::dismiss_recommendation,
+                commands::record_product_event,
+                commands::get_diagnostic_report,
+                commands::get_feedback_address,
+                commands::open_feedback,
+                commands::clear_crash_reports,
+                commands::get_predictions_dashboard,
+                commands::get_prediction_history,
+                commands::generate_predictions,
+                commands::record_prediction_feedback,
+                commands::get_context_overview,
+                commands::review_goal,
+                commands::get_workflows,
+                commands::rescan_workflows,
+                commands::review_workflow,
+                commands::get_mcp_overview,
+                commands::create_mcp_client,
+                commands::rotate_mcp_client_token,
+                commands::connect_claude_desktop,
+                commands::revoke_mcp_client,
+                commands::remove_mcp_client,
+                commands::undo_change,
+                commands::preview_shared_profile,
+                commands::confirm_window_close,
+                commands::quit_app,
+                commands::set_mcp_grant,
+                commands::set_mcp_project_allowlist,
+                commands::list_projects,
+                commands::get_project,
+                commands::create_project,
+                commands::update_project,
+                commands::set_project_status,
+                commands::accept_project_suggestion,
+                commands::ignore_project_suggestion,
+                commands::delete_project,
+                commands::get_project_user_context,
+                commands::save_project_user_context,
+                commands::list_project_associations,
+                commands::add_project_association,
+                commands::remove_project_association,
+                commands::preview_project_merge,
+                commands::merge_projects,
+                commands::reassign_work_session,
+                commands::get_project_history,
+                commands::list_project_workflows,
+                commands::get_project_agent_access,
+                commands::set_project_agent_read,
+                commands::preview_agent_project_context,
+                commands::preview_agent_profile,
+                commands::choose_project_path,
+                commands::preview_project_import,
+                commands::preview_selected_mail,
+                commands::add_project_import,
+                commands::list_project_resources,
+                commands::get_project_resource,
+                commands::add_project_resource,
+                commands::update_project_resource,
+                commands::refresh_project_resource,
+                commands::remove_project_resource,
+                commands::get_projects_progress,
+                commands::get_project_progress,
+                commands::get_unassigned_time,
+                commands::correct_project_time,
+                commands::edit_project_deliverable,
+                commands::answer_progress_review,
+                commands::undo_progress_review,
+                commands::offer_progress_review,
+                commands::hide_progress_review,
+                commands::get_progress_report,
+                commands::get_progress_handoff,
+                commands::preview_task_import,
+                commands::import_project_tasks,
+                commands::remove_project_tasks,
+                commands::revoke_mcp_grant,
+                commands::decide_mcp_request,
+                commands::get_mcp_audit,
+                commands::export_mcp_audit,
+                commands::set_agent_sharing_paused,
+                commands::chat,
+                commands::prepare_chat,
+                commands::cancel_chat,
+                commands::get_now_activity,
+                commands::get_pairing_info,
+                commands::install_native_host,
+                commands::delete_all_data
+            ];
+            handler(invoke)
+        })
         .build(context)
         .expect("error while building tauri application");
     app.run(|app, event| match event {
@@ -364,6 +411,40 @@ pub fn run() {
         } => tray::show_window(app),
         _ => {}
     });
+}
+
+/// Expiry leaves ownership of saved data and basic app controls available.
+fn command_available_without_license(command: &str) -> bool {
+    matches!(
+        command,
+        "license_status"
+            | "license_request"
+            | "license_activate"
+            | "license_redeem"
+            | "license_restart"
+            | "export_local_data"
+            | "delete_all_data"
+            | "get_settings"
+            | "get_activity_history"
+            | "get_screen_context"
+            | "get_profile"
+            | "get_personal_facts"
+            | "list_project_memory"
+            | "list_agent_reports"
+            | "get_model_status"
+            | "get_model_info"
+            | "get_diagnostic_report"
+            | "get_feedback_address"
+            | "open_feedback"
+            | "open_resource"
+            | "clear_crash_reports"
+            | "get_capture_state"
+            | "get_mcp_audit"
+            | "export_mcp_audit"
+            | "confirm_window_close"
+            | "quit_app"
+            | "cancel_chat"
+    )
 }
 
 /// Tauri's standard menu, with the app's own icon in the About box. Without
@@ -453,6 +534,32 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
 mod tests {
     use super::*;
     use tauri::utils::config::WindowConfig;
+
+    #[test]
+    fn expiry_preserves_data_access_and_blocks_paid_work() {
+        for command in [
+            "license_activate",
+            "license_redeem",
+            "open_resource",
+            "export_local_data",
+            "delete_all_data",
+            "get_activity_history",
+            "quit_app",
+        ] {
+            assert!(command_available_without_license(command));
+        }
+        for command in [
+            "chat",
+            "download_model",
+            "start_bootstrap",
+            "set_collection_enabled",
+            "create_mcp_client",
+            "save_settings",
+            "unknown_command",
+        ] {
+            assert!(!command_available_without_license(command));
+        }
+    }
 
     #[test]
     fn the_about_box_shows_the_product_name_and_icon() {

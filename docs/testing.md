@@ -128,7 +128,8 @@ weeks.
 uses the real home folder (`e2e/installed.e2e.ts`): it is built and packed like
 a tester build, installed, opened, asked for the profile by an unknown AI app,
 closed and opened again, with a test copy running and deleting its own data
-beside it.
+beside it. It is never activated, so this checks that a locked app answers no AI
+app and records nothing.
 
 **What it can't tell you.** These still need a person:
 
@@ -137,6 +138,7 @@ beside it.
 - How good the on-device model's facts and answers are. A script answers in its
   place (`e2e/model-server.ts`); the 2.5 GB download and the bundled
   llama-server's answers are not exercised.
+- The downloaded app after activation, which needs a signed license.
 - The menu bar icon and its menu.
 
 ## Isolated native smoke test

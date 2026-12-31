@@ -1,5 +1,4 @@
-import { Import } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { TextArea } from "@/components/ui/text-area";
@@ -8,9 +7,8 @@ import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { api } from "../../lib/api";
 import { findHighlights, type Highlight } from "../../lib/projectImport";
 import { projectHref } from "../../lib/routes";
-import type { ProjectResourceRecord, ProjectUnderstanding, TaskList } from "../../types";
+import type { ProjectResourceRecord, ProjectUnderstanding } from "../../types";
 import { errorMessage } from "../ui";
-import { ProjectImportDialog } from "./ProjectImportDialog";
 import "./project-import.css";
 
 interface Excerpt extends Highlight { resource: ProjectResourceRecord }
@@ -38,7 +36,6 @@ export function ProjectSources({ projectId, data, onChanged }: {
   onChanged: () => Promise<void>;
 }) {
   const sources = useResource(() => readSources(projectId), [projectId], undefined, { dropWithdrawn: true });
-  const [importing, setImporting] = useState(false);
   const [viewing, setViewing] = useState<Excerpt>();
   const [saving, setSaving] = useState<Excerpt>();
   const [notice, setNotice] = useState("");
@@ -51,31 +48,22 @@ export function ProjectSources({ projectId, data, onChanged }: {
   const alreadyAdded = (item: Excerpt) => existing.some((memory) =>
     memory.id === confirmed.get(item.text) || memory.text === item.text
     || (item.kind === "Decision" && memory.kind === "decision" && decisionText(memory.text) === decisionText(item.text)));
-  const afterImport = (resource: ProjectResourceRecord) => {
-    setImporting(false);
-    setNotice(`Imported “${resource.label}” privately.`);
-    void sources.reload();
-    void onChanged();
-  };
-  const afterTasks = (list: TaskList) => {
-    setImporting(false);
-    const count = list.tasks.filter((task) => task.inLatest).length;
-    setNotice(`Imported ${count} ${count === 1 ? "task" : "tasks"} from “${list.source}” privately.`);
-    void onChanged();
-  };
+  // Loading again after a change is not the same as having no sources.
+  const hadSources = useRef(false);
+  if (sources.data) hadSources.current = count > 0;
+  const reading = !sources.data && sources.loading && hadSources.current;
+  if (!count && !reading && !sources.failure && !saving && !notice) return null;
   return (
     <section className="project-sources" aria-label="From email and documents">
       <div className="sources-head">
         <div>
           <h3>From email and documents</h3>
-          <p>{count ? <>{excerpts.length ? "Suggestions from" : "No suggestions in"} {count > 6 ? "the 6 most recent" : count} text {count === 1 ? "source" : "sources"}. <a href={projectHref(projectId, "context")} className="now-link">Manage in About</a></>
-            : !sources.data && sources.loading ? "Reading your sources…"
-            : "Bring in email, Google Drive exports, Notion pages, meeting notes or a task list."}</p>
+          {count > 0 ? <p>{excerpts.length ? "Suggestions from" : "No suggestions in"} {count > 6 ? "the 6 most recent" : count} text {count === 1 ? "source" : "sources"}. <a href={projectHref(projectId, "context")} className="now-link">Manage in About</a></p>
+            : reading && <p>Reading your sources…</p>}
         </div>
-        <Button size="sm" variant="secondary" icon={<Import size={15} />} onClick={() => { setNotice(""); setImporting(true); }}>Import a source</Button>
       </div>
       {notice && <p role="status">{notice}</p>}
-      {sources.error && <p role="alert">Couldn't read sources. <button className="now-link" onClick={() => void sources.reload()}>Try again</button></p>}
+      {sources.failure && <p role="alert">Couldn't read sources. <button className="now-link" onClick={() => void sources.reload()}>Try again</button></p>}
       {excerpts.length > 0 && <ul>
         {excerpts.slice(0, expanded ? undefined : 3).map((item) => (
           <li key={item.text}>
@@ -91,7 +79,6 @@ export function ProjectSources({ projectId, data, onChanged }: {
         ))}
       </ul>}
       {excerpts.length > 3 && <button className="now-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show fewer" : `Show ${excerpts.length - 3} more`}</button>}
-      {importing && <ProjectImportDialog projectId={projectId} onSaved={afterImport} onTasksSaved={afterTasks} onClose={() => setImporting(false)} />}
       {viewing && <Dialog open title={viewing.resource.label} size="lg" description={`Saved text · Line ${viewing.line}`} onOpenChange={(open) => { if (!open) setViewing(undefined); }}>
         <SourceText excerpt={viewing} />
       </Dialog>}

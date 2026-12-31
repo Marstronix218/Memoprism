@@ -1,21 +1,21 @@
 import { parseMail } from "./importMail";
 import { importTable } from "./importTable";
 
-export type ImportSource = "Email" | "Google Drive" | "Notion" | "Meeting notes" | "Task list";
-export interface ImportDraft { title: string; text: string }
+/** `from` is what a draft was read from; pasted text has none. */
+export interface ImportDraft { title: string; text: string; from?: "Email" | "File" }
 export const IMPORT_LIMIT = 200_000;
 export const HIGHLIGHT_LIMIT = 16;
 
-/** Read a single, already vetted export. No HTML rendering, remote lookups or archive traversal. */
-export function readExport(source: ImportSource, path: string, base64: string): ImportDraft {
+/** Read a single, already vetted file. No HTML rendering, remote lookups or archive traversal. A task list keeps its columns. */
+export function readExport(path: string, base64: string, asTasks = false): ImportDraft {
   const file = path.split("/").pop() ?? "";
   const extension = file.split(".").pop()?.toLowerCase();
   const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
   if (extension === "eml") {
-    if (source !== "Email") throw new Error("Choose Email to import a message.");
-    return parseMail(bytes);
+    if (asTasks) throw new Error("An email can't be read as a task list. Use “Choose file” to import it.");
+    return { ...parseMail(bytes), from: "Email" };
   }
-  if (!/\.(md|markdown|txt|csv|tsv)$/i.test(file)) throw new Error("Choose a text, Markdown, CSV or TSV export.");
+  if (!/\.(md|markdown|txt|csv|tsv)$/i.test(file)) throw new Error(`Choose ${asTasks ? "a" : "an email (.eml),"} text, Markdown, CSV or TSV file.`);
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r\n?/g, "\n");
@@ -24,14 +24,10 @@ export function readExport(source: ImportSource, path: string, base64: string): 
   }
   if (!text.trim() || text.includes("\0")) throw new Error("Choose a file containing readable text.");
   // A task list keeps its columns until the user has said what they mean.
-  if (source !== "Task list" && (extension === "csv" || extension === "tsv")) text = importTable(text, extension === "csv" ? "," : "\t");
-  let title = file.replace(/\.[^.]+$/, "");
-  if (source === "Notion" || source === "Task list") {
-    // Notion appends the page id to its exported filenames.
-    title = title.replace(/\s+[0-9a-f]{32}$/i, "");
-    title = text.match(/^#\s+(.+)$/m)?.[1]?.trim() || title;
-  }
-  return { title, text: text.trim() };
+  if (!asTasks && (extension === "csv" || extension === "tsv")) text = importTable(text, extension === "csv" ? "," : "\t");
+  // Notion appends the page id to its exported filenames.
+  const name = file.replace(/\.[^.]+$/, "").replace(/\s+[0-9a-f]{32}$/i, "");
+  return { title: text.match(/^#\s+(.+)$/m)?.[1]?.trim() || name, text: text.trim(), from: "File" };
 }
 
 export interface Highlight {

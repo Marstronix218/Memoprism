@@ -424,11 +424,11 @@ describe("suggestions in Activity", () => {
     expect(screen.getByText(/not a productivity score/)).toBeInTheDocument();
   });
 
-  it("puts suggestions above the attention charts", async () => {
+  it("puts the attention charts above suggestions", async () => {
     const suggestions = await openAttention();
 
     const charts = screen.getByText("Application attention");
-    expect(Boolean(suggestions.compareDocumentPosition(charts) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(charts.compareDocumentPosition(suggestions) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("keeps suggestions off Now", async () => {

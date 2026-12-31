@@ -10,7 +10,7 @@ function openTasks(text = TABLE, name = "Client plan") {
   const onTasksSaved = vi.fn();
   const onSaved = vi.fn();
   const view = render(<ProjectImportDialog projectId={projectId} onClose={vi.fn()} onSaved={onSaved} onTasksSaved={onTasksSaved} />);
-  fireEvent.click(screen.getByRole("button", { name: "Task list" }));
+  fireEvent.click(screen.getByRole("button", { name: "Import task list" }));
   if (name) fireEvent.change(screen.getByRole("textbox", { name: /List name/ }), { target: { value: name } });
   fireEvent.change(screen.getByRole("textbox", { name: "Source text" }), { target: { value: text } });
   fireEvent.click(screen.getByRole("button", { name: "Review tasks" }));
@@ -99,9 +99,8 @@ describe("task list import", () => {
     expect(screen.getByRole("textbox", { name: "Source text" })).toHaveValue("Item\tPhase\nPricing\tTesting");
   });
 
-  it("offers a pasted Notion table as tasks, and says when a list can't be read", async () => {
+  it("offers a pasted table as tasks, and says when a list can't be read", async () => {
     render(<ProjectImportDialog projectId={projectId} onClose={vi.fn()} onSaved={vi.fn()} onTasksSaved={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Notion" }));
     const text = screen.getByRole("textbox", { name: "Source text" });
     fireEvent.change(text, { target: { value: "Plain meeting text" } });
     expect(screen.queryByRole("button", { name: "Use as a task list" })).not.toBeInTheDocument();
@@ -109,7 +108,7 @@ describe("task list import", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use as a task list" }));
     expect(await screen.findByRole("dialog", { name: "Review tasks" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    fireEvent.click(screen.getByRole("button", { name: "Task list" }));
+    fireEvent.click(screen.getByRole("button", { name: "Import task list" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Source text" }), { target: { value: "# Only a heading" } });
     fireEvent.click(screen.getByRole("button", { name: "Review tasks" }));
     expect(screen.getByRole("alert")).toHaveTextContent("No tasks found");

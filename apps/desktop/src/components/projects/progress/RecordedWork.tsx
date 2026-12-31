@@ -9,10 +9,12 @@ import { activityHref } from "../../../lib/routes";
 import { offerUndo } from "../../../lib/undo";
 import { useAppStatus } from "../../../state/AppStatus";
 import type { DeliverableRow, TimeBlock, TimeCorrection, WorkType } from "../../../types";
+import { ShowAll } from "../../ShowAll";
 import { errorMessage } from "../../ui";
 import "./progress.css";
 
 const SHOWN = 5;
+const moreEntries = (hidden: number) => `Show ${count(hidden, "more entry", "more entries")}`;
 const UNASSIGNED = "unassigned";
 /** Deliverable choices that are not one: let Memoprism decide, no deliverable, or a new name. */
 const AUTOMATIC = "automatic";
@@ -53,7 +55,7 @@ export function RecordedWork({ projectId, blocks, deliverables, deliverablesOf, 
           />
         ))}
       </ul>
-      {blocks.length > SHOWN && <button type="button" className="now-link" aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? "Show fewer" : `Show ${count(blocks.length - SHOWN, "more entry", "more entries")}`}</button>}
+      {blocks.length > SHOWN && <ShowAll list={root} all={all} more={moreEntries(blocks.length - SHOWN)} onChange={setAll} />}
     </div>
   );
 }
@@ -67,9 +69,10 @@ export function WorkedOn({ projectId, blocks, deliverablesOf, onChanged }: {
 }) {
   const [all, setAll] = useState(false);
   const [movingId, setMovingId] = useState<string>();
+  const root = useRef<HTMLDivElement>(null);
   const items = activities(blocks);
   return (
-    <div className="recorded-work">
+    <div ref={root} className="recorded-work">
       <ul>
         {(all ? items : items.slice(0, SHOWN)).map((item) => (
           <Sitting
@@ -84,7 +87,7 @@ export function WorkedOn({ projectId, blocks, deliverablesOf, onChanged }: {
           />
         ))}
       </ul>
-      {items.length > SHOWN && <button type="button" className="now-link" aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? "Show fewer" : `Show ${count(items.length - SHOWN, "more entry", "more entries")}`}</button>}
+      {items.length > SHOWN && <ShowAll list={root} all={all} more={moreEntries(items.length - SHOWN)} onChange={setAll} />}
     </div>
   );
 }

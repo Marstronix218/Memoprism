@@ -4,7 +4,8 @@
 //! prompts and output validation live in [`tasks`]. There is deliberately no
 //! network-backed implementation: the only model Memoprism talks to runs locally,
 //! as a `llama-server` child process bound to loopback ([`llama`]). The only
-//! network request in the app is the one-time model download ([`download`]).
+//! network request for inference setup is the model download ([`download`]).
+//! Explicit beta sign-in is separate from the model and activity store.
 
 pub mod cancel;
 pub mod download;
@@ -317,15 +318,23 @@ mod tests {
         source.split(marker.as_str()).next().unwrap()
     }
 
-    /// The only egress is the model download to the manifest's host: the HTTP
-    /// client is used only by the downloader, llama-server is reached over a
+    /// Only the downloader and explicit beta activation use HTTPS.
+    /// llama-server is reached over a
     /// Unix socket, no other HTTP client crate is a dependency, and the download
     /// allowlist names nothing but Hugging Face.
     #[test]
-    fn the_model_download_host_is_the_only_allowed_egress() {
+    fn only_model_download_and_beta_activation_use_https() {
         let client = ["ureq", "::"].concat();
         for (file, source) in sources() {
             if source.contains(client.as_str()) {
+                if relative(&file) == Path::new("license.rs") {
+                    let code = production_part(&source);
+                    assert_eq!(code.matches("https://").count(), 1);
+                    assert!(code.contains("https://memoprism.com/api/license"));
+                    assert!(code.contains(".max_redirects(0)"));
+                    assert!(code.contains(".https_only(true)"));
+                    continue;
+                }
                 assert_eq!(
                     relative(&file),
                     Path::new("model").join("download.rs"),
@@ -454,7 +463,7 @@ mod tests {
     /// subtree is excluded: it links reqwest/hyper for features Memoprism does not
     /// enable (updater, http plugin) and the webview's CSP blocks remote
     /// origins (see the next test). ureq is our one direct client, limited to
-    /// download.rs by the test above.
+    /// download.rs and license.rs by the test above.
     #[test]
     fn no_http_client_crate_is_reachable_outside_tauri() {
         let graph = lock_graph();
@@ -474,6 +483,7 @@ mod tests {
             "getrandom",
             "libc",
             "percent-encoding",
+            "ring",
             "rmcp",
             "rusqlite",
             "schemars",
