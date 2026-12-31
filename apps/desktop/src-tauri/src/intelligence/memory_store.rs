@@ -448,7 +448,9 @@ fn map_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
         certainty: Certainty::parse(&certainty),
         reasoning: row.get(8)?,
         source_agent: row.get(9)?,
-        source_agent_name: row.get(10)?,
+        source_agent_name: row
+            .get::<_, Option<String>>(10)?
+            .map(|name| agent_display_name(&name)),
         superseded_by: row.get(11)?,
         resolved_by: row.get(12)?,
         conflicts_with: row.get(13)?,
@@ -1477,7 +1479,9 @@ pub(crate) fn without_provenance_labels(text: &str) -> String {
 
 /// An agent's name as shown in a provenance tag ("[reported by NAME]"):
 /// brackets and parentheses removed, so a name cannot close the tag early
-/// or add a marker of its own; "an agent" when nothing is left.
+/// or add a marker of its own; "an agent" when nothing is left. The ids known
+/// apps connect with ("claude-code") become the names people know them by;
+/// `REPORTED_CLIENTS` in `AgentsPage.tsx` lists the same ids.
 pub(crate) fn agent_display_name(name: &str) -> String {
     let name = without_provenance_labels(name)
         .chars()
@@ -1497,10 +1501,13 @@ pub(crate) fn agent_display_name(name: &str) -> String {
         })
         .collect::<String>();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.chars().any(char::is_alphanumeric) {
-        name
-    } else {
-        "an agent".into()
+    match name.to_ascii_lowercase().as_str() {
+        "claude-code" => "Claude Code".into(),
+        "claude-ai" => "Claude Desktop".into(),
+        "codex-mcp-client" => "OpenAI Codex".into(),
+        "cursor" | "cursor-vscode" => "Cursor".into(),
+        _ if name.chars().any(char::is_alphanumeric) => name,
+        _ => "an agent".into(),
     }
 }
 
@@ -3255,10 +3262,15 @@ fn labels(
     )?;
     by_id(
         "agent_report",
-        "SELECT id,'Reported by ' || client_name FROM agent_project_reports
+        "SELECT id,client_name FROM agent_project_reports
          WHERE status='active' AND id IN (SELECT value FROM json_each(?1))",
         wanted("agent_report"),
     )?;
+    for (kind, _, text) in &mut texts {
+        if *kind == "agent_report" {
+            *text = format!("Reported by {}", agent_display_name(text));
+        }
+    }
     let sessions = wanted("session");
     if !sessions.is_empty() {
         let mut statement = conn.prepare(
@@ -5581,6 +5593,16 @@ mod tests {
             "Fix login (macOS 14) [P1]"
         );
         assert_eq!(agent_display_name("[]()"), "an agent");
+        // Ids become names; a name the app or the user chose stays.
+        for (reported, shown) in [
+            ("claude-code", "Claude Code"),
+            ("claude-ai", "Claude Desktop"),
+            ("codex-mcp-client", "OpenAI Codex"),
+            ("cursor-vscode", "Cursor"),
+            ("Work laptop", "Work laptop"),
+        ] {
+            assert_eq!(agent_display_name(reported), shown);
+        }
         assert_eq!(
             count(
                 &db,

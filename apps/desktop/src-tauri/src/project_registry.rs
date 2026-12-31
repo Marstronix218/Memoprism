@@ -2506,6 +2506,9 @@ pub(crate) struct ProjectHistoryEntry {
     pub detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<String>,
+    /// The AI app that reported it, by the name people know it by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2523,7 +2526,9 @@ pub(crate) fn project_history(
     before: Option<i64>,
     limit: usize,
 ) -> AppResult<Vec<ProjectHistoryEntry>> {
-    use crate::intelligence::memory_store::{items_for_projects, text_excluded, MemoryKind};
+    use crate::intelligence::memory_store::{
+        agent_display_name, items_for_projects, text_excluded, MemoryKind,
+    };
     let limit = limit.clamp(1, MAX_HISTORY_LIMIT);
     let before = before.unwrap_or(i64::MAX);
     let (row, keys, rules) = {
@@ -2558,6 +2563,7 @@ pub(crate) fn project_history(
             title,
             detail: None,
             provenance: Some("observed".into()),
+            agent_name: None,
             session_id: Some(session.id),
             item_id: None,
         });
@@ -2577,6 +2583,7 @@ pub(crate) fn project_history(
         let Some(text) = clean(&item.text) else {
             continue;
         };
+        let agent_name = item.source_agent_name.as_deref().and_then(clean);
         if !kind.is_empty() && item.created_at < before {
             entries.push(ProjectHistoryEntry {
                 id: format!("item:{}", item.id),
@@ -2585,6 +2592,7 @@ pub(crate) fn project_history(
                 title: text.clone(),
                 detail: None,
                 provenance: Some(item.provenance.as_str().into()),
+                agent_name: agent_name.clone(),
                 session_id: None,
                 item_id: Some(item.id.clone()),
             });
@@ -2597,6 +2605,7 @@ pub(crate) fn project_history(
                 title: text,
                 detail: None,
                 provenance: Some(item.provenance.as_str().into()),
+                agent_name,
                 session_id: None,
                 item_id: Some(item.id),
             });
@@ -2626,14 +2635,18 @@ pub(crate) fn project_history(
             let (report_id, client, at, payload) = row?;
             let report: crate::intelligence::memory_store::AgentReport =
                 serde_json::from_str(&payload).unwrap_or_default();
-            let client = clean(&client).unwrap_or_else(|| "An agent".into());
+            let agent_name = clean(&agent_display_name(&client));
             entries.push(ProjectHistoryEntry {
                 id: format!("report:{report_id}"),
                 at,
                 kind: "agentReport".into(),
-                title: format!("Update from {client}"),
+                title: format!(
+                    "Update from {}",
+                    agent_name.as_deref().unwrap_or("an AI app")
+                ),
                 detail: report.summary.as_deref().and_then(clean),
                 provenance: Some("agent_reported".into()),
+                agent_name,
                 session_id: None,
                 item_id: None,
             });
@@ -2663,6 +2676,7 @@ pub(crate) fn project_history(
                 title: clean(&title).unwrap_or_default(),
                 detail: detail.as_deref().and_then(clean),
                 provenance: None,
+                agent_name: None,
                 session_id: None,
                 item_id: None,
             });
@@ -3935,6 +3949,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["contextEdited", "created"]
         );
+    }
+
+    #[test]
+    fn history_names_the_app_that_reported() {
+        use crate::intelligence::memory_store::{apply_agent_report, AgentIdentity, AgentReport};
+        let db = Database::in_memory().unwrap();
+        let atlas = create_project(&db, "Atlas", None).unwrap();
+        let agent = AgentIdentity {
+            client_id: "c1".into(),
+            client_name: "claude-code".into(),
+        };
+        let report = AgentReport {
+            decisions: vec!["Ship the importer weekly".into()],
+            ..Default::default()
+        };
+        apply_agent_report(&db, &agent, "Atlas", &report, "r1", NOW).unwrap();
+        // As stored before ids were turned into names.
+        db.conn()
+            .execute_batch(
+                "UPDATE project_memory_items SET source_agent_name='claude-code';
+                 UPDATE agent_project_reports SET client_name='claude-code';",
+            )
+            .unwrap();
+        let history = project_history(&db, &atlas.id, None, 10).unwrap();
+        let of = |kind: &str| history.iter().find(|entry| entry.kind == kind).unwrap();
+        assert_eq!(of("decision").agent_name.as_deref(), Some("Claude Code"));
+        assert_eq!(of("agentReport").title, "Update from Claude Code");
+        assert_eq!(of("created").agent_name, None);
     }
 
     #[test]

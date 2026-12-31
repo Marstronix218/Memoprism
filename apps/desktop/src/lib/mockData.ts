@@ -998,7 +998,7 @@ export function previewProjectHistory(projectId: string, before: number | undefi
       const at = last - day * 86_400 - (day % 3) * 3_600;
       if (at < project.createdAt) break;
       entries.push({ id: `${projectId}-session-${day}`, at, kind: "session", title: day === 0 && project.latestHeadline ? project.latestHeadline : `Worked on ${project.name}${day % 2 ? " in Visual Studio Code" : " with research in Chrome"}.`, detail: day % 4 === 0 ? "About 50 minutes" : undefined, provenance: "observed", sessionId: `session-${projectId}-${day}` });
-      if (day === 1) entries.push({ id: `${projectId}-decision`, at: at - 600, kind: "decision", title: "Use Tauri capabilities instead of a custom permission bridge", provenance: "agent_reported" });
+      if (day === 1) entries.push({ id: `${projectId}-decision`, at: at - 600, kind: "decision", title: "Use Tauri capabilities instead of a custom permission bridge", provenance: "agent_reported", agentName: "Claude Code" });
       if (day === 4) entries.push({ id: `${projectId}-completed`, at: at - 900, kind: "completed", title: "Collector skips Memoprism's own windows", provenance: "observed" });
     }
   }
