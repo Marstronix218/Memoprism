@@ -369,7 +369,7 @@ export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClie
   const [label, setLabel] = useState(client ? clientDisplayLabel(client) : CLIENT_NAMES[initialKind]);
   const [step, setStep] = useState(1);
   const [scopes, setScopes] = useState<McpScope[]>(["profile", "projects"]);
-  const [range, setRange] = useState<McpRange>("7d");
+  const [range, setRange] = useState<McpRange>("30d");
   const [searchQueries, setSearchQueries] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

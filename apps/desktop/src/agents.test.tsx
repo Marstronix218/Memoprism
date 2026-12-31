@@ -83,7 +83,7 @@ it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])
   const dialog = screen.getByRole("dialog", { name: "Connect an AI app" });
   await chooseOption(within(dialog).getByRole("combobox", { name: "AI app" }), CLIENT_NAMES[kind]);
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
-  expect(within(dialog).getByRole("combobox", { name: "How far back" })).toHaveTextContent("7 days");
+  expect(within(dialog).getByRole("combobox", { name: "How far back" })).toHaveTextContent("30 days");
   expect(within(dialog).queryByLabelText("Every page and window title")).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Create connection" }));
   await waitFor(() => expect(create).toHaveBeenCalledWith(kind, expect.any(String), expect.arrayContaining([expect.objectContaining({ scope: "profile", mode: "allow" })]), undefined));
