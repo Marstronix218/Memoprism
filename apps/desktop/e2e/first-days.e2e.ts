@@ -220,6 +220,35 @@ step("Ask: answers with approved facts only, next to what it found", async () =>
   assert.ok(requests.at(-1)!.system.includes("Planning a trip to Kyoto"), "the fact it chose is used in the answer");
 });
 
+step("Ask in a project: a decision comes back in the user's words, with the address the model never got", async () => {
+  const address = "builder@kitchen.example";
+  await app.open("Projects");
+  await app.browser.$(`//main//a[normalize-space(.)="Kitchen renovation"]`).click();
+  await app.press("Add decision");
+  await app.field("What did you decide?").setValue(`Send the plans to ${address}`);
+  await app.press("Save decision");
+  await app.see(`Send the plans to ${address}`, ".decision-cards");
+  assert.deepEqual(
+    mac.query("SELECT text FROM project_memory_items WHERE kind='decision'").map((row) => row.text),
+    ["Send the plans to [redacted]"],
+    "what AI apps and prompts read holds no address",
+  );
+  const ask = app.browser.$(".project-ask textarea");
+  await ask.setValue("What did I decide?");
+  await app.browser.$(".project-ask .now-ask-send").click();
+  await app.see(`Send the plans to ${address}`, ".project-ask .now-answer");
+  assert.ok(!(await app.text(".project-ask .now-answer")).includes("["), "no label of the model's is shown");
+  const request = mac.modelRequests().findLast((sent) => sent.question === "What did I decide?");
+  assert.match(request!.system, /Send the plans to email-address-\d+/);
+  assert.ok(!JSON.stringify(mac.modelRequests()).includes(address), "the model never gets the address");
+  await app.see("Is one missing?", ".project-ask-result");
+  await app.browser.$(".project-ask").scrollIntoView({ block: "start" });
+  await picture("07a-ask-decisions");
+  await app.press("Add a decision", "//section[contains(@class,'project-ask')]");
+  await app.see("What did you decide?", ".overview-add");
+  await app.press("Cancel");
+});
+
 /** The page's introduction. A low window, like GitHub's, leaves it out on purpose to make room for the projects. */
 async function seeProjectsIntro() {
   const words = "Everything Memoprism keeps is organized by project.";

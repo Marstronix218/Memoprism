@@ -35,7 +35,7 @@ const MAX_REQUEST_TOKEN_BUDGET: i64 = 128_000;
 pub const CHAT_OUTPUT_TOKEN_RESERVE: i64 = 1_600;
 const MAX_THREAD_EVENTS: usize = 100;
 const MAX_RECENT_ITEM_UNITS: usize = 8;
-const EVIDENCE_GUIDANCE: &str = "Units that fit the question are evidence: say what they show and when. Never answer that there is no record, evidence or activity about something a unit below mentions; say so only when no unit relates to the question. screen-summary units describe what was on the user's screen.\n";
+const EVIDENCE_GUIDANCE: &str = "Units that fit the question are evidence: say what they show and when. Never answer that there is no record, evidence or activity about something a unit below mentions; say so only when no unit relates to the question. screen-summary units describe what was on the user's screen. Speak to the user as \"you\", in everyday words: never mention the context, units or evidence, and never copy the labels [confirmed], [inferred] or [reported by …]. A word like email-address-12 stands for an address hidden from you: copy it exactly. If something is a guess or was reported by an AI app, say so in words.\n";
 const OLDEST_FIRST_GUIDANCE: &str = "The user asked for chronological order: dated units below run oldest first; answer oldest first.\n";
 const RECENT_ITEMS_GUIDANCE: &str = "recent-matching-item units are the newest distinct pages or windows behind a subject, closest match to the question first; when asked which pages, videos, or sites were seen, list their titles with dates. An opened page does not prove it was read or watched to the end.\n";
 
@@ -187,7 +187,7 @@ pub(crate) fn build_scoped_context_package(
             recent_item: false,
             at: None,
             text: format!(
-                "- [project-understanding | project={} | lines without a label were observed; (inferred), (confirmed) and (reported by …) mark the rest] text={}",
+                "- [project-understanding | project={} | lines without a label were observed; [inferred] is Memoprism's guess, [confirmed] came from the user, [reported by …] came from an AI app] text={}",
                 quoted(&safe_or_redacted(name, 160)),
                 quoted(&strip_absolute_local_paths(&strip_embedded_url_queries(text))),
             ),

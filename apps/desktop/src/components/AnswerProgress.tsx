@@ -1,6 +1,6 @@
 import { Spinner } from "@/components/ui/spinner";
 import { useNow } from "../lib/activityDetails";
-import type { AnswerState } from "../lib/askModel";
+import { withAddresses, type AnswerState } from "../lib/askModel";
 import type { WorkSearchResult } from "../types";
 import { MarkdownMessage } from "./MarkdownMessage";
 
@@ -12,7 +12,7 @@ function elapsed(seconds: number): string {
 export function Answer({ answer, partial }: Pick<AnswerState, "answer" | "partial">) {
   const text = answer?.content ?? partial;
   if (!text) return null;
-  return <div key={answer ? "whole" : "partial"} className="now-answer" aria-live={answer ? undefined : "off"}><MarkdownMessage>{text}</MarkdownMessage></div>;
+  return <div key={answer ? "whole" : "partial"} className="now-answer" aria-live={answer ? undefined : "off"}><MarkdownMessage>{withAddresses(text, answer?.addresses)}</MarkdownMessage></div>;
 }
 
 /** An answer on its way: how long it has taken so far, what to expect until its first words show, and Stop. */

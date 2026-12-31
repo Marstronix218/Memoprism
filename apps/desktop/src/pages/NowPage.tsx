@@ -24,7 +24,7 @@ import { useReviewOffer } from "../hooks/useReviewOffer";
 import { useWithdrawn } from "../hooks/useWithdrawn";
 import { reopenableWebUrl, useNow } from "../lib/activityDetails";
 import { api, isDesktopRuntime } from "../lib/api";
-import { cancelAnswer, isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
+import { asksAboutDecisions, cancelAnswer, isLookup, newAttempt, prepareAnswer, requestAnswer, STOPPED, waitsFor, type AnswerState } from "../lib/askModel";
 import { domainFromUrl, formatRelativeTime } from "../lib/format";
 import { dayLabel, reviewConsequence } from "../lib/progressFormat";
 import {
@@ -1274,7 +1274,12 @@ interface ProjectAnswer extends AnswerState {
 }
 
 /** Ask or search within one project: search always runs; an answer comes when the on-device model is ready. */
-export function ProjectAsk({ projectId, name }: { projectId: string; name: string }) {
+export function ProjectAsk({ projectId, name, onAddDecision }: {
+  projectId: string;
+  name: string;
+  /** Opens the form for a new decision; absent when the project takes none. */
+  onAddDecision?: () => void;
+}) {
   const [draft, setDraft] = useState("");
   const [result, setResult] = useState<ProjectAnswer>();
   const model = useModelStatus();
@@ -1391,6 +1396,12 @@ export function ProjectAsk({ projectId, name }: { projectId: string; name: strin
           {result.modelNote && <p className="now-muted">{result.modelNote}</p>}
           {result.answerError && <p className="now-error" role="alert">Couldn't answer: {result.answerError}</p>}
           {result.searchError && <p className="now-error" role="alert">Couldn't search: {result.searchError}</p>}
+          {!result.pending && onAddDecision && asksAboutDecisions(result.question) && (
+            <p className="now-muted">
+              Memoprism answers from the decisions saved in this project. Is one missing?{" "}
+              <button type="button" className="now-link" onClick={onAddDecision}>Add a decision</button>
+            </p>
+          )}
           {result.search && <SearchHits result={result.search} answered={Boolean(result.answer)} />}
         </div>
       )}

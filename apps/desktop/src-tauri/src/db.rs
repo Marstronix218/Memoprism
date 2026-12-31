@@ -490,6 +490,22 @@ CREATE TABLE IF NOT EXISTS project_decision_details (
   changed_at INTEGER
 );
 "#;
+/// v26: the email addresses in the user's own decisions, apart from the redacted
+/// text that agents and prompts read (see `intelligence::private_addresses`).
+/// Numbers are never used again, and a row goes when its decision does.
+const MIGRATION_PRIVATE_ADDRESSES: &str = r#"
+CREATE TABLE IF NOT EXISTS private_addresses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id TEXT REFERENCES project_memory_items(id) ON DELETE CASCADE,
+  fact_id TEXT REFERENCES personal_facts(id) ON DELETE CASCADE,
+  field TEXT NOT NULL CHECK(field IN ('text','reason','ruled_out')),
+  place INTEGER NOT NULL,
+  word TEXT NOT NULL,
+  CHECK((item_id IS NULL) <> (fact_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS private_addresses_item_idx ON private_addresses(item_id);
+CREATE INDEX IF NOT EXISTS private_addresses_fact_idx ON private_addresses(fact_id);
+"#;
 /// The user's answers about progress: which events belong where, what a
 /// deliverable is called, whether something is finished, and task lists they
 /// imported. Only tables; ids of deliverables, subjects and evidence are keyed
@@ -848,6 +864,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_PERSONAL_DECISIONS,
     MIGRATION_PROJECT_DECISION_DETAILS,
     MIGRATION_PROJECT_PROGRESS,
+    MIGRATION_PRIVATE_ADDRESSES,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -1107,6 +1124,7 @@ impl Database {
         }
         conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
         conn.execute_batch(MIGRATION_PROJECT_PROGRESS)?;
+        conn.execute_batch(MIGRATION_PRIVATE_ADDRESSES)?;
         let previous_state = conn
             .prepare(
                 "SELECT 1 FROM pragma_table_info('project_tasks') WHERE name='previous_state'",
@@ -2139,6 +2157,7 @@ impl Database {
             "work_session_events",
             "work_sessions",
             "project_memory_evidence",
+            "private_addresses",
             "project_decision_details",
             "project_memory_items",
             "project_memory_tombstones",

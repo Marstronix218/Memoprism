@@ -49,6 +49,51 @@ function searchedMemory(question: string, found: WorkSearchResult): boolean {
   return found.rangeLabel === DEFAULT_RANGE_LABEL && !/\bmonths?\b|\b30 days\b/i.test(question);
 }
 
+/** Asks what was decided, which only saved decisions can answer. */
+export function asksAboutDecisions(question: string): boolean {
+  return /\b(?:decisions?|decided?)\b/i.test(question);
+}
+
+const LABEL = "confirmed|inferred|reported by [^\\[\\]\\n]{1,80}";
+/** A label that leads a line, after any bullet, number or bold mark. */
+const LEADING_LABEL = new RegExp(`^([ \\t]*(?:(?:[-*+•]|\\d+[.)])[ \\t]+)?(?:\\*\\*)?)\\[(${LABEL})\\](?!\\()[ \\t]*:?[ \\t]*`, "gim");
+const OTHER_LABEL = new RegExp(`[ \\t]*\\[(${LABEL})\\](?!\\()`, "gi");
+const BOLD_LABEL = new RegExp(`\\*\\*\\[(${LABEL})\\]:?\\*\\*`, "gi");
+/** The start of a label whose end isn't written yet. */
+const UNFINISHED_LABEL = /[ \t]*\[(?:c[a-z]*|i[a-z]*|r[a-z]*|reported [^[\]\n]{0,83})?$/i;
+
+/** What a label says, for the reader; nothing for what the user confirmed. */
+function labelWords(label: string): string {
+  if (/^confirmed$/i.test(label)) return "";
+  return /^inferred$/i.test(label) ? "Memoprism's guess" : `Reported by ${label.slice("reported by ".length)}`;
+}
+
+/**
+ * The model's notes on where a line came from ("[confirmed] "), which it
+ * sometimes copies, in words. A guess or a report still reads as one.
+ */
+export function withoutLabels(text: string, writing = false): string {
+  return (writing ? text.replace(UNFINISHED_LABEL, "") : text)
+    // Bold around only the label goes with it.
+    .replace(BOLD_LABEL, "[$1]")
+    .replace(LEADING_LABEL, (_, lead: string, label: string) => {
+      const words = labelWords(label);
+      return words ? `${lead}${words}: ` : lead;
+    })
+    .replace(OTHER_LABEL, (_, label: string) => {
+      const words = labelWords(label);
+      return words ? ` (${words})` : "";
+    });
+}
+
+/**
+ * An answer as the user reads it: with the addresses the model never saw. One
+ * inside a link is left out, so a link can't carry it anywhere.
+ */
+export function withAddresses(text: string, addresses: Record<string, string> = {}): string {
+  return text.replace(/(?<![\w/=?&%#.@:+-])email-address-\d+(?![\w/=?&%#@-])/gi, (standIn) => addresses[standIn.toLowerCase()] ?? "(email address)");
+}
+
 /** A new attempt at an answer. */
 export function newAttempt() {
   return { requestId: crypto.randomUUID(), answeringSince: Date.now(), partial: undefined, skipped: false, stopped: false };
@@ -114,9 +159,10 @@ export async function requestAnswer({ requestId, messages, project, search, look
     let partial = "";
     const { message } = await api.chat(messages, "optimized", undefined, project, requestId, (piece) => {
       partial += piece;
-      if (partial.trim() && waiting()) patch({ partial });
+      const shown = withoutLabels(partial, true);
+      if (shown.trim() && waiting()) patch({ partial: shown });
     });
-    if (waiting()) patch({ answeringSince: undefined, partial: undefined, answer: message });
+    if (waiting()) patch({ answeringSince: undefined, partial: undefined, answer: { ...message, content: withoutLabels(message.content) } });
   } catch (cause) {
     if (waiting()) patch({ answeringSince: undefined, partial: undefined, answerError: errorMessage(cause) });
   }

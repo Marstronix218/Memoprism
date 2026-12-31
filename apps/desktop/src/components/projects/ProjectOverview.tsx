@@ -247,7 +247,7 @@ export function ProjectOverview({ project, context, visible, onActivityChange }:
   return (
     <div className="project-overview">
       <div className="overview-main">
-        <ProjectAsk projectId={project.id} name={project.name} />
+        <ProjectAsk projectId={project.id} name={project.name} onAddDecision={active ? () => setDeciding(true) : undefined} />
 
         <section className="overview-leftoff" aria-labelledby="overview-leftoff-title">
           {/* Above what loads, so the buttons never move. */}

@@ -86,6 +86,11 @@ function empty(schema: Schema): unknown {
 function answer({ messages, response_format }: ChatRequest): string {
   const prompt = messages.map((message) => message.content).join("\n");
   const schema = response_format?.json_schema.schema;
+  if (!schema && messages.at(-1)!.content === "What did I decide?") {
+    // Copies the decision with its label, the way the real model sometimes does.
+    const decision = prompt.match(/- (\[confirmed\] .+?)(?: ##| - |\\n|\n|")/)?.[1];
+    return decision ? `- ${decision}` : "No decision was sent.";
+  }
   if (!schema) return `Stand-in answer to “${messages.at(-1)!.content}”.`;
   if (schema.properties?.belongs_to) return JSON.stringify(relatedFacts(messages.at(-1)!.content));
   if (schema.properties?.facts) return JSON.stringify(suggestFacts(prompt));

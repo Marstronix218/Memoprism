@@ -1304,6 +1304,7 @@ const TABLES: &[(&str, &[&str])] = &[
         &["item_id", "ref_kind", "ref_id"],
     ),
     ("project_decision_details", &["item_id"]),
+    ("private_addresses", &["id"]),
     // An answer loses its words together with the item it confirmed.
     ("progress_reviews", &["id"]),
 ];
@@ -1316,7 +1317,7 @@ const ANSWER_TABLES: usize = 3;
 const DELIVERABLES: usize = 0;
 const CORRECTIONS: usize = 1;
 const MEMORY_ITEMS: usize = 3;
-const ANSWERS: usize = 6;
+const ANSWERS: usize = 7;
 
 /// The columns of `table`, in the order its rows are kept in.
 fn columns_of(conn: &Connection, table: &str) -> AppResult<Vec<String>> {

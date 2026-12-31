@@ -39,6 +39,7 @@ use crate::{
     intelligence::{
         asked, period,
         personal_facts::{self, SharedFact},
+        private_addresses::{self, Addresses, As, Owner},
     },
     legacy_keys,
     memory::safe_local_search,
@@ -1318,12 +1319,26 @@ pub fn dismiss_profile_inference(id: String, state: State<'_, AppState>) -> AppR
     with_undo(profile_to_ui(&state.db)?, undo)
 }
 
+/// The facts and decisions for the app's own screens, as the user typed them.
+fn facts_view(db: &Database, now: i64) -> AppResult<personal_facts::FactsView> {
+    let mut view = personal_facts::view(db, now)?;
+    let addresses = Addresses::load(db, Owner::Fact)?;
+    for facts in [
+        &mut view.confirmed,
+        &mut view.needs_review,
+        &mut view.earlier,
+    ] {
+        addresses.facts(facts);
+    }
+    Ok(view)
+}
+
 #[tauri::command]
 pub async fn get_personal_facts(
     state: State<'_, AppState>,
 ) -> AppResult<crate::intelligence::personal_facts::FactsView> {
     let db = state.db.clone();
-    blocking(move || crate::intelligence::personal_facts::view(&db, unix_now())).await
+    blocking(move || facts_view(&db, unix_now())).await
 }
 
 /// The user's answer to one fact or decision (`approve`, `edit`, `change`,
@@ -1358,7 +1373,7 @@ pub async fn personal_fact_action(
             personal_facts::act(&db, &id, &action, words, now)?;
             Ok(rejected)
         })?;
-        let mut view = personal_facts::view(&db, now)?;
+        let mut view = facts_view(&db, now)?;
         view.undo_id = rejected.map(|fact| undo.keep(Change::Fact(fact)));
         Ok(view)
     })
@@ -1384,7 +1399,7 @@ pub async fn add_personal_decision(
             ends_on: None,
         };
         mcp.with_policy_write(|| personal_facts::add_decision(&db, words, now))?;
-        personal_facts::view(&db, now)
+        facts_view(&db, now)
     })
     .await
 }
@@ -2172,7 +2187,12 @@ pub async fn chat(
     // A question about one project is answered from that project only: its
     // understanding leads the context and activity facts come from its sessions.
     let rules = Exclusions::from_settings(&state.db.settings()?);
-    let scoped = chat_project_scope(&state.db, &rules, project.as_deref(), now)?;
+    let mut scoped = chat_project_scope(&state.db, &rules, project.as_deref(), now)?;
+    if let Some(understanding) = &mut scoped {
+        let addresses = Addresses::load(&state.db, Owner::Item)?;
+        addresses.understood(&mut understanding.decisions, As::StandIn);
+        addresses.understood(&mut understanding.history, As::StandIn);
+    }
     if scoped.is_some() {
         // The server-side project unit replaces the client's thread context:
         // its events carry no ids to check against the project's sessions and
@@ -2181,7 +2201,7 @@ pub async fn chat(
     }
     let (profile, corrections) = crate::projects::ask_profile(&state.db)?;
     let memory_query = memory_query_text(&last.content, thread_context.as_ref());
-    let approved = {
+    let mut approved = {
         let (db, model) = (state.db.clone(), state.model.clone());
         let (rules, query) = (rules.clone(), memory_query.clone());
         let cancel = running.token.clone();
@@ -2204,6 +2224,8 @@ pub async fn chat(
         return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
     }
     let activity_query = activity_query_text(&last.content, &history, thread_context.as_ref());
+    let addresses = Addresses::load(&state.db, Owner::Fact)?;
+    addresses.shared(&mut approved, As::StandIn);
     let retrieved_memories = chat_memories(
         &state.db,
         &profile,
@@ -2237,6 +2259,7 @@ pub async fn chat(
         now,
         scope_events.as_ref(),
     )?;
+    addresses.shared(&mut asked_evidence.decided, As::StandIn);
     if asked_evidence.app_switches.is_some() {
         // The order of apps answers it; word matches only distract.
         activity_facts.clear();
@@ -2387,11 +2410,14 @@ pub async fn chat(
         return Err(AppError::ModelUnavailable("The answer was stopped.".into()));
     }
     state.db.record_inference_run(&run)?;
+    // Beside the text, not in it: a follow-up sends the text to the model again.
+    let addresses = private_addresses::behind(&state.db, &completion.text)?;
     Ok(json!({
         "message":{
             "id":Uuid::new_v4().to_string(),
             "role":"assistant",
             "content":completion.text,
+            "addresses":addresses,
             "createdAt":Utc::now().to_rfc3339()
         },
         "retrievedMemories":retrieved_memories
@@ -2686,7 +2712,10 @@ pub(crate) fn search_work_project(
     project: &str,
     now: i64,
 ) -> AppResult<WorkSearchResult> {
-    use crate::intelligence::{memory_store::Provenance, understanding};
+    use crate::intelligence::{
+        memory_store::{self, Provenance},
+        understanding,
+    };
     let query = checked_search_query(query)?;
     let rules = Exclusions::from_settings(&db.settings()?);
     let search =
@@ -2711,10 +2740,36 @@ pub(crate) fn search_work_project(
             project: Some(search.project.name),
         });
     }
+    let addresses = Addresses::load(db, Owner::Item)?;
     let mut hits = search
         .hits
         .into_iter()
-        .map(|hit| {
+        .map(|mut hit| {
+            if let (Some(id), Some(_)) = (&hit.item_id, hit.item_kind) {
+                addresses.text(id, &mut hit.title);
+                if let Some(detail) = hit
+                    .detail
+                    .as_mut()
+                    .filter(|text| text.contains("[redacted]"))
+                {
+                    if let Ok(Some(stored)) = memory_store::item_by_id(db, id) {
+                        let mut typed = stored.clone();
+                        addresses.item(&mut typed);
+                        for (name, stored, typed) in [
+                            ("reason", stored.reason, typed.reason),
+                            ("ruled out", stored.ruled_out, typed.ruled_out),
+                        ] {
+                            if let (Some(stored), Some(typed)) = (stored, typed) {
+                                *detail = detail.replacen(
+                                    &format!("{name}: {stored}"),
+                                    &format!("{name}: {typed}"),
+                                    1,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             let (kind, source) = match hit.kind {
                 "memory" => ("memory", "memory"),
                 // Attached resources are the user's own material: shown
@@ -2779,7 +2834,8 @@ pub(crate) fn search_work_local(
     // was seen inside it, and no undated Memory.
     let states_time = span.stated;
     let exclusions = Exclusions::from_settings(&db.settings()?);
-    let found = asked::load(db, &exclusions, query, &terms, &span, now, None)?;
+    let mut found = asked::load(db, &exclusions, query, &terms, &span, now, None)?;
+    Addresses::load(db, Owner::Fact)?.shared(&mut found.decided, As::Typed);
     if let Some(switches) = &found.app_switches {
         return Ok(WorkSearchResult {
             query: query.into(),
@@ -2854,7 +2910,9 @@ pub(crate) fn search_work_local(
     if !states_time {
         let facts =
             personal_facts::for_question(db, &exclusions, query, MAX_WORK_SEARCH_FACT_HITS, now)?;
-        hits.extend(facts.iter().map(fact_hit));
+        let mut typed = facts.clone();
+        Addresses::load(db, Owner::Fact)?.shared(&mut typed, As::Typed);
+        hits.extend(typed.iter().map(fact_hit));
         let mut memories = safe_local_search(&profile, &corrections, query, 8);
         memories.retain(|memory| !facts.iter().any(|fact| same_text(&fact.text, &memory.text)));
         hits.extend(memory_hits(&memories, &terms, &exclusions));
@@ -2922,7 +2980,13 @@ fn project_understanding_for_ui(
         crate::view_cache::VIEW_TTL,
         || {
             let rules = Exclusions::from_settings(&db.settings()?);
-            project_understanding(db, &rules, project, now, Purpose::Ui)
+            let mut found = project_understanding(db, &rules, project, now, Purpose::Ui)?;
+            if let Some(understanding) = &mut found {
+                let addresses = Addresses::load(db, Owner::Item)?;
+                addresses.understood(&mut understanding.decisions, As::Typed);
+                addresses.understood(&mut understanding.history, As::Typed);
+            }
+            Ok(found)
         },
     )
 }
@@ -3068,7 +3132,13 @@ pub async fn list_project_memory(
     let db = state.db.clone();
     blocking(move || {
         let rules = Exclusions::from_settings(&db.settings()?);
-        crate::intelligence::understanding::project_memory(&db, &rules, project.as_deref())
+        let addresses = Addresses::load(&db, Owner::Item)?;
+        let mut memory =
+            crate::intelligence::understanding::project_memory(&db, &rules, project.as_deref())?;
+        for row in memory.iter_mut().flat_map(|project| &mut project.items) {
+            addresses.item(&mut row.item);
+        }
+        Ok(memory)
     })
     .await
 }
@@ -4907,7 +4977,19 @@ pub async fn get_project_history(
 ) -> AppResult<Vec<crate::project_registry::ProjectHistoryEntry>> {
     let db = state.db.clone();
     blocking(move || {
-        crate::project_registry::project_history(&db, &project_id, before, limit.unwrap_or(50))
+        let mut entries = crate::project_registry::project_history(
+            &db,
+            &project_id,
+            before,
+            limit.unwrap_or(50),
+        )?;
+        let addresses = Addresses::load(&db, Owner::Item)?;
+        for entry in &mut entries {
+            if let Some(id) = &entry.item_id {
+                addresses.text(id, &mut entry.title);
+            }
+        }
+        Ok(entries)
     })
     .await
 }
@@ -6002,6 +6084,144 @@ mod tests {
             ends_on: None,
         };
         personal_facts::add_decision(db, words, unix_now()).unwrap();
+    }
+
+    /// Every way out but the app's own screens gets no address.
+    #[test]
+    fn an_address_in_a_decision_shows_in_the_app_and_nowhere_else() {
+        use crate::intelligence::{
+            memory_store::{
+                add_user_item_with, apply_user_action, DecisionWords, MemoryKind, UserAction,
+            },
+            understanding::{agent_context, chat_context_text, project_understanding, Purpose},
+        };
+        const ADDRESS: &str = "team@memoprism.example";
+        let db = Database::in_memory().unwrap();
+        let now = unix_now();
+        crate::project_registry::create_project(&db, "Memoprism", None).unwrap();
+        let rules = Exclusions::default();
+        let item = add_user_item_with(
+            &db,
+            "Memoprism",
+            MemoryKind::Decision,
+            &format!("Connect memoprism email to {ADDRESS}."),
+            &DecisionWords {
+                reason: Some("ops@old.example is closing".into()),
+                ruled_out: None,
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(item.text, "Connect memoprism email to [redacted]");
+
+        let shown = || {
+            project_understanding_for_ui(&db, "Memoprism", now)
+                .unwrap()
+                .unwrap()
+                .decisions
+                .remove(0)
+        };
+        assert_eq!(
+            shown().text,
+            format!("Connect memoprism email to {ADDRESS}.")
+        );
+        assert_eq!(shown().reason.unwrap(), "ops@old.example is closing");
+        let hits = search_work_project(&db, "memoprism email", "Memoprism", now)
+            .unwrap()
+            .hits;
+        assert!(hits.iter().any(|hit| hit.title.contains(ADDRESS)
+            && hit.detail.as_ref().unwrap().contains("ops@old.example")));
+
+        let agents = agent_context(&db, &rules, Some("Memoprism"), None, 0, true, now, 60_000)
+            .unwrap()
+            .to_string();
+        assert!(
+            agents.contains("[redacted]") && !agents.contains("@"),
+            "{agents}"
+        );
+        let brief = project_understanding(&db, &rules, "Memoprism", now, Purpose::Brief)
+            .unwrap()
+            .unwrap();
+        assert!(!chat_context_text(&brief, 4_000).contains('@'));
+
+        // The model gets a stand-in, and the app knows whose it is.
+        let mut scoped = chat_project_scope(&db, &rules, Some("Memoprism"), now)
+            .unwrap()
+            .unwrap();
+        Addresses::load(&db, Owner::Item)
+            .unwrap()
+            .understood(&mut scoped.decisions, As::StandIn);
+        let context = build_scoped_context_package(
+            &Default::default(),
+            &[],
+            &[],
+            None,
+            Some(("Memoprism", &chat_context_text(&scoped, 4_000))),
+            None,
+            2_500,
+        )
+        .text;
+        assert!(!context.contains('@'), "{context}");
+        assert!(context.contains("email to email-address-1."), "{context}");
+        let behind = |answer: &str| private_addresses::behind(&db, answer).unwrap();
+        assert_eq!(behind("It is Email-Address-1.")["email-address-1"], ADDRESS);
+        assert!(behind("email-address-10 and email").is_empty());
+
+        // An edit that changes only the address changes it.
+        apply_user_action(
+            &db,
+            &item.id,
+            UserAction::Edit("Connect memoprism email to new@memoprism.example".into()),
+            now + 1,
+        )
+        .unwrap();
+        assert!(shown().text.ends_with("new@memoprism.example"));
+        // Its number is not given to the new one.
+        assert!(behind("email-address-1").is_empty());
+
+        // A site excluded since stays out, and nothing outlives the decision.
+        let kept = || -> i64 {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM private_addresses", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(kept(), 2);
+        apply_user_action(&db, &item.id, UserAction::Forget, now + 2).unwrap();
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn an_address_in_a_personal_decision_is_kept_for_the_app_only() {
+        let db = Database::in_memory().unwrap();
+        decide(
+            &db,
+            "Use me@home.example for invoices",
+            "work@corp.example is full",
+            "",
+        );
+        let now = unix_now();
+        let fact = facts_view(&db, now).unwrap().confirmed.remove(0);
+        assert_eq!(fact.text, "Use me@home.example for invoices");
+        assert_eq!(fact.reason.unwrap(), "work@corp.example is full");
+        assert!(searched(&db, "invoices")
+            .iter()
+            .any(|hit| hit.title.contains("me@home.example")));
+
+        let rules = Exclusions::default();
+        let shared = personal_facts::shared(&db, &rules, now).unwrap();
+        assert!(!shared[0].line().contains('@'));
+        let mut asked = shared.clone();
+        Addresses::load(&db, Owner::Fact)
+            .unwrap()
+            .shared(&mut asked, As::StandIn);
+        assert_eq!(asked[0].text, "Use email-address-1 for invoices");
+
+        db.conn().execute("DELETE FROM personal_facts", []).unwrap();
+        assert!(private_addresses::behind(&db, "email-address-1")
+            .unwrap()
+            .is_empty());
     }
 
     fn searched(db: &Database, query: &str) -> Vec<WorkSearchHit> {
