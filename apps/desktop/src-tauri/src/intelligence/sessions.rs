@@ -29,7 +29,7 @@ use crate::{
     models::{ActivityEvent, ActivitySource},
     progress::classify::is_talk,
     projects::{project_key, Project},
-    work_threads::{attribute_events, distinctive_words},
+    work_threads::{attribute_events, distinctive_words, is_common_name_word},
 };
 
 /// A project's evidence splits into two sessions after this much idle time
@@ -417,7 +417,8 @@ const COMMON_FAR_ITEMS: usize = 3;
 
 /// Words that may not join unmatched evidence to a project: those used by
 /// two or more projects' own evidence (unless a project's name has them),
-/// and those that recur in unmatched evidence far from every project.
+/// those that recur in unmatched evidence far from every project, and everyday
+/// words in a project's name ("global").
 fn common_words(
     items: &[EvidenceItem],
     order: &[usize],
@@ -437,6 +438,12 @@ fn common_words(
         .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
         .flat_map(|name| stemmed_words(name))
         .collect::<HashSet<_>>();
+    let everyday = projects
+        .iter()
+        .flat_map(|project| std::iter::once(&project.name).chain(&project.aliases))
+        .flat_map(|name| distinctive_words(name))
+        .filter(|word| is_common_name_word(word))
+        .map(|word| stem(&word));
     let mut common = owners
         .into_iter()
         .filter(|(word, projects)| projects.len() >= 2 && !name_words.contains(*word))
@@ -463,6 +470,7 @@ fn common_words(
             .filter(|(word, count)| *count >= COMMON_FAR_ITEMS && !name_words.contains(*word))
             .map(|(word, _)| word.to_string()),
     );
+    common.extend(everyday);
     common
 }
 
@@ -2604,6 +2612,24 @@ mod tests {
         assert_eq!(ids(&sessions[0], Attribution::Interruption), [2, 3]);
         let sessions = relink(played(), &linked(&["One Piece"], "store.steampowered.com"));
         assert_eq!(ids(&sessions[0], Attribution::Direct), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_common_word_of_the_name_joins_nothing_nearby() {
+        let sessions = rebuild(
+            vec![
+                focus(1, T, 120, "Safari", "Dashboard – Global Launchers"),
+                focus(2, T + 3 * MIN, 60, "Safari", "Blue Shield Global Solutions"),
+                focus(3, T + 5 * MIN, 60, "Safari", "Launchers pricing"),
+            ],
+            &["Global Launchers"],
+        );
+        let project = sessions
+            .iter()
+            .find(|session| session.project_name.as_deref() == Some("Global Launchers"))
+            .unwrap();
+        assert_eq!(ids(project, Attribution::Direct), [1, 3]);
+        assert!(ids(project, Attribution::Contextual).is_empty());
     }
 
     /// Projects of which the first links `site`.

@@ -112,7 +112,9 @@ activity_events + screen_segments
                           distinctive words, same site, within 10 min of the
                           project's own evidence; only shared words can bring
                           in more, and a long stretch needs the project's own
-                          words), interruptions, 30-min gaps, per-project so
+                          words; everyday words in a project's name, like
+                          "global", never match or join alone),
+                          interruptions, 30-min gaps, per-project so
                           parallel work stays separate; games (`games.rs`)
                           join only through a linked site or a correction
   → work_sessions (+ work_session_events)   incremental refresh every
