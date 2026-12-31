@@ -40,7 +40,7 @@ owner-only directory and protected pointer file. Request frames are limited to
 64 KiB and response frames to 512 KiB. The listener bounds concurrent requests
 and sets timeouts.
 
-**Same-user risk.** Claude Desktop, Claude Code, Cursor, and Codex store the
+**Same-user risk.** The Claude app, Claude Code, Codex and Cursor store the
 actual tokens in plaintext client configurations. Other software running under
 the same macOS account can read those configurations, read the database, or
 impersonate the agent. Token hashing protects against accidental disclosure of
@@ -106,9 +106,9 @@ relay or tunnel in the beta.
   applicable, but independent penetration testing is not claimed.
 - **Deletion.** Clearing live rows does not erase backups, exported files,
   other application configurations, WAL/free pages or downstream copies. That
-  includes the entry **Add to Claude Desktop** wrote and the previous settings file
+  includes the entry **Add to Claude** wrote and the previous settings file
   it kept; a revoked token in either is useless.
-- **Claude Desktop's settings.** Memoprism changes them only on the user's press,
+- **The Claude app's settings.** Memoprism changes them only on the user's press,
   only for the connection whose token was just shown, and only the `memoprism`
   entry. The file is replaced in one step, and one it can't parse is left alone.
 - **Diagnostics.** Opt-in reports contain only fixed metadata and aggregate

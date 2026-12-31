@@ -2,7 +2,7 @@ import {
   Ban, Bot, Check, CircleCheck, CircleDashed, CirclePause, CircleSlash, Clock, Download, Hand, Hourglass, KeyRound, ListChecks, Plug, Plus, Share2,
   ShieldAlert, SlidersHorizontal, TicketCheck, TriangleAlert, Unplug, type LucideIcon,
 } from "lucide-react";
-import { FormEvent, useEffect, useId, useState, type ReactNode } from "react";
+import { FormEvent, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Modal, PageHeader, ResourceState, Toggle, errorMessage } from "../components/ui";
 import { Select, type SelectOption } from "@/components/ui/select-clean";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import "../components/facts.css";
 import "../components/projects/project-tabs.css";
 import "./agents.css";
 
-export const CLIENT_NAMES: Record<McpClientKind, string> = { claude_desktop: "Claude Desktop", claude_code: "Claude Code", cursor: "Cursor", codex: "OpenAI Codex", other: "Other AI app" };
+export const CLIENT_NAMES: Record<McpClientKind, string> = { claude_desktop: "Claude chat", claude_code: "Claude Code", codex: "Codex", cursor: "Cursor", other: "Other AI app" };
 export const RANGE_LABELS: Record<string, string> = { "1h": "1 hour", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days" };
 const ranges = (values: string[]): SelectOption[] => values.map((value) => ({ value, label: RANGE_LABELS[value] }));
 const named = (words: Record<string, string>): SelectOption[] => Object.entries(words).map(([value, label]) => ({ value, label }));
@@ -48,7 +48,14 @@ const STATUS_LOOKS: Record<string, { icon: LucideIcon; tone: string }> = {
   "not set up yet": { icon: CircleDashed, tone: "is-off" },
 };
 const MODE_WORDS: Record<string, string> = { allow: "allowed", ask: "asks each time", deny: "never" };
-const AGENT_OPTIONS: SelectOption[] = Object.entries(CLIENT_NAMES).filter(([value]) => value !== "other").map(([value, label]) => ({ value, label }));
+/** What the user picks. Claude is one choice with two ways to use it, because each keeps its connections in its own settings. */
+type AppChoice = "claude" | "codex" | "cursor";
+const APP_OPTIONS: SelectOption[] = named({ claude: "Claude", codex: "Codex", cursor: "Cursor" });
+const CLAUDE_USES: { kind: McpClientKind; label: string; description: string }[] = [
+  { kind: "claude_desktop", label: "Claude chat", description: "Chats in the Claude app on this Mac" },
+  { kind: "claude_code", label: "Claude Code", description: "In the terminal, an editor or the Claude app's Code tab" },
+];
+const isClaude = (kind: McpClientKind) => kind === "claude_desktop" || kind === "claude_code";
 const RANGE_OPTIONS = ranges(["24h", "7d", "30d"]);
 const AUDIT_RANGES = ranges(["24h", "7d", "30d", "90d"]);
 const DECISION_FILTERS: SelectOption[] = [{ value: "", label: "All decisions" }, ...named(DECISION_WORDS)];
@@ -56,7 +63,7 @@ const TOOL_FILTERS: SelectOption[] = [{ value: "", label: "Everything" }, ...nam
 /** MCP `clientInfo.name` values each agent reports during initialize. */
 const REPORTED_CLIENTS: Record<string, { name: string; kind: McpClientKind }> = {
   "claude-code": { name: "Claude Code", kind: "claude_code" },
-  "claude-ai": { name: "Claude Desktop", kind: "claude_desktop" },
+  "claude-ai": { name: "Claude chat", kind: "claude_desktop" },
   "codex-mcp-client": { name: "Codex", kind: "codex" },
   "cursor-vscode": { name: "Cursor", kind: "cursor" },
   cursor: { name: "Cursor", kind: "cursor" },
@@ -66,14 +73,23 @@ const reportedClient = (name?: string) => (name ? REPORTED_CLIENTS[name.trim().t
 export function reportedClientName(name?: string): string | undefined {
   return reportedClient(name)?.name ?? name;
 }
+/** Names Memoprism gave connections, now and earlier. Nobody chose these, so they follow the app that connects. */
+const GIVEN_LABELS: Record<string, string> = {
+  "claude chat": "Claude chat", "claude desktop": "Claude chat", "claude code": "Claude Code", codex: "Codex", "openai codex": "Codex", cursor: "Cursor",
+};
 /**
  * The name to show for a connection. An agent that first connected without a
  * token is labeled with its raw clientInfo.name, and that label survives setup
- * even when the token is then given to a different agent. Raw client ids are
- * therefore replaced by the agent that actually connects; user-chosen labels stay.
+ * even when the token is then given to a different agent. The same goes for a
+ * connection set up as one app and used by another. Raw client ids and names
+ * Memoprism gave are therefore replaced by the agent that actually connects,
+ * as the user approved it; user-chosen labels stay.
  */
-export function clientDisplayLabel(client: Pick<McpClient, "label" | "reportedName">): string {
-  if (reportedClient(client.label) || client.label === client.reportedName) return reportedClientName(client.reportedName) ?? reportedClientName(client.label) ?? client.label;
+export function clientDisplayLabel(client: Pick<McpClient, "label" | "reportedName" | "approvedName">): string {
+  const connects = client.approvedName ?? client.reportedName;
+  const given = GIVEN_LABELS[client.label.trim().toLowerCase()];
+  if (given) return reportedClient(connects)?.name ?? given;
+  if (reportedClient(client.label) || client.label === client.reportedName) return reportedClientName(connects) ?? reportedClientName(client.label) ?? client.label;
   return client.label;
 }
 export const SCOPE_NAMES: Record<McpScope, string> = { profile: "Facts about you", projects: "Your projects", recent_activity: "Recent activity", search: "Search your activity", raw_activity: "Every page and window title", project_updates: "Report progress on projects" };
@@ -153,7 +169,7 @@ const SHARING_COPY = "What you share goes to that AI app and leaves your Mac thr
 export function AgentsPage() {
   const { mcp } = useAppStatus();
   const [wizard, setWizard] = useState<{ client?: McpClient }>();
-  const [setup, setSetup] = useState<McpClientSetup>();
+  const [setup, setSetup] = useState<McpClientSetup[]>();
   const [grantClient, setGrantClient] = useState<McpClient>();
   const [generalGrant, setGeneralGrant] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -194,7 +210,7 @@ export function AgentsPage() {
         busy={busy}
         onSetUp={() => setWizard({ client })}
         onEdit={() => setGrantClient(client)}
-        onRotate={() => void run(async () => setSetup(await api.rotateMcpClientToken(client.id)))}
+        onRotate={() => void run(async () => setSetup([await api.rotateMcpClientToken(client.id)]))}
         onRevoke={() => void run(async () => offerUndo((await api.revokeMcpClient(client.id))?.undoId, `Revoked ${clientDisplayLabel(client)}. It can no longer read anything.`, mcp.reload))}
         onRemove={() => void run(async () => offerUndo((await api.removeMcpClient(client.id))?.undoId, `Removed ${clientDisplayLabel(client)} and its rules.`, mcp.reload))}
       />)}</div>}
@@ -203,7 +219,7 @@ export function AgentsPage() {
     <div className="copy-strip"><p>Using ChatGPT or another app that can't connect? Copy what you approved and paste it into your chat.</p><CopyProfile /></div>
     <AuditLog />
     {wizard && <ConnectWizard client={wizard.client} onClose={() => setWizard(undefined)} onCreated={(value) => { setSetup(value); setWizard(undefined); void mcp.reload(); }} />}
-    {setup && <SetupSnippet setup={setup} onClose={() => setSetup(undefined)} />}
+    {setup && <SetupSnippet setups={setup} onClose={() => setSetup(undefined)} />}
     {(grantClient || generalGrant) && <GrantEditor client={grantClient} onClose={() => { setGrantClient(undefined); setGeneralGrant(false); }} onSaved={() => void mcp.reload()} />}
   </div>;
 }
@@ -361,78 +377,112 @@ export function ApprovalModal({ request, client, onDecided, onClose = () => unde
   </div></Modal>;
 }
 
-export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClient; onClose: () => void; onCreated: (value: McpClientSetup) => void }) {
+export function ConnectWizard({ client, onClose, onCreated }: { client?: McpClient; onClose: () => void; onCreated: (value: McpClientSetup[]) => void }) {
   // An anonymous caller is preset to the agent it reported, not its raw client id.
-  const detected = reportedClient(client?.reportedName);
-  const initialKind = detected?.kind ?? (client?.kind === "other" ? "claude_desktop" : client?.kind ?? "claude_desktop");
-  const [kind, setKind] = useState<McpClientKind>(initialKind);
-  const [label, setLabel] = useState(client ? clientDisplayLabel(client) : CLIENT_NAMES[initialKind]);
+  const preset = reportedClient(client?.reportedName)?.kind ?? (client?.kind === "other" ? undefined : client?.kind);
+  const [app, setApp] = useState<AppChoice>(preset === "codex" || preset === "cursor" ? preset : "claude");
+  const [uses, setUses] = useState<McpClientKind[]>(preset && isClaude(preset) ? [preset] : []);
+  const kinds: McpClientKind[] = app === "claude" ? CLAUDE_USES.map((use) => use.kind).filter((kind) => uses.includes(kind)) : [app];
+  const [label, setLabel] = useState("");
   const [step, setStep] = useState(1);
   const [scopes, setScopes] = useState<McpScope[]>(["profile", "projects"]);
   const [range, setRange] = useState<McpRange>("30d");
   const [searchQueries, setSearchQueries] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** Kept when a second connection fails, so trying again doesn't make the first one twice. */
+  const created = useRef<McpClientSetup[]>([]);
+  const next = () => {
+    setLabel(client && kinds[0] === preset ? clientDisplayLabel(client) : CLIENT_NAMES[kinds[0]]);
+    setStep(2);
+  };
   const create = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError("");
     const grants: McpGrantInput[] = scopes.map((scope) => ({ scope, mode: "allow", maxRange: ["recent_activity", "search"].includes(scope) ? range : undefined, includeSearchQueries: searchQueries }));
-    try { onCreated(await api.createMcpClient(kind, label.trim(), grants, client?.id)); }
+    // The app that already asked becomes the connection of its kind, else the first one.
+    const asked = preset && kinds.includes(preset) ? preset : kinds[0];
+    try {
+      for (const kind of kinds.slice(created.current.length)) {
+        created.current.push(await api.createMcpClient(kind, kinds.length > 1 ? CLIENT_NAMES[kind] : label.trim(), grants, kind === asked ? client?.id : undefined));
+      }
+      onCreated(created.current);
+    }
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
-  return <Modal title="Connect an AI app" onClose={onClose}><div className="agent-dialog">
+  // What was already made still needs its key, which is shown only once.
+  const close = () => (created.current.length ? onCreated(created.current) : onClose());
+  return <Modal title="Connect an AI app" onClose={close}><div className="agent-dialog">
     {step === 1 ? <div className="stack-form">
-      <Select label="AI app" options={AGENT_OPTIONS} value={kind} onChange={(value) => { setKind(value as McpClientKind); setLabel(CLIENT_NAMES[value as McpClientKind]); }} />
-      <Button variant="primary" onClick={() => setStep(2)}>Continue</Button>
+      <Select label="AI app" options={APP_OPTIONS} value={app} onChange={(value) => setApp(value as AppChoice)} />
+      {app === "claude" && <fieldset className="check-group"><legend>Where do you use Claude?</legend>
+        {CLAUDE_USES.map(({ kind, label: name, description }) => <Checkbox key={kind} label={name} description={description} checked={uses.includes(kind)} onChange={(event) => setUses(event.target.checked ? [...uses, kind] : uses.filter((value) => value !== kind))} />)}
+      </fieldset>}
+      <Button variant="primary" disabled={!kinds.length} onClick={next}>Continue</Button>
     </div> : <form className="stack-form" onSubmit={(event) => void create(event)}>
-      <TextField label="Name" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />
-      <fieldset className="check-group"><legend>What it can read</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
+      {kinds.length > 1
+        ? <p>This sets up {kinds.map((kind) => CLIENT_NAMES[kind]).join(" and ")} as two connections. Both start with what you choose here, and you can change each one later.</p>
+        : <TextField label="Name" value={label} required maxLength={80} onChange={(event) => setLabel(event.target.value)} />}
+      <fieldset className="check-group"><legend>What {kinds.length > 1 ? "both" : "it"} can read</legend>{WIZARD_SCOPES.map((scope) => <Checkbox key={scope} label={SCOPE_NAMES[scope]} checked={scopes.includes(scope)} onChange={(event) => setScopes(event.target.checked ? [...scopes, scope] : scopes.filter((value) => value !== scope))} />)}</fieldset>
       <p className="agent-hint">{PROFILE_COPY}</p>
       <Select label="How far back" options={RANGE_OPTIONS} value={range} onChange={(value) => setRange(value as McpRange)} />
       <Checkbox label="Include what you searched for" checked={searchQueries} onChange={(event) => setSearchQueries(event.target.checked)} />
       <p className="agent-terms"><Share2 size={16} aria-hidden="true" /><span>{SHARING_COPY}</span></p>
       {error && <p className="error-message" role="alert">{error}</p>}
-      <Button type="submit" variant="primary" disabled={busy || !label.trim()}>Create connection</Button>
+      <Button type="submit" variant="primary" disabled={busy || (kinds.length === 1 && !label.trim())}>{kinds.length > 1 ? "Create connections" : "Create connection"}</Button>
     </form>}
   </div></Modal>;
 }
 
-export function SetupSnippet({ setup, onClose }: { setup: McpClientSetup; onClose: () => void }) {
+/** How to finish setting up what was just created: one part for each connection. */
+export function SetupSnippet({ setups, onClose }: { setups: McpClientSetup[]; onClose: () => void }) {
   const { mcp } = useAppStatus();
+  const [only] = setups;
+  const several = setups.length > 1;
+  return <Modal title={`Connect ${several ? "Claude" : clientDisplayLabel(only.client)}`} onClose={onClose} wide><div className="agent-dialog">
+    {only.undoId && <KeepOldToken undoId={only.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
+    {several ? setups.map((setup) => <SetupPart key={setup.client.id} setup={setup} titled />) : <SetupPart setup={only} />}
+    <Button variant={setups.some((setup) => setup.client.kind === "claude_desktop") ? "secondary" : "primary"} onClick={onClose}>Done</Button>
+  </div></Modal>;
+}
+
+function SetupPart({ setup, titled = false }: { setup: McpClientSetup; titled?: boolean }) {
+  const { mcp } = useAppStatus();
+  const titleId = useId();
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const snippet = setup.snippets[setup.client.kind] ?? setup.snippets.claude_desktop;
   const destination = {
-    claude_desktop: "Add this entry to ~/Library/Application Support/Claude/claude_desktop_config.json, then restart Claude Desktop.",
-    claude_code: "Run this command in your terminal, then reconnect Claude Code.",
+    claude_desktop: "Add this entry to ~/Library/Application Support/Claude/claude_desktop_config.json, then quit the Claude app and open it again.",
+    claude_code: "Run this command in your terminal, then restart Claude Code. It works in the terminal, in editors and in the Claude app's Code tab.",
     cursor: "Add this entry to ~/.cursor/mcp.json, then enable Memoprism in Cursor’s MCP settings.",
     codex: "Add this entry to ~/.codex/config.toml, then restart your Codex session.",
     other: "Add this to your AI app’s MCP settings.",
   }[setup.client.kind];
   const client = mcp.data?.clients.find((row) => row.id === setup.client.id);
+  const name = clientDisplayLabel(setup.client);
   const copy = async () => {
     try { await navigator.clipboard.writeText(snippet); setCopied(true); }
     catch (cause) { setError(errorMessage(cause)); }
   };
-  const desktop = setup.client.kind === "claude_desktop";
-  const byHand = <>
+  const byHand = <div className="agent-by-hand">
     <p>{destination}</p>
     <p className="agent-terms"><KeyRound size={16} aria-hidden="true" /><span>This includes a private key that is shown only once. Keep it to yourself.</span></p>
     <pre className="mcp-snippet">{snippet}</pre>
     <Button variant="secondary" onClick={() => void copy()}>{copied ? "Copied" : "Copy setup text"}</Button>
     {error && <p className="error-message" role="alert">{error}</p>}
-  </>;
-  return <Modal title={`Connect ${clientDisplayLabel(setup.client)}`} onClose={onClose} wide><div className="agent-dialog">
-    {setup.undoId && <KeepOldToken undoId={setup.undoId} onUndone={() => { void mcp.reload(); onClose(); }} />}
-    {desktop && <AddToClaudeDesktop setup={setup} />}
-    {desktop ? <details className="fact-why"><summary>Set it up by hand instead</summary><div className="agent-by-hand">{byHand}</div></details> : <div className="agent-by-hand">{byHand}</div>}
-    <p className={`agent-connection${client?.status === "approved" ? " is-active" : ""}`} role="status" aria-label="Connection">{client?.status === "approved" ? <CircleCheck size={16} aria-hidden="true" /> : <Hourglass size={16} aria-hidden="true" />}{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
-    <Button variant={desktop ? "secondary" : "primary"} onClick={onClose}>Done</Button>
-  </div></Modal>;
+  </div>;
+  return <section className="agent-setup" aria-labelledby={titled ? titleId : undefined}>
+    {titled && <h3 id={titleId}>{name}</h3>}
+    {setup.client.kind === "claude_desktop"
+      ? <><AddToClaude setup={setup} /><details className="fact-why"><summary>Set it up by hand instead</summary>{byHand}</details></>
+      : byHand}
+    <p className={`agent-connection${client?.status === "approved" ? " is-active" : ""}`} role="status" aria-label={titled ? `${name} connection` : "Connection"}>{client?.status === "approved" ? <CircleCheck size={16} aria-hidden="true" /> : <Hourglass size={16} aria-hidden="true" />}{client?.status === "approved" ? "Connected and approved" : "Waiting for first connection…"}</p>
+  </section>;
 }
 
-/** Puts the connection into Claude Desktop's settings on one press, so nobody edits a hidden file. */
-function AddToClaudeDesktop({ setup }: { setup: McpClientSetup }) {
+/** Puts the connection into the Claude app's settings on one press, so nobody edits a hidden file. */
+function AddToClaude({ setup }: { setup: McpClientSetup }) {
   const [state, setState] = useState<"idle" | "busy" | "added">("idle");
   const [error, setError] = useState("");
   const add = async () => {
@@ -442,10 +492,10 @@ function AddToClaudeDesktop({ setup }: { setup: McpClientSetup }) {
   };
   return <div className="connect-now">
     {state === "added"
-      ? <p role="status">Added. Quit Claude Desktop and open it again. When it first connects, Memoprism asks you before it can read anything.</p>
+      ? <p role="status">Added. Quit the Claude app and open it again. When it first connects, Memoprism asks you before it can read anything.</p>
       : <>
-        <p>Memoprism adds itself to Claude Desktop's settings. Your other connections stay as they are, and a copy of the old settings is kept.</p>
-        <Button variant="primary" disabled={state === "busy"} onClick={() => void add()}>Add to Claude Desktop</Button>
+        <p>Memoprism adds itself to the Claude app's settings. Your other connections stay as they are, and a copy of the old settings is kept.</p>
+        <Button variant="primary" disabled={state === "busy"} onClick={() => void add()}>Add to Claude</Button>
       </>}
     {error && <p className="error-message" role="alert">{error}</p>}
   </div>;
