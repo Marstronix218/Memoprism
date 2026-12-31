@@ -1503,8 +1503,8 @@ pub(crate) fn agent_display_name(name: &str) -> String {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     match name.to_ascii_lowercase().as_str() {
         "claude-code" => "Claude Code".into(),
-        "claude-ai" => "Claude Desktop".into(),
-        "codex-mcp-client" => "OpenAI Codex".into(),
+        "claude-ai" | "claude desktop" => "Claude chat".into(),
+        "codex-mcp-client" | "openai codex" => "Codex".into(),
         "cursor" | "cursor-vscode" => "Cursor".into(),
         _ if name.chars().any(char::is_alphanumeric) => name,
         _ => "an agent".into(),
@@ -5596,8 +5596,8 @@ mod tests {
         // Ids become names; a name the app or the user chose stays.
         for (reported, shown) in [
             ("claude-code", "Claude Code"),
-            ("claude-ai", "Claude Desktop"),
-            ("codex-mcp-client", "OpenAI Codex"),
+            ("claude-ai", "Claude chat"),
+            ("codex-mcp-client", "Codex"),
             ("cursor-vscode", "Cursor"),
             ("Work laptop", "Work laptop"),
         ] {

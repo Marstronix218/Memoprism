@@ -223,6 +223,7 @@ fn access_of(
             .clone()
             .or_else(|| client.reported_name.clone())
             .filter(|name| !name.trim().is_empty())
+            .map(|name| crate::intelligence::memory_store::agent_display_name(&name))
             .unwrap_or_else(|| client.label.clone()),
         kind: client.kind.clone(),
         status: client.status.clone(),

@@ -89,7 +89,7 @@ This user is reachable, feels the problem acutely, and can evaluate the result. 
 
 ### 2.3 Primary use cases
 
-1. Connect Claude Desktop, Claude Code, Cursor or Codex with an individual token and approve its first connection and context scopes.
+1. Connect Claude (chat, Claude Code or both), Codex or Cursor with an individual token and approve its first connection and context scopes.
 2. Request access to a new scope or wider time range. Review the request and approve once, grant permission, or deny.
 3. Inspect or revoke sharing rules and audit previous agent access. Pause all sharing independently of capture.
 4. Inspect, correct and suppress profile inferences, and review locally mined workflows.
@@ -505,7 +505,7 @@ The earlier autonomous execution system is retired. Activity-derived workflow mi
 |---|---|---|
 | MCP-1 | Provide stdio MCP through the bundled `memoprism-mcp` binary forwarding to a mode-0600 Unix socket. Authenticate the same UID and bound frames/connections. | Must |
 | MCP-2 | Generate independent random tokens per agent, store hashes and show plaintext snippets once. Support create, rotate, revoke and remove. | Must |
-| MCP-3 | Support Claude Desktop, Claude Code, Cursor and OpenAI Codex configuration snippets. Copy only; do not modify other client config files. | Must |
+| MCP-3 | Support Claude chat, Claude Code, Codex and Cursor configuration snippets. Copy only; do not modify other client config files. | Must |
 | MCP-4 | Require first-connection approval and name-drift reapproval, deny revoked identities, and request new/wider scope approval. | Must |
 | MCP-5 | Support profile, projects, recent_activity and search scopes, with 24h, 7d and 30d range ceilings for activity/search. | Must |
 | MCP-6 | Require client-specific, explicit, expiring raw_activity approval with 1h or 24h requested range. Search queries require an explicit grant flag. | Must |

@@ -127,6 +127,8 @@
 .agent-rules p { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); border-radius: var(--radius-md); color: var(--text); background: var(--surface-tint-strong); }
 .agent-rules .ui-button { flex: none; }
 .agent-dialog .agent-projects + :is(.agent-rules, form), .agent-dialog .agent-rules + form { padding-top: var(--space-4); border-top: 1px solid var(--line-strong); }
+.agent-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.agent-setup + .agent-setup { padding-top: var(--space-4); border-top: 1px solid var(--line-strong); }
 .agent-by-hand { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: var(--space-3); }
 .fact-why > .agent-by-hand { margin-top: var(--space-3); }
 .agent-by-hand .mcp-snippet { width: 100%; margin: 0; border: 0; }

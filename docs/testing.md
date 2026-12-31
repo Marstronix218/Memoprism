@@ -198,8 +198,8 @@ fully isolated onboarding test when needed.
    and **Quit Memoprism** both quit.
 8. Revoke an agent and confirm its next read fails while **Undo** is still showing.
    Press **Undo** and confirm it reads again without a new token.
-9. With Claude Desktop installed, press **Add to Claude Desktop**, reopen Claude
-   Desktop and confirm Memoprism connects after approval, other connections still
+9. With the Claude app installed, connect Claude chat, press **Add to Claude**, reopen
+   the Claude app and confirm Memoprism connects after approval, other connections still
    work, and the previous settings file is next to the new one. macOS may ask to
    allow access to another app's data.
 10. Quit via the menu bar and confirm the llama-server child is stopped. The MCP

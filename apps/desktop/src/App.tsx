@@ -396,7 +396,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
   const [message, setMessage] = useState("");
   const [progress, setProgress] = useState("");
   const [connect, setConnect] = useState(false);
-  const [setup, setSetup] = useState<McpClientSetup>();
+  const [setup, setSetup] = useState<McpClientSetup[]>();
   const [projectName, setProjectName] = useState("");
   const [projectDescription, setProjectDescription] = useState("");
   const [projectError, setProjectError] = useState("");
@@ -542,7 +542,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
             </div>
             <h2>Connect an AI app.</h2>
-            <p>Optional. Every connection needs your approval. Choose what Claude Desktop, Claude Code, Cursor or Codex may read. You can connect later or revoke access under AI apps.</p>
+            <p>Optional. Every connection needs your approval. Choose what Claude, Codex or Cursor may read. You can connect later or revoke access under AI apps.</p>
             <Button variant="secondary" disabled={busy} onClick={() => setConnect(true)}>Connect an AI app</Button>
             {progress && <p className="setup-progress-note" role="status"><Spinner size={14} /> {progress}</p>}
             {message && <p className="error-message" role="alert">{message}</p>}
@@ -562,7 +562,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
         </footer>
       </section>
       {connect && <ConnectWizard onClose={() => setConnect(false)} onCreated={(value) => { setSetup(value); setConnect(false); void mcp.reload(); }} />}
-      {setup && <SetupSnippet setup={setup} onClose={() => setSetup(undefined)} />}
+      {setup && <SetupSnippet setups={setup} onClose={() => setSetup(undefined)} />}
       <McpApprovals />
       <CloseNotice />
     </div>

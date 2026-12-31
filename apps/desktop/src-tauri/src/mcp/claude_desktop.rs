@@ -25,7 +25,7 @@ fn refused(message: &str) -> AppError {
 }
 
 fn unexpected() -> AppError {
-    refused("Claude Desktop's settings file isn't in the form Memoprism expects, so nothing was changed. You can add Memoprism by hand instead.")
+    refused("The Claude app's settings file isn't in the form Memoprism expects, so nothing was changed. You can add Memoprism by hand instead.")
 }
 
 /// The file's new contents: `current` with the `memoprism` entry set.
@@ -92,7 +92,7 @@ fn write_private(path: &Path, text: &str) -> AppResult<()> {
 fn connect_in(folder: &Path, binary: &Path, token: &str) -> AppResult<()> {
     if !folder.is_dir() {
         return Err(refused(
-            "Memoprism couldn't find Claude Desktop on this Mac. Install it and open it once, then try again.",
+            "Memoprism couldn't find the Claude app on this Mac. Install it and open it once, then try again.",
         ));
     }
     // Someone who keeps the file elsewhere and links to it keeps the link.
@@ -107,7 +107,7 @@ fn connect_in(folder: &Path, binary: &Path, token: &str) -> AppResult<()> {
     }
     if read(&path)? != current {
         return Err(refused(
-            "Claude Desktop's settings changed just now, so nothing was changed. Try again.",
+            "The Claude app's settings changed just now, so nothing was changed. Try again.",
         ));
     }
     write_private(&path, &next)
@@ -118,7 +118,7 @@ fn folder() -> AppResult<PathBuf> {
     // A debug run on throwaway data must not touch the real Claude Desktop.
     if crate::data_dir::override_dir().is_some() {
         return Err(refused(
-            "This test copy of Memoprism doesn't change Claude Desktop's settings.",
+            "This test copy of Memoprism doesn't change the Claude app's settings.",
         ));
     }
     dirs::config_dir()

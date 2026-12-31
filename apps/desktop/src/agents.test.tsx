@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
-import { ApprovalModal, CLIENT_NAMES, scopeAccess } from "./pages/AgentsPage";
+import { ApprovalModal, clientDisplayLabel, CLIENT_NAMES, scopeAccess } from "./pages/AgentsPage";
 import { api } from "./lib/api";
 import { mockContextOverview, mockSettings } from "./lib/mockData";
 import { chooseOption } from "./test/select";
@@ -28,6 +28,12 @@ beforeEach(() => {
 });
 /** One kind of access on an app's card: its name, then what happens when the app asks for it. */
 const accessRow = (card: HTMLElement, name: string) => within(card).getByText(name, { selector: "dt" }).parentElement!;
+/** Picks the app in the first step; Claude also asks where it is used. */
+async function pickApp(dialog: HTMLElement, ...kinds: McpClientKind[]) {
+  const claude = kinds[0].startsWith("claude");
+  await chooseOption(within(dialog).getByRole("combobox", { name: "AI app" }), claude ? "Claude" : CLIENT_NAMES[kinds[0]]);
+  if (claude) for (const kind of kinds) fireEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(CLIENT_NAMES[kind]) }));
+}
 async function agents() {
   window.location.hash = "#/agents";
   render(<App />);
@@ -81,13 +87,52 @@ it.each(["claude_desktop", "claude_code", "cursor", "codex"] as McpClientKind[])
   await agents();
   fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
   const dialog = screen.getByRole("dialog", { name: "Connect an AI app" });
-  await chooseOption(within(dialog).getByRole("combobox", { name: "AI app" }), CLIENT_NAMES[kind]);
+  await pickApp(dialog, kind);
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
   expect(within(dialog).getByRole("combobox", { name: "How far back" })).toHaveTextContent("30 days");
   expect(within(dialog).queryByLabelText("Every page and window title")).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Create connection" }));
   await waitFor(() => expect(create).toHaveBeenCalledWith(kind, expect.any(String), expect.arrayContaining([expect.objectContaining({ scope: "profile", mode: "allow" })]), undefined));
   await waitFor(() => expect(document.querySelector(".mcp-snippet")?.textContent).toBe(snippets[kind]));
+});
+
+it("offers Claude, Codex and Cursor, and asks where Claude is used before going on", async () => {
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
+  const dialog = screen.getByRole("dialog", { name: "Connect an AI app" });
+  expect(within(dialog).getByRole("button", { name: "Continue" })).toBeDisabled();
+  fireEvent.click(within(dialog).getByRole("combobox", { name: "AI app" }));
+  expect((await screen.findAllByRole("option", { hidden: true })).map((option) => option.querySelector(".ui-selc__option-label")?.textContent)).toEqual(["Claude", "Codex", "Cursor"]);
+});
+
+it("makes two connections for someone who uses Claude both ways, and never the first one twice", async () => {
+  const create = vi.spyOn(api, "createMcpClient")
+    .mockImplementation(async (kind, label) => ({ client: { ...client, id: kind, kind, label, status: "pending", reportedName: undefined }, token: "shown-once", snippets }));
+  await agents();
+  fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
+  const dialog = screen.getByRole("dialog", { name: "Connect an AI app" });
+  await pickApp(dialog, "claude_desktop", "claude_code");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+  expect(within(dialog).getByText(/Both start with what you choose here/)).toBeInTheDocument();
+  const made = create.getMockImplementation()!;
+  create.mockImplementation(async (kind, ...rest) => { if (kind === "claude_code") throw new Error("Try again."); return made(kind, ...rest); });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Create connections" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("Try again.");
+  create.mockImplementation(made);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Create connections" }));
+  const setup = await screen.findByRole("dialog", { name: "Connect Claude" });
+  expect(create.mock.calls.map(([kind, label]) => [kind, label])).toEqual([["claude_desktop", "Claude chat"], ["claude_code", "Claude Code"], ["claude_code", "Claude Code"]]);
+  expect(within(within(setup).getByRole("region", { name: "Claude chat" })).getByRole("button", { name: "Add to Claude" })).toBeInTheDocument();
+  expect(within(setup).getByRole("region", { name: "Claude Code" })).toHaveTextContent("claude mcp add");
+});
+
+it("names a connection by the app using it unless the user named it", () => {
+  expect(clientDisplayLabel({ label: "Claude Desktop", reportedName: "claude-code", approvedName: "claude-code" })).toBe("Claude Code");
+  expect(clientDisplayLabel({ label: "Claude Desktop" })).toBe("Claude chat");
+  expect(clientDisplayLabel({ label: "OpenAI Codex", reportedName: "codex-mcp-client" })).toBe("Codex");
+  expect(clientDisplayLabel({ label: "Work laptop", reportedName: "claude-code" })).toBe("Work laptop");
+  // Another app on the same key doesn't take the name of the one that was approved.
+  expect(clientDisplayLabel({ label: "Claude chat", reportedName: "claude-code", approvedName: "claude-ai" })).toBe("Claude chat");
 });
 
 it("filters the audit log and exports only on request", async () => {
@@ -163,7 +208,7 @@ it("labels each connection by the AI app that actually connects, not a stale raw
   const claude = screen.getByRole("article", { name: "Claude Code" });
   expect(within(claude).getByText(/Connected as Claude Code/)).toBeInTheDocument();
   expect(within(claude).getByText("It calls itself claude-code")).toBeInTheDocument();
-  expect(within(screen.getByRole("article", { name: "OpenAI Codex" })).getByText(/Connected as Codex/)).toBeInTheDocument();
+  expect(within(screen.getByRole("article", { name: "Codex" })).getByText(/Connected as Codex/)).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "codex-mcp-client" })).not.toBeInTheDocument();
 });
 
@@ -172,7 +217,9 @@ it("presets setup of an anonymous caller from its reported client", async () => 
   await agents();
   fireEvent.click(within(screen.getByRole("article", { name: "Claude Code" })).getByRole("button", { name: "Set up this AI app" }));
   const dialog = await screen.findByRole("dialog", { name: "Connect an AI app" });
-  expect(within(dialog).getByRole("combobox", { name: "AI app" })).toHaveTextContent("Claude Code");
+  expect(within(dialog).getByRole("combobox", { name: "AI app" })).toHaveTextContent("Claude");
+  expect(within(dialog).getByRole("checkbox", { name: /Claude Code/ })).toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: /Claude chat/ })).not.toBeChecked();
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
   expect(within(dialog).getByRole("textbox", { name: "Name" })).toHaveValue("Claude Code");
 });
@@ -181,6 +228,7 @@ it("renders wizard checkboxes as inline rows whose label toggles the box", async
   await agents();
   fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
   const dialog = await screen.findByRole("dialog", { name: "Connect an AI app" });
+  await pickApp(dialog, "codex");
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
   const search = within(dialog).getByRole("checkbox", { name: "Search your activity" });
   const row = search.closest("label")!;
@@ -211,6 +259,7 @@ it("keeps project updates off at setup and allows them per AI app, revocably", a
 
   fireEvent.click(screen.getByRole("button", { name: "Connect an AI app" }));
   const wizard = await screen.findByRole("dialog", { name: "Connect an AI app" });
+  await pickApp(wizard, "codex");
   fireEvent.click(within(wizard).getByRole("button", { name: "Continue" }));
   expect(within(wizard).queryByRole("checkbox", { name: "Report progress on projects" })).not.toBeInTheDocument();
   fireEvent.click(within(wizard).getByRole("button", { name: "Close dialog" }));
@@ -347,18 +396,18 @@ it("lets a rotated token go back to the earlier one", async () => {
   await waitFor(() => expect(screen.queryByRole("button", { name: "Undo and keep the earlier one" })).not.toBeInTheDocument());
 });
 
-it("adds itself to Claude Desktop on one press, with the hand-made way folded", async () => {
-  vi.spyOn(api, "rotateMcpClientToken").mockResolvedValue({ client: { ...client, kind: "claude_desktop", label: "Claude Desktop", status: "pending" }, token: "shown-once", snippets });
+it("adds itself to the Claude app on one press, with the hand-made way folded", async () => {
+  vi.spyOn(api, "rotateMcpClientToken").mockResolvedValue({ client: { ...client, kind: "claude_desktop", label: "Claude chat", status: "pending", reportedName: undefined }, token: "shown-once", snippets });
   const connect = vi.spyOn(api, "connectClaudeDesktop").mockRejectedValueOnce(new Error("Claude Desktop's settings file isn't in the form Memoprism expects, so nothing was changed.")).mockResolvedValue(undefined);
   await agents();
   fireEvent.click(within(screen.getByRole("article", { name: "My editor" })).getByRole("button", { name: /Make a new key/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Connect Claude Desktop" });
+  const dialog = await screen.findByRole("dialog", { name: "Connect Claude chat" });
   expect(within(dialog).getByText("Set it up by hand instead").closest("details")).not.toHaveAttribute("open");
   expect(connect).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude Desktop" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("nothing was changed");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude Desktop" }));
-  expect(await within(dialog).findByText(/Quit Claude Desktop and open it again/)).toHaveTextContent("Memoprism asks you before it can read anything");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Add to Claude" }));
+  expect(await within(dialog).findByText(/Quit the Claude app and open it again/)).toHaveTextContent("Memoprism asks you before it can read anything");
   expect(connect).toHaveBeenCalledWith("c1", "shown-once");
   expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
 });

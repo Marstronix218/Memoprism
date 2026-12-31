@@ -414,7 +414,7 @@ attempts to remove legacy provider credentials from macOS Keychain.
 
 The app stores a SHA-256 hash and a short hint for each separately generated
 agent token. Snippets show plaintext tokens once for configuration in client
-software. **Add to Claude Desktop** writes the token into Claude Desktop's own
+software. **Add to Claude** writes the token into the Claude app's own
 settings file, only when you press it, and saves the previous version of that
 file next to it. Both are readable only by your macOS account. First connection, reported-name changes, new scopes, and wider
 ranges require approval. A deny rule overrides an allow rule. A user can pause

@@ -595,7 +595,7 @@ export const api = {
     if (!isTauri()) throw new Error("Connect AI apps in the Memoprism desktop app.");
     return invoke<McpClientSetup>("create_mcp_client", { kind, label, grants, clientId });
   },
-  /** Adds the connection to Claude Desktop's settings file, on the user's press; the rest of the file stays. */
+  /** Adds the connection to the Claude app's settings file, on the user's press; the rest of the file stays. */
   connectClaudeDesktop: (clientId: string, token: string) => call<void>("connect_claude_desktop", { clientId, token }),
   rotateMcpClientToken: async (clientId: string) => {
     if (!isTauri()) throw new Error("Make a new key in the Memoprism desktop app.");
