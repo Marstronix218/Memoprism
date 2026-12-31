@@ -14,6 +14,15 @@ shared collection code.
 Revisit the companion only when real users report a meaningful recall gap that
 desktop collection cannot resolve. See [PRD §4.6](memoprism_prd.md#46-optional-post-mvp-chrome-extension).
 
+## Record project decisions and next steps
+
+At the end of a task, use Memoprism's `report_project_update` MCP tool for the
+`Memoprism` project when the user explicitly made or approved a new project
+decision or agreed to a concrete unfinished next step. Put decisions in
+`decisions` and unfinished next steps in `open_items`. Keep entries short and
+omit secrets and personal details. Skip the report when there is nothing new.
+If the tool is unavailable or needs approval, mention that in the handoff.
+
 ## Check changes in the app
 
 While you work on `apps/desktop`, run only the tests that open no windows:
