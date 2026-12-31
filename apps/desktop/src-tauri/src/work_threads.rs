@@ -32,6 +32,74 @@ const GENERIC_PROJECT_WORDS: &[&str] = &[
     "the", "website", "with", "work",
 ];
 
+/// Everyday words that many organizations, courses and products are named with
+/// ("Global Solutions", "Digital Group"). In a longer project name they count
+/// only beside a word that is the project's own, or in the full name.
+const COMMON_NAME_WORDS: &[&str] = &[
+    "academy",
+    "agency",
+    "business",
+    "center",
+    "centre",
+    "cloud",
+    "community",
+    "company",
+    "consulting",
+    "corp",
+    "corporation",
+    "creative",
+    "data",
+    "design",
+    "development",
+    "digital",
+    "education",
+    "enterprise",
+    "foundation",
+    "general",
+    "global",
+    "group",
+    "health",
+    "inc",
+    "industries",
+    "institute",
+    "international",
+    "learning",
+    "limited",
+    "llc",
+    "ltd",
+    "management",
+    "market",
+    "marketing",
+    "media",
+    "national",
+    "network",
+    "online",
+    "partners",
+    "platform",
+    "program",
+    "research",
+    "school",
+    "service",
+    "services",
+    "smart",
+    "software",
+    "solution",
+    "solutions",
+    "studio",
+    "studios",
+    "support",
+    "system",
+    "systems",
+    "team",
+    "tech",
+    "technologies",
+    "technology",
+    "university",
+    "ventures",
+    "world",
+    "worldwide",
+];
+
 /// Separators between a page's own title and the site or account name after it.
 const TITLE_SEPARATORS: &[&str] = &[" - ", " – ", " — ", " | ", " · "];
 /// Site chrome is a trailing chain of at most this many title segments…
@@ -573,6 +641,12 @@ pub(crate) fn distinctive_words(value: &str) -> Vec<String> {
     significant_words(value)
 }
 
+/// Whether a (lowercase) word says too little to tie activity to a project by
+/// itself; see [`COMMON_NAME_WORDS`].
+pub(crate) fn is_common_name_word(word: &str) -> bool {
+    COMMON_NAME_WORDS.contains(&word)
+}
+
 fn qualifies(events: &[ActivityEvent], members: &[usize]) -> bool {
     !members.is_empty()
         && (members.len() >= MIN_THREAD_EVENTS
@@ -994,8 +1068,8 @@ struct ProjectMatcher {
 impl ProjectMatcher {
     fn new(name: &str) -> Self {
         let tokens = significant_words(name);
-        // One or two distinctive words: any one identifies the project; longer
-        // names need two so a single common word cannot claim the event.
+        // One or two distinctive words: any one identifies the project, unless
+        // it is a common one (see `score`); longer names need two.
         let required = if tokens.len() <= 2 { 1 } else { 2 };
         let name_words = words(name);
         let compact = (name_words.len() >= 2 && !name_words.iter().any(|word| is_cjk(word)))
@@ -1009,7 +1083,8 @@ impl ProjectMatcher {
     }
 
     /// 0 means no match. A full-name match outranks any token overlap; both rank
-    /// by distinctive words. Names without a distinctive word never match, and a
+    /// by distinctive words. Names without a distinctive word never match, common
+    /// words ("global") match only beside a word of the project's own, and a
     /// name sharing a word with the event's app or site must match in full and
     /// still contain a word that is not the tool's name.
     fn score(&self, text: &Text) -> usize {
@@ -1042,11 +1117,11 @@ impl ProjectMatcher {
             .tokens
             .iter()
             .filter(|token| text.words.contains(token.as_str()))
-            .count();
-        if matched < self.required {
+            .collect::<Vec<_>>();
+        if matched.len() < self.required || matched.iter().all(|token| is_common_name_word(token)) {
             return 0;
         }
-        matched * 100
+        matched.len() * 100
     }
 }
 
@@ -1262,6 +1337,54 @@ mod tests {
         // A separated name still matches by its words ("Atlas"); a word that
         // only starts with the compact name does not.
         assert_eq!(members(&threads, "Atlas Mobile"), [0, 1, 2]);
+    }
+
+    #[test]
+    fn common_words_of_a_name_never_match_alone() {
+        let mut mail = focus(
+            1,
+            NOW - 60,
+            "Google Chrome",
+            "Get Started with Blue Cross Blue Shield Global Solutions - me@uni.example.edu - Mail",
+            60,
+        );
+        mail.url = Some("https://mail.google.com/mail/u/0/".into());
+        let mut address = focus(2, NOW - 90, "Google Chrome", "Home", 60);
+        address.url = Some("https://app.hubspot.com/global-home/1".into());
+        let events = vec![
+            mail,
+            address,
+            focus(3, NOW - 120, "Safari", "GL92 - Global Learning II", 60),
+            focus(4, NOW - 180, "Safari", "Dashboard – Global Launchers", 60),
+            focus(5, NOW - 240, "Safari", "global-launchers - Claude", 60),
+            focus(6, NOW - 300, "Safari", "Org of g-launchers.com", 60),
+        ];
+        let threads = build(&events, &["Global Launchers"]);
+        assert_eq!(members(&threads, "Global Launchers"), [3, 4, 5]);
+
+        // The topic of an event is held to the same rule.
+        let mut topics = no_topics(1);
+        topics[0].matchable = Some("Global".into());
+        let unnamed = [focus(1, NOW - 60, "Safari", "Overview", 60)];
+        assert_eq!(
+            attribute_events(&unnamed, &topics, &projects(&["Global Launchers"])),
+            [None]
+        );
+
+        // Two common words are no better than one; a name of only common words
+        // still matches in full.
+        let events = vec![
+            focus(1, NOW - 60, "Safari", "Global marketing report", 60),
+            focus(2, NOW - 120, "Safari", "Acme marketing report", 60),
+        ];
+        let threads = build(&events, &["Acme Global Marketing"]);
+        assert_eq!(members(&threads, "Acme Global Marketing"), [1]);
+        let events = vec![
+            focus(1, NOW - 60, "Safari", "Digital Solutions — plan", 60),
+            focus(2, NOW - 120, "Safari", "Solutions for digital teams", 60),
+        ];
+        let threads = build(&events, &["Digital Solutions"]);
+        assert_eq!(members(&threads, "Digital Solutions"), [0]);
     }
 
     #[test]
