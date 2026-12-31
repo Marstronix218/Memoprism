@@ -1158,6 +1158,8 @@ export interface ProjectHistoryEntry {
   title: string;
   detail?: string;
   provenance?: string;
+  /** The AI app that reported it, when one did. */
+  agentName?: string;
   sessionId?: string;
   itemId?: string;
 }

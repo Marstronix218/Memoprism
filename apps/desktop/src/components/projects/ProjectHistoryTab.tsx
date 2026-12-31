@@ -4,13 +4,14 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { provenanceWords } from "../ProjectMemory";
 import { errorMessage } from "../ui";
 import { readGuard } from "../../hooks/useResource";
 import { useWithdrawn } from "../../hooks/useWithdrawn";
 import { api } from "../../lib/api";
 import { formatTime } from "../../lib/format";
 import { activityHref } from "../../lib/routes";
-import type { ProjectHistoryEntry, ProjectHistoryKind, ProjectRecord } from "../../types";
+import type { MemoryProvenance, ProjectHistoryEntry, ProjectHistoryKind, ProjectRecord } from "../../types";
 import "./project-tabs.css";
 
 export const HISTORY_PAGE_SIZE = 40;
@@ -44,13 +45,15 @@ const KIND_ICONS: Partial<Record<ProjectHistoryKind, LucideIcon>> = {
 /** What the project itself went through; the others are changes to the workspace. */
 const MILESTONES = new Set<ProjectHistoryKind>(["decision", "completed", "resolved", "objective", "blocker", "agentReport"]);
 
-/** Stored codes in the words the rest of the app uses; anything else is already words. */
-const PROVENANCE_WORDS: Record<string, string> = {
-  observed: "Seen in your activity",
-  inferred: "Memoprism's guess",
-  user_confirmed: "You confirmed",
-  agent_reported: "Reported by an AI app",
-};
+/** Where an entry came from, in the words the rest of the app uses; a code it doesn't know is already words. */
+function sourceWords(entry: ProjectHistoryEntry): string | undefined {
+  const code = entry.provenance?.toLowerCase();
+  // "Update from Claude Code" already names its source.
+  if (!code || entry.kind === "agentReport") return undefined;
+  // A resolved entry carries where the item came from, not what resolved it, unless the user did.
+  if (entry.kind === "resolved" && code !== "user_confirmed") return undefined;
+  return provenanceWords(code as MemoryProvenance, entry.agentName) ?? entry.provenance;
+}
 
 function weight(kind: ProjectHistoryKind): string {
   return kind === "session" ? "is-session" : MILESTONES.has(kind) ? "is-milestone" : "is-change";
@@ -134,8 +137,7 @@ export function ProjectHistoryTab({ project }: { project: ProjectRecord }) {
               const Icon = KIND_ICONS[entry.kind] ?? (entry.kind === "session" ? undefined : CircleDot);
               const at = new Date(entry.at * 1000).toISOString();
               const code = entry.provenance?.toLowerCase();
-              // A resolved entry carries where the item came from, not what resolved it, unless the user did.
-              const provenance = entry.provenance && (entry.kind !== "resolved" || code === "user_confirmed") && (PROVENANCE_WORDS[entry.provenance.toLowerCase()] ?? entry.provenance);
+              const provenance = sourceWords(entry);
               return (
                 <li key={entry.id} className={`timeline-entry kind-${entry.kind} ${weight(entry.kind)}${entry.kind === "decision" && code !== "user_confirmed" ? " is-not-yours" : ""}`}>
                   <span className="timeline-node" aria-hidden="true">{Icon && <Icon size={15} />}</span>

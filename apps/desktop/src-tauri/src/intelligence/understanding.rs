@@ -3899,7 +3899,8 @@ pub(crate) fn agent_reports(db: &Database, rules: &Exclusions) -> AppResult<Vec<
                 AgentReportView {
                     id,
                     client_id,
-                    client_name: clean(rules, &client_name, 80).unwrap_or_else(|| "Agent".into()),
+                    client_name: clean(rules, &memory_store::agent_display_name(&client_name), 80)
+                        .unwrap_or_else(|| "Agent".into()),
                     project_key: report_key,
                     project_name,
                     received_at,
