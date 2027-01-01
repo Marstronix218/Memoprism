@@ -6,7 +6,7 @@
 #
 # The signing key comes from TAURI_SIGNING_PRIVATE_KEY and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD. NOTES is plain text shown in the app, cut
-# after 500 characters.
+# after 500 characters. Run it from a folder where npm has installed the Tauri CLI.
 #
 # Usage: NOTES=... make-update.sh path/to/Memoprism.app VERSION DOWNLOAD_URL_FOLDER OUTPUT_FOLDER
 set -euo pipefail
@@ -24,7 +24,7 @@ mkdir -p "${OUT}"
 ARCHIVE="${OUT}/Memoprism_${VERSION}_aarch64.app.tar.gz"
 # Without these, macOS adds "._" files, which would break the app's signature.
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "${ARCHIVE}" -C "$(dirname "${APP}")" "$(basename "${APP}")"
-npx tauri signer sign --app-version "${VERSION}" "${ARCHIVE}" > /dev/null
+npx --no-install tauri signer sign --app-version "${VERSION}" "${ARCHIVE}" > /dev/null
 
 # The ID of the key that signed, and of the key installed apps trust. If they
 # differ, every installed app would refuse the update.
