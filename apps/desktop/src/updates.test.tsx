@@ -164,10 +164,10 @@ it("offers the off switch on the sign-in screen, and starts over when the data i
 
 it("counts the text about update checks as read only once all of it is in view", () => {
   const disclosed = vi.spyOn(api, "updateChecksDisclosed").mockResolvedValue(undefined);
-  let scroll!: (ratio: number) => void;
+  let scroll!: (...ratios: number[]) => void;
   const disconnect = vi.fn();
   vi.stubGlobal("IntersectionObserver", class {
-    constructor(report: (entries: { intersectionRatio: number }[]) => void) { scroll = (ratio) => report([{ intersectionRatio: ratio }]); }
+    constructor(report: (entries: { intersectionRatio: number }[]) => void) { scroll = (...ratios) => report(ratios.map((intersectionRatio) => ({ intersectionRatio }))); }
     observe() {}
     disconnect = disconnect;
   });
@@ -175,7 +175,7 @@ it("counts the text about update checks as read only once all of it is in view",
   scroll(0);
   scroll(0.5);
   expect(disclosed).not.toHaveBeenCalled();
-  scroll(1);
+  scroll(0, 1); // Both can arrive in one report.
   expect(disclosed).toHaveBeenCalledOnce();
   expect(disconnect).toHaveBeenCalled();
   vi.unstubAllGlobals();

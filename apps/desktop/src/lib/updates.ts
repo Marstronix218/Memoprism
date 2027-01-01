@@ -46,8 +46,8 @@ export function followUpdates(): () => void {
  */
 export function updateDisclosure(text: Element | null) {
   if (!text) return;
-  const observer = new IntersectionObserver(([entry]) => {
-    if (entry.intersectionRatio < 0.99) return;
+  const observer = new IntersectionObserver((entries) => {
+    if (!entries.some((entry) => entry.intersectionRatio >= 0.99)) return;
     observer.disconnect();
     void api.updateChecksDisclosed().catch(() => undefined);
   }, { threshold: 0.99 });
