@@ -546,6 +546,7 @@ function AskPanel({ activity }: { activity?: NowActivity }) {
       ...attempt,
     }]);
 
+    void api.recordProductEvent("question_asked").catch(() => undefined);
     const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS))
       .then((result) => { update(id, { search: result }); return result; })
       .catch((cause) => { update(id, { searchError: errorMessage(cause) }); return undefined; });
@@ -1335,6 +1336,7 @@ export function ProjectAsk({ projectId, name, onAddDecision }: {
     if (modelReady) answering.current = id;
     setResult({ id, question: text, pending: true, answeringSince: modelReady ? Date.now() : undefined, modelNote: modelReady ? undefined : modelUnavailable(model.status, model.error) });
     const message: ChatMessage = { id: `${id}-q`, role: "user", content: text, createdAt: new Date().toISOString() };
+    void api.recordProductEvent("question_asked").catch(() => undefined);
     const search = api.searchWork(text.slice(0, MAX_SEARCH_CHARS), projectId)
       .then((value) => update({ search: value }))
       .catch((cause) => update({ searchError: errorMessage(cause) }));

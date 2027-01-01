@@ -42,7 +42,31 @@ beforeEach(() => {
   vi.spyOn(api, "chat").mockResolvedValue(chatResult("Here is what you did."));
 });
 
+/** What was recorded about searching and asking, with every argument. */
+function recorded(record: { mock: { calls: unknown[][] } }) {
+  return record.mock.calls.filter(([event]) => event !== "app_opened");
+}
+
 describe("Search", () => {
+  it("counts a submitted search once, not its keystrokes, and never its words", async () => {
+    const record = vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
+    await renderAt("#/search", "Search");
+    for (const text of ["c", "co", "copilot"]) searchFor(text);
+    expect(recorded(record)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledOnce());
+    expect(recorded(record)).toEqual([["search_run"]]);
+  });
+
+  it("counts a search opened from a link once, and not when its scope changes", async () => {
+    const record = vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
+    await renderAt("#/search?q=copilot&project=prj_research_copilot", "Search");
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByRole("button", { name: "Search all work instead" }));
+    await waitFor(() => expect(api.searchWork).toHaveBeenCalledTimes(2));
+    expect(recorded(record)).toEqual([["search_run"]]);
+  });
+
   it("searches all work by default and groups projects, memory and activity", async () => {
     await renderAt("#/search", "Search");
     expect(screen.getByRole("combobox", { name: "Search in" })).toHaveTextContent("All work");

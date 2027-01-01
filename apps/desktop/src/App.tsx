@@ -62,6 +62,7 @@ import {
   Toggle,
 } from "./components/ui";
 import { useResource } from "./hooks/useResource";
+import { useAppOpened } from "./hooks/useAppOpened";
 import { useAutoRefresh } from "./hooks/useAutoRefresh";
 import { ModelSetupStep, ModelStatusPanel } from "./components/LocalModel";
 import { DayPicker } from "./components/DayPicker";
@@ -182,6 +183,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
   const commands = useCommands();
   const { settings } = useAppStatus();
   const labs = settings.data?.labsEnabled ?? false;
+  useAppOpened();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {

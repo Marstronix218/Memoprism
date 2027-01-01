@@ -680,10 +680,16 @@ fn activity_preview(value: &str) -> AppResult<ActivityPreview> {
 }
 
 #[tauri::command]
-pub fn open_resource(url: String) -> AppResult<()> {
+pub fn open_resource(url: String, state: State<'_, AppState>) -> AppResult<()> {
     let url = reopenable_web_url(&url)?;
     let status = open_external_url(url.as_str())?;
     if status.success() {
+        // Memoprism's own account pages are not past work.
+        if url.host_str() != Some("memoprism.com") {
+            let _ = state
+                .db
+                .record_product_event("item_opened", None, unix_now());
+        }
         Ok(())
     } else {
         Err(AppError::InvalidInput(
@@ -693,10 +699,13 @@ pub fn open_resource(url: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn open_application(app_name: String) -> AppResult<()> {
+pub fn open_application(app_name: String, state: State<'_, AppState>) -> AppResult<()> {
     let app_name = normalized_application_name(&app_name)?;
     let status = open_native_application(&app_name)?;
     if status.success() {
+        let _ = state
+            .db
+            .record_product_event("item_opened", None, unix_now());
         Ok(())
     } else {
         Err(AppError::InvalidInput(

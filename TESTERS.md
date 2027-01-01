@@ -158,7 +158,10 @@ anything sensitive. If this is a work Mac, check that your employer allows it.
   service. You can revoke access in **AI apps**. That stops new reads and can't
   recall what the app already has.
 - Nothing is reported back automatically. Crash and usage counts are off unless
-  you turn them on, and stay on your Mac until you choose to email them.
+  you turn them on, and stay on your Mac until you choose to email them. Usage
+  counts say on how many days you used Memoprism and opened past work from it, and
+  how often you searched and asked. They never include what you searched for,
+  asked or opened.
 
 The [privacy model](docs/privacy-model.md) has the full detail.
 

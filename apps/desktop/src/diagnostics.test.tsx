@@ -30,6 +30,20 @@ it("keeps diagnostics off by default and requires review before opening mail", a
   await waitFor(() => expect(mail).toHaveBeenCalledWith(report));
 });
 
+it("counts the day usage counts are turned on, and nothing when they are turned off", async () => {
+  vi.spyOn(api, "saveSettings").mockImplementation(async (patch) => ({ ...mockSettings, ...patch }));
+  const record = vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
+  render(<Settings />);
+  const usage = screen.getByRole("switch", { name: /Keep usage counts/ });
+  expect(record).not.toHaveBeenCalled();
+  fireEvent.click(usage);
+  await waitFor(() => expect(record).toHaveBeenCalledExactlyOnceWith("app_opened"));
+  await waitFor(() => expect(usage).toBeEnabled());
+  fireEvent.click(usage);
+  await waitFor(() => expect(usage).not.toBeChecked());
+  expect(record).toHaveBeenCalledOnce();
+});
+
 it("opens feedback without attaching diagnostics", async () => {
   const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
   vi.spyOn(api, "feedbackAddress").mockResolvedValue("hi@app.example");

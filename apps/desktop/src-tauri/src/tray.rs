@@ -117,8 +117,14 @@ fn waiting_label(count: usize) -> String {
     }
 }
 
-/// Brings the window back, from the menu bar or the Dock.
+/// Brings the window back, from the menu bar or the Dock. Only the user asks
+/// for this, so it counts as opening the app; starting at login does not.
 pub fn show_window(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = state
+            .db
+            .record_product_event("app_opened", None, Utc::now().timestamp());
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

@@ -51,7 +51,10 @@ export function DiagnosticsSettings({ settings, onSaved }: { settings: SettingsD
     <SettingsHeading icon={<ClipboardList />} title="Feedback report" detail="Counts that help fix problems. They stay on this Mac unless you choose to email them." />
     <div className="settings-rows">
       <Toggle label="Keep crash reports" detail="Save the time when Memoprism stops unexpectedly. No error message, title or path is recorded." checked={settings.crashReportingEnabled ?? false} disabled={busy} onChange={(crashReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ crashReportingEnabled })); })} />
-      <Toggle label="Keep usage counts" detail="Count a few things you do in the app. No content is included." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled })); })} />
+      <Toggle label="Keep usage counts" detail="Count the days you use Memoprism and open past work, and how often you search, ask and use a few other features. The counts never include what you searched for, asked or opened." checked={settings.usageReportingEnabled ?? false} disabled={busy} onChange={(usageReportingEnabled) => void run(async () => { setReport(undefined); onSaved(await api.saveSettings({ usageReportingEnabled }));
+        // Today counts too, even if the window closes right after this.
+        if (usageReportingEnabled) await api.recordProductEvent("app_opened").catch(() => undefined);
+      })} />
       <div className="settings-row">
         <p>Memoprism never sends this by itself. Your mail app opens a draft when you choose to share a report.</p>
         <div className="settings-row-actions">

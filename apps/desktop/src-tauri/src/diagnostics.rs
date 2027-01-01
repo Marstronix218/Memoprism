@@ -5,7 +5,7 @@ use crate::{
     db::Database,
     error::{AppError, AppResult},
 };
-use chrono::Utc;
+use chrono::{Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -23,7 +23,13 @@ pub const PRODUCT_EVENTS: &[&str] = &[
     "thread_feedback_helpful",
     "thread_feedback_wrong",
     "thread_feedback_not_now",
+    "app_opened",
+    "item_opened",
+    "search_run",
+    "question_asked",
 ];
+/// Kept at most once per local day, so their count is a number of days.
+pub const DAILY_EVENTS: &[&str] = &["app_opened", "item_opened"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,6 +44,10 @@ pub struct DiagnosticReport {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UsageCounts {
+    days_app_opened: u64,
+    days_item_opened: u64,
+    searches_run: u64,
+    questions_asked: u64,
     setup_completed: u64,
     thread_resumed: u64,
     thread_context_opened: u64,
@@ -50,6 +60,11 @@ pub struct UsageCounts {
 #[serde(deny_unknown_fields)]
 struct CrashRecord {
     at: i64,
+}
+
+/// The calendar day on this Mac at `at`.
+pub fn local_day(at: i64) -> Option<NaiveDate> {
+    Some(Local.timestamp_opt(at, 0).single()?.date_naive())
 }
 
 pub fn set_crash_enabled(enabled: bool) {
@@ -134,6 +149,11 @@ pub fn report(db: &Database, directory: &Path, now: i64) -> AppResult<Diagnostic
         })? {
             let (kind, count) = row?;
             match kind.as_str() {
+                // Thirty times 24 hours can touch 31 calendar days.
+                "app_opened" => counts.days_app_opened = count.min(30),
+                "item_opened" => counts.days_item_opened = count.min(30),
+                "search_run" => counts.searches_run = count,
+                "question_asked" => counts.questions_asked = count,
                 "setup_completed" => counts.setup_completed = count,
                 "thread_resumed" => counts.thread_resumed = count,
                 "thread_context_opened" => counts.thread_context_opened = count,
@@ -287,5 +307,98 @@ mod tests {
         }
         clear(dir.path()).unwrap();
         assert_eq!(crash_count(dir.path(), now).unwrap(), 0);
+    }
+
+    fn local(day: u32, hour: u32, minute: u32) -> i64 {
+        Local
+            .with_ymd_and_hms(2026, 1, day, hour, minute, 0)
+            .earliest()
+            .unwrap()
+            .timestamp()
+    }
+
+    #[test]
+    fn usage_counts_local_days_and_keeps_no_content() {
+        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let record = |event, at| {
+            db.record_product_event(event, Some("private query"), at)
+                .unwrap()
+        };
+        let rows = || {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM product_events", [], |r| {
+                    r.get::<_, u64>(0)
+                })
+                .unwrap()
+        };
+        for event in ["app_opened", "item_opened", "search_run", "question_asked"] {
+            record(event, local(4, 12, 0));
+        }
+        assert_eq!(rows(), 0, "nothing is kept while usage counts are off");
+
+        db.update_settings(|s| {
+            s.usage_reporting_enabled = true;
+            s.usage_reporting_started_at = Some(local(5, 9, 0));
+            Ok(())
+        })
+        .unwrap();
+        // Two minutes apart across midnight: two days. Again later: still two.
+        for at in [
+            local(5, 9, 0),
+            local(5, 23, 59),
+            local(6, 0, 1),
+            local(6, 20, 0),
+            local(9, 8, 0),
+        ] {
+            record("app_opened", at);
+        }
+        record("item_opened", local(6, 10, 0));
+        record("item_opened", local(6, 11, 0));
+        for at in [local(6, 10, 0), local(6, 10, 1)] {
+            record("search_run", at);
+        }
+        record("question_asked", local(9, 8, 5));
+        assert_eq!(rows(), 7, "a day is stored once");
+
+        let usage = |at| report(&db, dir.path(), at).unwrap().usage.unwrap();
+        assert_eq!(
+            serde_json::to_value(usage(local(9, 9, 0))).unwrap(),
+            serde_json::json!({
+                "daysAppOpened": 3,
+                "daysItemOpened": 1,
+                "searchesRun": 2,
+                "questionsAsked": 1,
+                "setupCompleted": 0,
+                "threadResumed": 0,
+                "threadContextOpened": 0,
+                "threadBriefCopied": 0,
+                "threadFeedbackHelpful": 0,
+                "threadFeedbackWrong": 0,
+                "threadFeedbackNotNow": 0,
+            })
+        );
+        let named: u64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM product_events WHERE thread_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(named, 0);
+
+        // Turned off and on again on the same day: that day counts anew.
+        db.update_settings(|s| {
+            s.usage_reporting_started_at = Some(local(9, 12, 0));
+            Ok(())
+        })
+        .unwrap();
+        record("app_opened", local(9, 12, 1));
+        assert_eq!(usage(local(9, 13, 0)).days_app_opened, 1);
+
+        db.purge_expired(local(9, 13, 0) + PERIOD_SECONDS, false)
+            .unwrap();
+        assert_eq!(rows(), 0, "usage counts expire after 30 days");
     }
 }

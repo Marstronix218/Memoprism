@@ -179,6 +179,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
     const shown = getSearchSession();
     if (shown.scope === next && (!query || shown.searched?.query === query)) return;
     updateSearchSession({ scope: next, draft: routeQuery, searched: undefined, turns: [] });
+    if (query) void api.recordProductEvent("search_run").catch(() => undefined);
     void runSearch(query);
   }, [routeQuery, routeProject]);
 
@@ -197,6 +198,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
     // A double click asks once: this question is already being answered.
     const asked = getSearchSession().turns;
     if (!text || asked.some((turn) => turn.answeringSince !== undefined && turn.question === text)) return;
+    void api.recordProductEvent("search_run").catch(() => undefined);
     const search = runSearch(text);
     if (!modelReady) return;
     const id = crypto.randomUUID();
