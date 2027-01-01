@@ -322,7 +322,8 @@ your Mac.
 
 Raw activity requires explicit time-boxed approval. Project updates are off
 until you allow them for one agent; reports are stored as agent-reported, never
-as confirmed. Search queries are excluded
+as confirmed. An app with this permission can also suggest a project's
+description, which is used only if you accept it. Search queries are excluded
 unless specifically allowed. In **AI apps**, edit or revoke sharing rules,
 make a new key, pause all AI apps, or filter and export the record of what they
 asked for. Pausing capture and pausing sharing are independent.

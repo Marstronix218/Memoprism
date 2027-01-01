@@ -155,7 +155,7 @@ const reviewRequest = (id: string) => window.dispatchEvent(new CustomEvent(REVIE
 
 // Project updates are never part of setup: they are allowed per agent, later.
 const WIZARD_SCOPES: McpScope[] = ["profile", "projects", "recent_activity", "search"];
-const PROJECT_UPDATES_COPY = "It can write down progress on your projects. You can review and delete what it reports, and Memoprism never treats it as confirmed.";
+const PROJECT_UPDATES_COPY = "It can write down progress on your projects. You can review and delete what it reports, and Memoprism never treats it as confirmed. It can also suggest a project description, which changes nothing until you accept it.";
 const PROJECT_ACCESS_COPY = "Applies to everything this AI app reads and reports. From your activity it gets only what Memoprism matched to the projects you select, never the rest. Anything that names another project is left out, including facts about you and your notes.";
 const PROFILE_COPY = "Facts about you are the ones you approved, your decisions and your notes. The app gets what fits its question, not everything at once, and never what Memoprism only guessed.";
 const RECENT_ACTIVITY_COPY = "Recent activity covers summaries of what you did and your work on projects. Work on projects also needs Your projects.";
@@ -623,6 +623,7 @@ const KIND_WORDS: Record<string, [string, string]> = {
   currentWork: ["summary of current work", "summaries of current work"], narrative: ["summary of a work session", "summaries of work sessions"], sessions: ["work session headline", "work session headlines"],
   newItems: ["new item", "new items"], resolvedItems: ["resolved item", "resolved items"], replacedItems: ["replaced item", "replaced items"],
   activityTotals: ["activity total", "activity totals"], savedTotals: ["count of facts and notes", "counts of facts and notes"], other: ["other detail", "other details"],
+  aboutSuggestions: ["description suggested", "descriptions suggested"],
   created: ["entry added", "entries added"], merged: ["entry updated", "entries updated"], resolved: ["entry resolved", "entries resolved"],
 };
 const kindText = ([kind, count]: [string, number]) => `${count} ${KIND_WORDS[kind]?.[count === 1 ? 0 : 1] ?? kind}`;

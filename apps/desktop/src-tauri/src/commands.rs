@@ -4921,6 +4921,51 @@ pub async fn save_project_user_context(
     .await
 }
 
+/// Descriptions AI apps suggested for the project, waiting for the user.
+#[tauri::command]
+pub async fn list_project_about_suggestions(
+    project_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::project_registry::about_suggestions::AboutSuggestion>> {
+    let db = state.db.clone();
+    blocking(move || crate::project_registry::about_suggestions::list(&db, &project_id)).await
+}
+
+/// Saves the text the user approved as `about`. Conflicts fail like
+/// [`save_project_user_context`].
+#[tauri::command]
+pub async fn accept_project_about_suggestion(
+    project_id: String,
+    suggestion_id: String,
+    text: String,
+    expected_updated_at: i64,
+    state: State<'_, AppState>,
+) -> AppResult<crate::project_registry::ProjectContext> {
+    project_write(&state, move |db| {
+        crate::project_registry::about_suggestions::accept(
+            db,
+            &project_id,
+            &suggestion_id,
+            &text,
+            expected_updated_at,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn dismiss_project_about_suggestion(
+    project_id: String,
+    suggestion_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let db = state.db.clone();
+    blocking(move || {
+        crate::project_registry::about_suggestions::dismiss(&db, &project_id, &suggestion_id)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_project_associations(
     project_id: String,

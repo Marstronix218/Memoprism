@@ -506,6 +506,26 @@ CREATE TABLE IF NOT EXISTS private_addresses (
 CREATE INDEX IF NOT EXISTS private_addresses_item_idx ON private_addresses(item_id);
 CREATE INDEX IF NOT EXISTS private_addresses_fact_idx ON private_addresses(fact_id);
 "#;
+/// v27: text AI apps suggested for a project's `about`. Only a pending one
+/// holds its text; afterwards a hash is left (see
+/// `project_registry::about_suggestions`).
+const MIGRATION_ABOUT_SUGGESTIONS: &str = r#"
+CREATE TABLE IF NOT EXISTS project_about_suggestions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  client_id TEXT NOT NULL,
+  client_name TEXT NOT NULL,
+  text TEXT,
+  text_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','accepted','dismissed')),
+  created_at INTEGER NOT NULL,
+  settled_at INTEGER,
+  CHECK((status='pending') = (text IS NOT NULL)),
+  CHECK((status='pending') = (settled_at IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS project_about_suggestions_pending_idx ON project_about_suggestions(project_id, client_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS project_about_suggestions_project_idx ON project_about_suggestions(project_id, client_id);
+"#;
 /// The user's answers about progress: which events belong where, what a
 /// deliverable is called, whether something is finished, and task lists they
 /// imported. Only tables; ids of deliverables, subjects and evidence are keyed
@@ -587,6 +607,12 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
   updated_at INTEGER NOT NULL
 );
 "#;
+
+/// Whether the description an update suggested was kept for review, so a
+/// repeated request gets its first answer. NULL when it suggested none. Only
+/// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
+const AGENT_REPORT_ABOUT: &str =
+    "ALTER TABLE agent_project_reports ADD COLUMN about_waiting INTEGER;";
 
 /// What an allowed request got: counts by kind and project ids, never
 /// content. Rows written before this have none. Only `repair_schema` adds it,
@@ -871,6 +897,7 @@ CREATE INDEX predictions_pending_idx ON predictions(evaluation_status, created_a
     MIGRATION_PROJECT_DECISION_DETAILS,
     MIGRATION_PROJECT_PROGRESS,
     MIGRATION_PRIVATE_ADDRESSES,
+    MIGRATION_ABOUT_SUGGESTIONS,
 ];
 
 const SCHEMA_REPAIR: &str = concat!(
@@ -1155,6 +1182,16 @@ impl Database {
         conn.execute_batch(MIGRATION_PROJECT_DECISION_DETAILS)?;
         conn.execute_batch(MIGRATION_PROJECT_PROGRESS)?;
         conn.execute_batch(MIGRATION_PRIVATE_ADDRESSES)?;
+        conn.execute_batch(MIGRATION_ABOUT_SUGGESTIONS)?;
+        let no_report_about = conn
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='agent_project_reports'
+                   AND sql NOT LIKE '%about_waiting%'",
+            )?
+            .exists([])?;
+        if no_report_about {
+            conn.execute_batch(AGENT_REPORT_ABOUT)?;
+        }
         let previous_state = conn
             .prepare(
                 "SELECT 1 FROM pragma_table_info('project_tasks') WHERE name='previous_state'",
@@ -1527,6 +1564,7 @@ impl Database {
         // Agent reports follow the same window as the activity they describe.
         let expired_reports =
             crate::intelligence::memory_store::expire_agent_reports(&conn, cutoff)?;
+        crate::project_registry::about_suggestions::expire(&conn, cutoff)?;
         if purged > 0 || expired_reports > 0 {
             crate::intelligence::reconcile(&conn)?;
             drop(conn);
@@ -2218,6 +2256,7 @@ impl Database {
             "project_memory_items",
             "project_memory_tombstones",
             "agent_project_reports",
+            "project_about_suggestions",
             "personal_fact_evidence",
             "personal_facts",
             "personal_fact_tombstones",
@@ -3885,6 +3924,39 @@ mod tests {
         let one = |sql: &str| -> i64 { db.conn().query_row(sql, [], |row| row.get(0)).unwrap() };
         assert_eq!(one("PRAGMA user_version"), MIGRATIONS.len() as i64);
         assert_eq!(one("SELECT COUNT(*) FROM project_decision_details"), 0);
+    }
+
+    #[test]
+    fn about_suggestions_migration_backs_up_and_keeps_project_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("memoprism.sqlite3");
+        let about = |db: &Database| -> String {
+            db.conn()
+                .query_row("SELECT about FROM projects", [], |row| row.get(0))
+                .unwrap()
+        };
+        {
+            let db = Database::open_with_migrations(&path, &MIGRATIONS[..26]).unwrap();
+            crate::project_registry::create_project(&db, "Acme", None).unwrap();
+            db.conn()
+                .execute_batch(
+                    "UPDATE projects SET about='Mine';
+                     DROP TABLE project_about_suggestions;",
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(about(&db), "Mine");
+        assert_eq!(backup_files(directory.path()).len(), 1);
+        let count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM project_about_suggestions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]
