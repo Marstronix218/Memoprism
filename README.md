@@ -5,6 +5,15 @@ Find a page you closed, look up the document you were editing before a
 meeting, or turn a project's decisions and pending work into a brief for
 your next AI chat. You do the work; Memoprism remembers it.
 
+## Watch the demo
+
+[![Memoprism demo preview with the title Find your work across apps](docs/media/memoprism-demo.jpg)](docs/media/memoprism-demo.mp4)
+
+[Watch or download the 57-second demo](docs/media/memoprism-demo.mp4) to see
+cross-app search and how to save a project decision with its reason.
+
+## How Memoprism works
+
 Search works on your Mac without a browser extension or an AI account.
 The on-device model can answer questions about your work. If you connect
 an AI app, you decide what it can read.
