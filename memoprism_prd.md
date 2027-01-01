@@ -489,7 +489,7 @@ These are recorded to show direction. None are part of the MVP and none should i
 - **Additional signal sources.** Email and music-service integrations via OAuth add topical and emotional signal that behavioral data alone cannot supply.
 - **Proactive assistance.** Goal-aware nudges, once the interaction-design problem of avoiding notification fatigue can be addressed responsibly.
 - **Additional MCP transports.** Consider a modular Streamable HTTP transport and ChatGPT Web support later, subject to separate authorization and privacy design. Neither is required for the beta.
-- **Consumer-ready distribution.** Signed and notarized Mac builds, Chrome Web Store publication, automatic updates, and onboarding designed for non-technical users.
+- **Consumer-ready distribution.** Signed and notarized Mac builds, Chrome Web Store publication, and onboarding designed for non-technical users.
 - **Live-tab timing (parked).** Apply the evidence criteria in §4.6 before resuming work on the companion.
 - **Additional platforms and sync.** Adding Intel Mac support if justified, extending to Windows or Linux, and later synchronizing across a user's devices.
 

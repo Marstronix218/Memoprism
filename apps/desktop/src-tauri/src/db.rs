@@ -1018,6 +1018,23 @@ impl Database {
         self.connection.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Waits for the work in progress and lets nothing follow it: the lock is
+    /// never given back. Only for when this process is about to end.
+    pub(crate) fn stop(&self, patience: std::time::Duration) {
+        let started = std::time::Instant::now();
+        while started.elapsed() < patience {
+            match self.connection.try_lock() {
+                Ok(guard) => return std::mem::forget(guard),
+                Err(std::sync::TryLockError::Poisoned(error)) => {
+                    return std::mem::forget(error.into_inner())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20))
+                }
+            }
+        }
+    }
+
     /// Serializes the scheduler and on-demand work-session rebuilds. Acquire
     /// before the connection lock, since a rebuild reads in several batches.
     pub(crate) fn session_refresh_guard(&self) -> MutexGuard<'_, ()> {
@@ -5293,6 +5310,21 @@ mod tests {
         assert!(db
             .authenticate_native_extension("secret", first, 16)
             .unwrap());
+    }
+
+    #[test]
+    fn stopping_waits_for_the_work_in_progress_and_allows_none_after_it() {
+        let db = std::sync::Arc::new(Database::in_memory().unwrap());
+        let working = db.conn();
+        let stopping = {
+            let db = db.clone();
+            std::thread::spawn(move || db.stop(std::time::Duration::from_secs(30)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!stopping.is_finished());
+        drop(working);
+        stopping.join().unwrap();
+        assert!(db.connection.try_lock().is_err());
     }
 
     #[test]

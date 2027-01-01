@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { TextField } from "./ui/text-field";
 import { Spinner } from "./ui/spinner";
 import { Modal, SettingsHeading } from "./ui";
+import { SignInUpdates, UpdateCheck, UpdateNotice } from "./Updates";
 import "./account.css";
 
 export type LicenseStatus = { active: boolean; expiresAt: number | null; email: string | null };
@@ -67,6 +68,7 @@ function SignIn({ status, checkError, retry }: { status: LicenseStatus; checkErr
   const [activated, setActivated] = useState(false);
   const [browserOpened, setBrowserOpened] = useState(false);
   const [ticket, setTicket] = useState("");
+  const [deletions, setDeletions] = useState(0);
   const expired = status.expiresAt !== null && status.expiresAt <= Date.now() / 1000;
 
   const submit = async (event: FormEvent) => {
@@ -133,14 +135,18 @@ function SignIn({ status, checkError, retry }: { status: LicenseStatus; checkErr
       </form>}
       {error && <p className="error-message" role="alert">{error}</p>}
       {checkError && <div className="account-check-error"><p className="error-message" role="alert">Couldn’t check your saved access. {checkError}</p><Button variant="secondary" size="sm" onClick={retry}>Check again</Button></div>}
+      {/* Up here, so it is in view. Deleting everything resets the choice, so it starts over. */}
+      <div className="account-updates"><SignInUpdates key={deletions} /></div>
       <p className="account-privacy">Google sign-in opens your browser. Activation sends your email or a one-use code and a random device ID to Memoprism. Your activity and AI answers stay on this Mac. Once activated, your beta works offline until its expiry date.</p>
       <a href="https://memoprism.com/beta" target="_blank" rel="noreferrer" onClick={(event) => { if (!isDesktopRuntime()) return; event.preventDefault(); void api.openResource("https://memoprism.com/beta").catch((cause) => setError(errorMessage(cause))); }}>Request a beta invitation</a>
-      <LocalDataActions />
+      <LocalDataActions onDeleted={() => setDeletions((count) => count + 1)} />
+      <section className="account-data" aria-label="Updates"><UpdateCheck /></section>
     </section>
+    <UpdateNotice />
   </main>;
 }
 
-function LocalDataActions() {
+function LocalDataActions({ onDeleted }: { onDeleted: () => void }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -153,6 +159,7 @@ function LocalDataActions() {
         await api.deleteAllData();
         localStorage.removeItem("memoprism.setup-complete");
         setConfirm(false);
+        onDeleted();
         setMessage("Your local Memoprism data was deleted.");
       }
     } catch (cause) { setError(errorMessage(cause)); }

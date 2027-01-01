@@ -3,13 +3,19 @@ name: Tester build
 # Run by hand from the Actions tab. It attaches a DMG to a *draft* GitHub
 # Release, which only people with write access to this repository can see.
 # Publishing the draft is a separate, manual step: this repository is public, so
-# a published DMG can be downloaded by anyone. See docs/releasing.md.
+# a published DMG can be downloaded by anyone. When the draft also holds an
+# update, publishing offers it to everyone who has the app. See docs/releasing.md.
 #
 # There is deliberately no tag trigger. Publishing the draft creates the tag,
 # which would start a second build. The DMG is also never uploaded as a workflow
 # artifact, because any signed-in GitHub user can download those.
 on:
   workflow_dispatch:
+    inputs:
+      notes:
+        description: What's new, in a sentence or two of plain text. Shown in the app's update notice.
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -22,6 +28,10 @@ jobs:
     # Apple Silicon. fetch-llama.sh and the helper's file name are arm64 only.
     runs-on: macos-26
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      mode: ${{ steps.signing.outputs.mode }}
+      sha256: ${{ steps.draft.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,6 +84,16 @@ jobs:
             echo "No Apple secrets; building an ad-hoc signed app."
           else
             echo "::error::Some Apple secrets are set but these are missing:$missing"
+            exit 1
+          fi
+
+      # This job runs code from every dependency. Only the yes or no gets here.
+      - name: Check that the updater key is out of reach
+        env:
+          WITHIN_REACH: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$WITHIN_REACH" = true ]; then
+            echo "::error::The updater secrets belong in the updater-signing environment only. Delete them from the repository's secrets. See docs/releasing.md."
             exit 1
           fi
 
@@ -164,12 +184,14 @@ jobs:
           fi
 
       - name: Create the draft release
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
           DMG: ${{ steps.dmg.outputs.path }}
           MODE: ${{ steps.signing.outputs.mode }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          sha256="$(shasum -a 256 "$DMG" | awk '{print $1}')"
           notes="$RUNNER_TEMP/notes.md"
           {
             echo "Memoprism early access for Apple Silicon Macs on macOS 26 or later."
@@ -184,14 +206,136 @@ jobs:
             echo
             echo "Read the [tester guide](https://github.com/$GITHUB_REPOSITORY/blob/main/TESTERS.md) first. It covers what Memoprism records and how to remove it."
             echo
-            echo "SHA-256: \`$(shasum -a 256 "$DMG" | awk '{print $1}')\`"
+            echo "SHA-256: \`$sha256\`"
           } > "$notes"
           gh release create "v$VERSION" "$DMG" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --draft --prerelease \
             --title "Memoprism $VERSION (early access)" --notes-file "$notes"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
           {
             echo "### Draft release v$VERSION ($MODE signed)"
             echo
             echo "Nobody outside this repository can see it yet. Try the DMG on a Mac using the checklist in docs/releasing.md before you share or publish it."
+            echo
+            echo "The update job can add an in-app update to it. That job waits for your approval."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # A fresh runner that runs nothing from npm but the Tauri CLI, so that no
+  # dependency's code is ever near the key. The key lives in an environment that
+  # waits for approval. If this job fails, the draft is still a good DMG release;
+  # "Re-run failed jobs" tries just this again.
+  update:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 20
+    environment: updater-signing
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      MODE: ${{ needs.build.outputs.mode }}
+    steps:
+      # Both secrets: add an update for the installed app to the draft. None:
+      # leave the DMG only. This key is separate from Apple's and works with both modes.
+      - name: Choose whether to make an in-app update
+        id: updater
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$KEY" != "$PASSWORD" ]; then
+            echo "::error::Set both TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD in the updater-signing environment, or neither."
+            exit 1
+          fi
+          echo "enabled=$KEY" >> "$GITHUB_OUTPUT"
+          if [ "$KEY" = false ]; then
+            echo "::notice::No updater signing secrets; the draft has the DMG only. Installed apps won't be offered this version."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.updater.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        if: steps.updater.outputs.enabled == 'true'
+        with:
+          node-version-file: .nvmrc
+          # Nothing the build job could have left in a cache.
+          package-manager-cache: false
+
+      # The lockfile cut down to the CLI, which keeps its versions and hashes.
+      - name: Install only the Tauri CLI
+        if: steps.updater.outputs.enabled == 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/cli"
+          cd "$RUNNER_TEMP/cli"
+          jq '.packages |= (with_entries(select(.key | startswith("node_modules/@tauri-apps/cli")))
+              | .[""] = {devDependencies: {"@tauri-apps/cli": .["node_modules/@tauri-apps/cli"].version}})' \
+            "$GITHUB_WORKSPACE/package-lock.json" > package-lock.json
+          jq '.packages[""]' package-lock.json > package.json
+          npm ci --ignore-scripts
+
+      # Only to a draft: on a published release, the update would reach everyone
+      # the moment it is uploaded.
+      - name: Get the app from the draft
+        if: steps.updater.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          if [ "$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]; then
+            echo "::error::v$VERSION is not a draft any more. Turn it back into one to add an update."
+            exit 1
+          fi
+          dmg="Memoprism_${VERSION}_aarch64.dmg"
+          cd "$RUNNER_TEMP"
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$dmg"
+          echo "$SHA256  $dmg" | shasum -a 256 --check
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/dmg/Memoprism.app" "$RUNNER_TEMP/Memoprism.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+
+      # Notarizing the DMG also made a ticket for the app inside it. Staple it
+      # before packing: the updater installs the app without the DMG, and a Mac
+      # that is offline can't look the ticket up.
+      - name: Staple the app
+        if: steps.updater.outputs.enabled == 'true' && needs.build.outputs.mode == 'developer-id'
+        run: xcrun stapler staple "$RUNNER_TEMP/Memoprism.app"
+
+      - name: Pack and sign the update
+        if: steps.updater.outputs.enabled == 'true'
+        env:
+          NOTES: ${{ inputs.notes }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/cli"
+          "$GITHUB_WORKSPACE/apps/desktop/scripts/make-update.sh" "$RUNNER_TEMP/Memoprism.app" "$VERSION" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$RUNNER_TEMP/update"
+
+      # What installed apps will unpack, not what went in.
+      - name: Check the update
+        if: steps.updater.outputs.enabled == 'true'
+        run: |
+          unpacked="$(mktemp -d)"
+          tar -xzf "$RUNNER_TEMP/update/Memoprism_${VERSION}_aarch64.app.tar.gz" -C "$unpacked"
+          codesign --verify --deep --strict --verbose=2 "$unpacked/Memoprism.app"
+          if [ "$MODE" = developer-id ]; then
+            xcrun stapler validate "$unpacked/Memoprism.app"
+            spctl --assess --type execute --verbose=2 "$unpacked/Memoprism.app"
+          fi
+
+      # latest.json last: without it the website doesn't offer the version.
+      - name: Add the update to the draft
+        if: steps.updater.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/update"
+          gh release upload "v$VERSION" ./*.app.tar.gz ./*.sig --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "v$VERSION" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          {
+            echo "### In-app update added to the draft"
+            echo
+            echo "**Publishing it offers this version to everyone who has the app**, within about a day."
           } >> "$GITHUB_STEP_SUMMARY"

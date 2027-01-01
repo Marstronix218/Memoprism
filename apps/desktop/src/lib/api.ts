@@ -39,6 +39,7 @@ import type {
   ActivityRange,
   SettingsData,
   ThreadContext,
+  UpdateStatus,
   Workflow,
   ProjectWorkflow,
   WorkSearchResult,
@@ -117,6 +118,7 @@ import { previewAgentContext, previewDecideAgentRequest, previewProjectAgentAcce
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
 export const isDesktopRuntime = isTauri;
+const previewUpdateStatus: UpdateStatus = { currentVersion: "0.1.1", available: null };
 
 function browserPreview(url: string): ActivityPreview {
   try {
@@ -502,6 +504,18 @@ export const api = {
   },
   confirmWindowClose: () => call<void>("confirm_window_close"),
   quitApp: () => call<void>("quit_app"),
+  updateStatus: () => call<UpdateStatus>("get_update_status", undefined, previewUpdateStatus),
+  checkForUpdates: () => call<UpdateStatus>("check_for_updates", undefined, previewUpdateStatus),
+  setUpdateChecks: (enabled: boolean) => call<SettingsData>("set_update_checks", { enabled }, { ...mockSettings, updateChecksEnabled: enabled }),
+  updateChecksDisclosed: () => call<void>("update_checks_disclosed"),
+  /** Asks again whether that version is still offered, then downloads, verifies and installs it; Memoprism then restarts. */
+  installUpdate: (onProgress: (percent: number) => void) =>
+    call<void>("install_update", { onProgress: isTauri() ? new Channel(onProgress) : undefined }),
+  /** Hears what each automatic check found; resolves to an unsubscribe function. */
+  onUpdateStatus: async (handler: (status: UpdateStatus) => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen<UpdateStatus>("update-status", (event) => handler(event.payload));
+  },
   /** Stores a decision the user entered themselves. */
   addPersonalDecision: (choice: string, details: DecisionDetails) =>
     callPreview<PersonalFacts>("add_personal_decision", { choice, ...details }, () => previewAddDecision(choice, details)),

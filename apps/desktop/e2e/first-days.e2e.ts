@@ -296,10 +296,15 @@ step("Projects: a suggestion that is another spelling of a project can be merged
   assert.equal(await app.browser.$(".sidebar-project-list").isExisting(), false, "the list closes again");
 });
 
-step("Settings: pausing, recording, exclusions and Labs all take effect", async () => {
+step("Settings: updates, pausing, recording, exclusions and Labs all take effect", async () => {
   await app.open("Settings");
   await app.see("Account and beta access");
   await app.see("Development access");
+  await app.press("Check for updates", "//main");
+  await app.see("Development copies of Memoprism don't check for updates.");
+  assert.equal(settings().updateChecksEnabled, true);
+  await app.field("Check for updates automatically").click();
+  await until("the choice to be stored", () => settings().updateChecksEnabled === false);
   await app.press("Pause until I resume", "//main");
   await app.see("Resume capture", "main");
   mac.showWindow({ appName: "TextEdit", bundleId: "com.apple.TextEdit", title: "Written while paused" });

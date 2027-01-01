@@ -38,6 +38,7 @@ mod screen_context;
 mod threading;
 mod tray;
 mod undo;
+mod updates;
 mod view_cache;
 mod work_threads;
 
@@ -112,6 +113,8 @@ pub fn run() {
     let app = builder
         .menu(app_menu)
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .macos_launcher(MacosLauncher::LaunchAgent)
@@ -176,7 +179,10 @@ pub fn run() {
             ));
             let mcp_running = licensed
                 && match mcp::transport_unix::start(&data_dir, mcp.clone()) {
-                    Ok(_) => true,
+                    Ok(path) => {
+                        app.manage(McpSocket(path));
+                        true
+                    }
                     Err(error) => {
                         eprintln!("MCP socket unavailable: {error}");
                         false
@@ -216,6 +222,7 @@ pub fn run() {
                     undo: state.undo.clone(),
                 }));
             }
+            updates::start_automatic_checks(app.handle().clone(), db.clone());
             let model = state.local_model.clone();
             let events = app.handle().clone();
             std::thread::spawn(move || {
@@ -251,6 +258,9 @@ pub fn run() {
                 license::license_activate,
                 license::license_redeem,
                 license::license_restart,
+                updates::get_update_status,
+                updates::check_for_updates,
+                updates::install_update,
                 commands::export_local_data,
                 commands::delete_discovery_interview,
                 commands::get_discovery_sessions,
@@ -306,6 +316,8 @@ pub fn run() {
                 commands::get_model_info,
                 commands::download_model,
                 commands::save_settings,
+                commands::set_update_checks,
+                commands::update_checks_disclosed,
                 commands::dismiss_recommendation,
                 commands::record_product_event,
                 commands::get_diagnostic_report,
@@ -398,11 +410,7 @@ pub fn run() {
         .expect("error while building tauri application");
     app.run(|app, event| match event {
         // The model server is a separate process; it must not outlive Memoprism.
-        RunEvent::Exit => {
-            if let Some(state) = app.try_state::<AppState>() {
-                state.local_model.shutdown();
-            }
-        }
+        RunEvent::Exit => on_exit(app),
         // The Dock icon was clicked while the window is closed.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -411,6 +419,27 @@ pub fn run() {
         } => tray::show_window(app),
         _ => {}
     });
+}
+
+fn on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.local_model.shutdown();
+        if app.state::<updates::Updates>().installing() {
+            hand_over(app, &state);
+        }
+    }
+}
+
+struct McpSocket(std::path::PathBuf);
+
+/// After an update the new version starts moments before this process is gone.
+/// Leaves it the MCP socket's place, and a database nothing here writes to
+/// while it migrates: recording and agent requests all go through it.
+fn hand_over<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState) {
+    if let Some(socket) = app.try_state::<McpSocket>() {
+        let _ = std::fs::remove_file(&socket.0);
+    }
+    state.db.stop(std::time::Duration::from_secs(5));
 }
 
 /// Expiry leaves ownership of saved data and basic app controls available.
@@ -422,6 +451,11 @@ fn command_available_without_license(command: &str) -> bool {
             | "license_activate"
             | "license_redeem"
             | "license_restart"
+            | "get_update_status"
+            | "check_for_updates"
+            | "install_update"
+            | "set_update_checks"
+            | "update_checks_disclosed"
             | "export_local_data"
             | "delete_all_data"
             | "get_settings"
@@ -545,6 +579,11 @@ mod tests {
             "delete_all_data",
             "get_activity_history",
             "quit_app",
+            "get_update_status",
+            "check_for_updates",
+            "install_update",
+            "set_update_checks",
+            "update_checks_disclosed",
         ] {
             assert!(command_available_without_license(command));
         }

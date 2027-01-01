@@ -157,7 +157,10 @@ anything sensitive. If this is a work Mac, check that your employer allows it.
 - An AI app sees only what you approve, but it may send that to its own cloud
   service. You can revoke access in **AI apps**. That stops new reads and can't
   recall what the app already has.
-- Nothing is reported back automatically. Crash and usage counts are off unless
+- About once a day Memoprism asks memoprism.com whether there is a new version. The
+  request holds nothing about you, but like any website, memoprism.com sees your
+  IP address. You can turn this off.
+- Nothing else is reported back automatically. Crash and usage counts are off unless
   you turn them on, and stay on your Mac until you choose to email them. Usage
   counts say on how many days you used Memoprism and opened past work from it, and
   how often you searched and asked. They never include what you searched for,
@@ -178,10 +181,24 @@ have used instead? You can leave out page titles, names and URLs.
 
 ## Updates
 
-Memoprism doesn't update itself. For a new version, quit Memoprism, then drag the
-new one into Applications and choose **Replace**. Your data stays. macOS may ask
-you to approve the app again, and to turn it off and on again under
-**Accessibility**.
+When a new version is out, Memoprism shows a small **Update ready** notice.
+Choose **Update and restart** to install it, or **Later** to carry on. Nothing is
+installed until you choose, and your data stays. If you can't change files in
+Applications yourself, macOS asks for an administrator's password.
+
+Memoprism looks for a new version shortly after it opens and about once a day. To
+look right away, or to turn this off, go to **Settings → Advanced → Updates**.
+Before you sign in, and after your beta access has ended, both are on the sign-in
+screen instead.
+
+**Window titles may stop after an update.** Until Memoprism is signed with an
+Apple Developer ID, macOS treats each version as a new app. If titles are missing,
+turn Memoprism off and on again under **System Settings → Privacy & Security →
+Accessibility**.
+
+Version 0.1.1 and earlier can't update themselves. To move on from those, or if an
+update doesn't work, quit Memoprism, drag the new version into Applications and
+choose **Replace**. macOS may ask you to approve the app again.
 
 ## Uninstall
 

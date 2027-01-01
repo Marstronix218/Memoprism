@@ -124,6 +124,8 @@ test("the app people download opens, stays locked until activated, closes, and i
 
   // A test copy starts, changes and deletes its own data, and quits beside it.
   const settings = () => query("SELECT value FROM settings WHERE key='settings'");
+  // The one thing it saves by itself: that the sign-in screen showed the text about update checks.
+  await until("the text about update checks to have been on screen", () => JSON.parse(String(settings()[0].value)).updateChecksDisclosed === true, 30);
   const before = { settings: settings(), traces: traces() };
   const mac = new TestMac("beside-installed");
   try {
