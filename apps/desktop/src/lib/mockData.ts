@@ -345,6 +345,7 @@ export const mockSettings: SettingsData = {
   labsEnabled: false,
   crashReportingEnabled: false,
   usageReportingEnabled: false,
+  updateChecksEnabled: true,
   launchAtLogin: false,
   selectedBrowserProfileIds: ["chrome-default", "chrome-profile-1"],
   excludedApps: ["1Password"],

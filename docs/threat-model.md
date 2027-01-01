@@ -23,6 +23,7 @@ analysis, and an agent's downstream cloud retention are material residual risks.
 | React to Rust IPC | Typed command handlers, narrow APIs, local CSP | Compromised bundled frontend could invoke available commands |
 | Rust to SQLite | Parameterized queries, connection lock, shared write guard, versioned migrations with backup | Database is not application-level encrypted |
 | Model download | Pinned revision, size and SHA-256, HTTPS host/redirect allowlist | Dependency or distribution supply-chain compromise |
+| In-app update | HTTPS, one fixed feed address, archive signature checked against a public key built into the app, signature bound to the announced version, older versions refused, install only on the user's press | Anyone with the update key and its password who can also publish a release or change the feed could ship code to every user |
 | Rust to llama-server | Owner-only Unix socket, verified binary distribution, per-session API key, supervised child | Same-user process access and local runtime vulnerabilities |
 | MCP client to app | stdio helper, bounded framed JSON, same-user check, mode 0600 Unix socket, per-agent token, exact scope/range checks | Same-user processes can obtain the token or drive the client |
 | Agent output | Minimized scope-specific payload, current exclusions, raw access expiry, final authorization and audit | Sanitization is best-effort and an approved agent can retain or forward data |
@@ -107,6 +108,16 @@ relay or tunnel in the beta.
   and are not notarized.
   Dependencies and model/server releases are pinned or verified where
   applicable, but independent penetration testing is not claimed.
+- **Updates.** The feed is not signed, so a compromised website or GitHub account
+  can withhold an update or announce one, but the app refuses an archive not signed
+  with the update key, and one signed for a different version than announced. The
+  private key and its password are kept outside the repository, on the
+  maintainer's Mac and in GitHub Actions secrets. Workflow changes on GitHub could
+  therefore use it. A lost key means existing installs can't be updated in place;
+  a leaked one needs a new public key, installed by hand. The website and
+  GitHub see the IP address of whoever asks. Ad-hoc signed versions ask for
+  Accessibility again after each update, which teaches users to grant it without
+  thinking; Developer ID signing ends that.
 - **Deletion.** Clearing live rows does not erase backups, exported files,
   other application configurations, WAL/free pages or downstream copies. That
   includes the entry **Add to Claude** wrote and the previous settings file

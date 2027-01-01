@@ -5,7 +5,8 @@
 //! network-backed implementation: the only model Memoprism talks to runs locally,
 //! as a `llama-server` child process bound to loopback ([`llama`]). The only
 //! network request for inference setup is the model download ([`download`]).
-//! Explicit beta sign-in is separate from the model and activity store.
+//! Explicit beta sign-in and the update check are separate from the model and
+//! activity store.
 
 pub mod cancel;
 pub mod download;
@@ -318,12 +319,13 @@ mod tests {
         source.split(marker.as_str()).next().unwrap()
     }
 
-    /// Only the downloader and explicit beta activation use HTTPS.
+    /// Only the downloader, explicit beta activation and the updater (see the
+    /// next test) use HTTPS.
     /// llama-server is reached over a
     /// Unix socket, no other HTTP client crate is a dependency, and the download
     /// allowlist names nothing but Hugging Face.
     #[test]
-    fn only_model_download_and_beta_activation_use_https() {
+    fn only_model_download_beta_activation_and_updates_use_https() {
         let client = ["ureq", "::"].concat();
         for (file, source) in sources() {
             if source.contains(client.as_str()) {
@@ -390,6 +392,55 @@ mod tests {
         ] {
             assert!(policy.check(&url::Url::parse(&endpoint).unwrap()).is_err());
         }
+    }
+
+    /// The updater brings its own HTTP client. Only updates.rs uses it, it asks
+    /// one fixed address over HTTPS, adds nothing to the request, and installs
+    /// only what is signed for the version announced. lib.rs registers it; the
+    /// webview gets no permission to call it directly.
+    #[test]
+    fn the_updater_asks_one_fixed_address_and_only_from_updates() {
+        let plugin = ["tauri_plugin", "_updater"].concat();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (file, source) in sources() {
+            let code = production_part(&source);
+            // The whole file: lib.rs has test-only modules near its top.
+            let uses = source.matches(plugin.as_str()).count();
+            match relative(&file).to_str().unwrap() {
+                "updates.rs" => {
+                    assert!(code.contains(".https_only(!cfg!(test))"));
+                    for addition in ["http://", ".header", ".endpoints(", ".pubkey(", ".proxy("] {
+                        assert!(!code.contains(addition), "updates.rs uses {addition}");
+                    }
+                    assert!(!code.contains("version_comparator"));
+                }
+                "lib.rs" => {
+                    assert_eq!(uses, 1);
+                    assert!(source.contains(&format!("{plugin}::Builder::new().build()")));
+                }
+                other => assert_eq!(uses, 0, "{other} uses the updater"),
+            }
+        }
+
+        let read = |path: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(root.join(path)).unwrap()).unwrap()
+        };
+        let mut updater = read("tauri.conf.json")["plugins"]["updater"].clone();
+        let pubkey = updater.as_object_mut().unwrap().remove("pubkey").unwrap();
+        assert!(!pubkey.as_str().unwrap().is_empty());
+        // Exactly this, so no option that accepts plain HTTP, bad
+        // certificates or older versions can slip in.
+        assert_eq!(
+            updater,
+            json!({
+                "endpoints": ["https://memoprism.com/api/update"],
+                "requireSignedVersion": true,
+            })
+        );
+        assert_eq!(
+            read("capabilities/default.json")["permissions"],
+            json!(["core:default"])
+        );
     }
 
     /// Network primitives appear only where reviewed: the Unix-socket client
@@ -460,10 +511,10 @@ mod tests {
     }
 
     /// No HTTP client crate is reachable from our own dependencies. Tauri's
-    /// subtree is excluded: it links reqwest/hyper for features Memoprism does not
-    /// enable (updater, http plugin) and the webview's CSP blocks remote
+    /// subtree is excluded: it links reqwest/hyper for the updater, which the
+    /// test above limits to updates.rs, and the webview's CSP blocks remote
     /// origins (see the next test). ureq is our one direct client, limited to
-    /// download.rs and license.rs by the test above.
+    /// download.rs and license.rs by the HTTPS test.
     #[test]
     fn no_http_client_crate_is_reachable_outside_tauri() {
         let graph = lock_graph();

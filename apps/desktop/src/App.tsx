@@ -91,6 +91,7 @@ import { ThreadRecapLine } from "./components/ProjectMemory";
 import { AlertDialog } from "@/components/ui/dialog";
 import { CloseNotice } from "./components/CloseNotice";
 import { UndoBar } from "./components/UndoBar";
+import { UpdateNotice, UpdateSettings } from "./components/Updates";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
 import { SidebarProjects } from "./components/projects/SidebarProjects";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -237,6 +238,7 @@ function AppShell({ route: hashRoute }: { route: HashRoute }) {
       </main>
       <McpApprovals listed={path === "/agents"} />
       <UndoBar />
+      <UpdateNotice />
       <CloseNotice />
       {paletteOpen && <CommandPalette commands={commands} onClose={() => setPaletteOpen(false)} />}
       {creatingProject && <CreateProjectDialog onClose={() => setCreatingProject(false)} />}
@@ -514,7 +516,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <summary>You decide what AI apps get</summary>
               <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile. You review each app's access before it connects.</p>
             </details>
-            <p className="setup-download-note">The local model downloads from Hugging Face (about 2.5 GB). No activity is sent. Search works during download.</p>
+            <p className="setup-download-note">The local model downloads from Hugging Face (about 2.5 GB). No activity is sent. Search works during download. Memoprism also asks memoprism.com for updates about once a day. You can turn that off in Settings.</p>
           </div>}
           {step === 1 && <div className="setup-content">
             <h1>Choose what stays out.</h1>
@@ -1423,6 +1425,7 @@ function SettingsPage() {
 
             <SettingsGroup id="advanced">
               <AccountSettings />
+              <UpdateSettings settings={settings} onSaved={resource.setData} />
               <ModelStatusPanel />
               <DiagnosticsSettings settings={settings} onSaved={resource.setData} />
 

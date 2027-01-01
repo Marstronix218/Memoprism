@@ -253,6 +253,8 @@ pub struct Settings {
     /// The user was told that closing the window keeps Memoprism running in
     /// the menu bar.
     pub close_notice_seen: bool,
+    /// Ask memoprism.com for a new version by itself. On by default.
+    pub update_checks_enabled: bool,
 }
 
 /// The exclusion groups Settings and setup offer, shared with the interface.
@@ -321,6 +323,7 @@ impl Default for Settings {
             screen_context_all_displays: false,
             git_context_enabled: false,
             close_notice_seen: false,
+            update_checks_enabled: true,
         }
     }
 }
@@ -445,6 +448,7 @@ mod tests {
         let stored: Settings = serde_json::from_str(r#"{"collectionEnabled":true}"#).unwrap();
         assert!(stored.excluded_apps.is_empty());
         assert!(!stored.close_notice_seen);
+        assert!(stored.update_checks_enabled);
     }
 
     #[test]

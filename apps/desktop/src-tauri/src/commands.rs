@@ -1511,6 +1511,9 @@ pub fn save_settings(
                 }
                 current.usage_reporting_enabled = enabled;
             }
+            if let Some(enabled) = settings.get("updateChecksEnabled").and_then(Value::as_bool) {
+                current.update_checks_enabled = enabled;
+            }
             if let Some(enabled) = settings.get("labsEnabled").and_then(Value::as_bool) {
                 current.labs_enabled = enabled;
             }
@@ -3938,6 +3941,7 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
         "gitContextEnabled":settings.git_context_enabled,
         "crashReportingEnabled":settings.crash_reporting_enabled,
         "usageReportingEnabled":settings.usage_reporting_enabled,
+        "updateChecksEnabled":settings.update_checks_enabled,
         "launchAtLogin":settings.launch_at_login,
         "selectedBrowserProfileIds":settings.selected_chrome_profiles,
         "excludedApps":settings.excluded_apps,

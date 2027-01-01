@@ -3,13 +3,19 @@ name: Tester build
 # Run by hand from the Actions tab. It attaches a DMG to a *draft* GitHub
 # Release, which only people with write access to this repository can see.
 # Publishing the draft is a separate, manual step: this repository is public, so
-# a published DMG can be downloaded by anyone. See docs/releasing.md.
+# a published DMG can be downloaded by anyone. When the draft also holds an
+# update, publishing offers it to everyone who has the app. See docs/releasing.md.
 #
 # There is deliberately no tag trigger. Publishing the draft creates the tag,
 # which would start a second build. The DMG is also never uploaded as a workflow
 # artifact, because any signed-in GitHub user can download those.
 on:
   workflow_dispatch:
+    inputs:
+      notes:
+        description: What's new, in a sentence or two of plain text. Shown in the app's update notice.
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -74,6 +80,25 @@ jobs:
             echo "No Apple secrets; building an ad-hoc signed app."
           else
             echo "::error::Some Apple secrets are set but these are missing:$missing"
+            exit 1
+          fi
+
+      # Both secrets: the draft also gets an update for the installed app. None:
+      # the DMG only. This key is separate from Apple's and works with both modes.
+      - name: Choose whether to make an in-app update
+        id: updater
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] && [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Making an in-app update as well."
+          elif [ -z "$TAURI_SIGNING_PRIVATE_KEY$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No updater signing secrets; building the DMG only. Installed apps won't be offered this version."
+          else
+            echo "::error::Set both TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, or neither."
             exit 1
           fi
 
@@ -163,13 +188,41 @@ jobs:
             apps/desktop/scripts/verify-dmg.sh "$DMG"
           fi
 
+      # Notarizing the DMG also made a ticket for the app inside it, which is
+      # this same app. Staple it before packing: the updater installs the app
+      # without the DMG, and a Mac that is offline can't look the ticket up.
+      - name: Make the in-app update
+        if: steps.updater.outputs.enabled == 'true'
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: ${{ inputs.notes }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          app="apps/desktop/src-tauri/target/release/bundle/macos/Memoprism.app"
+          if [ "$MODE" = developer-id ]; then xcrun stapler staple "$app"; fi
+          apps/desktop/scripts/make-update.sh "$app" "$VERSION" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" "$RUNNER_TEMP/update"
+          # Check what installed apps will unpack, not what went in.
+          unpacked="$(mktemp -d)"
+          tar -xzf "$RUNNER_TEMP/update/Memoprism_${VERSION}_aarch64.app.tar.gz" -C "$unpacked"
+          codesign --verify --deep --strict --verbose=2 "$unpacked/Memoprism.app"
+          if [ "$MODE" = developer-id ]; then
+            xcrun stapler validate "$unpacked/Memoprism.app"
+            spctl --assess --type execute --verbose=2 "$unpacked/Memoprism.app"
+          fi
+
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           DMG: ${{ steps.dmg.outputs.path }}
           MODE: ${{ steps.signing.outputs.mode }}
+          UPDATE: ${{ steps.updater.outputs.enabled }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          assets=("$DMG")
+          if [ "$UPDATE" = true ]; then assets+=("$RUNNER_TEMP"/update/*); fi
           notes="$RUNNER_TEMP/notes.md"
           {
             echo "Memoprism early access for Apple Silicon Macs on macOS 26 or later."
@@ -186,7 +239,7 @@ jobs:
             echo
             echo "SHA-256: \`$(shasum -a 256 "$DMG" | awk '{print $1}')\`"
           } > "$notes"
-          gh release create "v$VERSION" "$DMG" \
+          gh release create "v$VERSION" "${assets[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --draft --prerelease \
             --title "Memoprism $VERSION (early access)" --notes-file "$notes"
@@ -194,4 +247,8 @@ jobs:
             echo "### Draft release v$VERSION ($MODE signed)"
             echo
             echo "Nobody outside this repository can see it yet. Try the DMG on a Mac using the checklist in docs/releasing.md before you share or publish it."
+            if [ "$UPDATE" = true ]; then
+              echo
+              echo "**Publishing it offers this version to everyone who has the app**, within about a day."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

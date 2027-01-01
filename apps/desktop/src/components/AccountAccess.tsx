@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { TextField } from "./ui/text-field";
 import { Spinner } from "./ui/spinner";
 import { Modal, SettingsHeading } from "./ui";
+import { UpdateCheck, UpdateNotice } from "./Updates";
 import "./account.css";
 
 export type LicenseStatus = { active: boolean; expiresAt: number | null; email: string | null };
@@ -136,7 +137,9 @@ function SignIn({ status, checkError, retry }: { status: LicenseStatus; checkErr
       <p className="account-privacy">Google sign-in opens your browser. Activation sends your email or a one-use code and a random device ID to Memoprism. Your activity and AI answers stay on this Mac. Once activated, your beta works offline until its expiry date.</p>
       <a href="https://memoprism.com/beta" target="_blank" rel="noreferrer" onClick={(event) => { if (!isDesktopRuntime()) return; event.preventDefault(); void api.openResource("https://memoprism.com/beta").catch((cause) => setError(errorMessage(cause))); }}>Request a beta invitation</a>
       <LocalDataActions />
+      <section className="account-data" aria-label="Updates"><UpdateCheck /></section>
     </section>
+    <UpdateNotice />
   </main>;
 }
 
