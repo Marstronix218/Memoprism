@@ -31,6 +31,7 @@ use crate::{
     error::{AppError, AppResult},
     exclusions::Exclusions,
     progress::review,
+    project_registry::about_suggestions,
     projects::project_key,
     redaction::external_text,
     work_threads::normalized_words,
@@ -47,10 +48,12 @@ const RESOLVES_SIMILARITY: f64 = 0.3;
 pub(crate) const REPORT_SUMMARY_MAX_CHARS: usize = 500;
 pub(crate) const REPORT_MAX_ITEMS: usize = 10;
 pub(crate) const REPORT_ITEM_MAX_CHARS: usize = 200;
+pub(crate) const REPORT_ABOUT_MAX_CHARS: usize = 2000;
 pub(crate) const USER_ITEM_MAX_CHARS: usize = 300;
 const REQUEST_ID_MAX_CHARS: usize = 120;
 /// Reports one agent may store about one project in 24 hours.
 pub(crate) const MAX_REPORTS_PER_AGENT_PER_DAY: i64 = 50;
+const DAILY_REPORT_LIMIT: &str = "daily_report_limit";
 /// Active `agent_reported` items one project may hold.
 pub(crate) const MAX_ACTIVE_AGENT_ITEMS: i64 = 200;
 /// Items one agent may create in one project in 24 hours, whatever became
@@ -321,6 +324,25 @@ pub(crate) struct AgentReport {
     pub constraints: Vec<String>,
 }
 
+impl AgentReport {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.summary
+            .iter()
+            .chain(
+                [
+                    &self.completed,
+                    &self.decisions,
+                    &self.open_items,
+                    &self.resolved,
+                    &self.constraints,
+                ]
+                .into_iter()
+                .flatten(),
+            )
+            .all(|text| text.trim().is_empty())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReportOutcome {
@@ -337,6 +359,9 @@ pub(crate) struct ReportOutcome {
     /// The limit that kept `changes.limited` entries from being stored
     /// (`project_item_limit` or `daily_item_limit`), when any were.
     pub truncated_by: Option<&'static str>,
+    /// Whether the suggested `about` waits for the user's review; `None` when
+    /// the update had none.
+    pub about_waiting: Option<bool>,
 }
 
 #[allow(dead_code)] // Constructed by the Tauri command in a later wave.
@@ -1515,7 +1540,12 @@ pub(crate) fn agent_display_name(name: &str) -> String {
 /// excluded app or site (the user's own entry: an excluded site only, see
 /// [`text_excluded`]) or nothing is left after redaction. An agent's entry
 /// also loses anything shaped like a provenance marker.
-fn sanitized_entry(text: &str, limit: usize, rules: &Exclusions, user: bool) -> Option<String> {
+pub(crate) fn sanitized_entry(
+    text: &str,
+    limit: usize,
+    rules: &Exclusions,
+    user: bool,
+) -> Option<String> {
     let excluded = |text: &str| {
         if user {
             rules.mentions_excluded_site(text)
@@ -1541,6 +1571,15 @@ fn sanitized_entry(text: &str, limit: usize, rules: &Exclusions, user: bool) -> 
         .replace("[redacted]", "")
         .replace("[local-path-redacted]", "");
     (left.chars().any(char::is_alphanumeric) && !excluded(&clean)).then_some(clean)
+}
+
+fn check_about(about: Option<&str>) -> AppResult<()> {
+    if about.is_some_and(|text| text.trim().chars().count() > REPORT_ABOUT_MAX_CHARS) {
+        return Err(AppError::InvalidInput(format!(
+            "The suggested description is longer than {REPORT_ABOUT_MAX_CHARS} characters."
+        )));
+    }
+    Ok(())
 }
 
 fn check_sizes(report: &AgentReport) -> AppResult<()> {
@@ -1577,17 +1616,37 @@ fn check_sizes(report: &AgentReport) -> AppResult<()> {
     Ok(())
 }
 
+/// [`apply_agent_update`] without a suggested description.
+#[cfg(test)]
+pub(crate) fn apply_agent_report(
+    db: &Database,
+    agent: &AgentIdentity,
+    project: &str,
+    report: &AgentReport,
+    request_id: &str,
+    now: i64,
+) -> AppResult<ReportOutcome> {
+    apply_agent_update(db, agent, project, report, None, request_id, now)
+}
+
 /// Stores an agent's report about `project` as `agent_reported` items,
 /// idempotently by `request_id`. Completed and resolved entries resolve
 /// matching open items, decisions follow the supersede rules, open items
 /// become blockers (when they name a failure) or open questions. Items the
 /// user confirmed are never changed and nothing is promoted to
 /// user-confirmed.
-pub(crate) fn apply_agent_report(
+///
+/// `about` is text the agent suggests for the project's description. It waits
+/// for the user and changes nothing else. An update with only a suggestion
+/// leaves no report: its `agent_project_reports` row is an empty `deleted`
+/// one, kept so a retry stays a duplicate and it counts against the daily
+/// limit.
+pub(crate) fn apply_agent_update(
     db: &Database,
     agent: &AgentIdentity,
     project: &str,
     report: &AgentReport,
+    about: Option<&str>,
     request_id: &str,
     now: i64,
 ) -> AppResult<ReportOutcome> {
@@ -1600,7 +1659,10 @@ pub(crate) fn apply_agent_report(
     // Validation reads settings and projects (each takes the connection),
     // so it runs first; its outcome is reported only after the duplicate
     // check below, so a retry of a stored report stays a duplicate.
-    let validated = check_sizes(report).and_then(|()| resolve_project(db, project));
+    let validated = check_sizes(report)
+        .and_then(|()| check_about(about))
+        .and_then(|()| resolve_project(db, project));
+    let suggestion_only = about.is_some() && report.is_empty();
     let rules = Exclusions::from_settings(&db.settings()?);
     // The name shown in "[reported by NAME]" cannot carry a marker of its own.
     let agent = &AgentIdentity {
@@ -1631,6 +1693,9 @@ pub(crate) fn apply_agent_report(
                 "This request id was already used.".into(),
             ));
         }
+        let about_waiting = about
+            .map(|_| about_suggestions::stored_by_request(&tx, &agent.client_id, request_id))
+            .transpose()?;
         return Ok(ReportOutcome {
             report_id,
             project_key,
@@ -1639,6 +1704,7 @@ pub(crate) fn apply_agent_report(
             changes: MemoryChanges::default(),
             refused: None,
             truncated_by: None,
+            about_waiting,
         });
     }
     // Malformed reports and unknown projects fail alike, so an agent
@@ -1646,6 +1712,8 @@ pub(crate) fn apply_agent_report(
     let keys = validated.map_err(|_| AppError::InvalidInput(INVALID_REPORT.into()))?;
     let project_key = keys[0].clone();
     let room = match report_limit(&tx, &agent.client_id, &keys, now)? {
+        // A suggestion creates no items, so only the report limit holds it back.
+        Err(limit) if suggestion_only && limit != DAILY_REPORT_LIMIT => (0, limit),
         Err(limit) => {
             return Ok(ReportOutcome {
                 report_id: String::new(),
@@ -1655,6 +1723,7 @@ pub(crate) fn apply_agent_report(
                 changes: MemoryChanges::default(),
                 refused: Some(limit),
                 truncated_by: None,
+                about_waiting: about.map(|_| false),
             })
         }
         Ok(room) => room,
@@ -1695,17 +1764,27 @@ pub(crate) fn apply_agent_report(
     tx.execute(
         "INSERT INTO agent_project_reports(id,client_id,client_name,project_key,received_at,
            payload_json,request_id,status)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'active')",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             report_id,
             agent.client_id,
             agent.client_name,
             project_key,
             now,
-            serde_json::to_string(&clean)?,
-            request_id
+            if suggestion_only {
+                "{}".into()
+            } else {
+                serde_json::to_string(&clean)?
+            },
+            request_id,
+            if suggestion_only { "deleted" } else { "active" }
         ],
     )?;
+    let about_waiting = about
+        .map(|text| {
+            about_suggestions::store_in(&tx, agent, &project_key, text, request_id, &rules, now)
+        })
+        .transpose()?;
     let mut changes = MemoryChanges::default();
     let resolved_texts = clean
         .resolved
@@ -1776,6 +1855,7 @@ pub(crate) fn apply_agent_report(
         changes,
         refused: None,
         truncated_by: (changes.limited > 0).then_some(truncated_by),
+        about_waiting,
     })
 }
 
@@ -1800,7 +1880,7 @@ fn report_limit(
         |row| row.get(0),
     )?;
     if recent >= MAX_REPORTS_PER_AGENT_PER_DAY {
-        return Ok(Err("daily_report_limit"));
+        return Ok(Err(DAILY_REPORT_LIMIT));
     }
     let active: i64 = conn.query_row(
         "SELECT COUNT(*) FROM project_memory_items

@@ -16,7 +16,9 @@ export type SaveState =
   | { kind: "saving" }
   | { kind: "saved" }
   | { kind: "failed"; message: string }
-  | { kind: "conflict" };
+  | { kind: "conflict" }
+  /** A conflict while reviewing a suggestion: what is stored now has been loaded, to check before saving again. */
+  | { kind: "recheck" };
 
 type ContextResource = Pick<ReturnType<typeof useResource<ProjectContext>>, "data" | "setData" | "reload">;
 
@@ -25,21 +27,31 @@ export function savedValue(context: ProjectContext | undefined, field: ProjectCo
   return context?.[field] || (field === "objective" && context?.confirmedObjective) || "";
 }
 
+/** Text an AI app suggested for the field: the editor opens with it, and `accept` stores it in place of a plain save. */
+export interface FieldSuggestion {
+  text: string;
+  accept: (value: string, expectedUpdatedAt: number) => Promise<ProjectContext>;
+}
+
 /**
  * Edit one field of the user's project context: a draft while editing, save
  * with the optimistic-concurrency token, Saving…/Saved/Failed, a conflict to
  * settle (reload theirs or keep mine) and a guard against leaving with edits.
+ * With a `suggestion` it is open from the start, and a conflict loads what is
+ * stored now and keeps the draft.
  */
-export function useContextField(projectId: string, field: ProjectContextField, context: ContextResource) {
-  const [draft, setDraft] = useState<string>();
+export function useContextField(projectId: string, field: ProjectContextField, context: ContextResource, suggestion?: FieldSuggestion) {
+  const [draft, setDraft] = useState(suggestion?.text);
   /** Whether the open editor holds a change of the user's, also when they emptied it. */
   const typed = useRef(false);
   const [state, setState] = useState<SaveState>({ kind: "idle" });
   const saved = savedValue(context.data, field);
-  const current = useRef(saved);
-  current.current = saved;
+  /** What the editor opened with. */
+  const original = suggestion ? suggestion.text : saved;
+  const current = useRef(original);
+  current.current = original;
   const editing = draft !== undefined;
-  const dirty = editing && draft !== saved;
+  const dirty = editing && draft !== original;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
@@ -64,8 +76,8 @@ export function useContextField(projectId: string, field: ProjectContextField, c
 
   // An editor nobody typed in follows what is stored, so that saving it can't bring back what was forgotten.
   useEffect(() => {
-    setDraft((current) => (current === undefined || typed.current ? current : saved));
-  }, [saved]);
+    setDraft((current) => (current === undefined || typed.current ? current : original));
+  }, [original]);
   const type = useCallback((value: string) => {
     typed.current = value !== current.current;
     setDraft(value);
@@ -86,24 +98,36 @@ export function useContextField(projectId: string, field: ProjectContextField, c
   const saveWith = useCallback(async (value: string, expectedUpdatedAt: number) => {
     setState({ kind: "saving" });
     try {
-      const next = await api.saveProjectUserContext(projectId, { [field]: value }, expectedUpdatedAt);
+      const next = await (suggestion ? suggestion.accept(value, expectedUpdatedAt) : api.saveProjectUserContext(projectId, { [field]: value }, expectedUpdatedAt));
       context.setData(next);
       dirtyRef.current = false;
       setDraft(undefined);
       setState({ kind: "saved" });
     } catch (cause) {
-      setState(isConflictError(cause) ? { kind: "conflict" } : { kind: "failed", message: errorMessage(cause) });
+      if (!isConflictError(cause)) { setState({ kind: "failed", message: errorMessage(cause) }); return; }
+      if (!suggestion) { setState({ kind: "conflict" }); return; }
+      try {
+        context.setData(await api.projectUserContext(projectId));
+        setState({ kind: "recheck" });
+      } catch (failure) {
+        setState({ kind: "failed", message: errorMessage(failure) });
+      }
     }
-  }, [projectId, field, context]);
+  }, [projectId, field, context, suggestion]);
 
   const save = useCallback(async () => {
     if (draft === undefined || !context.data) return;
-    if (draft === saved) {
+    if (suggestion && !draft.trim()) {
+      setState({ kind: "failed", message: "the description is empty." });
+      return;
+    }
+    // A suggestion is accepted also when it says what is there already, which settles it.
+    if (!suggestion && draft === saved) {
       cancel();
       return;
     }
     await saveWith(draft, context.data.updatedAt);
-  }, [draft, saved, context.data, cancel, saveWith]);
+  }, [draft, saved, context.data, cancel, saveWith, suggestion]);
 
   /** Conflict: drop the draft and show what is stored now. */
   const reloadLatest = useCallback(async () => {

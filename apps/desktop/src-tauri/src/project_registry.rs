@@ -25,6 +25,8 @@
 //!
 //! Model output never writes the user's context fields.
 
+pub(crate) mod about_suggestions;
+
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
@@ -1601,7 +1603,7 @@ pub(crate) fn ignore_suggestion(db: &Database, id: &str) -> AppResult<()> {
 }
 
 /// Deletes a project and everything the user attached to it (associations,
-/// resources, session overrides, lifecycle events), and removes it from
+/// suggested descriptions, resources, session overrides, lifecycle events), and removes it from
 /// every agent allowlist. Raw activity is never touched.
 ///
 /// - `forget_learned = true`: memory items (with their evidence links),
@@ -1646,6 +1648,7 @@ pub(crate) fn delete_project(db: &Database, id: &str, forget_learned: bool) -> A
         }
         // Explicit: connections without foreign keys enabled do not cascade.
         for table in [
+            "project_about_suggestions",
             "work_session_overrides",
             "activity_corrections",
             "project_deliverables",
@@ -1748,6 +1751,18 @@ pub(crate) fn save_user_context(
     patch: &ContextPatch,
     expected_updated_at: i64,
 ) -> AppResult<ProjectContext> {
+    write(db, |conn, now| {
+        save_context_in(conn, id, patch, expected_updated_at, now)
+    })
+}
+
+fn save_context_in(
+    conn: &Connection,
+    id: &str,
+    patch: &ContextPatch,
+    expected_updated_at: i64,
+    now: i64,
+) -> AppResult<ProjectContext> {
     let about = patch
         .about
         .as_deref()
@@ -1763,58 +1778,56 @@ pub(crate) fn save_user_context(
         .as_deref()
         .map(|value| clean_context(value, "Instructions", MAX_INSTRUCTIONS_CHARS))
         .transpose()?;
-    write(db, |conn, now| {
-        let row = require(conn, id)?;
-        if row.context_updated_at != expected_updated_at {
-            return Err(AppError::Conflict(
-                "this project's context was changed elsewhere. Reload it and try again.".into(),
-            ));
-        }
-        let mut changed = Vec::new();
-        for (field, label, value, old) in [
-            ("about", "About", &about, &row.about),
-            ("objective", "Objective", &objective, &row.objective),
-            (
-                "instructions",
-                "Instructions",
-                &instructions,
-                &row.instructions,
-            ),
-        ] {
-            if let Some(value) = value.as_ref().filter(|value| *value != old) {
-                conn.execute(
-                    &format!("UPDATE projects SET {field}=?2 WHERE id=?1"),
-                    params![row.id, value],
-                )?;
-                changed.push(label);
-            }
-        }
-        // Clearing it also ends the one confirmed in memory, which would
-        // otherwise take its place.
-        if objective.as_ref().is_some_and(String::is_empty)
-            && end_confirmed_objectives(conn, &keys_of(conn, &row.id)?, now)? > 0
-            && !changed.contains(&"Objective")
-        {
-            changed.push("Objective");
-        }
-        if !changed.is_empty() {
-            // Strictly increasing, so two saves in one second still conflict.
+    let row = require(conn, id)?;
+    if row.context_updated_at != expected_updated_at {
+        return Err(AppError::Conflict(
+            "this project's context was changed elsewhere. Reload it and try again.".into(),
+        ));
+    }
+    let mut changed = Vec::new();
+    for (field, label, value, old) in [
+        ("about", "About", &about, &row.about),
+        ("objective", "Objective", &objective, &row.objective),
+        (
+            "instructions",
+            "Instructions",
+            &instructions,
+            &row.instructions,
+        ),
+    ] {
+        if let Some(value) = value.as_ref().filter(|value| *value != old) {
             conn.execute(
-                "UPDATE projects SET context_updated_at=MAX(?2, context_updated_at + 1), updated_at=?2
-                 WHERE id=?1",
-                params![row.id, now],
+                &format!("UPDATE projects SET {field}=?2 WHERE id=?1"),
+                params![row.id, value],
             )?;
-            log(
-                conn,
-                &row.id,
-                "contextEdited",
-                &format!("Edited {}", changed.join(", ").to_lowercase()),
-                None,
-                now,
-            )?;
+            changed.push(label);
         }
-        context_of(conn, &require(conn, &row.id)?)
-    })
+    }
+    // Clearing it also ends the one confirmed in memory, which would
+    // otherwise take its place.
+    if objective.as_ref().is_some_and(String::is_empty)
+        && end_confirmed_objectives(conn, &keys_of(conn, &row.id)?, now)? > 0
+        && !changed.contains(&"Objective")
+    {
+        changed.push("Objective");
+    }
+    if !changed.is_empty() {
+        // Strictly increasing, so two saves in one second still conflict.
+        conn.execute(
+            "UPDATE projects SET context_updated_at=MAX(?2, context_updated_at + 1), updated_at=?2
+             WHERE id=?1",
+            params![row.id, now],
+        )?;
+        log(
+            conn,
+            &row.id,
+            "contextEdited",
+            &format!("Edited {}", changed.join(", ").to_lowercase()),
+            None,
+            now,
+        )?;
+    }
+    context_of(conn, &require(conn, &row.id)?)
 }
 
 // ------------------------------------------------------------ associations
@@ -2223,7 +2236,8 @@ pub(crate) fn preview_merge(
 
 /// Merges `source` into `target`: names, memory (the target's item wins a
 /// dedupe collision), tombstones, agent reports, sessions, overrides,
-/// resources and associations move to the target; the source is marked
+/// suggested descriptions, resources and associations move to the target;
+/// the source is marked
 /// `merged`. The user's text is never silently combined: an empty target
 /// field takes the source's; otherwise about and instructions get the
 /// source's text appended under "From <source name>", and the target's
@@ -2328,6 +2342,7 @@ fn merge_in(conn: &Connection, source_id: &str, target_id: &str, now: i64) -> Ap
     }
     crate::progress::tasks::merge_in(conn, &source.id, &source.name, &target.id)?;
     crate::progress::review::merge_in(conn, &source.id, &target.id)?;
+    about_suggestions::merge_in(conn, &source.id, &target.id, now)?;
     // Where both name the same deliverable, the target's stays.
     for table in ["project_deliverables", "progress_reviews"] {
         conn.execute(

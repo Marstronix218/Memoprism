@@ -51,6 +51,9 @@ const KEEPS_IN_VIEW: ReadonlySet<string> = new Set([
   "update_project",
   "accept_project_suggestion",
   "save_project_user_context",
+  // A suggested description shows only on About, which takes it off the list itself.
+  "accept_project_about_suggestion",
+  "dismiss_project_about_suggestion",
   "add_project_memory",
   "add_project_resource",
   "add_project_import",

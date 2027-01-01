@@ -90,6 +90,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("created", "created"),
     ("merged", "merged"),
     ("resolved", "resolved"),
+    ("aboutSuggestion", "aboutSuggestions"),
     ("stored", FRAME),
     ("duplicate", FRAME),
     ("rejected", FRAME),
@@ -143,6 +144,9 @@ fn amount(path: &str, value: &Value) -> u32 {
     let count = match value {
         Value::Null => 0,
         Value::Bool(value) => usize::from(*value),
+        Value::String(text) if path == "aboutSuggestion" => {
+            usize::from(text == super::hub::ABOUT_WAITING)
+        }
         Value::String(text) => usize::from(!text.is_empty()),
         // A report's answer holds counts; other numbers are one total each.
         Value::Number(number) if !path.starts_with("data/") => number
@@ -168,8 +172,13 @@ fn tally(content: &Value) -> Tally {
 }
 
 pub(super) fn details(content: &Value, projects: &[String]) -> AuditDetails {
+    let mut kinds = tally(content).kinds;
+    // A repeated request gets the first answer again but stores nothing.
+    if content["duplicate"] == true {
+        kinds.remove("aboutSuggestions");
+    }
     AuditDetails {
-        kinds: tally(content).kinds,
+        kinds,
         projects: projects.to_vec(),
     }
 }

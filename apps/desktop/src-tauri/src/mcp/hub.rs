@@ -21,6 +21,11 @@ use std::{
 const REPORT_REJECTED: &str =
     "Memoprism could not store this report. Use a project name from get_projects, and a new request.";
 
+/// `aboutSuggestion` in a report's answer. The second is one outcome for every
+/// reason, so an agent cannot learn what the user dismissed or excluded.
+pub(super) const ABOUT_WAITING: &str = "waiting_for_review";
+const ABOUT_NOT_STORED: &str = "not_stored";
+
 /// One message for an unknown project and one hidden from the agent
 /// (archived, outside its allowlist), so an agent cannot probe which exist.
 pub(crate) const UNKNOWN_PROJECT: &str =
@@ -28,6 +33,8 @@ pub(crate) const UNKNOWN_PROJECT: &str =
 
 pub trait ApprovalNotifier: Send + Sync {
     fn request_created(&self, request: &RequestView);
+    /// An agent's suggested description now waits for the user.
+    fn about_suggested(&self, _project_id: &str) {}
 }
 pub struct ConsentHub {
     pub db: Arc<Database>,
@@ -594,7 +601,7 @@ impl ConsentHub {
         report: Option<&ProjectReport>,
     ) -> WireOutcome {
         use crate::intelligence::memory_store::{
-            apply_agent_report, AgentIdentity, AgentReport, ReportOutcome,
+            apply_agent_update, AgentIdentity, AgentReport, ReportOutcome,
         };
         let Some(report) = report else {
             return WireOutcome::Error {
@@ -630,19 +637,21 @@ impl ConsentHub {
             resolved: report.resolved.clone(),
             constraints: report.constraints.clone(),
         };
-        match apply_agent_report(
+        let about = report.about_suggestion.as_deref();
+        match apply_agent_update(
             &self.db,
             &agent,
             &report.project,
             &body,
+            about,
             &request.id,
             Utc::now().timestamp(),
         ) {
             Ok(ReportOutcome {
                 refused: Some(reason),
                 ..
-            }) => WireOutcome::Ok {
-                content: serde_json::json!({
+            }) => {
+                let mut content = serde_json::json!({
                     "stored": false,
                     "duplicate": false,
                     "refused": reason,
@@ -660,15 +669,31 @@ impl ConsentHub {
                             crate::intelligence::memory_store::MAX_ACTIVE_AGENT_ITEMS
                         ),
                     },
-                }),
-                items: 0,
-                truncated: false,
-                projects: vec![],
-            },
+                });
+                if about.is_some() {
+                    content["aboutSuggestion"] = serde_json::json!(ABOUT_NOT_STORED);
+                }
+                WireOutcome::Ok {
+                    content,
+                    items: 0,
+                    truncated: false,
+                    projects: vec![],
+                }
+            }
             Ok(stored) => {
                 let changes = stored.changes;
+                let suggested = !stored.duplicate && stored.about_waiting == Some(true);
+                if suggested {
+                    if let Ok(Some(id)) = crate::project_agents::active_id_of_ref(
+                        &self.db,
+                        &report.project,
+                        client.project_allowlist.as_deref(),
+                    ) {
+                        self.notifier.about_suggested(&id);
+                    }
+                }
                 let mut content = serde_json::json!({
-                    "stored": !stored.duplicate,
+                    "stored": !stored.duplicate && (suggested || !body.is_empty()),
                     "duplicate": stored.duplicate,
                     "created": changes.created,
                     "merged": changes.merged,
@@ -695,9 +720,19 @@ impl ConsentHub {
                         }
                     ));
                 }
+                if let Some(waiting) = stored.about_waiting {
+                    content["aboutSuggestion"] = serde_json::json!(if waiting {
+                        ABOUT_WAITING
+                    } else {
+                        ABOUT_NOT_STORED
+                    });
+                }
                 WireOutcome::Ok {
                     content,
-                    items: (changes.created + changes.merged + changes.resolved) as u32,
+                    items: (changes.created
+                        + changes.merged
+                        + changes.resolved
+                        + usize::from(suggested)) as u32,
                     truncated: stored.truncated_by.is_some(),
                     projects: vec![],
                 }
@@ -1325,6 +1360,10 @@ mod tests {
             catalog::REPORT_SUMMARY_MAX_CHARS,
             store::REPORT_SUMMARY_MAX_CHARS
         );
+        assert_eq!(
+            catalog::REPORT_ABOUT_MAX_CHARS,
+            store::REPORT_ABOUT_MAX_CHARS
+        );
         assert_eq!(catalog::REPORT_MAX_ITEMS, store::REPORT_MAX_ITEMS);
         assert_eq!(catalog::REPORT_ITEM_MAX_CHARS, store::REPORT_ITEM_MAX_CHARS);
     }
@@ -1933,5 +1972,220 @@ mod tests {
         // A revoked agent's allowlist cannot be changed.
         hub.revoke_client(&client.id).unwrap();
         assert!(hub.set_project_allowlist(&client.id, None).is_err());
+    }
+
+    // ------------------------------------------------- suggested descriptions
+
+    use crate::project_registry::about_suggestions as suggestions;
+
+    fn about_args(text: &str) -> serde_json::Value {
+        json!({"project":"Memoprism","about_suggestion":text})
+    }
+    fn memoprism_id(hub: &ConsentHub) -> String {
+        crate::project_agents::active_id_of_ref(&hub.db, "Memoprism", None)
+            .unwrap()
+            .unwrap()
+    }
+    fn pending_about(hub: &ConsentHub) -> Vec<String> {
+        suggestions::list(&hub.db, &memoprism_id(hub))
+            .unwrap()
+            .into_iter()
+            .map(|suggestion| suggestion.text)
+            .collect()
+    }
+
+    #[test]
+    fn a_suggestion_needs_the_write_permission_and_every_other_gate() {
+        let (hub, rx) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        let send = |id: &str| {
+            hub.handle(report_request(&token, id, about_args("A Mac app")))
+                .outcome
+        };
+        assert!(matches!(send("r1"), WireOutcome::Pending { .. }));
+        assert!(pending_about(&hub).is_empty());
+        // One approval stores one suggestion.
+        hub.decide_request(&rx.try_recv().unwrap().id, "allow_once")
+            .unwrap();
+        assert!(matches!(send("r1"), WireOutcome::Ok { .. }));
+        assert!(matches!(send("r2"), WireOutcome::Pending { .. }));
+        assert_eq!(pending_about(&hub), ["A Mac app"]);
+        hub.db
+            .conn()
+            .execute("DELETE FROM project_about_suggestions", [])
+            .unwrap();
+
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        hub.set_project_allowlist(&client.id, Some(&["Payroll".to_string()]))
+            .unwrap();
+        assert!(matches!(send("r3"), WireOutcome::Error { .. }));
+        hub.set_project_allowlist(&client.id, None).unwrap();
+        hub.db
+            .update_settings(|settings| {
+                settings.capture_paused_at = Some(Utc::now().timestamp() - 1);
+                settings.capture_paused_until = Some(i64::MAX);
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(send("r4"), WireOutcome::Error { .. }));
+        hub.db
+            .update_settings(|settings| {
+                settings.capture_paused_at = None;
+                settings.capture_paused_until = None;
+                Ok(())
+            })
+            .unwrap();
+        // Revoked between the first check and the write.
+        let (writer_hub, id) = (hub.clone(), client.id.clone());
+        *hub.before_write.lock().unwrap() = Some(Box::new(move || {
+            writer_hub.revoke_client(&id).unwrap();
+        }));
+        assert!(matches!(send("r5"), WireOutcome::Denied { .. }));
+        assert!(pending_about(&hub).is_empty());
+    }
+
+    #[test]
+    fn a_suggestion_waits_for_the_user_and_reaches_no_agent() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        for (scope, max_range) in [
+            (Scope::ProjectUpdates, None),
+            (Scope::Projects, None),
+            (
+                Scope::RecentActivity,
+                Some(super::super::catalog::Range::D7),
+            ),
+        ] {
+            let grant = GrantInput {
+                scope,
+                max_range,
+                ..updates_grant("allow")
+            };
+            hub.set_grant(Some(&client.id), &grant).unwrap();
+        }
+        let text = "# Zanzibar\n\n- For people who\n  - forget things";
+        let send = |id: &str| {
+            let response = hub.handle(report_request(&token, id, about_args(text)));
+            ok_content(response)
+        };
+        let content = send("r1");
+        assert_eq!(
+            content,
+            json!({"stored":true,"duplicate":false,"created":0,"merged":0,"resolved":0,
+                "rejected":0,"aboutSuggestion":"waiting_for_review"})
+        );
+        super::super::audit::assert_known(&content);
+        assert_eq!(pending_about(&hub), [text]);
+
+        // No report, memory item or history entry comes with it.
+        let id = memoprism_id(&hub);
+        let rules = crate::exclusions::Exclusions::from_settings(&hub.db.settings().unwrap());
+        assert!(
+            crate::intelligence::understanding::agent_reports(&hub.db, &rules)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(stored_rows(&hub).1, 0);
+        assert!(
+            crate::project_registry::project_history(&hub.db, &id, None, 50)
+                .unwrap()
+                .iter()
+                .all(|entry| entry.kind != "agentReport")
+        );
+
+        let context = || {
+            let mut call = request(Some(&token), "get_project_context");
+            call.op = WireOp::Call {
+                tool: "get_project_context".into(),
+                arguments: json!({"project":"Memoprism"}),
+            };
+            ok_content(hub.handle(call)).to_string()
+        };
+        let user = crate::project_registry::get_user_context(&hub.db, &id).unwrap();
+        assert_eq!(
+            (&*user.about, &*user.objective, &*user.instructions),
+            ("", "", "")
+        );
+        assert!(!context().contains("Zanzibar"));
+
+        // The same request again stores nothing and gets the same answer,
+        // also once the user has decided.
+        let first = suggestions::list(&hub.db, &id).unwrap();
+        let again = send("r1");
+        assert_eq!(
+            (&again["stored"], &again["duplicate"]),
+            (&json!(false), &json!(true))
+        );
+        assert_eq!(again["aboutSuggestion"], "waiting_for_review");
+        assert_eq!(suggestions::list(&hub.db, &id).unwrap(), first);
+        suggestions::accept(&hub.db, &id, &first[0].id, text, user.updated_at).unwrap();
+        assert_eq!(send("r1")["aboutSuggestion"], "waiting_for_review");
+        assert!(pending_about(&hub).is_empty());
+        assert!(context().contains("Zanzibar"));
+        // What the project already says is not suggested again.
+        let content = send("r2");
+        assert_eq!(content["stored"], false);
+        assert_eq!(content["aboutSuggestion"], "not_stored");
+
+        let rows = hub
+            .db
+            .mcp_audit(&AuditFilter {
+                tool: Some("report_project_update".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!serde_json::to_string(&rows).unwrap().contains("Zanzibar"));
+        let counted = rows
+            .iter()
+            .filter(|row| {
+                row.details.as_ref().unwrap().kinds.get("aboutSuggestions") == Some(&1)
+                    && row.item_count == 1
+            })
+            .count();
+        assert_eq!((rows.len(), counted), (4, 1));
+    }
+
+    #[test]
+    fn suggestions_count_against_the_daily_report_limit() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        let limit = crate::intelligence::memory_store::MAX_REPORTS_PER_AGENT_PER_DAY;
+        for index in 0..=limit {
+            let content = ok_content(hub.handle(report_request(
+                &token,
+                &format!("r{index}"),
+                about_args(&format!("Version {index}")),
+            )));
+            assert_eq!(content["stored"], index < limit, "{content}");
+            if index == limit {
+                assert_eq!(content["refused"], "daily_report_limit");
+                assert_eq!(content["aboutSuggestion"], "not_stored");
+            }
+        }
+        assert_eq!(pending_about(&hub), [format!("Version {}", limit - 1)]);
+    }
+
+    #[test]
+    fn a_report_can_carry_a_suggestion() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        let mut args = report_args();
+        args["about_suggestion"] = json!("A Mac app");
+        let content = ok_content(hub.handle(report_request(&token, "r1", args)));
+        assert!(content["created"].as_u64().unwrap() >= 2, "{content}");
+        assert_eq!(content["aboutSuggestion"], "waiting_for_review");
+        assert_eq!(pending_about(&hub), ["A Mac app"]);
+        // A report without one says nothing about suggestions.
+        let content = ok_content(hub.handle(report_request(&token, "r2", report_args())));
+        assert!(content.get("aboutSuggestion").is_none());
     }
 }

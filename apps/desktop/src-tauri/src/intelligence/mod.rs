@@ -460,6 +460,7 @@ fn purge_derived_rows(
             "DELETE FROM project_memory_items WHERE id IN (SELECT value FROM json_each(?1))",
             [serde_json::to_string(&named)?],
         )?;
+        crate::project_registry::about_suggestions::purge(conn, exclusions)?;
         let reports = {
             let mut statement =
                 conn.prepare("SELECT id,payload_json FROM agent_project_reports")?;

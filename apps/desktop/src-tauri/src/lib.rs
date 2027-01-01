@@ -343,6 +343,9 @@ pub fn run() {
                 commands::delete_project,
                 commands::get_project_user_context,
                 commands::save_project_user_context,
+                commands::list_project_about_suggestions,
+                commands::accept_project_about_suggestion,
+                commands::dismiss_project_about_suggestion,
                 commands::list_project_associations,
                 commands::add_project_association,
                 commands::remove_project_association,
@@ -527,6 +530,12 @@ impl mcp::hub::ApprovalNotifier for McpNotifier {
             .title("An AI app is waiting for your answer")
             .body("Open Memoprism to see what it asked for and decide.")
             .show();
+    }
+    fn about_suggested(&self, project_id: &str) {
+        let _ = self.0.emit(
+            "mcp://about-suggestion",
+            serde_json::json!({ "projectId": project_id }),
+        );
     }
 }
 

@@ -167,6 +167,13 @@ Restoring loses any data recorded after the backup was taken.
   stored. The usual pre-migration backup is taken, and schema repair re-creates
   the tables when they are missing. It also adds `project_tasks.previous_state`
   to a table an early development build of v25 made without it.
+- **v26** (`MIGRATION_PRIVATE_ADDRESSES`) adds `private_addresses`, the email
+  addresses in your own decisions. It only creates a table.
+- **v27** (`MIGRATION_ABOUT_SUGGESTIONS`) adds `project_about_suggestions`:
+  descriptions AI apps suggested for a project. A row holds text only while it
+  waits for the user, then a hash. It only creates a table, so no project's text
+  changes. The usual pre-migration backup is taken, and schema repair re-creates
+  the table when it is missing.
 - Objectives, open questions and blockers that earlier versions guessed are not
   migrated or deleted. They are left out when read, and session narratives saved
   before that version are hidden, so no session is summarized again. A guess that

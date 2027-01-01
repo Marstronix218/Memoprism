@@ -21,6 +21,7 @@ import type {
   ProjectMemoryItem,
   ProjectUnderstanding,
   MergePreview,
+  AboutSuggestion,
   ProjectContext,
   ProjectAssociation,
   AssociationKind,
@@ -852,8 +853,19 @@ function seedContexts(): Record<string, ProjectContext> {
   };
 }
 
+function seedAboutSuggestions(): Record<string, AboutSuggestion[]> {
+  return {
+    prj_memoprism: [{
+      id: "about-preview-1", clientName: "Claude Code", createdAt: unixMinutesAgo(45),
+      text: "Memoprism is a Mac app that remembers what you worked on, so you can pick it up again.\n\n- **Desktop:** Tauri 2 and React\n- **Collector:** Rust and SQLite, metadata only\n- **Answers:** an on-device model",
+    }],
+    prj_portfolio: [{ id: "about-preview-2", clientName: "Cursor", createdAt: unixMinutesAgo(60 * 20), text: "A personal site with **case studies** of design and research work." }],
+  };
+}
+
 let previewProjects = seedProjects();
 let previewContexts = seedContexts();
+let previewSuggestedAbout = seedAboutSuggestions();
 let previewIgnoredNames = new Set<string>();
 let previewResources = seedResources();
 let previewAssociations: ProjectAssociation[] = [];
@@ -862,6 +874,7 @@ let previewAssociations: ProjectAssociation[] = [];
 export function resetPreviewProjects() {
   previewProjects = seedProjects();
   previewContexts = seedContexts();
+  previewSuggestedAbout = seedAboutSuggestions();
   previewIgnoredNames = new Set();
   previewResources = seedResources();
   previewAssociations = [];
@@ -955,6 +968,21 @@ export function previewSaveProjectContext(projectId: string, patch: Partial<Pick
   if (current.updatedAt !== expectedUpdatedAt) throw new Error("conflict: this project's context changed since you opened it.");
   const next = { ...current, ...patch, updatedAt: Math.max(nowSeconds(), current.updatedAt + 1) };
   previewContexts = { ...previewContexts, [projectId]: next };
+  return next;
+}
+
+export function previewAboutSuggestions(projectId: string): AboutSuggestion[] {
+  return previewSuggestedAbout[projectId] ?? [];
+}
+
+export function previewDismissAboutSuggestion(projectId: string, suggestionId: string): void {
+  previewSuggestedAbout = { ...previewSuggestedAbout, [projectId]: previewAboutSuggestions(projectId).filter((item) => item.id !== suggestionId) };
+}
+
+export function previewAcceptAboutSuggestion(projectId: string, suggestionId: string, text: string, expectedUpdatedAt: number): ProjectContext {
+  if (!previewAboutSuggestions(projectId).some((item) => item.id === suggestionId)) throw new Error("This suggestion was replaced or is no longer available.");
+  const next = previewSaveProjectContext(projectId, { about: text }, expectedUpdatedAt);
+  previewDismissAboutSuggestion(projectId, suggestionId);
   return next;
 }
 

@@ -500,8 +500,8 @@ Showing the list sends nothing and writes no audit row.
 
 ## What agents can write
 
-Agents can write one thing: a progress report about one of your projects,
-through `report_project_update` and the `project_updates` scope. It is off
+Agents can write one thing: a progress report about one of your projects, which
+may suggest a description for it, through `report_project_update` and the `project_updates` scope. It is off
 by default and never part of the setup wizard. Only an allow rule you create
 for that specific agent permits it; a rule for all agents can only deny it,
 and read permissions never imply it. Pausing all agents, revoking the agent or
@@ -513,6 +513,18 @@ Report text is redacted, entries naming an excluded app or site are dropped,
 and the project must be one Memoprism already knows and the agent may see. You can review and delete
 reports and the items they created. The agent receives only counts back, and
 the audit log records the call without its contents.
+
+A suggested description is a draft on the project's page until you accept,
+edit or dismiss it. Until then it is not part of the project: no agent, on-device
+model prompt or brief receives it. Accepted text becomes your own description,
+which agents that may read the project can see. An agent cannot suggest an
+objective or instructions. Suggestions are redacted like reports, and one that
+names an excluded app or site is not stored. The agent learns only that its
+suggestion waits for review or was not stored, never why. Once you accept or
+dismiss one, Memoprism keeps a hash of the suggestion instead of its text.
+A dismissed agent can't suggest for that project for 30 days, and never the same
+text again. Waiting suggestions expire with your activity history. Deleting the
+project or all data removes suggestions and dismissals.
 
 A report changes only that agent's own items. When it repeats something Memoprism
 observed or inferred, or another agent reported, it is attached to that item

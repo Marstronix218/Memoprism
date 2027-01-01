@@ -168,7 +168,10 @@ Agents read the same understanding through `get_project_context` (range from
 with the grant's flag) and may report progress through
 `report_project_update` with a separate, client-specific `project_updates`
 grant. Reports are stored as agent-reported, never promoted to confirmed, and
-reviewable/deletable in the project. See [evaluation](evaluation.md) for measured
+reviewable/deletable in the project. An agent may also suggest the project's
+`about`. `project_registry/about_suggestions.rs` keeps it as a draft for the
+project page only, and accepting it saves it like the user's own edit.
+See [evaluation](evaluation.md) for measured
 quality.
 
 ### Facts about you

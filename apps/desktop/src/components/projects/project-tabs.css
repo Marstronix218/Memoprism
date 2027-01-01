@@ -26,6 +26,31 @@
 .context-doc.is-empty { border: 1px dashed var(--line-hover); background: none; }
 .context-doc.is-empty .context-doc-icon { color: var(--text-3); background: var(--track); }
 
+/* Descriptions AI apps suggested: beside the current text, or under it when narrow. */
+.context-doc.is-about { container: about-doc / inline-size; }
+.about-versions { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-4); margin: var(--space-4) 0 0 46px; }
+.about-suggested { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-width: 0; }
+.about-version { min-width: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); }
+.about-version.is-suggested { border-color: transparent; background: var(--blue-tint); }
+.about-version h3 { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; color: var(--text); font-size: var(--text-sm); font-weight: var(--weight-semibold); line-height: 1.45; }
+.about-version h3 svg { flex: none; margin-top: 3px; color: var(--blue); }
+.about-version h3 span { min-width: 0; overflow-wrap: anywhere; }
+.about-version > small { color: var(--text-2); font-size: var(--text-xs); }
+.about-version .context-field-body { margin: var(--space-3) 0 0; }
+/* The words of a link from outside don't say where it goes. */
+.is-suggested .markdown-content a::after { content: " (" attr(href) ")"; color: var(--text-2); overflow-wrap: anywhere; }
+.about-version > .show-all { display: block; width: fit-content; margin-top: var(--space-2); font-size: var(--text-xs); }
+.about-version-note { margin: var(--space-3) 0 0; color: var(--text-2); font-size: var(--text-xs); line-height: 1.45; }
+.about-version .context-field-actions { margin-top: var(--space-3); }
+.about-version .context-field-form { margin-top: 0; }
+.about-version-note + .context-field-form { margin-top: var(--space-3); }
+.about-version-note:first-child { margin-top: 0; }
+.about-aside { margin: var(--space-3) 0 0 46px; color: var(--text-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.about-aside.is-error { color: var(--danger-text); }
+@container about-doc (min-width: 720px) {
+  .about-versions.is-compared { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 /* Show all / Show fewer on the About tab */
 .context-doc, .capped-list { scroll-margin-block: 72px var(--space-4); }
 :is(.context-doc, .capped-list) > .show-all { display: block; width: fit-content; margin-top: var(--space-2); font-size: var(--text-xs); }
@@ -241,7 +266,7 @@ p.resource-tile-problem span { min-width: 0; }
 
 @media (max-width: 899px) {
   .context-doc { padding: var(--space-4) var(--space-4) var(--space-2); }
-  .context-doc :is(.context-field-body, .context-doc-empty), .context-doc footer, .context-doc > .show-all { margin-left: 0; }
+  .context-doc :is(.context-field-body, .context-doc-empty, .about-versions, .about-aside), .context-doc footer, .context-doc > .show-all { margin-left: 0; }
   .timeline-day { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .timeline-day h2 { position: relative; padding: 0 0 var(--space-3) 40px; color: var(--text); text-align: left; }
   .timeline-day h2::before { content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: var(--track); }

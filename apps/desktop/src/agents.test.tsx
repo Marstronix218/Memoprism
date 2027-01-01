@@ -278,7 +278,7 @@ it("asks before an AI app may report project progress, with reported by the app 
   const decide = vi.spyOn(api, "decideMcpRequest").mockResolvedValue(undefined);
   render(<ApprovalModal request={{ ...request, scope: "project_updates", range: undefined }} client={client} onDecided={() => undefined} />);
   expect(screen.getByText("My editor wants to report progress on your projects.")).toBeInTheDocument();
-  expect(screen.getByText(/never treats it as confirmed/)).toBeInTheDocument();
+  expect(screen.getByText(/never treats it as confirmed/)).toHaveTextContent("It can also suggest a project description, which changes nothing until you accept it.");
   fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
   await waitFor(() => expect(decide).toHaveBeenCalledWith("r1", "allow_once"));
 });
@@ -485,6 +485,19 @@ it("names the active filters when no request matches, and clears them", async ()
   fireEvent.click(within(audit).getByRole("button", { name: "Clear filters" }));
   await waitFor(() => expect(api.mcpAudit).toHaveBeenLastCalledWith({ clientId: undefined, decision: undefined, tool: undefined, range: "24h", limit: 200 }));
   expect(await within(audit).findByText("No AI app asked for anything in the last 24 hours.")).toBeInTheDocument();
+});
+
+it("says when a report only suggested a description, and that it waits for the user", async () => {
+  const entry = { at: 1_800_000_000, clientId: "c1", clientLabel: "My editor", decision: "allowed", reason: "granted", durationMs: 1, tool: "report_project_update", scope: "project_updates" as const, bytes: 90 };
+  vi.mocked(api.mcpAudit).mockResolvedValue([
+    { ...entry, id: 2, itemCount: 1, details: { kinds: { aboutSuggestions: 1 }, projects: [] } },
+    { ...entry, id: 1, itemCount: 0, details: { kinds: {}, projects: [] } },
+  ]);
+  await agents();
+  const [, suggested, nothing] = await within(screen.getByRole("region", { name: "What AI apps asked for" })).findAllByRole("row");
+  expect(suggested).toHaveTextContent("1 description suggested");
+  expect(suggested).not.toHaveTextContent("Changed nothing");
+  expect(nothing).toHaveTextContent("Changed nothing");
 });
 
 it("shows what each request got, and says when an older entry holds less", async () => {

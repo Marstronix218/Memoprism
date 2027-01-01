@@ -54,7 +54,7 @@ execution tables.
 | `get_recent_activity`, `search_context` | recent_activity, search | 24h, 7d or 30d |
 | `get_raw_activity` | raw_activity | 1h or 24h, client-specific expiring rule |
 | `get_project_context` | recent_activity (range), then projects | `{project?, range?, query?}`, default 7d |
-| `report_project_update` | project_updates (write) | `{project, summary?, completed?, decisions?, open_items?, resolved?, constraints?}` |
+| `report_project_update` | project_updates (write) | `{project, summary?, completed?, decisions?, open_items?, resolved?, constraints?, about_suggestion?}` |
 
 `get_project_context` is the tool for "continue where we left off". It is
 checked like `get_recent_activity`, so a range the client could already read
@@ -172,6 +172,29 @@ rangeless and off by default:
   also has `truncated` (how many), `limit` (`project_item_limit` or
   `daily_item_limit`) and a `message` for the agent. The audit row records
   metadata and sizes, no bodies.
+
+#### Suggested descriptions
+
+`about_suggestion` (Markdown, 1 to 2,000 characters) suggests text for the
+project's user-authored `about`. It can be sent alone or with a report and
+passes every check above. `objective` and `instructions` cannot be suggested.
+
+- It is a draft. Only the user's own project page shows it, and no agent, model
+  prompt or brief receives it. Accepting it, edited or not, saves it as the
+  user's `about`.
+- The response adds `aboutSuggestion`: `waiting_for_review` or `not_stored`.
+  `not_stored` gives no reason. It covers text that matches the current
+  `about`, names an excluded app or site, contains a secret, or was turned down
+  before, and updates refused by a limit.
+- Each agent has at most one waiting suggestion per project; a newer one
+  replaces it under a new id. After a dismissal the agent cannot suggest for
+  that project for 30 days, and never the same text again.
+- An update with only a suggestion creates no report and no memory items. It
+  counts against the 50 reports in 24 hours, and its request id makes a repeat
+  a no-op. For this, an empty `agent_project_reports` row with the status
+  `deleted` is kept, which no list shows.
+- The audit row counts a stored suggestion as `aboutSuggestions`, without its
+  text.
 
 ## UI
 

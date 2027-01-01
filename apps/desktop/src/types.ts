@@ -1075,6 +1075,16 @@ export interface ProjectContext {
 
 export type ProjectContextField = "about" | "objective" | "instructions";
 
+/** Text an AI app suggested for a project's `about`. A draft: nothing uses it until the user accepts it. */
+export interface AboutSuggestion {
+  id: string;
+  clientName: string;
+  /** Markdown from outside Memoprism. */
+  text: string;
+  /** Unix seconds. */
+  createdAt: number;
+}
+
 export interface ProjectRecordPatch {
   name?: string;
   description?: string;

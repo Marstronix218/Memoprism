@@ -58,6 +58,7 @@ import type {
   ProjectHistoryEntry,
   ProjectRecord,
   ProjectRecordPatch,
+  AboutSuggestion,
   ProjectResourceInput,
   ProjectResourcePatch,
   ProjectResourceRecord,
@@ -84,9 +85,12 @@ import {
   mockProjectMemory,
   mockProjectUnderstanding,
   mockProjectIdentity,
+  previewAboutSuggestions,
+  previewAcceptAboutSuggestion,
   previewAcceptSuggestion,
   previewCreateProject,
   previewDeleteProject,
+  previewDismissAboutSuggestion,
   previewGetProject,
   previewIgnoreSuggestion,
   previewListProjects,
@@ -140,10 +144,10 @@ function browserPreview(url: string): ActivityPreview {
 }
 
 /** Commands that change settings, exclusions or stored data; cached views must not outlive them. */
-const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|correct_project_time$|edit_project_deliverable$|answer_progress_review$|undo_progress_review$|import_project_tasks$|add_project_association$|add_project_resource$|add_project_import$|update_project_resource$|refresh_project_resource$)/;
+const INVALIDATING_COMMAND = /^(save_|set_|purge_|remove_|dismiss_|reimport_|review_|undo_change$|personal_fact_action$|add_personal_decision$|confirm_profile_item$|refresh_profile$|start_bootstrap$|delete_all_data$|project_memory_action$|add_project_memory$|delete_agent_report$|create_project$|update_project$|delete_project$|accept_project_suggestion$|accept_project_about_suggestion$|ignore_project_suggestion$|merge_projects$|reassign_work_session$|correct_project_time$|edit_project_deliverable$|answer_progress_review$|undo_progress_review$|import_project_tasks$|add_project_association$|add_project_resource$|add_project_import$|update_project_resource$|refresh_project_resource$)/;
 
 /** Commands that change the project registry; open project lists reload after them. */
-export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|correct_project_time|save_project_user_context|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|add_project_import|remove_project_resource|undo_change)$/;
+export const PROJECT_COMMAND = /^(create_project|update_project|delete_project|set_project_status|accept_project_suggestion|ignore_project_suggestion|merge_projects|reassign_work_session|correct_project_time|save_project_user_context|accept_project_about_suggestion|save_project_correction|remove_profile_correction|add_project_association|remove_project_association|add_project_resource|add_project_import|remove_project_resource|undo_change)$/;
 
 async function call<T>(command: string, args?: Record<string, unknown>, fallback?: T): Promise<T> {
   const invalidates = INVALIDATING_COMMAND.test(command);
@@ -399,6 +403,14 @@ export const api = {
   /** Rejects with an error starting "conflict:" when `expectedUpdatedAt` is stale; see `isConflictError`. */
   saveProjectUserContext: (projectId: string, patch: Partial<Record<ProjectContextField, string>>, expectedUpdatedAt: number) =>
     callPreview<ProjectContext>("save_project_user_context", { projectId, patch, expectedUpdatedAt }, () => previewSaveProjectContext(projectId, patch, expectedUpdatedAt)),
+  /** Text AI apps suggested for the project's `about` and the user hasn't settled: newest first, at most one per app. */
+  projectAboutSuggestions: (projectId: string) =>
+    callPreview<AboutSuggestion[]>("list_project_about_suggestions", { projectId }, () => previewAboutSuggestions(projectId)),
+  /** Saves `text`, as suggested or edited, as the project's `about`. Conflicts like `saveProjectUserContext`; also rejects a suggestion that was replaced or is gone. */
+  acceptProjectAboutSuggestion: (projectId: string, suggestionId: string, text: string, expectedUpdatedAt: number) =>
+    callPreview<ProjectContext>("accept_project_about_suggestion", { projectId, suggestionId, text, expectedUpdatedAt }, () => previewAcceptAboutSuggestion(projectId, suggestionId, text, expectedUpdatedAt)),
+  dismissProjectAboutSuggestion: (projectId: string, suggestionId: string) =>
+    callPreview<void>("dismiss_project_about_suggestion", { projectId, suggestionId }, () => previewDismissAboutSuggestion(projectId, suggestionId)),
   previewProjectMerge: (sourceId: string, targetId: string) =>
     callPreview<MergePreview>("preview_project_merge", { sourceId, targetId }, () => previewMergePreview(sourceId, targetId)),
   mergeProjects: (sourceId: string, targetId: string) =>
@@ -614,6 +626,11 @@ export const api = {
   onMcpRequest: async (handler: () => void): Promise<() => void> => {
     if (!isTauri()) return () => undefined;
     return listen("mcp://request", handler);
+  },
+  /** An AI app's suggested description was stored for a project; resolves to an unsubscribe function. */
+  onAboutSuggestion: async (handler: (projectId: string) => void): Promise<() => void> => {
+    if (!isTauri()) return () => undefined;
+    return listen<{ projectId: string }>("mcp://about-suggestion", (event) => handler(event.payload.projectId));
   },
 
 };
