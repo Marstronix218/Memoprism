@@ -316,6 +316,8 @@ export interface SettingsData {
   gitContextEnabled?: boolean;
   crashReportingEnabled?: boolean;
   usageReportingEnabled?: boolean;
+  /** Look for a new version by itself, shortly after opening and about once a day. */
+  updateChecksEnabled?: boolean;
   launchAtLogin: boolean;
   selectedBrowserProfileIds: string[];
   excludedApps: string[];
@@ -323,6 +325,11 @@ export interface SettingsData {
   excludedTimeWindows: TimeWindow[];
   captureState?: CaptureState;
   collectionStatus: CollectionStatus;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  available: { version: string; notes: string | null } | null;
 }
 
 export interface DiagnosticReport {

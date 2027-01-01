@@ -12,6 +12,7 @@ import { useResource } from "../hooks/useResource";
 import { api } from "../lib/api";
 import { relativeTime } from "../lib/agentFormat";
 import { CopyProfile } from "../components/CopyProfile";
+import { ReportHelp } from "../components/ReportHelp";
 import { SharedProfileList } from "../components/SharedProfile";
 import { offerUndo, undo } from "../lib/undo";
 import { useAppStatus } from "../state/AppStatus";
@@ -305,7 +306,7 @@ function ClientCard({ client, overview, busy, onSetUp, onEdit, onRotate, onRevok
           <AccessList title="Can read" rows={(READ_OPTIONS.map(({ value }) => value) as McpScope[]).map((scope) => [scope, access(scope)])}>
             {client.projectAllowlist && <div><dt>Only some projects</dt><dd><ListChecks size={15} aria-hidden="true" /><span>{covered.length} selected{gone > 0 && <small>{gone} no longer a project</small>}{covered.length > 0 && <small>{covered.map((project) => project.name).join(", ")}</small>}</span></dd></div>}
           </AccessList>
-          <AccessList title="Can write" rows={[[WRITE_SCOPE, access(WRITE_SCOPE)]]} />
+          <AccessList title="Can write" rows={[[WRITE_SCOPE, access(WRITE_SCOPE)]]} help={<ReportHelp kind={client.kind} access={access(WRITE_SCOPE).access} />} />
         </>}
     </div>
     <footer>
@@ -319,7 +320,7 @@ function ClientCard({ client, overview, busy, onSetUp, onEdit, onRotate, onRevok
 }
 
 /** Each kind of access with what happens when the app asks for it: a word, an icon and the range it covers. */
-function AccessList({ title, rows, children }: { title: string; rows: [McpScope, ScopeAccess][]; children?: ReactNode }) {
+function AccessList({ title, rows, help, children }: { title: string; rows: [McpScope, ScopeAccess][]; help?: ReactNode; children?: ReactNode }) {
   const titleId = useId();
   return <div className="agent-access" role="group" aria-labelledby={titleId}>
     <h3 id={titleId}>{title}</h3>
@@ -328,7 +329,7 @@ function AccessList({ title, rows, children }: { title: string; rows: [McpScope,
         const { icon: Icon, word } = ACCESS_LOOKS[access];
         const range = access === "allow" && grant?.maxRange && scope !== "profile" && scope !== "projects" ? `, last ${RANGE_LABELS[grant.maxRange].replace(/^1 /, "")}` : "";
         return <div key={scope} className={`is-${access}`}>
-          <dt>{SCOPE_NAMES[scope]}</dt>
+          <dt>{SCOPE_NAMES[scope]}{help}</dt>
           <dd><Icon size={15} aria-hidden="true" /><span>
             {word}{range}
             {access === "allow" && grant?.expiresAt && <small>until {shortTime(grant.expiresAt)}</small>}

@@ -9,6 +9,7 @@ import { resetPreviewFacts } from "../lib/factsPreview";
 import { resetPreviewAgentAccess } from "../lib/agentAccessPreview";
 import { resetPreviewProgress } from "../lib/progressPreview";
 import { resetUndo } from "../lib/undo";
+import { resetUpdates } from "../lib/updates";
 
 // jsdom has no layout; the Select scrolls its active option into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
@@ -29,6 +30,11 @@ globalThis.ResizeObserver ??= class ResizeObserver {
   unobserve() {}
   disconnect() {}
 };
+// Nothing comes into view by itself; updates.test.tsx says when it does.
+globalThis.IntersectionObserver ??= class {
+  observe() {}
+  disconnect() {}
+} as unknown as typeof IntersectionObserver;
 // jsdom has no modal <dialog>; the affectUI Dialog opens one with showModal().
 if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.show = function show(this: HTMLDialogElement) { this.setAttribute("open", ""); };
@@ -53,6 +59,7 @@ afterEach(() => {
   resetPreviewAgentAccess();
   resetPreviewProgress();
   resetUndo();
+  resetUpdates();
   resetPreviewFacts();
   localStorage.clear();
   window.location.hash = "";

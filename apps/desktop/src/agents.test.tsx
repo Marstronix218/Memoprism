@@ -476,6 +476,41 @@ it("lists writing apart from reading on each AI app", async () => {
   expect(within(row).getByRole("group", { name: "Can write" })).toHaveTextContent("Report progress on projectsAllowed");
 });
 
+it("explains how to get progress reports in a small popup, with text to copy", async () => {
+  const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  overview.clients[0].kind = "claude_code";
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  const help = within(row).getByRole("button", { name: "How to get progress reports" });
+  expect(within(row).queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.click(help);
+  const popup = within(row).getByRole("dialog", { name: "Get reports without asking" });
+  expect(popup).toHaveTextContent("Paste this into your project’s CLAUDE.md.");
+  expect(popup).toHaveTextContent("allow writing under Edit sharing");
+  fireEvent.click(within(popup).getByRole("button", { name: "Copy" }));
+  expect(await within(popup).findByRole("alert")).toHaveTextContent("Couldn’t copy");
+  fireEvent.click(within(popup).getByRole("button", { name: "Copy" }));
+  expect(await within(popup).findByRole("button", { name: "Copied" })).toBeInTheDocument();
+  expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("report_project_update"));
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(within(row).queryByRole("dialog")).not.toBeInTheDocument();
+  expect(help).toHaveFocus();
+  fireEvent.click(help);
+  fireEvent.mouseDown(document.body);
+  expect(within(row).queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("names the right file for each AI app and says when reporting is set to Never", async () => {
+  overview.clients[0].kind = "codex";
+  overview.clients[0].grants.push({ id: "g2", clientId: "c1", scope: "project_updates", mode: "deny", includeSearchQueries: false, createdAt: 2 });
+  await agents();
+  const row = screen.getByRole("article", { name: "My editor" });
+  fireEvent.click(within(row).getByRole("button", { name: "How to get progress reports" }));
+  expect(within(row).getByRole("dialog")).toHaveTextContent("your project’s AGENTS.md");
+  expect(within(row).getByRole("dialog")).toHaveTextContent("set to Never now");
+});
+
 it("names the active filters when no request matches, and clears them", async () => {
   await agents();
   const audit = screen.getByRole("region", { name: "What AI apps asked for" });

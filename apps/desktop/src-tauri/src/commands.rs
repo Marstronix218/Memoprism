@@ -858,6 +858,26 @@ pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Value> {
     settings_to_ui(&state)
 }
 
+/// Turns the automatic update checks on or off. Apart from [`save_settings`]
+/// because it also works without beta access.
+#[tauri::command]
+pub fn set_update_checks(enabled: bool, state: State<'_, AppState>) -> AppResult<Value> {
+    state.db.update_settings(|settings| {
+        settings.update_checks_enabled = enabled;
+        Ok(())
+    })?;
+    settings_to_ui(&state)
+}
+
+/// The text about the automatic update checks has been on screen.
+#[tauri::command]
+pub fn update_checks_disclosed(state: State<'_, AppState>) -> AppResult<()> {
+    state.db.update_settings(|settings| {
+        settings.update_checks_disclosed = true;
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let db = state.db.clone();
@@ -3938,6 +3958,7 @@ fn settings_to_ui(state: &AppState) -> AppResult<Value> {
         "gitContextEnabled":settings.git_context_enabled,
         "crashReportingEnabled":settings.crash_reporting_enabled,
         "usageReportingEnabled":settings.usage_reporting_enabled,
+        "updateChecksEnabled":settings.update_checks_enabled,
         "launchAtLogin":settings.launch_at_login,
         "selectedBrowserProfileIds":settings.selected_chrome_profiles,
         "excludedApps":settings.excluded_apps,

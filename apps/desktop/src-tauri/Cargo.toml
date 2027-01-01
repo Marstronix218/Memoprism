@@ -30,6 +30,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "=2.8.1"
+# Used only by src/updates.rs. `configure_client` may change in a minor version.
+tauri-plugin-updater = { version = "~2.14.1", default-features = false, features = ["rustls-tls"] }
 percent-encoding = "2"
 ring = "0.17.14"
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
@@ -58,6 +60,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 core-foundation = "0.10"
 
 [dev-dependencies]
+# An app without a window, for the updater tests.
+tauri = { version = "2", features = ["test"] }
 tempfile = "3"
 
 # Hashing the ~2.5 GB model takes minutes unoptimized; keep debug builds usable.

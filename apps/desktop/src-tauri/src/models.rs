@@ -253,6 +253,12 @@ pub struct Settings {
     /// The user was told that closing the window keeps Memoprism running in
     /// the menu bar.
     pub close_notice_seen: bool,
+    /// Ask memoprism.com for a new version by itself. On by default.
+    pub update_checks_enabled: bool,
+    /// The user has had the text about those checks on screen. They wait for
+    /// it on a new installation only: true when an older version stored these
+    /// settings.
+    pub update_checks_disclosed: bool,
 }
 
 /// The exclusion groups Settings and setup offer, shared with the interface.
@@ -278,7 +284,10 @@ impl Settings {
     /// fills fields missing from stored settings and so must never exclude
     /// anything the user did not choose.
     pub fn for_new_installation() -> Self {
-        let mut settings = Self::default();
+        let mut settings = Self {
+            update_checks_disclosed: false,
+            ..Self::default()
+        };
         for preset in exclusion_presets()
             .into_iter()
             .filter(|preset| preset.default)
@@ -321,6 +330,8 @@ impl Default for Settings {
             screen_context_all_displays: false,
             git_context_enabled: false,
             close_notice_seen: false,
+            update_checks_enabled: true,
+            update_checks_disclosed: true,
         }
     }
 }
@@ -445,6 +456,9 @@ mod tests {
         let stored: Settings = serde_json::from_str(r#"{"collectionEnabled":true}"#).unwrap();
         assert!(stored.excluded_apps.is_empty());
         assert!(!stored.close_notice_seen);
+        assert!(stored.update_checks_enabled);
+        assert!(stored.update_checks_disclosed);
+        assert!(!fresh.update_checks_disclosed);
     }
 
     #[test]

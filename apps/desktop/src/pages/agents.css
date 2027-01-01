@@ -38,7 +38,8 @@
 .agent-group + .agent-group { margin-top: var(--space-6); }
 .agent-group > h2 { margin: 0 0 var(--space-3); font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; letter-spacing: -.01em; }
 .agent-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: var(--space-3); }
-.agent-card { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+/* Not clipped: the report help opens past the card's edge. The footer rounds its own corners. */
+.agent-card { display: flex; flex-direction: column; padding: 0; }
 .agent-card .app-card-head { padding: var(--space-4) var(--space-4) 0; }
 .agent-card h2 { margin: 0; font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .agent-card .app-card-state { font-size: var(--text-sm); }
@@ -68,7 +69,17 @@
 /* Nothing on the card applies right now. */
 .agent-card:not(.is-active) .agent-access svg { color: var(--text-3); }
 .agent-card:not(.is-active) .agent-access .is-allow dd { color: var(--text-2); }
-.agent-card > footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-3) var(--space-4); background: var(--panel-soft); }
+/* Report help: a small "?" and the text to paste */
+.agent-access:has(.report-help) { position: relative; }
+.report-help-button { display: inline-grid; place-items: center; width: 24px; height: 24px; margin: -4px 0 -4px 2px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); vertical-align: middle; cursor: pointer; }
+.report-help-button:hover, .report-help-button[aria-expanded="true"] { background: var(--surface-hover); color: var(--text); }
+.report-help-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.agent-card .agent-access .report-help svg { color: inherit; }
+.report-help-popover { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 50; display: grid; justify-items: start; gap: var(--space-2); max-width: 380px; padding: var(--space-3); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-overlay); color: var(--text-2); font-size: var(--text-sm); line-height: 1.45; }
+.report-help-popover strong { color: var(--text); font-weight: var(--weight-semibold); }
+.report-help-popover p { margin: 0; }
+.report-help-popover pre { box-sizing: border-box; width: 100%; margin: 0; padding: var(--space-2); border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text); font-family: inherit; font-size: var(--text-sm); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.agent-card > footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-3) var(--space-4); border-radius: 0 0 var(--radius-lg) var(--radius-lg); background: var(--panel-soft); }
 .agent-card > footer .ui-button { padding-inline: var(--space-2); }
 .agent-card > footer .is-danger { --ui-btn-muted: var(--danger); --ui-btn-hover: var(--danger); --ui-btn-fill: var(--danger-tint); }
 .agents-note { max-width: 78ch; margin: var(--space-3) 0 0; color: var(--text-3); font-size: var(--text-xs); line-height: 1.55; }

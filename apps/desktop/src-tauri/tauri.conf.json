@@ -24,6 +24,13 @@
       "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFOUI0ODNGMDM2REQ1QTgKUldTbzFXMERQMGlibnE3S1FqTVpTOTZiaHBZd0RqMUw3anhNMWxaSXFad2xrNU9LcFZPY1ExQlkK",
+      "endpoints": ["https://memoprism.com/api/update"],
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

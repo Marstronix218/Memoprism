@@ -164,7 +164,9 @@ open apps/desktop/src-tauri/target/release/bundle/macos
 
 Move `Memoprism.app` into Applications. Local builds are ad-hoc signed. To make a
 DMG for testers, optionally signed and notarized, see
-[tester builds](docs/releasing.md). Automatic updates are deferred.
+[tester builds](docs/releasing.md). Once installed, Memoprism says when a new
+version is published and installs it when you choose **Update and restart**.
+Copies run with `npm run dev:desktop` never check.
 
 ## First-time setup
 
@@ -352,6 +354,9 @@ remote transports, tunnels and relays are deferred.
   The app never sends reports automatically. The Feedback button opens
   https://memoprism.com/feedback in the browser and passes nothing along. Builders can
   set `MEMOPRISM_FEEDBACK_EMAIL` at build time to prefill the report's recipient. When omitted, the recipient field is blank.
+- Memoprism asks memoprism.com for a new version shortly after it opens and about
+  once a day. The request holds nothing about you. Turn it off, or check by
+  hand, under **Settings → Advanced → Updates**.
 - **Delete everything** clears live app-owned data and permissions. Migration
   backups remain available for manual recovery, as documented below.
 
