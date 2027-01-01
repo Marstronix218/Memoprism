@@ -110,22 +110,28 @@ const appName = (suggestion: AboutSuggestion) => suggestion.clientName.trim() ||
 /** The name where a sentence starts with it. */
 const leadingAppName = (suggestion: AboutSuggestion) => appName(suggestion).replace(/^an AI app$/, "An AI app");
 
-/** One suggested description: who sent it, what it says, and what to do with it. */
-function SuggestedAbout({ suggestion, replaces, review }: { suggestion: AboutSuggestion; replaces: boolean; review: AboutReview }) {
-  const root = useRef<HTMLElement>(null);
+/**
+ * One suggested description: who sent it, what it says, and what to do with it.
+ * Its source is shown whole and as it is, since that is what gets saved.
+ */
+function SuggestedAbout({ card, replaces, review }: { card: AboutReview["cards"][number]; replaces: boolean; review: AboutReview }) {
   const titleId = useId();
+  const { suggestion, newer } = card;
   const app = appName(suggestion);
+  const off = review.cardsOff || Boolean(newer);
   return (
-    <article ref={root} className="about-version is-suggested" aria-labelledby={titleId}>
+    <article className="about-version is-suggested" aria-labelledby={titleId}>
       <h3 id={titleId}><Bot size={15} aria-hidden="true" /><span>{leadingAppName(suggestion)} suggested a description</span></h3>
       <small>{relativeSeconds(suggestion.createdAt)}</small>
-      <LongText text={suggestion.text} card={root}><MarkdownMessage>{suggestion.text}</MarkdownMessage></LongText>
-      <p className="about-version-note">Other AI apps can't see this until you use it.</p>
+      <p className="about-source">{suggestion.text}</p>
+      <p className="about-version-note">Other AI apps can't see this until you use it. If you dismiss it, {app} can't suggest another for this project for 30 days.</p>
       <div className="context-field-actions">
-        <Button size="sm" disabled={review.busy} onClick={() => void review.use(suggestion)} aria-label={replaces ? `Replace current text with the description from ${app}` : `Use this description from ${app}`}>{replaces ? "Replace current text" : "Use this"}</Button>
-        <Button variant="secondary" size="sm" disabled={review.busy} data-suggestion={suggestion.id} onClick={() => review.open(suggestion)} aria-label={`Edit the description from ${app}`}>Edit</Button>
-        <Button variant="ghost" size="sm" disabled={review.busy} onClick={() => void review.dismiss(suggestion)} aria-label={`Dismiss the description from ${app}`}>Dismiss</Button>
+        <Button size="sm" disabled={off} onClick={() => void review.use(suggestion)} aria-label={replaces ? `Replace current text with the description from ${app}` : `Use this description from ${app}`}>{replaces ? "Replace current text" : "Use this"}</Button>
+        <Button variant="secondary" size="sm" disabled={off} data-suggestion={newer ? undefined : suggestion.id} onClick={() => review.open(suggestion)} aria-label={`Edit the description from ${app}`}>Edit</Button>
+        <Button variant="ghost" size="sm" disabled={off} onClick={() => void review.dismiss(suggestion)} aria-label={`Dismiss the description from ${app}`}>Dismiss</Button>
       </div>
+      {/* Below the buttons, so that they stay where they are. */}
+      {newer && <p className="about-version-note" role="status">{leadingAppName(suggestion)} sent a newer version. <button type="button" className="now-link" disabled={review.cardsOff} data-suggestion={suggestion.id} onClick={() => review.showNewer(card)}>Show it</button></p>}
     </article>
   );
 }
@@ -144,7 +150,7 @@ function SuggestedAboutEditor({ projectId, context, suggestion, replaces, review
     <div className="about-version is-suggested">
       {review.gone && editor.state.kind !== "saving" && (
         <p className="about-version-note" role="status">
-          {review.newer ? `${leadingAppName(suggestion)} sent a newer description while you were editing. Your text is kept. Save it, or cancel to see the newer one.` : "This suggestion is no longer available. Your text is kept, and you can still save it."}
+          {review.newer ? `${leadingAppName(suggestion)} sent a newer description while you were editing. Your text is kept. Save it, or cancel to go back.` : "This suggestion is no longer available. Your text is kept, and you can still save it."}
         </p>
       )}
       <ContextFieldForm editor={editor} label={`Description suggested by ${app}`} hint="Markdown. Up to 50,000 characters. Other AI apps can't see this until you save it." minRows={8} save={replaces ? "Replace current text" : "Save"} />
@@ -165,7 +171,7 @@ function ContextFieldSection({ projectId, context, config, review }: { projectId
   const ownCard = useRef<HTMLElement>(null);
   const card = review?.card ?? ownCard;
   const current = useRef<HTMLElement>(null);
-  const waiting = review && context.data ? review.items : [];
+  const waiting = review && context.data ? review.cards : [];
   const reviewing = review && context.data && !editor.editing && (review.opened || waiting.length > 0) ? review : undefined;
   return (
     <section ref={card} className={`context-doc is-${config.field}${written || editor.editing ? "" : " is-empty"}`} aria-labelledby={headingId}>
@@ -188,7 +194,7 @@ function ContextFieldSection({ projectId, context, config, review }: { projectId
             : <div className="context-field-body"><p>{value}</p></div>
           : <p className="context-doc-empty">{config.empty}</p>
       )}
-      {editor.editing && waiting.length > 0 && <p className="about-aside">{waiting.length === 1 ? `${leadingAppName(waiting[0])} suggested a description.` : `${waiting.length} AI apps suggested a description.`} Save or cancel your edit to review it.</p>}
+      {editor.editing && waiting.length > 0 && <p className="about-aside">{waiting.length === 1 ? `${leadingAppName(waiting[0].suggestion)} suggested a description.` : `${waiting.length} AI apps suggested a description.`} Save or cancel your edit to review it.</p>}
       {review?.error && <p className="about-aside is-error" role="alert">{review.error}</p>}
       {reviewing && (
         <div className={`about-versions${written ? " is-compared" : ""}`}>
@@ -201,7 +207,7 @@ function ContextFieldSection({ projectId, context, config, review }: { projectId
           <div className="about-suggested">
             {reviewing.opened
               ? <SuggestedAboutEditor key={reviewing.opened.id} projectId={projectId} context={context} suggestion={reviewing.opened} replaces={written} review={reviewing} />
-              : waiting.map((suggestion) => <SuggestedAbout key={suggestion.id} suggestion={suggestion} replaces={written} review={reviewing} />)}
+              : waiting.map((item) => <SuggestedAbout key={item.suggestion.id} card={item} replaces={written} review={reviewing} />)}
           </div>
         </div>
       )}

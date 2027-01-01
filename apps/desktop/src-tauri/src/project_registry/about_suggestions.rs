@@ -10,6 +10,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::visible_text::visible_text;
 use super::{clean_context, non_empty, owner, require, rules_of, save_context_in, write};
 use super::{ContextPatch, ProjectContext, MAX_ABOUT_CHARS};
 use crate::{
@@ -79,13 +80,15 @@ pub(crate) fn store_in(
     agent: &AgentIdentity,
     project_key: &str,
     text: &str,
-    request_id: &str,
     rules: &Exclusions,
     now: i64,
 ) -> AppResult<bool> {
     let Some(project_id) = owner(conn, project_key)? else {
         return Ok(false);
     };
+    // First, so nothing invisible can split a name or secret the filter looks
+    // for.
+    let text = &visible_text(text);
     let Some(clean) = sanitized_markdown(text, rules) else {
         return Ok(false);
     };
@@ -110,12 +113,13 @@ pub(crate) fn store_in(
         return Ok(false);
     }
     // The same text again keeps its id, so a review in progress stays valid.
-    let unchanged = conn.execute(
-        "UPDATE project_about_suggestions SET request_id=?4
-         WHERE client_id=?1 AND project_id=?2 AND status='pending' AND text=?3",
-        params![agent.client_id, project_id, clean, request_id],
-    )?;
-    if unchanged > 0 {
+    let unchanged = conn
+        .prepare(
+            "SELECT 1 FROM project_about_suggestions
+             WHERE client_id=?1 AND project_id=?2 AND status='pending' AND text=?3",
+        )?
+        .exists(params![agent.client_id, project_id, clean])?;
+    if unchanged {
         return Ok(true);
     }
     conn.execute(
@@ -125,8 +129,8 @@ pub(crate) fn store_in(
     )?;
     conn.execute(
         "INSERT INTO project_about_suggestions(id,project_id,client_id,client_name,text,
-           text_hash,request_id,status,created_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,'pending',?8)",
+           text_hash,status,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6,'pending',?7)",
         params![
             format!("about-{}", Uuid::new_v4()),
             project_id,
@@ -134,27 +138,14 @@ pub(crate) fn store_in(
             agent.client_name,
             clean,
             hash,
-            request_id,
             now
         ],
     )?;
     Ok(true)
 }
 
-/// Whether `client_id`'s request `request_id` stored a suggestion, so a
-/// repeated request gets its first answer, whatever the user decided since.
-pub(crate) fn stored_by_request(
-    conn: &Connection,
-    client_id: &str,
-    request_id: &str,
-) -> AppResult<bool> {
-    Ok(conn
-        .prepare("SELECT 1 FROM project_about_suggestions WHERE client_id=?1 AND request_id=?2")?
-        .exists([client_id, request_id])?)
-}
-
 /// The suggestions waiting for the user, newest first, without those naming
-/// an app or site excluded since.
+/// an app or site excluded since and, again, without invisible characters.
 pub(crate) fn list(db: &Database, project_id: &str) -> AppResult<Vec<AboutSuggestion>> {
     let conn = db.conn();
     let rules = rules_of(&conn)?;
@@ -166,13 +157,15 @@ pub(crate) fn list(db: &Database, project_id: &str) -> AppResult<Vec<AboutSugges
     let rows = statement.query_map([&project.id], |row| {
         Ok(AboutSuggestion {
             id: row.get(0)?,
-            client_name: agent_display_name(&row.get::<_, String>(1)?),
-            text: row.get(2)?,
+            client_name: agent_display_name(&visible_text(&row.get::<_, String>(1)?)),
+            text: visible_text(&row.get::<_, String>(2)?),
             created_at: row.get(3)?,
         })
     })?;
     let mut suggestions = rows.collect::<Result<Vec<_>, _>>()?;
-    suggestions.retain(|suggestion| !rules.mentions_excluded(&flat(&suggestion.text)));
+    suggestions.retain(|suggestion| {
+        non_empty(&suggestion.text) && !rules.mentions_excluded(&flat(&suggestion.text))
+    });
     for suggestion in &mut suggestions {
         if rules.mentions_excluded(&suggestion.client_name) {
             suggestion.client_name = "an AI app".into();
@@ -264,9 +257,10 @@ pub(crate) fn expire(conn: &Connection, cutoff: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// Moves suggestions and dismissals of a merged project to the target. The
-/// target's pending suggestion from the same app stays, and one the user
-/// already turned down for the target does not come back.
+/// Moves suggestions and dismissals of a merged project to the target. What
+/// the user turned down for either project holds for both: it drops the app's
+/// pending suggestion with the same text, or any during the cooldown. Where
+/// an app has one pending for each, the target's stays.
 pub(super) fn merge_in(
     conn: &Connection,
     source_id: &str,
@@ -274,13 +268,19 @@ pub(super) fn merge_in(
     now: i64,
 ) -> AppResult<()> {
     conn.execute(
+        "DELETE FROM project_about_suggestions AS p
+         WHERE p.project_id IN (?1,?2) AND p.status='pending' AND EXISTS(
+           SELECT 1 FROM project_about_suggestions d
+           WHERE d.project_id IN (?1,?2) AND d.client_id=p.client_id AND d.status='dismissed'
+             AND (d.text_hash=p.text_hash OR d.settled_at>?3))",
+        params![source_id, target_id, now - DISMISSAL_COOLDOWN_SECONDS],
+    )?;
+    conn.execute(
         "DELETE FROM project_about_suggestions AS s
          WHERE s.project_id=?1 AND s.status='pending' AND EXISTS(
            SELECT 1 FROM project_about_suggestions t
-           WHERE t.project_id=?2 AND t.client_id=s.client_id
-             AND (t.status='pending' OR (t.status='dismissed'
-               AND (t.text_hash=s.text_hash OR t.settled_at>?3))))",
-        params![source_id, target_id, now - DISMISSAL_COOLDOWN_SECONDS],
+           WHERE t.project_id=?2 AND t.client_id=s.client_id AND t.status='pending')",
+        params![source_id, target_id],
     )?;
     conn.execute(
         "UPDATE project_about_suggestions SET project_id=?2 WHERE project_id=?1",
@@ -466,6 +466,82 @@ mod tests {
 
         delete_project(&db, &vega, false).unwrap();
         assert_eq!(count(&db, "1"), 0);
+    }
+
+    #[test]
+    fn a_dismissal_for_the_merged_project_holds_for_the_target() {
+        // (days since the dismissal, the target's pending text, what is left)
+        for (days, text, left) in [
+            (1, "Different", 0),
+            (31, "Different", 1),
+            (31, "maps  for\nHIKERS", 0),
+        ] {
+            let (db, atlas) = project("Atlas");
+            let vega = create_project(&db, "Vega", None).unwrap().id;
+            suggest(&db, "codex", "Atlas", "Maps for hikers", NOW);
+            dismiss(&db, &atlas, &list(&db, &atlas).unwrap()[0].id).unwrap();
+            let dismissed_at = chrono::Utc::now().timestamp() - days * 86_400;
+            db.conn()
+                .execute(
+                    "UPDATE project_about_suggestions SET settled_at=?1",
+                    [dismissed_at],
+                )
+                .unwrap();
+            suggest(&db, "codex", "Vega", text, NOW);
+            suggest(&db, "cursor", "Vega", "Maps for hikers", NOW);
+            merge_projects(&db, &atlas, &vega).unwrap();
+            assert_eq!(
+                count(&db, "client_id='codex' AND status='pending'"),
+                left,
+                "{days} {text}"
+            );
+            // Another app's suggestion is its own.
+            assert_eq!(count(&db, "client_id='cursor' AND status='pending'"), 1);
+            let end = dismissed_at + DISMISSAL_COOLDOWN_SECONDS;
+            assert!(!suggest(&db, "codex", "Vega", "New", end - 1));
+            assert!(!suggest(&db, "codex", "Vega", "Maps for hikers", end));
+            assert!(suggest(&db, "codex", "Vega", "New", end));
+        }
+    }
+
+    #[test]
+    fn hidden_characters_are_neither_stored_nor_shown() {
+        let (db, id) = project("Atlas");
+        exclude_app(&db, "Signal");
+        for hidden in [
+            "Notes from Sig\u{200b}nal",
+            "Notes from Sig\u{e0041}nal",
+            "Uses pass\u{ad}word=hunter2",
+            "\u{200b}\u{e0041}\u{3164}",
+        ] {
+            assert!(!suggest(&db, "codex", "Atlas", hidden, NOW), "{hidden:?}");
+        }
+        let text =
+            "# 地図\u{e0041}\u{e0042}\n\n\u{202e}登山者👩\u{200d}💻の\u{fe01}アプリ\u{2028}次";
+        assert!(suggest(&db, "codex", "Atlas", text, NOW));
+        let clean = "# 地図\n\n登山者👩\u{200d}💻のアプリ\n次";
+        let stored: String = db
+            .conn()
+            .query_row("SELECT text FROM project_about_suggestions", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, clean);
+        // Hidden characters don't make dismissed or saved text new again.
+        dismiss(&db, &id, &list(&db, &id).unwrap()[0].id).unwrap();
+        let later = chrono::Utc::now().timestamp() + DISMISSAL_COOLDOWN_SECONDS + 60;
+        assert!(!suggest(&db, "codex", "Atlas", text, later));
+        // Listing filters once more, whatever was stored.
+        assert!(suggest(&db, "cursor", "Atlas", "Maps", NOW));
+        for (stored, listed) in [("Ma\u{200b}ps", vec!["Maps"]), ("Sig\u{200b}nal", vec![])] {
+            db.conn()
+                .execute(
+                    "UPDATE project_about_suggestions SET text=?1 WHERE status='pending'",
+                    [stored],
+                )
+                .unwrap();
+            assert_eq!(texts(&db, &id), listed);
+        }
     }
 
     #[test]

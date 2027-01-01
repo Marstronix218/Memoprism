@@ -181,17 +181,21 @@ passes every check above. `objective` and `instructions` cannot be suggested.
 
 - It is a draft. Only the user's own project page shows it, and no agent, model
   prompt or brief receives it. Accepting it, edited or not, saves it as the
-  user's `about`.
+  user's `about`. The page shows the draft as plain source text, so links and
+  HTML comments in it are readable before it is accepted.
+- Invisible characters (tags, zero-width, bidi controls, private use and the
+  like) are removed before the text is filtered and stored, and again when it is
+  shown. Joiners and emoji selectors stay only where they change what is seen.
 - The response adds `aboutSuggestion`: `waiting_for_review` or `not_stored`.
   `not_stored` gives no reason. It covers text that matches the current
   `about`, names an excluded app or site, contains a secret, or was turned down
   before, and updates refused by a limit.
 - Each agent has at most one waiting suggestion per project; a newer one
-  replaces it under a new id. After a dismissal the agent cannot suggest for
+  replaces it under a new id. After **Dismiss** the agent cannot suggest for
   that project for 30 days, and never the same text again.
 - An update with only a suggestion creates no report and no memory items. It
   counts against the 50 reports in 24 hours, and its request id makes a repeat
-  a no-op. For this, an empty `agent_project_reports` row with the status
+  a no-op that gets the first answer again. For this, an empty `agent_project_reports` row with the status
   `deleted` is kept, which no list shows.
 - The audit row counts a stored suggestion as `aboutSuggestions`, without its
   text.

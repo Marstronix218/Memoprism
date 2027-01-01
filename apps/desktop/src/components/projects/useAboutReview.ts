@@ -7,6 +7,28 @@ import type { AboutSuggestion, ProjectContext } from "../../types";
 
 type ContextResource = Pick<ReturnType<typeof useResource<ProjectContext>>, "data" | "setData">;
 
+/** After a card goes, another can move under the pointer: how long the rest ignore clicks, so a double-click can't settle two. */
+const REST_MS = 500;
+
+/** A suggestion on screen, and the one its app sent since to replace it. */
+interface SuggestionCard { suggestion: AboutSuggestion; newer?: AboutSuggestion }
+
+/**
+ * What to show after the list loaded again. No card turns into another, so a
+ * click never lands on text that just arrived: a replaced suggestion stays until
+ * the user asks for the newer one, and others are added below. One that is simply
+ * gone goes, which moves those below it up; see `REST_MS`.
+ */
+function nextCards(cards: SuggestionCard[], data: AboutSuggestion[] = []): SuggestionCard[] {
+  const fresh = data.filter((item) => !cards.some((card) => card.suggestion.id === item.id));
+  const kept = cards.flatMap((card) => {
+    if (data.some((item) => item.id === card.suggestion.id)) return [{ suggestion: card.suggestion }];
+    const at = fresh.findIndex((item) => item.clientName === card.suggestion.clientName);
+    return at < 0 ? [] : [{ suggestion: card.suggestion, newer: fresh.splice(at, 1)[0] }];
+  });
+  return [...kept, ...fresh.map((suggestion) => ({ suggestion }))];
+}
+
 /**
  * The descriptions AI apps suggested for one project, and what the user does
  * with them: use one as it is, edit it first, or dismiss it. Nothing is stored
@@ -25,6 +47,20 @@ export function useAboutReview(projectId: string, context: ContextResource, revi
   }, [projectId, reload]);
   // Also what changes without that event, such as one withdrawn or moved by a merge.
   useAutoRefresh(() => void list.refresh(), 30_000);
+  const [shown, setShown] = useState<{ data?: AboutSuggestion[]; cards: SuggestionCard[] }>({ cards: [] });
+  /** How often a card went, and how many of those the cards have rested from. */
+  const [removals, setRemovals] = useState(0);
+  const [rested, setRested] = useState(0);
+  // While rendering, so that a replaced suggestion is never drawn as usable.
+  if (shown.data !== list.data) {
+    const cards = nextCards(shown.cards, list.data);
+    setShown({ data: list.data, cards });
+    if (shown.cards.some((old) => !cards.some((item) => item.suggestion.id === old.suggestion.id))) setRemovals((count) => count + 1);
+  }
+  useEffect(() => {
+    const timer = window.setTimeout(() => setRested(removals), REST_MS);
+    return () => window.clearTimeout(timer);
+  }, [removals]);
   const card = useRef<HTMLElement>(null);
   /** The suggestion in the editor, as it was when opened. */
   const [opened, setOpened] = useState<AboutSuggestion>();
@@ -32,20 +68,22 @@ export function useAboutReview(projectId: string, context: ContextResource, revi
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  /** Where the keyboard goes once its control is gone: this suggestion's Edit button, else the card's heading. */
+  /** Where the keyboard goes once its control is gone: this suggestion's own button, else the card's heading. */
   const focusNext = useRef<string>(undefined);
   useEffect(() => {
     const next = focusNext.current;
     if (next === undefined) return;
     focusNext.current = undefined;
     if (document.activeElement && document.activeElement !== document.body) return;
-    const edit = [...card.current?.querySelectorAll<HTMLElement>("[data-suggestion]") ?? []].find((button) => button.dataset.suggestion === next);
-    (edit ?? card.current?.querySelector<HTMLElement>("h2"))?.focus({ preventScroll: true });
+    const own = [...card.current?.querySelectorAll<HTMLButtonElement>("[data-suggestion]:enabled") ?? []].find((button) => button.dataset.suggestion === next);
+    (own ?? card.current?.querySelector<HTMLElement>("h2"))?.focus({ preventScroll: true });
   });
 
   const clear = () => { setError(""); setNotice(""); };
   const settled = (id: string, words: string) => {
     focusNext.current = "";
+    setShown((current) => ({ ...current, cards: current.cards.filter((item) => item.suggestion.id !== id) }));
+    setRemovals((count) => count + 1);
     list.setData((items) => items?.filter((item) => item.id !== id));
     setNotice(words);
     void list.reload();
@@ -105,6 +143,13 @@ export function useAboutReview(projectId: string, context: ContextResource, revi
     }
   };
 
+  const showNewer = ({ suggestion, newer }: SuggestionCard) => {
+    if (!newer) return;
+    clear();
+    focusNext.current = newer.id;
+    setShown((current) => ({ ...current, cards: current.cards.map((item) => (item.suggestion.id === suggestion.id ? { suggestion: newer } : item)) }));
+  };
+
   const close = (saved: boolean) => {
     if (!opened) return;
     if (saved) settled(opened.id, "Saved");
@@ -114,13 +159,16 @@ export function useAboutReview(projectId: string, context: ContextResource, revi
 
   return {
     card,
-    items: list.data ?? [],
+    cards: shown.cards,
     loadFailed: !list.data && Boolean(list.failure),
     reload: list.reload,
     opened,
     gone,
     newer: gone && list.data?.some((item) => item.clientName === opened?.clientName),
-    busy, error, notice, clear, use, dismiss, acceptEdited, close,
+    busy,
+    /** No card takes a click: one is being settled, or has just gone. */
+    cardsOff: busy || removals !== rested,
+    error, notice, clear, use, dismiss, showNewer, acceptEdited, close,
     open: (suggestion: AboutSuggestion) => { clear(); setOpened(suggestion); },
   };
 }

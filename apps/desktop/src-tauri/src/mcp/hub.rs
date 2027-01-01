@@ -2172,6 +2172,40 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_request_gets_its_first_answer_after_a_newer_suggestion() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        let send = |id: &str, text: &str| {
+            ok_content(hub.handle(report_request(&token, id, about_args(text))))["aboutSuggestion"]
+                .clone()
+        };
+        let waiting = json!("waiting_for_review");
+        assert_eq!(send("r1", "First"), waiting);
+        assert_eq!(send("r2", "Second"), waiting);
+        assert_eq!(send("r1", "First"), waiting);
+        assert_eq!(pending_about(&hub), ["Second"]);
+        // One that was not stored stays so, though it could be stored now.
+        let id = memoprism_id(&hub);
+        suggestions::dismiss(
+            &hub.db,
+            &id,
+            &suggestions::list(&hub.db, &id).unwrap()[0].id,
+        )
+        .unwrap();
+        assert_eq!(send("r3", "Third"), "not_stored");
+        hub.db
+            .conn()
+            .execute("DELETE FROM project_about_suggestions", [])
+            .unwrap();
+        assert_eq!(send("r3", "Third"), "not_stored");
+        assert_eq!(send("r2", "Second"), waiting);
+        assert!(pending_about(&hub).is_empty());
+    }
+
+    #[test]
     fn a_report_can_carry_a_suggestion() {
         let (hub, _) = setup(Duration::ZERO);
         with_projects(&hub);

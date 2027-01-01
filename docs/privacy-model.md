@@ -517,15 +517,16 @@ reports and the items they created. The agent receives only counts back, and
 the audit log records the call without its contents.
 
 A suggested description is a draft on the project's page until you accept,
-edit or dismiss it. Until then it is not part of the project: no agent, on-device
+edit or dismiss it. The page shows it as plain source text, and characters you
+couldn't see are removed first, so nothing in it is hidden from you. Until then it is not part of the project: no agent, on-device
 model prompt or brief receives it. Accepted text becomes your own description,
 which agents that may read the project can see. An agent cannot suggest an
 objective or instructions. Suggestions are redacted like reports, and one that
 names an excluded app or site is not stored. The agent learns only that its
 suggestion waits for review or was not stored, never why. Once you accept or
 dismiss one, Memoprism keeps a hash of the suggestion instead of its text.
-A dismissed agent can't suggest for that project for 30 days, and never the same
-text again. Waiting suggestions expire with your activity history. Deleting the
+After you click **Dismiss**, that agent can't suggest for that project for 30
+days, and never the same text again. Waiting suggestions expire with your activity history. Deleting the
 project or all data removes suggestions and dismissals.
 
 A report changes only that agent's own items. When it repeats something Memoprism

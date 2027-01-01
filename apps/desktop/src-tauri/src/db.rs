@@ -517,7 +517,6 @@ CREATE TABLE IF NOT EXISTS project_about_suggestions (
   client_name TEXT NOT NULL,
   text TEXT,
   text_hash TEXT NOT NULL,
-  request_id TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending','accepted','dismissed')),
   created_at INTEGER NOT NULL,
   settled_at INTEGER,
@@ -608,6 +607,12 @@ CREATE TABLE IF NOT EXISTS goal_reviews (
   updated_at INTEGER NOT NULL
 );
 "#;
+
+/// Whether the description an update suggested was kept for review, so a
+/// repeated request gets its first answer. NULL when it suggested none. Only
+/// `repair_schema` adds it, like [`MCP_AUDIT_DETAILS`]; it changes no row.
+const AGENT_REPORT_ABOUT: &str =
+    "ALTER TABLE agent_project_reports ADD COLUMN about_waiting INTEGER;";
 
 /// What an allowed request got: counts by kind and project ids, never
 /// content. Rows written before this have none. Only `repair_schema` adds it,
@@ -1178,6 +1183,15 @@ impl Database {
         conn.execute_batch(MIGRATION_PROJECT_PROGRESS)?;
         conn.execute_batch(MIGRATION_PRIVATE_ADDRESSES)?;
         conn.execute_batch(MIGRATION_ABOUT_SUGGESTIONS)?;
+        let no_report_about = conn
+            .prepare(
+                "SELECT 1 FROM sqlite_master WHERE name='agent_project_reports'
+                   AND sql NOT LIKE '%about_waiting%'",
+            )?
+            .exists([])?;
+        if no_report_about {
+            conn.execute_batch(AGENT_REPORT_ABOUT)?;
+        }
         let previous_state = conn
             .prepare(
                 "SELECT 1 FROM pragma_table_info('project_tasks') WHERE name='previous_state'",

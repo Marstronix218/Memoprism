@@ -1676,26 +1676,27 @@ pub(crate) fn apply_agent_update(
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let previous = tx
         .query_row(
-            "SELECT id,client_id,project_key FROM agent_project_reports WHERE request_id=?1",
+            "SELECT id,client_id,project_key,about_waiting FROM agent_project_reports
+             WHERE request_id=?1",
             [request_id],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<bool>>(3)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((report_id, client_id, project_key)) = previous {
+    if let Some((report_id, client_id, project_key, waiting)) = previous {
         if client_id != agent.client_id {
             return Err(AppError::InvalidInput(
                 "This request id was already used.".into(),
             ));
         }
-        let about_waiting = about
-            .map(|_| about_suggestions::stored_by_request(&tx, &agent.client_id, request_id))
-            .transpose()?;
+        // As first answered, whatever became of the suggestion since.
+        let about_waiting = about.map(|_| waiting == Some(true));
         return Ok(ReportOutcome {
             report_id,
             project_key,
@@ -1761,10 +1762,13 @@ pub(crate) fn apply_agent_update(
         });
     let clean = AgentReport { summary, ..clean };
     let report_id = format!("report-{}", Uuid::new_v4());
+    let about_waiting = about
+        .map(|text| about_suggestions::store_in(&tx, agent, &project_key, text, &rules, now))
+        .transpose()?;
     tx.execute(
         "INSERT INTO agent_project_reports(id,client_id,client_name,project_key,received_at,
-           payload_json,request_id,status)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+           payload_json,request_id,status,about_waiting)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![
             report_id,
             agent.client_id,
@@ -1777,14 +1781,10 @@ pub(crate) fn apply_agent_update(
                 serde_json::to_string(&clean)?
             },
             request_id,
-            if suggestion_only { "deleted" } else { "active" }
+            if suggestion_only { "deleted" } else { "active" },
+            about_waiting
         ],
     )?;
-    let about_waiting = about
-        .map(|text| {
-            about_suggestions::store_in(&tx, agent, &project_key, text, request_id, &rules, now)
-        })
-        .transpose()?;
     let mut changes = MemoryChanges::default();
     let resolved_texts = clean
         .resolved

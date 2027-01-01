@@ -26,6 +26,7 @@
 //! Model output never writes the user's context fields.
 
 pub(crate) mod about_suggestions;
+mod visible_text;
 
 use std::collections::{HashMap, HashSet};
 

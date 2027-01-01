@@ -189,8 +189,8 @@ Known fidelity gap: `dashboard_threads` reads wall-clock "today", so thread *sta
   and `get_projects` for the unfocused call.
 - **Agent reports:** the hub's `report_project_update` steps at the report's time:
   `catalog::parse_arguments`, `consent::evaluate` on scope `project_updates`, then
-  `memory_store::apply_agent_report` with the identity `ConsentHub::store_report`
-  derives. The agent holds a client-specific `project_updates` allow rule (what the
+  `memory_store::apply_agent_report`, a test wrapper around the production
+  `apply_agent_update`, with the identity `ConsentHub::store_report` derives. The agent holds a client-specific `project_updates` allow rule (what the
   user sets in Edit sharing); whether a report is refused is decided by the real
   consent check (revocation), never by `expect_accepted`. The hub itself is not driven
   because it stamps rows with the wall clock.

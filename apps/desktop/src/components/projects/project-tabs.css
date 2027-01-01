@@ -37,8 +37,8 @@
 .about-version h3 span { min-width: 0; overflow-wrap: anywhere; }
 .about-version > small { color: var(--text-2); font-size: var(--text-xs); }
 .about-version .context-field-body { margin: var(--space-3) 0 0; }
-/* The words of a link from outside don't say where it goes. */
-.is-suggested .markdown-content a::after { content: " (" attr(href) ")"; color: var(--text-2); overflow-wrap: anywhere; }
+/* The source as it was sent: nothing rendered, nothing folded away. */
+.about-source { margin: var(--space-3) 0 0; color: var(--text); font-size: var(--text-md); line-height: var(--leading-normal); white-space: break-spaces; overflow-wrap: anywhere; user-select: text; }
 .about-version > .show-all { display: block; width: fit-content; margin-top: var(--space-2); font-size: var(--text-xs); }
 .about-version-note { margin: var(--space-3) 0 0; color: var(--text-2); font-size: var(--text-xs); line-height: 1.45; }
 .about-version .context-field-actions { margin-top: var(--space-3); }

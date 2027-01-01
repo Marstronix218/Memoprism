@@ -171,7 +171,9 @@ Restoring loses any data recorded after the backup was taken.
   addresses in your own decisions. It only creates a table.
 - **v27** (`MIGRATION_ABOUT_SUGGESTIONS`) adds `project_about_suggestions`:
   descriptions AI apps suggested for a project. A row holds text only while it
-  waits for the user, then a hash. It only creates a table, so no project's text
+  waits for the user, then a hash. Schema repair also adds the nullable
+  `agent_project_reports.about_waiting`, the answer a repeated request gets again.
+  The migration only creates a table, so no project's text
   changes. The usual pre-migration backup is taken, and schema repair re-creates
   the table when it is missing.
 - Objectives, open questions and blockers that earlier versions guessed are not

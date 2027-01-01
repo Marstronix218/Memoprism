@@ -58,7 +58,8 @@ describe("a description suggested by an AI app", () => {
     const draft = await offered();
     expect(draft).toHaveTextContent("1 hour ago");
     expect(draft).toHaveTextContent("Other AI apps can't see this until you use it.");
-    expect(within(draft).getByText("suggested").tagName).toBe("STRONG");
+    expect(draft).toHaveTextContent("A **suggested** text.");
+    expect(draft).toHaveTextContent("If you dismiss it, Claude Code can't suggest another for this project for 30 days.");
     expect(card()).toHaveTextContent("AI apps can suggest text, but nothing changes until you accept it.");
     expect(within(card()).queryByRole("region", { name: "Current text" })).not.toBeInTheDocument();
     expect(api.acceptProjectAboutSuggestion).not.toHaveBeenCalled();
@@ -206,6 +207,50 @@ describe("a description suggested by an AI app", () => {
     await waitFor(() => expect(about).toBe("My version"));
     expect(api.acceptProjectAboutSuggestion).not.toHaveBeenCalled();
     expect(await offered()).toHaveTextContent("Newer text");
+    await waitFor(() => expect(button("Replace current text with the description from Claude Code")).toBeEnabled());
+  });
+
+  it.each(["dismissed", "withdrawn"])("ignores a second click meant for one that was just %s", async (how) => {
+    pending = [suggestion({ id: "s2", clientName: "Cursor", text: "From Cursor" }), suggestion()];
+    await open();
+    await offered("Cursor");
+    if (how === "dismissed") fireEvent.click(button("Dismiss the description from Cursor"));
+    else { pending = [suggestion()]; act(() => announce(PROJECT)); }
+    await waitFor(() => expect(screen.queryByRole("article", { name: /^Cursor/ })).not.toBeInTheDocument());
+    const left = within(await offered()).getAllByRole("button");
+    expect(left).toHaveLength(3);
+    left.forEach((action) => { expect(action).toBeDisabled(); fireEvent.click(action); });
+    expect(api.dismissProjectAboutSuggestion).toHaveBeenCalledTimes(how === "dismissed" ? 1 : 0);
+    expect(api.acceptProjectAboutSuggestion).not.toHaveBeenCalled();
+    if (how === "dismissed") expect(screen.getByRole("heading", { level: 2, name: "About this project" })).toHaveFocus();
+    await waitFor(() => left.forEach((action) => expect(action).toBeEnabled()));
+    fireEvent.click(button("Dismiss the description from Claude Code"));
+    await waitFor(() => expect(pending).toEqual([]));
+  });
+
+  it("never turns into a newer one under the user's click", async () => {
+    await open();
+    const draft = await offered();
+    const use = button("Use this description from Claude Code");
+    pending = [suggestion({ id: "s5", clientName: "Cursor", text: "From Cursor" }), suggestion({ id: "s9", text: "Newer text" })];
+    act(() => announce(PROJECT));
+    expect(await within(draft).findByText(/Claude Code sent a newer version\./)).toBeInTheDocument();
+    // The same card and buttons, with another app's below them.
+    expect(within(card()).getAllByRole("article")[0]).toBe(draft);
+    expect(await offered("Cursor")).toBeInTheDocument();
+    expect(button("Use this description from Claude Code")).toBe(use);
+    expect(draft).toHaveTextContent("A **suggested** text.");
+    expect(card()).not.toHaveTextContent("Newer text");
+    for (const name of ["Use this", "Edit the", "Dismiss the"]) expect(within(draft).getByRole("button", { name: new RegExp(`^${name}`) })).toBeDisabled();
+    fireEvent.click(use);
+    expect(api.acceptProjectAboutSuggestion).not.toHaveBeenCalled();
+
+    fireEvent.click(within(draft).getByRole("button", { name: "Show it" }));
+    expect(await offered()).toHaveTextContent("Newer text");
+    expect(card()).not.toHaveTextContent("A **suggested** text.");
+    expect(button("Edit the description from Claude Code")).toHaveFocus();
+    fireEvent.click(button("Use this description from Claude Code"));
+    await waitFor(() => expect(api.acceptProjectAboutSuggestion).toHaveBeenCalledExactlyOnceWith(PROJECT, "s9", "Newer text", 10));
   });
 
   it("finds out on saving that it was replaced, and keeps the edit", async () => {
@@ -221,15 +266,25 @@ describe("a description suggested by an AI app", () => {
     await waitFor(() => expect(about).toBe("My version"));
   });
 
-  it("loads no image and runs no HTML, and links only to the web or mail", async () => {
-    pending = [suggestion({ text: '![pixel](https://evil.example/p.png)\n\n<img src="https://evil.example/q.png"><script>alert(1)</script>\n\n[bad](javascript:alert(1)) [site](https://example.com/a)' })];
+  it("shows every character that would be saved, with nothing rendered or folded", async () => {
+    const text = [
+      "# Title", "", "```js hidden-label", "code", "``` closing-label", "",
+      "[site](https://example.com/a \"link title\") [ref][1]", "[1]: https://example.com/ref 'reference title'",
+      "![pixel](https://evil.example/p.png)", '<img src="https://evil.example/q.png"><script>alert(1)</script><!-- comment -->',
+      "    indented", ...Array.from({ length: 60 }, (_, line) => `Line ${line}`), "The very end",
+    ].join("\n");
+    pending = [suggestion({ text })];
+    // As tall as it would be on screen, so that folding would show.
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(2_000);
     await open();
     const draft = await offered();
-    expect(draft.querySelector("img, script, iframe, style")).toBeNull();
-    expect(draft).toHaveTextContent('<img src="https://evil.example/q.png">');
-    const links = within(draft).getAllByRole("link");
-    expect(links.map((link) => link.getAttribute("href"))).toEqual(["https://evil.example/p.png", "https://example.com/a"]);
-    links.forEach((link) => { expect(link).toHaveAttribute("rel", "noreferrer"); expect(link).toHaveAttribute("target", "_blank"); });
+    const source = draft.querySelector(".about-source")!;
+    expect(source.textContent).toBe(text);
+    expect(source.childElementCount).toBe(0);
+    expect(draft.querySelector("img, a, script, pre, h1, .is-clipped")).toBeNull();
+    expect(within(draft).queryByRole("button", { name: "Show all" })).not.toBeInTheDocument();
+    fireEvent.click(button("Use this description from Claude Code"));
+    await waitFor(() => expect(api.acceptProjectAboutSuggestion).toHaveBeenCalledWith(PROJECT, "s1", text, 10));
   });
 
   it("leaves the text usable when suggestions can't be loaded", async () => {
