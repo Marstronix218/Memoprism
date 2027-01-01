@@ -542,7 +542,7 @@ export const api = {
   clearCrashReports: () => call<void>("clear_crash_reports"),
   /** Where feedback goes; null when this build has no address. */
   feedbackAddress: () => call<string | null>("get_feedback_address", undefined, null),
-  openFeedback: (report?: DiagnosticReport) => call<void>("open_feedback", { report }),
+  openFeedback: (report: DiagnosticReport) => call<void>("open_feedback", { report }),
   recordProductEvent: (eventType: string, threadId?: string) =>
     call<void>("record_product_event", { eventType, threadId }, undefined),
   /** Stops the `chat` started with this `requestId`; the model stops working on it. */

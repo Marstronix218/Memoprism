@@ -167,8 +167,10 @@ The [privacy model](docs/privacy-model.md) has the full detail.
 
 ## Send feedback
 
-Click **Feedback** in the sidebar. It opens an email you can edit before you send
-it. If the address is empty, send it to the person who invited you.
+Click **Feedback** in the sidebar. It opens [memoprism.com/feedback](https://memoprism.com/feedback)
+in your browser, where you can report a bug, suggest an idea or vote for one.
+No account is needed, and the app sends nothing along. Bug reports stay private.
+Ideas can become public.
 
 After a week, tell us how long it took to find your first item and whether you
 came back on another day to find something without a reminder. What would you

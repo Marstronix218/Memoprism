@@ -348,9 +348,9 @@ remote transports, tunnels and relays are deferred.
   locally. Usage counts cover the days you used Memoprism, the days you opened
   past work from it, how often you searched and asked, and a few other actions,
   never the words, titles or links. Review the report and choose **Open email draft** to share it.
-  The app never sends reports automatically. The Feedback button opens a draft
-  without diagnostics. Builders can set `MEMOPRISM_FEEDBACK_EMAIL` at build time to
-  prefill the recipient. When omitted, the recipient field is blank.
+  The app never sends reports automatically. The Feedback button opens
+  https://memoprism.com/feedback in the browser and passes nothing along. Builders can
+  set `MEMOPRISM_FEEDBACK_EMAIL` at build time to prefill the report's recipient. When omitted, the recipient field is blank.
 - **Delete everything** clears live app-owned data and permissions. Migration
   backups remain available for manual recovery, as documented below.
 

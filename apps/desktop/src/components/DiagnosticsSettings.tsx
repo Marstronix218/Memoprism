@@ -9,28 +9,17 @@ import { errorMessage, Modal, SettingsHeading, Toggle } from "./ui";
 
 const NO_ADDRESS = "This version of Memoprism has no feedback address, so the draft's To field will be empty. Send it to the person who gave you Memoprism.";
 
+/** Opens the website's feedback page in the browser. Nothing from this Mac goes with it. */
 export function FeedbackButton() {
   const [error, setError] = useState("");
-  const [noAddress, setNoAddress] = useState(false);
-  const run = async (work: () => Promise<void>) => {
+  const open = async () => {
     setError("");
-    try { await work(); }
+    try { await api.openResource("https://memoprism.com/feedback"); }
     catch (cause) { setError(errorMessage(cause)); }
   };
   return <>
-    <Button variant="secondary" size="sm" className="sidebar-feedback" icon={<MessageSquareText size={15} />} onClick={() => void run(async () => {
-      if (await api.feedbackAddress()) await api.openFeedback();
-      else setNoAddress(true);
-    })}>Feedback</Button>
-    {error && !noAddress && <p className="error-message" role="alert">{error}</p>}
-    {noAddress && <Modal title="Send feedback" onClose={() => setNoAddress(false)}>
-      <p className="modal-copy">{NO_ADDRESS}</p>
-      {error && <p className="error-message" role="alert">{error}</p>}
-      <div className="modal-actions">
-        <Button variant="secondary" onClick={() => setNoAddress(false)}>Cancel</Button>
-        <Button variant="primary" onClick={() => void run(async () => { await api.openFeedback(); setNoAddress(false); })}>Open email draft</Button>
-      </div>
-    </Modal>}
+    <Button variant="secondary" size="sm" className="sidebar-feedback" icon={<MessageSquareText size={15} />} title="Opens memoprism.com/feedback in your browser" onClick={() => void open()}>Feedback</Button>
+    {error && <p className="error-message" role="alert">{error}</p>}
   </>;
 }
 

@@ -123,7 +123,7 @@ jobs:
         env:
           MODE: ${{ steps.signing.outputs.mode }}
           SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          # Prefills the Feedback button's recipient. It ends up in the app.
+          # Prefills the recipient of the feedback report in Settings. It ends up in the app.
           MEMOPRISM_FEEDBACK_EMAIL: ${{ vars.MEMOPRISM_FEEDBACK_EMAIL }}
         run: |
           # Overrides the ad-hoc "-" in tauri.conf.json, so set it only when real.

@@ -404,7 +404,7 @@ them.
 | Chrome companion | Authenticated local Native Messaging/Unix socket, or development-only loopback HTTP when explicitly enabled. |
 | Connecting an agent | Local stdio MCP helper forwards requests over the app's owner-only Unix socket. No MCP HTTP listener, tunnel or relay. |
 | Opening a resource | A user-initiated action opens a URL or application. Rendering history does not fetch remote previews. |
-| Feedback | Opens an email draft in the user's mail app. Diagnostics are attached only after the user reviews them. |
+| Feedback | The Feedback button opens https://memoprism.com/feedback in the browser and passes nothing along. The website receives only what the user submits there. The feedback report in Settings opens an email draft in the user's mail app, with diagnostics included only after the user reviews them. |
 
 Developer tooling also downloads dependencies and the pinned llama.cpp release
 before building. Normal inference requires no API keys. A one-time migration

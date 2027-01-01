@@ -44,21 +44,18 @@ it("counts the day usage counts are turned on, and nothing when they are turned 
   expect(record).toHaveBeenCalledOnce();
 });
 
-it("opens feedback without attaching diagnostics", async () => {
+it("opens the feedback page in the browser without attaching anything", async () => {
+  const open = vi.spyOn(api, "openResource").mockResolvedValue(undefined);
   const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
-  vi.spyOn(api, "feedbackAddress").mockResolvedValue("hi@app.example");
   render(<FeedbackButton />);
   fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
-  await waitFor(() => expect(mail).toHaveBeenCalledWith());
+  await waitFor(() => expect(open).toHaveBeenCalledExactlyOnceWith("https://memoprism.com/feedback"));
+  expect(mail).not.toHaveBeenCalled();
 });
 
-it("says so before opening a draft when this build has no feedback address", async () => {
-  vi.spyOn(api, "feedbackAddress").mockResolvedValue(null);
-  const mail = vi.spyOn(api, "openFeedback").mockResolvedValue(undefined);
+it("says so when the feedback page can't be opened", async () => {
+  vi.spyOn(api, "openResource").mockRejectedValue(new Error("No browser"));
   render(<FeedbackButton />);
   fireEvent.click(screen.getByRole("button", { name: "Feedback" }));
-  expect(await screen.findByRole("dialog", { name: "Send feedback" })).toHaveTextContent("the draft's To field will be empty");
-  expect(mail).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Open email draft" }));
-  await waitFor(() => expect(mail).toHaveBeenCalledWith());
+  expect(await screen.findByRole("alert")).toHaveTextContent("No browser");
 });
