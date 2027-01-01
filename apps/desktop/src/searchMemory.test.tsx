@@ -212,9 +212,14 @@ describe("Search", () => {
       render(<AppStatusProvider><SearchPage /></AppStatusProvider>);
       expect(await screen.findByText(/Answers need the on-device model/)).toBeInTheDocument();
       searchFor("tauri");
-      fireEvent.click(screen.getByRole("button", { name: "Search" }));
+      const record = vi.spyOn(api, "recordProductEvent").mockResolvedValue(undefined);
+      const button = screen.getByRole("button", { name: "Search" });
+      fireEvent.click(button);
+      fireEvent.click(button); // A double click searches, and counts, once.
       expect(await screen.findByText("Tauri permissions guide")).toBeInTheDocument();
       expect(api.chat).not.toHaveBeenCalled();
+      expect(api.searchWork).toHaveBeenCalledOnce();
+      expect(recorded(record)).toEqual([["search_run"]]);
     } finally {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     }
