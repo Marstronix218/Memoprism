@@ -231,7 +231,8 @@ describe("comparing projects", () => {
     progressWith((data) => ({ ...data, coverage: { ...data.coverage, comparison: "unavailable", comparisonNote: "Recording began on Dec 24." } }));
     await openProjects();
     pick("Week over week");
-    expect(modeStatus()).toHaveTextContent(/^Showing [^,]+\. Recording began on Dec 24\.$/);
+    // A range that crosses into a new year names both years ("Dec 26, 2026 – Jan 1, 2027"); no other comma belongs here.
+    expect(modeStatus()).toHaveTextContent(/^Showing (?:[^,]|, \d{4}\b)+\. Recording began on Dec 24\.$/);
     expect(within(time("Memoprism")).getAllByRole("img")).toHaveLength(1);
   });
 
