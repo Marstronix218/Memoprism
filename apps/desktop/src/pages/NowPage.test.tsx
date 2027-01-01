@@ -616,6 +616,7 @@ describe("asking from Now", () => {
     expect(vi.mocked(api.chat).mock.calls[0][3]).toBeUndefined();
     expect(vi.mocked(api.chat).mock.calls[0][0].at(-1)).toMatchObject({ role: "user", content: "What was I reading about Tauri?" });
     expect(vi.mocked(api.chat).mock.calls[0][1]).toBe("optimized");
+    expect(vi.mocked(api.recordProductEvent).mock.calls.filter(([event]) => event !== "app_opened")).toEqual([["question_asked"]]);
   });
 
   it("renders the question and the markdown answer", async () => {

@@ -345,7 +345,9 @@ remote transports, tunnels and relays are deferred.
 - Workflows, Workflow Discovery and Predictions are unfinished. Turn on
   **Settings → Advanced → Labs** to see them.
 - Crash and usage reporting default to off. If enabled, diagnostics are kept
-  locally. Review the report and choose **Open email draft** to share it.
+  locally. Usage counts cover the days you used Memoprism, the days you opened
+  past work from it, how often you searched and asked, and a few other actions,
+  never the words, titles or links. Review the report and choose **Open email draft** to share it.
   The app never sends reports automatically. The Feedback button opens a draft
   without diagnostics. Builders can set `MEMOPRISM_FEEDBACK_EMAIL` at build time to
   prefill the recipient. When omitted, the recipient field is blank.

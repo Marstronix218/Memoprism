@@ -567,8 +567,12 @@ apply. Revoking access stops future reads; it cannot recall prior copies.
   retained for 90 days, decided requests for 30 days.
 - Diagnostics default to off. Local crash reports contain a timestamp with no
   panic message, source location, or backtrace. Usage recording, when enabled,
-  stores allowlisted interaction types with no thread identifiers. Shared reports
-  contain only version, platform, architecture, period and aggregate counts.
+  stores allowlisted interaction types and their times, with no thread
+  identifiers, questions, search words, titles or URLs, for 30 days. Using the
+  window and opening past work are each stored once per local day; starting at
+  login does not count. Searches and questions are stored once each. Shared reports
+  contain only version, platform, architecture, period and aggregate counts,
+  including the number of those days.
 - Completed extension events are discarded after a delivery attempt instead of
   being stored as a persistent queue.
 

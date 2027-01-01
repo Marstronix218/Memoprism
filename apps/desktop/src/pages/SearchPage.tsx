@@ -179,6 +179,7 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
     const shown = getSearchSession();
     if (shown.scope === next && (!query || shown.searched?.query === query)) return;
     updateSearchSession({ scope: next, draft: routeQuery, searched: undefined, turns: [] });
+    if (query) void api.recordProductEvent("search_run").catch(() => undefined);
     void runSearch(query);
   }, [routeQuery, routeProject]);
 
@@ -195,8 +196,11 @@ export function SearchPage({ query: routeQuery = "", projectId: routeProject }: 
 
   const ask = (text: string) => {
     // A double click asks once: this question is already being answered.
-    const asked = getSearchSession().turns;
+    const { turns: asked, searched: last } = getSearchSession();
     if (!text || asked.some((turn) => turn.answeringSince !== undefined && turn.question === text)) return;
+    // Without a model there is no answer to wait for, only the search itself.
+    if (!modelReady && last?.pending && last.query === text) return;
+    void api.recordProductEvent("search_run").catch(() => undefined);
     const search = runSearch(text);
     if (!modelReady) return;
     const id = crypto.randomUUID();

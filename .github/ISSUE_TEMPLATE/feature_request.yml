@@ -1,0 +1,27 @@
+name: Feature request
+description: Tell us what would make Memoprism more useful to you.
+labels: ["feature request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Leave out private titles, URLs and names, also in screenshots.
+
+        Has someone already asked for this? Add a thumbs-up to [their request](https://github.com/Marstronix218/Memoprism/issues?q=is%3Aissue+is%3Aopen+label%3A%22feature+request%22) instead of posting it again.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What were you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today?
+      description: How you get it done now, in Memoprism or without it.
+  - type: textarea
+    id: help
+    attributes:
+      label: What would help?
+    validations:
+      required: true

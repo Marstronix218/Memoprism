@@ -1503,6 +1503,10 @@ impl Database {
         let purged = conn.execute(sql, [cutoff])?;
         conn.execute("DELETE FROM mcp_audit WHERE at < ?1", [now - 90 * 86_400])?;
         conn.execute("DELETE FROM mcp_requests WHERE decided_at < ?1", [cutoff])?;
+        conn.execute(
+            "DELETE FROM product_events WHERE occurred_at < ?1",
+            [cutoff],
+        )?;
         // Agent reports follow the same window as the activity they describe.
         let expired_reports =
             crate::intelligence::memory_store::expire_agent_reports(&conn, cutoff)?;
@@ -2130,7 +2134,29 @@ impl Database {
         if !crate::diagnostics::PRODUCT_EVENTS.contains(&event_type) {
             return Err(AppError::InvalidInput("Unsupported product event.".into()));
         }
-        if read_settings(&conn)?.usage_reporting_enabled {
+        let settings = read_settings(&conn)?;
+        if settings.usage_reporting_enabled {
+            if crate::diagnostics::DAILY_EVENTS.contains(&event_type) {
+                let day = crate::diagnostics::local_day(occurred_at);
+                let recorded = conn
+                    .prepare(
+                        "SELECT occurred_at FROM product_events WHERE event_type=?1 AND occurred_at>=?2",
+                    )?
+                    .query_map(
+                        params![
+                            event_type,
+                            settings.usage_reporting_started_at.unwrap_or(i64::MIN)
+                        ],
+                        |row| row.get(0),
+                    )?
+                    .collect::<Result<Vec<i64>, _>>()?;
+                if recorded
+                    .into_iter()
+                    .any(|at| crate::diagnostics::local_day(at) == day)
+                {
+                    return Ok(());
+                }
+            }
             conn.execute(
                 "INSERT INTO product_events(event_type,thread_id,occurred_at) VALUES(?1,NULL,?2)",
                 params![event_type, occurred_at],
