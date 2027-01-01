@@ -7,10 +7,9 @@ your next AI chat. You do the work; Memoprism remembers it.
 
 ## Watch the demo
 
-[![Memoprism demo preview with the title Find your work across apps](docs/media/memoprism-demo.jpg)](docs/media/memoprism-demo.mp4)
+https://github.com/user-attachments/assets/6d452ad1-fc1a-4e6a-afee-15fcc76e95be
 
-[Watch or download the 57-second demo](docs/media/memoprism-demo.mp4) to see
-cross-app search and how to save a project decision with its reason.
+[Download the 57-second demo](docs/media/memoprism-demo.mp4).
 
 ## How Memoprism works
 
