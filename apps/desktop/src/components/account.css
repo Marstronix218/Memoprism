@@ -11,6 +11,8 @@
 .account-data h2 { font-size: var(--text-sm); margin: 0 0 var(--space-2); }
 .account-data p { color: var(--text-3); font-size: var(--text-xs); overflow-wrap: anywhere; }
 .account-data .settings-row { justify-content: space-between; min-height: 0; padding: 0; background: none; }
+.account-updates { margin-top: var(--space-5); }
+.account-updates .toggle-row { min-height: 0; border: 0; }
 .account-loading { display: flex; align-items: center; gap: var(--space-3); color: var(--text-2); }
 .account-check-error { margin-top: var(--space-4); }
 .account-settings-note { margin: var(--space-3) var(--space-5); color: var(--text-3); font-size: var(--text-xs); }

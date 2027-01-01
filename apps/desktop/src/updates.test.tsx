@@ -110,14 +110,14 @@ it("says when a manual check finds nothing and when it fails", async () => {
 });
 
 it("turns automatic checks off, and says what a check reveals", async () => {
-  const save = vi.spyOn(api, "saveSettings").mockImplementation(async (patch) => ({ ...mockSettings, ...patch }));
+  const save = vi.spyOn(api, "setUpdateChecks").mockImplementation(async (enabled) => ({ ...mockSettings, updateChecksEnabled: enabled }));
   render(<Settings />);
   const toggle = screen.getByRole("switch", { name: /Check for updates automatically/ });
   expect(toggle).toBeChecked();
-  expect(screen.getByText(/memoprism\.com sees your IP address/)).toBeInTheDocument();
+  expect(screen.getByText(/The site sees your IP address/)).toBeInTheDocument();
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).not.toBeChecked());
-  expect(save).toHaveBeenCalledExactlyOnceWith({ updateChecksEnabled: false });
+  expect(save).toHaveBeenCalledExactlyOnceWith(false);
 });
 
 it("still offers updates when beta access has ended", async () => {
@@ -130,8 +130,53 @@ it("still offers updates when beta access has ended", async () => {
   expect(screen.getByRole("button", { name: "Check for updates" })).toBeEnabled();
 });
 
-it("says on the first setup screen that Memoprism looks for updates", async () => {
+it("says at the end of setup that Memoprism looks for updates", async () => {
   localStorage.clear();
   render(<App />);
-  expect(await screen.findByText(/asks memoprism\.com for updates about once a day\. You can turn that off in Settings/)).toBeInTheDocument();
+  for (let step = 1; step < 5; step++) {
+    await screen.findByText(`${step} of 5`);
+    const next = screen.getByRole("button", { name: step === 3 ? "Skip" : "Continue" });
+    await waitFor(() => expect(next).toBeEnabled());
+    fireEvent.click(next);
+  }
+  expect(await screen.findByText(/asks memoprism\.com for a new version\. The site sees your IP address\. You can turn this off in Settings/)).toBeInTheDocument();
+});
+
+it("offers the off switch on the sign-in screen, and starts over when the data is deleted", async () => {
+  Object.assign(window, { __TAURI_INTERNALS__: {} });
+  vi.spyOn(licenseApi, "status").mockResolvedValue({ active: false, expiresAt: null, email: null });
+  let enabled = true;
+  vi.spyOn(api, "settings").mockImplementation(async () => ({ ...mockSettings, updateChecksEnabled: enabled }));
+  const save = vi.spyOn(api, "setUpdateChecks").mockImplementation(async (next) => ({ ...mockSettings, updateChecksEnabled: (enabled = next) }));
+  vi.spyOn(api, "deleteAllData").mockImplementation(async () => { enabled = true; });
+  render(<AccountAccess><p>Workspace</p></AccountAccess>);
+  const toggle = () => screen.findByRole("switch", { name: /Check for updates automatically/ });
+  expect(await toggle()).toBeChecked();
+  expect(screen.getByText(/The site sees your IP address/)).toBeInTheDocument();
+  fireEvent.click(await toggle());
+  await waitFor(async () => expect(await toggle()).not.toBeChecked());
+  expect(save).toHaveBeenCalledExactlyOnceWith(false);
+  fireEvent.click(screen.getByRole("button", { name: "Delete local data" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete permanently" }));
+  await screen.findByText("Your local Memoprism data was deleted.");
+  await waitFor(async () => expect(await toggle()).toBeChecked());
+});
+
+it("counts the text about update checks as read only once all of it is in view", () => {
+  const disclosed = vi.spyOn(api, "updateChecksDisclosed").mockResolvedValue(undefined);
+  let scroll!: (ratio: number) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(report: (entries: { intersectionRatio: number }[]) => void) { scroll = (ratio) => report([{ intersectionRatio: ratio }]); }
+    observe() {}
+    disconnect = disconnect;
+  });
+  render(<Settings />);
+  scroll(0);
+  scroll(0.5);
+  expect(disclosed).not.toHaveBeenCalled();
+  scroll(1);
+  expect(disclosed).toHaveBeenCalledOnce();
+  expect(disconnect).toHaveBeenCalled();
+  vi.unstubAllGlobals();
 });

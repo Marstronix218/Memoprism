@@ -188,7 +188,8 @@ Applications yourself, macOS asks for an administrator's password.
 
 Memoprism looks for a new version shortly after it opens and about once a day. To
 look right away, or to turn this off, go to **Settings → Advanced → Updates**.
-This also works after your beta access has ended.
+Before you sign in, and after your beta access has ended, both are on the sign-in
+screen instead.
 
 **Window titles may stop after an update.** Until Memoprism is signed with an
 Apple Developer ID, macOS treats each version as a new app. If titles are missing,

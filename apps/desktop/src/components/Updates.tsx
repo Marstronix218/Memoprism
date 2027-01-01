@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "../lib/api";
-import { checkForUpdates, followUpdates, installUpdate, updateLater, useUpdates } from "../lib/updates";
+import { checkForUpdates, followUpdates, installUpdate, updateDisclosure, updateLater, useUpdates } from "../lib/updates";
 import type { SettingsData } from "../types";
 import { errorMessage, SettingsHeading, Toggle } from "./ui";
 
@@ -64,21 +64,35 @@ export function UpdateCheck() {
   );
 }
 
-export function UpdateSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (settings: SettingsData) => void }) {
+/** The choice, with what a check tells memoprism.com. Also works without beta access. */
+function AutomaticUpdates({ settings, onSaved }: { settings: SettingsData; onSaved: (settings: SettingsData) => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const save = async (updateChecksEnabled: boolean) => {
+  const save = async (enabled: boolean) => {
     setBusy(true); setError("");
-    try { onSaved(await api.saveSettings({ updateChecksEnabled })); }
+    try { onSaved(await api.setUpdateChecks(enabled)); }
     catch (cause) { setError(errorMessage(cause)); }
     finally { setBusy(false); }
   };
+  return <div ref={updateDisclosure}>
+    <Toggle label="Check for updates automatically" detail="Asks memoprism.com for a new version about once a day. The site sees your IP address. Nothing about you or your activity is sent." checked={settings.updateChecksEnabled ?? true} disabled={busy} onChange={(enabled) => void save(enabled)} />
+    {error && <p className="error-message" role="alert">{error}</p>}
+  </div>;
+}
+
+export function UpdateSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (settings: SettingsData) => void }) {
   return <section className="settings-card">
     <SettingsHeading icon={<Download />} title="Updates" detail="Nothing is downloaded or installed until you choose Update and restart." />
     <div className="settings-rows">
       <UpdateCheck />
-      <Toggle label="Check for updates automatically" detail="Asks memoprism.com for a new version shortly after Memoprism opens and about once a day. Nothing about you or your activity is sent. Like any website, memoprism.com sees your IP address." checked={settings.updateChecksEnabled ?? true} disabled={busy} onChange={(enabled) => void save(enabled)} />
+      <AutomaticUpdates settings={settings} onSaved={onSaved} />
     </div>
-    {error && <p className="error-message" role="alert">{error}</p>}
   </section>;
+}
+
+/** The same choice on the sign-in screen, where Settings can't be reached. */
+export function SignInUpdates() {
+  const [settings, setSettings] = useState<SettingsData>();
+  useEffect(() => { api.settings().then(setSettings, () => undefined); }, []);
+  return settings && <AutomaticUpdates settings={settings} onSaved={setSettings} />;
 }

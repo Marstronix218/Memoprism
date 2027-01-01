@@ -40,6 +40,21 @@ export function followUpdates(): () => void {
   return () => { alive = false; stop(); };
 }
 
+/**
+ * Ref for a text that says Memoprism looks for updates by itself. On a new
+ * installation the first automatic check waits until one has been in view.
+ */
+export function updateDisclosure(text: Element | null) {
+  if (!text) return;
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry.intersectionRatio < 0.99) return;
+    observer.disconnect();
+    void api.updateChecksDisclosed().catch(() => undefined);
+  }, { threshold: 0.99 });
+  observer.observe(text);
+  return () => observer.disconnect();
+}
+
 export async function checkForUpdates(): Promise<UpdateStatus> {
   const status = await api.checkForUpdates();
   change({ status, later: undefined, error: "" });

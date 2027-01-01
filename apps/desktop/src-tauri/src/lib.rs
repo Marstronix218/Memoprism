@@ -316,6 +316,8 @@ pub fn run() {
                 commands::get_model_info,
                 commands::download_model,
                 commands::save_settings,
+                commands::set_update_checks,
+                commands::update_checks_disclosed,
                 commands::dismiss_recommendation,
                 commands::record_product_event,
                 commands::get_diagnostic_report,
@@ -408,14 +410,7 @@ pub fn run() {
         .expect("error while building tauri application");
     app.run(|app, event| match event {
         // The model server is a separate process; it must not outlive Memoprism.
-        RunEvent::Exit => {
-            if let Some(state) = app.try_state::<AppState>() {
-                state.local_model.shutdown();
-                if app.state::<updates::Updates>().installing() {
-                    hand_over(app, &state);
-                }
-            }
-        }
+        RunEvent::Exit => on_exit(app),
         // The Dock icon was clicked while the window is closed.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -426,12 +421,21 @@ pub fn run() {
     });
 }
 
+fn on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.local_model.shutdown();
+        if app.state::<updates::Updates>().installing() {
+            hand_over(app, &state);
+        }
+    }
+}
+
 struct McpSocket(std::path::PathBuf);
 
 /// After an update the new version starts moments before this process is gone.
 /// Leaves it the MCP socket's place, and a database nothing here writes to
 /// while it migrates: recording and agent requests all go through it.
-fn hand_over(app: &tauri::AppHandle, state: &AppState) {
+fn hand_over<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &AppState) {
     if let Some(socket) = app.try_state::<McpSocket>() {
         let _ = std::fs::remove_file(&socket.0);
     }
@@ -450,6 +454,8 @@ fn command_available_without_license(command: &str) -> bool {
             | "get_update_status"
             | "check_for_updates"
             | "install_update"
+            | "set_update_checks"
+            | "update_checks_disclosed"
             | "export_local_data"
             | "delete_all_data"
             | "get_settings"
@@ -576,6 +582,8 @@ mod tests {
             "get_update_status",
             "check_for_updates",
             "install_update",
+            "set_update_checks",
+            "update_checks_disclosed",
         ] {
             assert!(command_available_without_license(command));
         }

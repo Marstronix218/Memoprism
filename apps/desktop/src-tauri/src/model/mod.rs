@@ -437,10 +437,20 @@ mod tests {
                 "requireSignedVersion": true,
             })
         );
-        assert_eq!(
-            read("capabilities/default.json")["permissions"],
-            json!(["core:default"])
-        );
+        // Every capability, so none can hand the page the plugin's own commands.
+        let mut files = 0;
+        for entry in std::fs::read_dir(root.join("capabilities")).unwrap() {
+            let path = entry.unwrap().path();
+            assert_eq!(
+                read(path.to_str().unwrap())["permissions"],
+                json!(["core:default"]),
+                "{}",
+                path.display()
+            );
+            files += 1;
+        }
+        assert!(files > 0);
+        assert!(read("tauri.conf.json")["app"]["security"]["capabilities"].is_null());
     }
 
     /// Network primitives appear only where reviewed: the Unix-socket client

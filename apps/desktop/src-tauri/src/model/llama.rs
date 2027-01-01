@@ -1010,10 +1010,16 @@ impl LlamaServerModel {
         self.inner.cancel_download.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the server; called when the app exits.
+    /// Stops the server; called when the app exits. Lets go of the runtime too:
+    /// after an update the new version starts before this process is gone.
     pub fn shutdown(&self) {
         self.cancel_download();
         self.inner.stop_server();
+        *self
+            .inner
+            .runtime_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
     }
 
     pub fn info(&self) -> ModelInfo {
@@ -1254,6 +1260,22 @@ mod tests {
         assert!(terminate_recorded(&record, &binary));
         let status = child.wait().unwrap();
         assert!(!status.success());
+    }
+
+    #[test]
+    fn shutdown_leaves_the_runtime_to_the_next_memoprism() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = || {
+            LlamaServerModel::new(
+                super::super::manifest::default_manifest(),
+                paths(dir.path(), None),
+            )
+        };
+        let (old, updated) = (new(), new());
+        old.inner.claim_runtime().unwrap();
+        assert!(updated.inner.claim_runtime().is_err());
+        old.shutdown();
+        updated.inner.claim_runtime().unwrap();
     }
 
     #[test]

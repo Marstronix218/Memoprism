@@ -92,6 +92,7 @@ import { AlertDialog } from "@/components/ui/dialog";
 import { CloseNotice } from "./components/CloseNotice";
 import { UndoBar } from "./components/UndoBar";
 import { UpdateNotice, UpdateSettings } from "./components/Updates";
+import { updateDisclosure } from "./lib/updates";
 import { CREATE_PROJECT_EVENT, CreateProjectDialog, PROJECT_DESCRIPTION_LIMIT, PROJECT_NAME_LIMIT, requestCreateProject } from "./components/projects/projectShared";
 import { SidebarProjects } from "./components/projects/SidebarProjects";
 import { ProfilePage } from "./pages/ProfilePage";
@@ -516,7 +517,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <summary>You decide what AI apps get</summary>
               <p>Memoprism suggests short facts about you, such as “Planning a trip to Tokyo”. You say yes or no, and only a yes is shared with the AI apps you let read your profile. You review each app's access before it connects.</p>
             </details>
-            <p className="setup-download-note">The local model downloads from Hugging Face (about 2.5 GB). No activity is sent. Search works during download. Memoprism also asks memoprism.com for updates about once a day. You can turn that off in Settings.</p>
+            <p className="setup-download-note">The local model downloads from Hugging Face (about 2.5 GB). No activity is sent. Search works during download.</p>
           </div>}
           {step === 1 && <div className="setup-content">
             <h1>Choose what stays out.</h1>
@@ -544,6 +545,7 @@ function SetupWizard({ onComplete }: { onComplete: () => void }) {
               <Checkbox label="Start collecting app activity" description={collectionEnabled ? "You can pause anytime from the sidebar." : "Capture will stay off until you turn it on in the sidebar."} checked={collectionEnabled} onChange={(event) => setCollectionEnabled(event.target.checked)} disabled={busy} />
               <p>{selectedProfiles.length ? `${selectedProfiles.length} browser profile${selectedProfiles.length === 1 ? "" : "s"} selected for history import.` : "No past browser history will be imported."} Your exclusions apply before collection starts.</p>
               {!selectedProfiles.length && !titlesAllowed && <p>Without window titles or browser history, expect few facts about you. You can turn on either one later in Settings.</p>}
+              <p ref={updateDisclosure}>About once a day, Memoprism asks memoprism.com for a new version. The site sees your IP address. You can turn this off in Settings.</p>
             </div>
             <h2>Connect an AI app.</h2>
             <p>Optional. Every connection needs your approval. Choose what Claude, Codex or Cursor may read. You can connect later or revoke access under AI apps.</p>

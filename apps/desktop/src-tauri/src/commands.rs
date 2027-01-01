@@ -858,6 +858,26 @@ pub async fn get_settings(state: State<'_, AppState>) -> AppResult<Value> {
     settings_to_ui(&state)
 }
 
+/// Turns the automatic update checks on or off. Apart from [`save_settings`]
+/// because it also works without beta access.
+#[tauri::command]
+pub fn set_update_checks(enabled: bool, state: State<'_, AppState>) -> AppResult<Value> {
+    state.db.update_settings(|settings| {
+        settings.update_checks_enabled = enabled;
+        Ok(())
+    })?;
+    settings_to_ui(&state)
+}
+
+/// The text about the automatic update checks has been on screen.
+#[tauri::command]
+pub fn update_checks_disclosed(state: State<'_, AppState>) -> AppResult<()> {
+    state.db.update_settings(|settings| {
+        settings.update_checks_disclosed = true;
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub async fn get_browser_profiles(state: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let db = state.db.clone();
@@ -1510,9 +1530,6 @@ pub fn save_settings(
                     current.usage_reporting_started_at = None;
                 }
                 current.usage_reporting_enabled = enabled;
-            }
-            if let Some(enabled) = settings.get("updateChecksEnabled").and_then(Value::as_bool) {
-                current.update_checks_enabled = enabled;
             }
             if let Some(enabled) = settings.get("labsEnabled").and_then(Value::as_bool) {
                 current.labs_enabled = enabled;

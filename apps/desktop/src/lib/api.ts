@@ -506,7 +506,9 @@ export const api = {
   quitApp: () => call<void>("quit_app"),
   updateStatus: () => call<UpdateStatus>("get_update_status", undefined, previewUpdateStatus),
   checkForUpdates: () => call<UpdateStatus>("check_for_updates", undefined, previewUpdateStatus),
-  /** Downloads, verifies and installs the update that was found; Memoprism then restarts. */
+  setUpdateChecks: (enabled: boolean) => call<SettingsData>("set_update_checks", { enabled }, { ...mockSettings, updateChecksEnabled: enabled }),
+  updateChecksDisclosed: () => call<void>("update_checks_disclosed"),
+  /** Asks again whether that version is still offered, then downloads, verifies and installs it; Memoprism then restarts. */
   installUpdate: (onProgress: (percent: number) => void) =>
     call<void>("install_update", { onProgress: isTauri() ? new Channel(onProgress) : undefined }),
   /** Hears what each automatic check found; resolves to an unsubscribe function. */
