@@ -41,7 +41,7 @@ With only some of the secrets set, the workflow stops.
 | `APPLE_PASSWORD` | An app-specific password for that account |
 | `APPLE_TEAM_ID` | The team ID |
 
-To prefill the recipient of the app's Feedback button, set the Actions variable
+To prefill the recipient of the feedback report in Settings, set the Actions variable
 `MEMOPRISM_FEEDBACK_EMAIL`. The address is readable inside the app.
 
 ## Check it before testers get it

@@ -513,7 +513,7 @@ The earlier autonomous execution system is retired. Activity-derived workflow mi
 | MCP-8 | Provide in-app approvals, system notifications, audit filtering/export and independent sharing pause. Audit metadata only; retain audit for 90 days, decided requests for 30 days. | Must |
 | MCP-9 | Filter historic exclusion matches and sensitive text. Cap summary responses at 32 KiB and raw responses at 256 KiB. | Must |
 | MCP-10 | Drop legacy action execution tables with pre-migration backup and preserve workflow and goal review data. | Must |
-| BETA-1 | Display a Beta badge and provide Feedback through a mail draft. | Must |
+| BETA-1 | Display a Beta badge and open the website's feedback page from Feedback. | Must |
 | BETA-2 | Crash and usage reporting are opt-in and off by default. Crash records and usage counts remain local, contain no titles, URLs or paths in reports, and are reviewed before the user opens a mail draft. | Must |
 | BETA-3 | No automatic reporting uploads, pricing, payment collection or subscription code. Beta activation is free. | Must |
 
