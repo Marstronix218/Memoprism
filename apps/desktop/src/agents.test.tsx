@@ -493,6 +493,8 @@ it("explains how to get progress reports in a small popup, with text to copy", a
   fireEvent.click(within(popup).getByRole("button", { name: "Copy" }));
   expect(await within(popup).findByRole("button", { name: "Copied" })).toBeInTheDocument();
   expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("report_project_update"));
+  expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("about_suggestion"));
+  expect(popup).toHaveTextContent("nothing is saved until you accept it");
   fireEvent.keyDown(document, { key: "Escape" });
   expect(within(row).queryByRole("dialog")).not.toBeInTheDocument();
   expect(help).toHaveFocus();

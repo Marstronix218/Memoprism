@@ -12,7 +12,7 @@ const INSTRUCTIONS_PLACE: Record<McpClientKind, string> = {
   other: "the instructions your AI app reads, such as AGENTS.md",
 };
 
-export const REPORT_INSTRUCTIONS = "At the end of a task, use Memoprism's `report_project_update` tool to report what was finished, decided or left open in this project. Keep it short, leave out secrets and personal details, and skip it when nothing is new.";
+export const REPORT_INSTRUCTIONS = "At the end of a task, use Memoprism's `report_project_update` tool to report what was finished, decided or left open in this project. Keep it short, leave out secrets and personal details, and skip it when nothing is new.\n\nIf `get_project_context` shows no `about` text for this project, also send an `about_suggestion` that says what the project is and who it's for. I'll review it before it's saved.";
 
 /** A small "?" beside "Report progress on projects": how to make the app report without being asked. */
 export function ReportHelp({ kind, access }: { kind: McpClientKind; access: "allow" | "ask" | "deny" | "unset" }) {
@@ -53,6 +53,7 @@ export function ReportHelp({ kind, access }: { kind: McpClientKind; access: "all
     {open && <div className="report-help-popover" role="dialog" aria-labelledby={titleId}>
       <strong id={titleId}>Get reports without asking</strong>
       <p>Paste this into {INSTRUCTIONS_PLACE[kind]}. The project also needs to be in Memoprism.</p>
+      <p>It also asks for a project description when About is empty. You’ll find it in the project’s About tab, and nothing is saved until you accept it.</p>
       <pre>{REPORT_INSTRUCTIONS}</pre>
       {access === "deny" ? <p>Reporting is set to Never now, so change that rule first.</p>
         : access !== "allow" && <p>To skip approving each report, allow writing under Edit sharing.</p>}
