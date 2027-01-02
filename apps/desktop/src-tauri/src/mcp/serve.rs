@@ -13,6 +13,7 @@ use crate::{
         relevance::{Entry, Topic},
     },
     models::{ActivityEvent, ActivitySource, Settings},
+    project_registry::about_suggestions,
     redaction::external_text,
 };
 #[cfg(test)]
@@ -790,6 +791,10 @@ pub const CONTEXT_MAX_BYTES: usize = 32 * 1024;
 /// [`CONTEXT_MAX_BYTES`] as an estimated token budget (four bytes a token).
 pub const CONTEXT_BUDGET_TOKENS: usize = CONTEXT_MAX_BYTES / 4;
 
+/// Asks an app that may report progress to describe a project without an
+/// `about`. Fixed text: nothing from the project goes in it.
+const ABOUT_REQUEST: &str = "This project has no description yet. Once you know from this work what the project is and who it is for, suggest one with report_project_update's `about_suggestion`. The user reviews it before it is saved. Skip this if you would have to guess.";
+
 /// [`serve_project_at`] now.
 #[cfg(test)]
 pub fn serve(
@@ -1045,9 +1050,28 @@ pub fn serve_focused_at(
                 // A hidden name that is part of a shared project's own name
                 // ("Memoprism" vs "Memoprism app") cannot be told apart, so it is kept.
                 known = named;
+                let id = context["project"]["projectId"].as_str().map(str::to_owned);
                 let view = projects(db, &rules, client)?.for_shared_data();
-                scrub_with(context, &rules, &|value| view.names_hidden(value))
-                    .unwrap_or_else(|| json!({}))
+                let mut context = scrub_with(context, &rules, &|value| view.names_hidden(value))
+                    .unwrap_or_else(|| json!({}));
+                // Only an app allowed to send one is asked. Excluded hours are
+                // not checked: the note coming and going would reveal them.
+                if let Some(id) = id.filter(|_| context["project"].is_object()) {
+                    if !capture::is_paused(&settings, now)
+                        && scope_allowed(
+                            db,
+                            &settings,
+                            client,
+                            grants,
+                            ToolName::ReportProjectUpdate,
+                            now,
+                        )?
+                        && about_suggestions::wanted(db, &id, &client.id, now).unwrap_or(false)
+                    {
+                        context["aboutRequest"] = json!(ABOUT_REQUEST);
+                    }
+                }
+                context
             } else {
                 json!({"omitted":["projects"]})
             }
@@ -1198,6 +1222,12 @@ pub fn serve_focused_at(
     } else {
         CONTEXT_MAX_BYTES
     };
+    // The note gives way before anything about the project does.
+    if serde_json::to_vec(&content)?.len() > cap {
+        if let Some(data) = content["data"].as_object_mut() {
+            data.remove("aboutRequest");
+        }
+    }
     while serde_json::to_vec(&content)?.len() > cap && shrink(&mut content["data"]) {
         truncated = true;
     }
@@ -2669,5 +2699,22 @@ mod tests {
             .unwrap();
             assert!(serde_json::to_vec(&served.content).unwrap().len() <= 32 * 1024);
         }
+        // The request for a description never costs the project an entry.
+        let data = |grants: &[GrantView]| {
+            let ask = ask(ToolName::GetProjectContext, Some(Range::D30));
+            let project = Some("Memoprism");
+            let served =
+                serve_project_at(&db, &ask, project, false, &client(), grants, now).unwrap();
+            let size = serde_json::to_vec(&served.content).unwrap().len();
+            assert!(size <= 32 * 1024);
+            served.content["data"].clone()
+        };
+        let plain = data(&grants);
+        let mut writing = grants.to_vec();
+        writing.push(grant(Scope::ProjectUpdates, None));
+        let mut asked = data(&writing);
+        assert!(asked["aboutRequest"].is_string());
+        asked.as_object_mut().unwrap().remove("aboutRequest");
+        assert_eq!(asked, plain);
     }
 }

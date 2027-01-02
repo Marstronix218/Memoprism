@@ -144,6 +144,29 @@ pub(crate) fn store_in(
     Ok(true)
 }
 
+/// Whether to ask `client_id` for a description: the project has none, no
+/// app's suggestion waits for the user, and they turned down none of this
+/// app's during the cooldown.
+pub(crate) fn wanted(
+    db: &Database,
+    project_id: &str,
+    client_id: &str,
+    now: i64,
+) -> AppResult<bool> {
+    let conn = db.conn();
+    if non_empty(&require(&conn, project_id)?.about) {
+        return Ok(false);
+    }
+    let settled: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_about_suggestions
+         WHERE project_id=?1 AND (status='pending'
+           OR (client_id=?2 AND status='dismissed' AND settled_at>?3)))",
+        params![project_id, client_id, now - DISMISSAL_COOLDOWN_SECONDS],
+        |row| row.get(0),
+    )?;
+    Ok(!settled)
+}
+
 /// The suggestions waiting for the user, newest first, without those naming
 /// an app or site excluded since and, again, without invisible characters.
 pub(crate) fn list(db: &Database, project_id: &str) -> AppResult<Vec<AboutSuggestion>> {

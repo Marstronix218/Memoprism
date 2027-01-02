@@ -2149,6 +2149,112 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_may_report_is_asked_for_a_missing_description() {
+        let (hub, _) = setup(Duration::ZERO);
+        with_projects(&hub);
+        let (client, token) = approved(&hub);
+        let allow = |scope, max_range| {
+            let grant = GrantInput {
+                scope,
+                max_range,
+                ..updates_grant("allow")
+            };
+            hub.set_grant(Some(&client.id), &grant).unwrap();
+        };
+        allow(Scope::Projects, None);
+        allow(
+            Scope::RecentActivity,
+            Some(super::super::catalog::Range::D7),
+        );
+        let asked = || {
+            let mut call = request(Some(&token), "get_project_context");
+            call.op = WireOp::Call {
+                tool: "get_project_context".into(),
+                arguments: json!({"project":"Memoprism"}),
+            };
+            let content = ok_content(hub.handle(call));
+            super::super::audit::assert_known(&content);
+            assert_eq!(content["data"]["project"]["name"], "Memoprism");
+            content["data"]["aboutRequest"].is_string()
+        };
+        // Reading alone is not enough.
+        assert!(!asked());
+        hub.set_grant(Some(&client.id), &updates_grant("deny"))
+            .unwrap();
+        assert!(!asked());
+        hub.set_grant(Some(&client.id), &updates_grant("allow"))
+            .unwrap();
+        assert!(asked());
+
+        // Not while a report would be refused.
+        let pause = |at: Option<i64>| {
+            hub.db
+                .update_settings(|settings| {
+                    settings.capture_paused_at = at;
+                    settings.capture_paused_until = at.map(|_| i64::MAX);
+                    Ok(())
+                })
+                .unwrap();
+        };
+        pause(Some(Utc::now().timestamp() - 1));
+        assert!(!asked());
+        pause(None);
+        assert!(asked());
+
+        // Not while one waits, also from another app.
+        let id = memoprism_id(&hub);
+        let from = |client_id: &str| {
+            hub.db
+                .conn()
+                .execute(
+                    "UPDATE project_about_suggestions SET client_id=?1",
+                    [client_id],
+                )
+                .unwrap();
+        };
+        ok_content(hub.handle(report_request(&token, "r1", about_args("A Mac app"))));
+        assert!(!asked());
+        from("another-app");
+        assert!(!asked());
+
+        // A dismissal stops it for that app, for as long as the cooldown.
+        let waiting = suggestions::list(&hub.db, &id).unwrap();
+        suggestions::dismiss(&hub.db, &id, &waiting[0].id).unwrap();
+        assert!(asked());
+        from(&client.id);
+        assert!(!asked());
+        hub.db
+            .conn()
+            .execute(
+                "UPDATE project_about_suggestions SET settled_at=settled_at-31*86400",
+                [],
+            )
+            .unwrap();
+        assert!(asked());
+
+        // Not once the project has one, even if this app can't be shown it.
+        let user = crate::project_registry::get_user_context(&hub.db, &id).unwrap();
+        ok_content(hub.handle(report_request(&token, "r2", about_args("Notes for Signal"))));
+        let waiting = suggestions::list(&hub.db, &id).unwrap();
+        suggestions::accept(
+            &hub.db,
+            &id,
+            &waiting[0].id,
+            "Notes for Signal",
+            user.updated_at,
+        )
+        .unwrap();
+        assert!(!asked());
+        hub.db
+            .update_settings(|settings| {
+                settings.excluded_apps.push("Signal".into());
+                Ok(())
+            })
+            .unwrap();
+        assert!(!asked());
+    }
+
+    #[test]
     fn suggestions_count_against_the_daily_report_limit() {
         let (hub, _) = setup(Duration::ZERO);
         with_projects(&hub);

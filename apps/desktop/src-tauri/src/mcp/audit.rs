@@ -80,6 +80,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("data/objective", "objective"),
     ("data/instructions", "instructions"),
     ("data/about", "about"),
+    ("data/aboutRequest", FRAME),
     ("data/attachedResources", NESTED),
     ("data/attachedResources/note", FRAME),
     ("data/attachedResources/items", "sharedResources"),
