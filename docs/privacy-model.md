@@ -516,6 +516,11 @@ and the project must be one Memoprism already knows and the agent may see. You c
 reports and the items they created. The agent receives only counts back, and
 the audit log records the call without its contents.
 
+When a project has no description, Memoprism asks an agent that may report
+progress and opens the project to suggest one. The request is a fixed sentence
+with nothing from your activity in it. It stops while a suggestion is waiting
+and, for that agent, for 30 days after you dismiss one.
+
 A suggested description is a draft on the project's page until you accept,
 edit or dismiss it. The page shows it as plain source text, and characters you
 couldn't see are removed first, so nothing in it is hidden from you. Until then it is not part of the project: no agent, on-device

@@ -197,6 +197,11 @@ passes every check above. `objective` and `instructions` cannot be suggested.
   counts against the 50 reports in 24 hours, and its request id makes a repeat
   a no-op that gets the first answer again. For this, an empty `agent_project_reports` row with the status
   `deleted` is kept, which no list shows.
+- `get_project_context` asks for one: when the project has no `about`, `data`
+  holds `aboutRequest`, a fixed note from Memoprism. It is there only when this
+  agent has an allow rule for `project_updates` and a report would be accepted
+  now, no agent's suggestion is waiting, and the user dismissed none of this
+  agent's in the last 30 days.
 - The audit row counts a stored suggestion as `aboutSuggestions`, without its
   text.
 
