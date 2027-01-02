@@ -1054,10 +1054,10 @@ pub fn serve_focused_at(
                 let view = projects(db, &rules, client)?.for_shared_data();
                 let mut context = scrub_with(context, &rules, &|value| view.names_hidden(value))
                     .unwrap_or_else(|| json!({}));
-                // Only an app that could send one right now is asked.
+                // Only an app allowed to send one is asked. Excluded hours are
+                // not checked: the note coming and going would reveal them.
                 if let Some(id) = id.filter(|_| context["project"].is_object()) {
                     if !capture::is_paused(&settings, now)
-                        && !rules.excludes_timestamp(now)
                         && scope_allowed(
                             db,
                             &settings,
@@ -1066,7 +1066,7 @@ pub fn serve_focused_at(
                             ToolName::ReportProjectUpdate,
                             now,
                         )?
-                        && about_suggestions::wanted(db, &id, &client.id, now)?
+                        && about_suggestions::wanted(db, &id, &client.id, now).unwrap_or(false)
                     {
                         context["aboutRequest"] = json!(ABOUT_REQUEST);
                     }
@@ -1222,6 +1222,12 @@ pub fn serve_focused_at(
     } else {
         CONTEXT_MAX_BYTES
     };
+    // The note gives way before anything about the project does.
+    if serde_json::to_vec(&content)?.len() > cap {
+        if let Some(data) = content["data"].as_object_mut() {
+            data.remove("aboutRequest");
+        }
+    }
     while serde_json::to_vec(&content)?.len() > cap && shrink(&mut content["data"]) {
         truncated = true;
     }
@@ -2693,5 +2699,22 @@ mod tests {
             .unwrap();
             assert!(serde_json::to_vec(&served.content).unwrap().len() <= 32 * 1024);
         }
+        // The request for a description never costs the project an entry.
+        let data = |grants: &[GrantView]| {
+            let ask = ask(ToolName::GetProjectContext, Some(Range::D30));
+            let project = Some("Memoprism");
+            let served =
+                serve_project_at(&db, &ask, project, false, &client(), grants, now).unwrap();
+            let size = serde_json::to_vec(&served.content).unwrap().len();
+            assert!(size <= 32 * 1024);
+            served.content["data"].clone()
+        };
+        let plain = data(&grants);
+        let mut writing = grants.to_vec();
+        writing.push(grant(Scope::ProjectUpdates, None));
+        let mut asked = data(&writing);
+        assert!(asked["aboutRequest"].is_string());
+        asked.as_object_mut().unwrap().remove("aboutRequest");
+        assert_eq!(asked, plain);
     }
 }

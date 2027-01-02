@@ -199,9 +199,9 @@ passes every check above. `objective` and `instructions` cannot be suggested.
   `deleted` is kept, which no list shows.
 - `get_project_context` asks for one: when the project has no `about`, `data`
   holds `aboutRequest`, a fixed note from Memoprism. It is there only when this
-  agent has an allow rule for `project_updates` and a report would be accepted
-  now, no agent's suggestion is waiting, and the user dismissed none of this
-  agent's in the last 30 days.
+  agent has an allow rule for `project_updates`, capture is not paused, no
+  agent's suggestion is waiting, and the user dismissed none of this agent's in
+  the last 30 days. It is dropped first when the answer is over its size cap.
 - The audit row counts a stored suggestion as `aboutSuggestions`, without its
   text.
 
