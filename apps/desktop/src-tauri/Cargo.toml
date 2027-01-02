@@ -67,3 +67,9 @@ tempfile = "3"
 # Hashing the ~2.5 GB model takes minutes unoptimized; keep debug builds usable.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Stripping proc macros leaves them misaligned, and macOS refuses to load them when
+# Tauri targets macOS 26. rustc then reports "can't find crate for `tauri_macros`".
+# This covers build-time crates only; the shipped app is still stripped.
+[profile.release.build-override]
+strip = "none"
